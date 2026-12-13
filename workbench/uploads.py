@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import unquote, urlparse
 
@@ -31,6 +32,188 @@ ALLOWED_FILE_EXTS = frozenset({
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".zip", ".tar", ".gz",
 })
 _INLINE_SAFE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_THUMBNAILABLE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/bmp", "image/tiff"})
+THUMB_WIDTH_BUCKETS = (160, 320, 640, 1280, 1600)
+_THUMB_CACHE_KEY_RE = re.compile(r"^[0-9a-zA-Z_-]{6,64}$")
+_THUMB_LOCKS_GUARD = threading.Lock()
+_THUMB_LOCKS: dict[str, threading.Lock] = {}
+_THUMB_MAX_FILES = 600
+
+
+def normalize_thumb_width(raw) -> int:
+    """Snap a requested ?w= pixel width to a discrete safe bucket, or 0 for original."""
+    if raw is None or raw == "":
+        return 0
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError):
+        return 0
+    if val <= 0:
+        return 0
+    for bucket in THUMB_WIDTH_BUCKETS:
+        if val <= bucket:
+            return bucket
+    return THUMB_WIDTH_BUCKETS[-1]
+
+
+def _get_thumb_lock(lock_key: str) -> threading.Lock:
+    with _THUMB_LOCKS_GUARD:
+        lk = _THUMB_LOCKS.get(lock_key)
+        if lk is None:
+            if len(_THUMB_LOCKS) > 512:
+                _THUMB_LOCKS.clear()
+            lk = threading.Lock()
+            _THUMB_LOCKS[lock_key] = lk
+        return lk
+
+
+def _prune_thumb_dir_if_needed(cache_dir: Path) -> None:
+    try:
+        entries = [p for p in cache_dir.iterdir() if p.is_file() and p.suffix == ".jpg"]
+        if len(entries) <= _THUMB_MAX_FILES:
+            return
+        entries.sort(key=lambda p: p.stat().st_mtime)
+        drop_cnt = max(1, len(entries) // 5)
+        for p in entries[:drop_cnt]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def get_or_create_image_thumbnail(
+    src_path: Path,
+    mime: str,
+    cache_dir: Path,
+    cache_key: str,
+    max_width: int,
+) -> tuple[Path, str]:
+    """Return a disk-cached JPEG thumbnail (path, mime) for static raster images, or (src_path, mime)."""
+    bucket = normalize_thumb_width(max_width)
+    clean_mime = str(mime or "").lower().split(";", 1)[0].strip()
+    if bucket <= 0 or clean_mime not in _THUMBNAILABLE_IMAGE_MIMES:
+        return src_path, mime
+    clean_key = re.sub(r"[^0-9a-zA-Z_-]", "", str(cache_key or ""))[:48]
+    if not _THUMB_CACHE_KEY_RE.match(clean_key):
+        return src_path, mime
+    try:
+        src_stat = src_path.stat()
+    except OSError:
+        return src_path, mime
+    if src_stat.st_size <= 0 or src_stat.st_size > MAX_IMAGE_BYTES:
+        return src_path, mime
+    # Tiny already-compressed images don't benefit from re-encoding.
+    if clean_mime in ("image/jpeg", "image/webp") and src_stat.st_size <= 48 * 1024 and bucket >= 640:
+        return src_path, mime
+
+    cache_root = cache_dir.resolve()
+    thumb_path = (cache_root / f"{clean_key}_w{bucket}.jpg").resolve()
+    if not thumb_path.is_relative_to(cache_root):
+        return src_path, mime
+
+    try:
+        t_stat = thumb_path.stat()
+        if t_stat.st_size > 0 and t_stat.st_mtime >= src_stat.st_mtime:
+            return thumb_path, "image/jpeg"
+    except OSError:
+        pass
+
+    lk = _get_thumb_lock(f"{clean_key}:{bucket}")
+    with lk:
+        try:
+            t_stat = thumb_path.stat()
+            if t_stat.st_size > 0 and t_stat.st_mtime >= src_stat.st_mtime:
+                return thumb_path, "image/jpeg"
+        except OSError:
+            pass
+
+        try:
+            cache_root.mkdir(parents=True, exist_ok=True)
+            os.chmod(cache_root, 0o700)
+        except OSError:
+            return src_path, mime
+
+        tmp_path = cache_root / f".{clean_key}_w{bucket}.{os.getpid()}.{threading.get_ident()}.tmp"
+        generated = False
+        quality = 80 if bucket <= 640 else 84
+
+        try:
+            from PIL import Image, ImageOps
+
+            with Image.open(src_path) as im:
+                im = ImageOps.exif_transpose(im)
+                orig_w, orig_h = im.size
+                if clean_mime in ("image/jpeg", "image/webp") and orig_w <= bucket and src_stat.st_size <= 90 * 1024:
+                    return src_path, mime
+                max_h = bucket * 2 if bucket <= 640 else int(bucket * 2.5)
+                if orig_w > bucket or orig_h > max_h:
+                    im.thumbnail((bucket, max_h), Image.Resampling.LANCZOS)
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    out_im = bg
+                elif im.mode != "RGB":
+                    out_im = im.convert("RGB")
+                else:
+                    out_im = im
+                out_im.save(
+                    tmp_path,
+                    format="JPEG",
+                    quality=quality,
+                    optimize=True,
+                    progressive=True,
+                )
+                generated = tmp_path.is_file() and tmp_path.stat().st_size > 0
+        except Exception:
+            generated = False
+
+        if not generated:
+            sips_bin = shutil.which("sips")
+            if sips_bin:
+                try:
+                    proc = subprocess.run(
+                        [
+                            sips_bin,
+                            "-Z", str(bucket),
+                            "-s", "format", "jpeg",
+                            "-s", "formatOptions", str(quality),
+                            str(src_path),
+                            "--out", str(tmp_path),
+                        ],
+                        capture_output=True,
+                        timeout=8,
+                        check=False,
+                    )
+                    generated = proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0
+                except Exception:
+                    generated = False
+
+        if not generated:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            return src_path, mime
+
+        try:
+            thumb_size = tmp_path.stat().st_size
+            # Never serve a larger thumbnail than the original image.
+            if thumb_size >= src_stat.st_size:
+                tmp_path.unlink()
+                return src_path, mime
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, thumb_path)
+            _prune_thumb_dir_if_needed(cache_root)
+            return thumb_path, "image/jpeg"
+        except OSError:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            return src_path, mime
 _INLINE_SAFE_VIDEO_MIMES = frozenset({"video/mp4", "video/quicktime", "video/webm", "video/x-m4v", "video/ogg"})
 _IMAGE_FTYP_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"})
 _VIDEO_FTYP_BRANDS = frozenset({

@@ -430,11 +430,16 @@ def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True
     }
 
 
-def load_raw_artifact(db, store_root: Path, aid: str) -> tuple[bytes, str, str, bool]:
+def load_artifact_file_info(db, store_root: Path, aid: str) -> tuple[Path, str, str, bool]:
     row, full = _resolve_artifact_file(db, store_root, aid)
     mime = str(row["mime"] or "application/octet-stream")
     force_attachment = (mime in _FORCE_ATTACHMENT_MIMES) or (mime not in _INLINE_SAFE_MIMES)
-    return full.read_bytes(), mime, row["name"], force_attachment
+    return full, mime, row["name"], force_attachment
+
+
+def load_raw_artifact(db, store_root: Path, aid: str) -> tuple[bytes, str, str, bool]:
+    full, mime, fname, force_attachment = load_artifact_file_info(db, store_root, aid)
+    return full.read_bytes(), mime, fname, force_attachment
 
 
 def _clean_filename(filename: str) -> str:

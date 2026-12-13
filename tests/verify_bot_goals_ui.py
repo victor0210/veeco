@@ -62,6 +62,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     "start_date": start_d,
                     "due": due_d1,
                     "launch_first": False,
+                    "criteria": [{"id": "c1", "text": "核对发布包", "kind": "human"}],
                     "phases": [
                         {"id": "p1", "title": "阶段 1 · 联机底座打通", "date_range": "12/01–12/09"},
                         {"id": "p2", "title": "阶段 2 · 跨人委派与联调", "date_range": "12/08–12/18"},
@@ -184,13 +185,24 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 # Verify goal-linked matter row stays clean single-line (no hanging sub-row) and exposes goal context on hover card
                 expect(page.locator(".bgt-row-goal-link")).to_have_count(0)
-                expect(page.locator('#botTaskPanel .bot-matter-main[data-tip-snippet*="Veeco v0.3.0"]').first).to_be_visible(timeout=5000)
+                expect(page.locator('#botTaskPanel .bot-matter-main[data-tip-goal*="Veeco v0.3.0"]').first).to_be_visible(timeout=5000)
 
                 # Verify zero visible bare <select>
                 bare_selects = page.evaluate("""() => {
                     return Array.from(document.querySelectorAll('select')).filter(s => !s.classList.contains('sr-only') && !s.closest('.is-custom-picker') && s.offsetParent !== null).length;
                 }""")
                 assert bare_selects == 0, f"Found {bare_selects} bare <select> elements"
+
+                # A slash command opens a draft. Cancelling it must leave the three seeded goals intact.
+                page.fill("#agentInput", "/goal")
+                page.locator("#agentSend").click()
+                expect(page.locator("#bgtCreateIntentInput")).to_be_visible()
+                page.locator('.bgt-icon-close[data-cmd="botgoalclosecreate"]').click()
+                page.fill("#agentInput", "/goal 核对桌面安装包")
+                page.locator("#agentSend").click()
+                expect(page.locator(".bgt-proposal-card")).to_be_visible(timeout=8000)
+                page.locator('[data-cmd="botgoalproposalcancel"]').click()
+                page.locator('.bgt-rail-tab[data-key="matters"]').click()
 
                 # 1. Right panel Mode A -> Verify `任务` | `专项` tabs & collapsible `个人 / 团队` dimension groups (zero 2nd-layer filter bar)
                 matters_tab = page.locator('.bgt-rail-tab[data-key="matters"]')
@@ -333,6 +345,16 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(350)
                 tree_paths = page.locator("#bgtTreeSvg path").count()
                 assert tree_paths >= 10, f"Expected >=10 SVG edges in full tree, got {tree_paths}"
+
+                page.locator('.bgt-rp-tab[data-key="criteria"]').click()
+                assert page.locator(".bgt-rp-head").evaluate("""head => head.scrollWidth <= head.clientWidth &&
+                    [...head.querySelectorAll('button > span:first-child')].every(label => label.offsetHeight <= 20)"""), "Goal tabs must fit on one line"
+                expect(page.locator('.bgt-crit-text')).to_have_text("核对发布包")
+                expect(page.locator('[data-cmd="botgoalcritpass"]')).to_be_visible()
+                expect(page.locator('[data-cmd="botgoalcritreject"]')).to_be_visible()
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "goals-criteria-dark.png"))
+                page.locator('.bgt-rp-tab[data-key="feed"]').click()
 
                 # Verify crisp SVG icons & pixel centering (zero raw Unicode triangle/arrow specks)
                 icon_metrics = page.evaluate("""() => {

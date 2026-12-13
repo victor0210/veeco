@@ -1744,6 +1744,19 @@ def chat_turn(
             followup["mode"] = "chat"
         if task_target and isinstance(reply_text, harness.Draft):
             reply_text, cards = "请确认要继续当前任务还是另开一项任务。", []
+        elif isinstance(reply_text, harness.GoalProposal):
+            gp_obj = reply_text
+            cards = [{
+                "kind": "goal_blueprint",
+                "line": gp_obj.line,
+                "line_name": gp_obj.line_name,
+                "title": gp_obj.title,
+                "intent": gp_obj.intent,
+                "summary": gp_obj.summary,
+                "criteria": list(gp_obj.criteria or []),
+            }]
+            where_g = f"在「{gp_obj.line_name}」" if gp_obj.line_name else ""
+            reply_text = f"已{where_g}为你准备目标工程立项卡「{gp_obj.title}」，点击下方按钮即可拆解并核对验收标准后启动。"
         elif isinstance(reply_text, harness.Draft):
             reply_text, cards = reply_text.persist(db, thread_id, user_msg_id)
             if not cards:

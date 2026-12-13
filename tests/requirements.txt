@@ -1,0 +1,2 @@
+# Image fixtures and thumbnail checks in test_image_thumbnails.py
+Pillow==12.2.0

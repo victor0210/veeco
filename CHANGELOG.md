@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.4.0] - 2026-12-13
+
+### Highlights (English)
+
+- Type `/goal` in Vixi to start a project proposal. Describe the outcome in one sentence, review the suggested milestones and acceptance criteria, then confirm before work starts.
+- Review results against code changes, saved files and supported project checks. You can approve each criterion or send it back for rework. Automatic retries stop at the configured limit and ask for a decision.
+- Vixi answers questions about using Veeco directly. Task drafts can include a concrete acceptance criterion, and local CLI tools can help break down goals.
+- The mobile board opens with a grouped overview, project switcher and compact search. On-demand thumbnails reduce data transfer while browsing images.
+
+### 更新摘要（简体中文）
+
+- 在 Vixi 输入 `/goal` 或 `/goal 一句话目标` 即可起草专项。核对阶段计划和验收标准后，手动确认启动。
+- 新增「验收」清单，可按代码改动、交付文件和项目检查结果逐项确认或打回。自动推进模式下，补做达到上限或连续失败时会暂停，等你决定。
+- Vixi 可直接回答 Veeco 使用问题，单任务草稿支持写明验收标准，本地 CLI 也能参与专项拆解。
+- 移动看板默认显示分组总览，支持切换项目和快速搜索。浏览图片时按需加载缩略图，减少传输量。
+
+---
+
 ## [v0.3.1] - 2026-12-13
 
 ### Highlights (English)

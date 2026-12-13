@@ -272,14 +272,14 @@ window.__encodeQrMatrix = encodeQrMatrix;
 
 const mobileCodexState = {
   drawerOpen: false,
-  filter: 'attention', // 'attention' | 'active' | 'deliveries' | 'goals' | 'all' | 'terminal'
-  deliveryFilter: 'unacked', // 'unacked' | 'all' | 'artifacts'
+  filter: 'all', // 'all' | 'deliveries' | 'attention' | 'active' | 'goals' | 'history'
+  deliveryFilter: 'all', // 'unacked' | 'all' | 'artifacts'
   actionDeckExpanded: false,
   sortMode: 'time', // 'time' | 'priority' | 'org'
   showArchived: false,
   collapsedGroups: new Set(),
   expandedArtifacts: new Set(),
-  activePopover: '', // '' | 'homemenu' | 'attachmenu' | 'sessionmenu'
+  activePopover: '', // '' | 'homemenu' | 'projectmenu' | 'attachmenu' | 'sessionmenu'
   popoverTaskId: '',
   prevNonComposePage: 'mhome',
   pairResult: null,
@@ -370,7 +370,7 @@ function closeMobileOverlays(skipRender = false) {
   return changed;
 }
 
-function mobileFeedItems() {
+function mobileFeedItems(filter = mobileCodexState.filter) {
   if (!data) return [];
   const rawTasks = scoped(data.tasks || []);
   const rawCands = scoped(data.candidates || []);
@@ -492,10 +492,10 @@ function mobileFeedItems() {
   }
 
   let filtered = out;
-  if (mobileCodexState.filter === 'attention') {
-    filtered = out.filter(x => x.needsAttention);
-  } else if (mobileCodexState.filter === 'active') {
-    filtered = out.filter(x => x.isRunning);
+  if (filter === 'attention') {
+    filtered = out.filter(x => x.kind === 'candidate' || x.kind === 'workflow_gate' || x.isQuestion || x.isPlanConfirm || x.isBlocked);
+  } else if (filter === 'active') {
+    filtered = out.filter(x => x.isRunning || x.status === 'paused');
   }
   filtered.sort((a, b) => (b.ts - a.ts));
   return filtered;
@@ -556,6 +556,7 @@ function renderMobileRowRight(it) {
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
   else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
   else if (it.isRunning) parts.push('<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>进行中</span></span>');
+  else if (it.status === 'paused') parts.push('<span class="mc-row-tag">已暂停</span>');
   if (it.collabCount > 0) parts.push(`<span class="mc-row-branch" title="存在协作关联">${ICONS.branch}</span>`);
   return parts.length ? `<span class="mc-row-meta">${parts.join('')}</span>` : '';
 }
@@ -655,16 +656,15 @@ function collectMobileActionDeck() {
   return cards;
 }
 
-function renderMobileActionDeckHtml() {
+function renderMobileActionDeckHtml(deck) {
   if (mobileCodexState.showArchived || mobileCodexState.filter === 'terminal') return '';
-  const deck = collectMobileActionDeck();
   if (!deck.length) return '';
   const limit = mobileCodexState.actionDeckExpanded ? deck.length : 3;
   const visible = deck.slice(0, limit);
   const moreCount = deck.length - visible.length;
-  return `<section class="mc-action-deck" aria-label="待你拍板">`+
+  return `<section class="mc-action-deck" aria-label="待确认">`+
     `<div class="mc-deck-head">`+
-      `<span class="mc-deck-title"><i class="mc-att-dot" aria-hidden="true"></i>待你拍板 (${deck.length})</span>`+
+      `<span class="mc-deck-title"><i class="mc-att-dot" aria-hidden="true"></i>待确认 (${deck.length})</span>`+
       (deck.length > 3 ? `<button type="button" class="mc-deck-toggle" data-cmd="mdecktoggle">${mobileCodexState.actionDeckExpanded ? '收起' : `展开全部 +${moreCount}`}</button>` : '')+
     `</div>`+
     `<div class="mc-deck-list">`+
@@ -739,9 +739,12 @@ function _renderMobileInlineDeliveriesHtml() {
   return subFilterHtml + `<div class="mc-inline-deliv-list">${cardsHtml}</div>`;
 }
 
-function _renderMobileInlineGoalsHtml() {
+function mobileBoardGoals() {
   const rawGoals = Array.isArray(data?.goals) ? data.goals : [];
-  const goals = rawGoals.filter(g => g && g.id && g.status !== 'archived' && (!line || !g.line || g.line === line));
+  return rawGoals.filter(g => g && g.id && g.status !== 'archived' && (!line || !g.line || g.line === line));
+}
+
+function _renderMobileInlineGoalsHtml(goals) {
   if (!goals.length) {
     return `<div class="mc-empty">`+
       `<strong>当前工作线还没有专项</strong>`+
@@ -781,47 +784,47 @@ function _renderMobileInlineGoalsHtml() {
   }).join('') + `</div>`;
 }
 
+function renderMobileFeedRow(it) {
+  const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
+  const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
+  return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
+    `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
+    `${renderMobileRowRight(it)}`+
+  `</button>`;
+}
+
+function mobileBoardOverview(deck, goals) {
+  const items = mobileFeedItems('all').filter(it => it.kind === 'task');
+  const recent = items.filter(it => it.status === 'done').slice(0, 2);
+  const running = items.filter(it => it.isRunning);
+  const paused = items.filter(it => it.status === 'paused');
+  const section = (label, content, action = '') => `<section class="mc-action-deck" aria-label="${label}">`+
+    `<div class="mc-deck-head"><span class="mc-deck-title">${label}</span>${action}</div>${content}</section>`;
+  const more = '<button type="button" class="mc-deck-toggle" data-cmd="mdelivfilter" data-key="all">查看全部 ›</button>';
+  return (recent.length ? section('近期完成', recent.map(renderMobileFeedRow).join(''), more) : '') +
+    renderMobileActionDeckHtml(deck) +
+    (running.length ? section('进行中', running.map(renderMobileFeedRow).join('')) : '') +
+    (paused.length ? section('已暂停', paused.map(renderMobileFeedRow).join('')) : '') +
+    (goals.length ? section('专项', _renderMobileInlineGoalsHtml(goals)) : '');
+}
+
 function mobileHomeView() {
-  const term = terminalInfo();
-  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
-  const attentionCount = (data?.candidates || []).filter(c => !c.archived_at && (!line || c.line === line)).length
-    + pendingGates.length
-    + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')))).length;
-  const activeRunCount = scoped(data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
-  const unackedCount = scoped(data?.tasks || []).filter(t => !t.archived_at && t.status === 'done' && !t.acked_at).length;
-  const activeGoalsCount = (Array.isArray(data?.goals) ? data.goals : []).filter(g => g && g.id && g.status !== 'archived' && g.status !== 'done' && (!line || !g.line || g.line === line)).length;
-  const filterVal = mobileCodexState.filter || 'attention';
+  const deck = collectMobileActionDeck();
+  const goals = mobileBoardGoals();
+  const filterVal = mobileCodexState.showArchived ? 'history' : mobileCodexState.filter;
 
   let bodyHtml = '';
   if (filterVal === 'deliveries') {
     bodyHtml = _renderMobileInlineDeliveriesHtml();
   } else if (filterVal === 'goals') {
-    bodyHtml = _renderMobileInlineGoalsHtml();
+    bodyHtml = _renderMobileInlineGoalsHtml(goals);
   } else {
-    const items = mobileFeedItems();
-    let grouped = groupMobileItems(items);
-    let calmBannerHtml = '';
-    if (filterVal === 'attention' && !attentionCount && !mobileCodexState.showArchived) {
-      const prevFilter = mobileCodexState.filter;
-      mobileCodexState.filter = 'all';
-      const fallbackItems = mobileFeedItems().filter(x => x.kind !== 'thread').slice(0, 12);
-      mobileCodexState.filter = prevFilter;
-      grouped = groupMobileItems(fallbackItems);
-      if (fallbackItems.length) {
-        calmBannerHtml = `<div class="mc-calm-note">${ICONS.check}<span>当前暂无待拍板急件，以下为最近任务动态</span></div>`;
-      }
-    }
+    const overview = filterVal === 'all' ? mobileBoardOverview(deck, goals) : '';
+    const grouped = filterVal === 'all' ? [] : groupMobileItems(mobileFeedItems(filterVal));
     const listHtml = grouped.length
       ? grouped.map(grp => {
           const collapsed = mobileCodexState.collapsedGroups.has(grp.id);
-          const rowsHtml = collapsed ? '' : grp.items.map(it => {
-            const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
-            const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
-            return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
-              `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
-              `${renderMobileRowRight(it)}`+
-            `</button>`;
-          }).join('');
+          const rowsHtml = collapsed ? '' : grp.items.map(renderMobileFeedRow).join('');
           return `<section class="mc-group">`+
             `<button type="button" class="mc-group-head" data-cmd="mgroup" data-key="${esc(grp.id)}" aria-expanded="${!collapsed}">`+
               `<span>${esc(grp.label)}</span>${collapsed ? ICONS.chevronRight : ICONS.chevronDown}`+
@@ -830,7 +833,7 @@ function mobileHomeView() {
           `</section>`;
         }).join('')
       : `<div class="mc-empty">`+
-          `<strong>${mobileCodexState.showArchived ? '没有已归档任务' : (filterVal === 'active' ? '当前没有正在执行的任务' : '暂无待拍板或进行中任务')}</strong>`+
+          `<strong>${mobileCodexState.showArchived ? '没有已归档任务' : (filterVal === 'active' ? '当前没有正在执行的任务' : (filterVal === 'attention' ? '暂无待确认任务' : '暂无任务或专项'))}</strong>`+
           `<p>可切到中间 Bot 对话随时提问，或直接新建一项工作台任务。</p>`+
           `<div class="mc-empty-actions">`+
             `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">进入 Bot 对话</button>`+
@@ -838,38 +841,27 @@ function mobileHomeView() {
           `</div>`+
         `</div>`;
 
-    const deckHtml = (filterVal === 'attention' || filterVal === 'all') && !mobileCodexState.showArchived
-      ? renderMobileActionDeckHtml()
-      : '';
-    bodyHtml = `${deckHtml}${calmBannerHtml}${listHtml}`;
+    bodyHtml = overview || (filterVal === 'attention' ? renderMobileActionDeckHtml(deck) : '') + listHtml;
   }
 
+  const tabs = [['all', '全部'], ['deliveries', '已完成'], ['attention', '待确认'], ['active', '进行中'], ['goals', '专项']];
   return `<div class="mc-page mc-home-page">`+
     `<header class="mc-topbar is-board-topbar">`+
-      `<button type="button" class="mc-title-btn is-line-pill ${mobileCodexState.activePopover === 'homemenu' ? 'is-open' : ''}" data-cmd="mhomemenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">`+
-        `<i class="mc-ch-dot is-${term.channel?.tone || 'muted'}" aria-hidden="true"></i>`+
-        `<span>${mobileCodexState.showArchived ? '已归档' : (line ? esc(lineName(line)) : '全部工作线')}</span>`+
-        `${ICONS.chevronDown}`+
+      `<button type="button" class="mc-title-btn ${mobileCodexState.activePopover === 'projectmenu' ? 'is-open' : ''}" data-cmd="mprojectmenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'projectmenu'}">`+
+        `<span>${line ? esc(lineName(line)) : '全部项目'}</span>${ICONS.chevronDown}`+
       `</button>`+
+      (mobileCodexState.showArchived ? '<span class="mc-board-archive">已归档</span>' : '')+
       `<div class="mc-topbar-actions">`+
         `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="搜索任务与页面">${ICONS.search}</button>`+
         `<button type="button" class="mc-circle-btn" data-cmd="mopencompose" aria-label="新建任务">${ICONS.plus}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="mhomemenu" aria-label="更多操作" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">${ICONS.moreDots}</button>`+
       `</div>`+
     `</header>`+
     `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="看板视图">`+
-      `<button type="button" class="mc-filter-pill ${(filterVal === 'attention' || filterVal === 'all') ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="attention">`+
-        (attentionCount ? `<i class="mc-att-dot" aria-hidden="true"></i>` : '')+
-        `<span>待拍板${attentionCount ? ` ${attentionCount}` : ''}</span>`+
-      `</button>`+
-      `<button type="button" class="mc-filter-pill ${filterVal === 'active' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="active">`+
-        `<span>推进中${activeRunCount ? ` ${activeRunCount}` : ''}</span>`+
-      `</button>`+
-      `<button type="button" class="mc-filter-pill ${filterVal === 'deliveries' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="deliveries">`+
-        `<span>新交付${unackedCount ? ` ${unackedCount}` : ''}</span>`+
-      `</button>`+
-      `<button type="button" class="mc-filter-pill ${filterVal === 'goals' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="goals">`+
-        `<span>专项${activeGoalsCount ? ` ${activeGoalsCount}` : ''}</span>`+
-      `</button>`+
+      tabs.map(([key, label]) => {
+        const selected = filterVal === key || (filterVal === 'history' && key === 'all');
+        return `<button type="button" class="mc-filter-pill ${selected ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="${key}" role="tab" aria-selected="${selected}">${label}</button>`;
+      }).join('')+
     `</div>`+
     `<div class="mc-feed-scroll">${bodyHtml}</div>`+
   `</div>`;
@@ -1297,19 +1289,19 @@ function renderMobilePopMenuHtml() {
   let content = '';
   let posCls = 'is-top-center';
 
-  if (kind === 'homemenu') {
-    posCls = 'is-top-left';
+  if (kind === 'projectmenu') {
+    posCls = 'is-top-left is-board-menu';
+    const lines = Array.isArray(data?.lines) ? data.lines : [];
+    content = `<div class="mc-pop-sec-label">筛选项目</div>`+
+      `<button type="button" class="mc-pop-item ${!line ? 'is-selected' : ''}" data-cmd="msetline" data-key="">${ICONS.inbox}<span>全部项目</span><span class="mc-pop-check">${!line ? ICONS.check : ''}</span></button>`+
+      lines.map(l => `<button type="button" class="mc-pop-item ${line === l.id ? 'is-selected' : ''}" data-cmd="msetline" data-key="${esc(l.id)}">${ICONS.folder}<span>${esc(l.name)}</span><span class="mc-pop-check">${line === l.id ? ICONS.check : ''}</span></button>`).join('');
+  } else if (kind === 'homemenu') {
+    posCls = 'is-top-right is-board-menu';
     const sm = mobileCodexState.sortMode;
     const archCount = (data?.tasks || []).filter(t => t.archived_at).length + (data?.candidates || []).filter(c => c.archived_at).length;
-    const lines = Array.isArray(data?.lines) ? data.lines : [];
-    const lineItemsHtml = `<div class="mc-pop-sec-label">工作线筛选</div>`+
-      `<button type="button" class="mc-pop-item ${!line ? 'is-selected' : ''}" data-cmd="msetline" data-key="">${ICONS.inbox}<span>全部工作线</span><span class="mc-pop-check">${!line ? ICONS.check : ''}</span></button>`+
-      lines.map(l => `<button type="button" class="mc-pop-item ${line === l.id ? 'is-selected' : ''}" data-cmd="msetline" data-key="${esc(l.id)}">${ICONS.folder}<span>${esc(l.name)}</span><span class="mc-pop-check">${line === l.id ? ICONS.check : ''}</span></button>`).join('')+
-      `<div class="mc-pop-sep"></div>`;
     content =
-      lineItemsHtml+
       `<div class="mc-pop-sec-label">视图与排序</div>`+
-      `<button type="button" class="mc-pop-item ${mobileCodexState.filter === 'all' ? 'is-selected' : ''}" data-cmd="mhomefilter" data-key="all">${ICONS.list}<span>显示全部历史任务</span><span class="mc-pop-check">${mobileCodexState.filter === 'all' ? ICONS.check : ''}</span></button>`+
+      `<button type="button" class="mc-pop-item ${mobileCodexState.filter === 'history' ? 'is-selected' : ''}" data-cmd="mhomefilter" data-key="history">${ICONS.list}<span>显示全部历史任务</span><span class="mc-pop-check">${mobileCodexState.filter === 'history' ? ICONS.check : ''}</span></button>`+
       `<button type="button" class="mc-pop-item ${sm === 'priority' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="priority">${ICONS.alert}<span>按优先级分组</span><span class="mc-pop-check">${sm === 'priority' ? ICONS.check : ''}</span></button>`+
       `<button type="button" class="mc-pop-item ${sm === 'org' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="org">${ICONS.folder}<span>按组织线分组</span><span class="mc-pop-check">${sm === 'org' ? ICONS.check : ''}</span></button>`+
       `<button type="button" class="mc-pop-item ${sm === 'time' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="time">${ICONS.clock}<span>按时间倒序排列</span><span class="mc-pop-check">${sm === 'time' ? ICONS.check : ''}</span></button>`+
@@ -1663,6 +1655,12 @@ async function handleMobileCommand(cmd, key) {
       if (typeof resetPageScroll === 'function') resetPageScroll();
       return true;
     case 'msetline':
+      if (line !== String(key || '')) {
+        mobileCodexState.filter = 'all';
+        mobileCodexState.deliveryFilter = 'all';
+        mobileCodexState.showArchived = false;
+        mobileCodexState.actionDeckExpanded = false;
+      }
       line = String(key || '');
       mobileCodexState.activePopover = '';
       render();
@@ -1698,6 +1696,7 @@ async function handleMobileCommand(cmd, key) {
       if (typeof resetPageScroll === 'function') resetPageScroll();
       return true;
     case 'mdelivfilter':
+      mobileCodexState.filter = 'deliveries';
       mobileCodexState.deliveryFilter = ['unacked', 'all', 'artifacts'].includes(key) ? key : 'unacked';
       render();
       return true;
@@ -1749,13 +1748,16 @@ async function handleMobileCommand(cmd, key) {
       mobileCodexState.popoverTaskId = '';
       render();
       return true;
-    case 'mhomemenu':
+    case 'mprojectmenu':
+    case 'mhomemenu': {
+      const menu = cmd === 'mprojectmenu' ? 'projectmenu' : 'homemenu';
       mobileCodexState.drawerOpen = false;
-      mobileCodexState.activePopover = mobileCodexState.activePopover === 'homemenu' ? '' : 'homemenu';
+      mobileCodexState.activePopover = mobileCodexState.activePopover === menu ? '' : menu;
       render();
       return true;
+    }
     case 'mhomefilter':
-      mobileCodexState.filter = key || 'attention';
+      mobileCodexState.filter = key || 'all';
       mobileCodexState.showArchived = false;
       mobileCodexState.activePopover = '';
       render();

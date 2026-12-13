@@ -7,7 +7,8 @@ enum InboxDestination: Hashable {
 
 struct InboxView: View {
     @Environment(WorkbenchStore.self) private var store
-    @State private var segment: TasksSegment = .pending
+    @State private var segment: TasksSegment = .all
+    @State private var showSearch = false
     @State private var deliveryFilter: DeliveredSubfilter = .all
     @State private var searchText: String = ""
     @State private var showCompose = false
@@ -19,9 +20,10 @@ struct InboxView: View {
     @State private var visibleDeliveredLimit: Int = 30
 
     enum TasksSegment: String, CaseIterable, Identifiable {
-        case pending = "待拍板"
-        case active = "推进中"
-        case delivered = "新交付"
+        case all = "全部"
+        case delivered = "已完成"
+        case pending = "待确认"
+        case active = "进行中"
         case goals = "专项"
         var id: String { rawValue }
     }
@@ -53,13 +55,17 @@ struct InboxView: View {
             .sorted { $0.sortTimestamp > $1.sortTimestamp }
     }
 
-    private var doneTasks: [TaskSummary] {
+    private var matchingDeliveries: [TaskSummary] {
         store.scopedTasks
             .filter {
                 !$0.isArchived
                     && $0.status == "done"
                     && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt, store.lineName(for: $0.line))
             }
+    }
+
+    private var doneTasks: [TaskSummary] {
+        matchingDeliveries
             .sorted { lhs, rhs in
                 if lhs.isUnackedDelivery != rhs.isUnackedDelivery {
                     return lhs.isUnackedDelivery
@@ -73,18 +79,6 @@ struct InboxView: View {
 
     private var unackedDeliveries: [TaskSummary] {
         doneTasks.filter { $0.ackedAt == 0 }
-    }
-
-    private var artifactDeliveries: [TaskSummary] {
-        doneTasks.filter { $0.artifactsCount > 0 }
-    }
-
-    private var filteredDeliveredTasks: [TaskSummary] {
-        switch deliveryFilter {
-        case .all: return doneTasks
-        case .unacked: return unackedDeliveries
-        case .artifacts: return artifactDeliveries
-        }
     }
 
     private var runningTasks: [TaskSummary] {
@@ -117,7 +111,7 @@ struct InboxView: View {
 
     private var filteredGoals: [GoalItem] {
         store.scopedGoals
-            .filter { matchesSearch($0.title, $0.summary, store.lineName(for: $0.line)) }
+            .filter { $0.status != "archived" && matchesSearch($0.title, $0.summary, store.lineName(for: $0.line)) }
             .sorted { lhs, rhs in
                 let lhsDone = lhs.status.lowercased() == "done"
                 let rhsDone = rhs.status.lowercased() == "done"
@@ -144,53 +138,45 @@ struct InboxView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    VeecoSearchBar(text: $searchText, prompt: "搜索待拍板、任务、交付或专项")
+            VStack(spacing: 10) {
+                boardHeader
+                if showSearch {
+                    VeecoSearchBar(text: $searchText, prompt: "搜索任务、交付或专项", focusOnAppear: true)
                         .padding(.horizontal, 16)
-                        .padding(.top, 4)
-
-                    segmentControl
-                        .padding(.horizontal, 16)
-
-                    switch segment {
-                    case .pending:
-                        pendingContent
-                    case .active:
-                        runningContent
-                    case .delivered:
-                        deliveredContent
-                    case .goals:
-                        goalsContent
+                }
+                Picker("看板视图", selection: $segment) {
+                    ForEach(TasksSegment.allCases) { item in
+                        Text(item.rawValue).tag(item)
                     }
                 }
-                .padding(.bottom, 28)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .onChange(of: segment) { _, _ in Haptics.selection() }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        switch segment {
+                        case .all: overview
+                        case .pending: pendingContent
+                        case .active: runningContent
+                        case .delivered: deliveredContent
+                        case .goals: goalsContent
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.bottom, 22)
+                }
+                .id(segment)
+                .veecoRefreshable {
+                    await store.pullToRefresh()
+                }
             }
+            .padding(.top, 4)
             .scrollDismissesKeyboard(.interactively)
             .background(VeecoPalette.canvas)
             .navigationTitle("看板")
-            .navigationBarTitleDisplayMode(.large)
+            .toolbar(.hidden, for: .navigationBar)
             .toolbar(.visible, for: .tabBar)
-            .veecoRefreshable {
-                await store.pullToRefresh()
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    lineFilterMenu
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showCompose = true
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel("新建任务")
-
-                    overflowMenu
-                }
-            }
             .navigationDestination(for: InboxDestination.self) { dest in
                 switch dest {
                 case .task(let id):
@@ -223,7 +209,8 @@ struct InboxView: View {
                     case "pending": segment = .pending
                     case "active": segment = .active
                     case "delivered": segment = .delivered
-                    case "goals", "all": segment = .goals
+                    case "goals": segment = .goals
+                    case "all": segment = .all
                     default: break
                     }
                 }
@@ -236,12 +223,46 @@ struct InboxView: View {
                 visibleDeliveredLimit = 30
             }
             .onChange(of: store.selectedLineID) { _, _ in
+                segment = .all
+                searchText = ""
+                showSearch = false
+                deliveryFilter = .all
                 visibleDeliveredLimit = 30
             }
         }
     }
 
     // MARK: - Top Controls
+
+    private var boardHeader: some View {
+        HStack(spacing: 0) {
+            lineFilterMenu
+            Spacer(minLength: 4)
+            Button {
+                showSearch.toggle()
+                if !showSearch { searchText = "" }
+            } label: {
+                Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索看板")
+            Button {
+                Haptics.light()
+                showCompose = true
+            } label: {
+                Image(systemName: "plus")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("新建任务")
+            overflowMenu
+        }
+        .font(.system(size: 19, weight: .medium))
+        .buttonStyle(.plain)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+    }
 
     private var lineFilterMenu: some View {
         Menu {
@@ -264,22 +285,19 @@ struct InboxView: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(store.connection.activeChannel.isOnline ? VeecoPalette.ok : VeecoPalette.warn)
-                    .frame(width: 7, height: 7)
+            HStack(spacing: 6) {
                 Text(store.lineName(for: store.selectedLineID))
-                    .font(.subheadline.weight(.medium))
+                    .font(.title3.bold())
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityHint("筛选项目")
     }
 
     private var overflowMenu: some View {
@@ -310,38 +328,83 @@ struct InboxView: View {
                 )
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.body.weight(.medium))
+            Image(systemName: "ellipsis")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("更多操作")
     }
 
-    private var segmentControl: some View {
-        Picker("看板视图", selection: $segment) {
-            ForEach(TasksSegment.allCases) { item in
-                Text(segmentLabel(item)).tag(item)
-            }
+    @ViewBuilder
+    private var overview: some View {
+        let recent = matchingDeliveries.sorted {
+            ($0.deliveredAt > 0 ? $0.deliveredAt : $0.sortTimestamp) >
+            ($1.deliveredAt > 0 ? $1.deliveredAt : $1.sortTimestamp)
         }
-        .pickerStyle(.segmented)
-        .onChange(of: segment) { _, _ in
-            Haptics.selection()
-        }
-    }
+        let hasActive = !runningTasks.isEmpty || !pausedTasks.isEmpty
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-    private func segmentLabel(_ item: TasksSegment) -> String {
-        switch item {
-        case .pending:
-            let n = store.decisionCount
-            return n > 0 ? "待拍板 \(n)" : "待拍板"
-        case .active:
-            let n = store.runningTasksCount
-            return n > 0 ? "推进中 \(n)" : "推进中"
-        case .delivered:
-            let n = store.unackedDeliveryCount
-            return n > 0 ? "新交付 \(n)" : "新交付"
-        case .goals:
-            let n = store.scopedGoals.count
-            return n > 0 ? "专项 \(n)" : "专项"
+        if !recent.isEmpty {
+            VStack(spacing: 8) {
+                Button {
+                    deliveryFilter = .all
+                    segment = .delivered
+                } label: {
+                    HStack {
+                        sectionHeader(title: "近期完成", count: nil, dotColor: VeecoPalette.ok)
+                        Text("查看全部").font(.footnote)
+                        Image(systemName: "chevron.right").font(.caption2.bold())
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                VeecoCard {
+                    VStack(spacing: 0) {
+                        ForEach(recent.prefix(searching ? recent.count : 2)) { task in
+                            if task.id != recent.first?.id { Divider() }
+                            NavigationLink(value: InboxDestination.task(task.id)) {
+                                HStack(spacing: 8) {
+                                    Text(task.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if task.isUnackedDelivery {
+                                        Text("待验收").foregroundStyle(VeecoPalette.ok)
+                                    } else {
+                                        Text(TextClean.relativeTime(from: task.deliveredAt > 0 ? task.deliveredAt : task.sortTimestamp))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }
+                                .font(.caption)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        if hasAnyDecision { decisionDeckSection }
+        if hasActive { runningContent }
+        if !filteredGoals.isEmpty { goalsContent }
+
+        if recent.isEmpty && !hasAnyDecision && !hasActive && filteredGoals.isEmpty {
+            ContentUnavailableView {
+                Label(searching ? "没有匹配的内容" : "暂无任务或专项",
+                      systemImage: searching ? "magnifyingglass" : "checklist")
+            } actions: {
+                if searching {
+                    Button("清除搜索") { searchText = "" }
+                } else {
+                    PrimaryCapsuleButton(title: "新建任务", systemImage: "plus") { showCompose = true }
+                }
+            }
+            .padding(.top, 44)
         }
     }
 
@@ -353,7 +416,7 @@ struct InboxView: View {
             decisionDeckSection
         } else {
             ContentUnavailableView {
-                Label("暂无待拍板任务", systemImage: "checkmark.circle")
+                Label("暂无待确认任务", systemImage: "checkmark.circle")
             } description: {
                 Text("新任务手动确认、Agent 提问与流程审批门禁都会实时汇总在这里。")
             } actions: {
@@ -379,7 +442,7 @@ struct InboxView: View {
     private var decisionDeckSection: some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             sectionHeader(
-                title: "待你拍板",
+                title: "待确认",
                 count: pendingGates.count + decisionTasks.count + activeCandidates.count,
                 dotColor: VeecoPalette.warn
             )
@@ -405,7 +468,7 @@ struct InboxView: View {
     private var runningContent: some View {
         if runningTasks.isEmpty && pausedTasks.isEmpty {
             ContentUnavailableView {
-                Label("当前无推进中任务", systemImage: "bolt.horizontal.circle")
+                Label("暂无进行中任务", systemImage: "bolt.horizontal.circle")
             } description: {
                 Text("确认拍板或交办新任务后，Mac 上的实时步骤与进度会同步展示在这里。")
             } actions: {
@@ -418,7 +481,7 @@ struct InboxView: View {
             if !runningTasks.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     sectionHeader(
-                        title: "实时推进中",
+                        title: "进行中",
                         count: runningTasks.count,
                         dotColor: VeecoPalette.info,
                         isLiveDot: true
@@ -658,6 +721,7 @@ struct InboxView: View {
         let isSelected = deliveryFilter == target
         return Button {
             Haptics.selection()
+            segment = .delivered
             deliveryFilter = target
         } label: {
             Text(label)

@@ -1867,6 +1867,16 @@ def mutate(db,path,data,store_root=None):
         return goals_plans.add_goal_node(db, data)
     if path == "/api/goal/node/update":
         return goals_plans.update_goal_node(db, data)
+    if path == "/api/goal/criterion":
+        from . import goal_evaluator
+        return goal_evaluator.update_criterion_verdict(
+            db,
+            str(data.get("goal_id") or data.get("id") or ""),
+            str(data.get("criterion_id") or ""),
+            action=str(data.get("action") or ""),
+            note=str(data.get("note") or ""),
+            revision=data.get("revision"),
+        )
     if path == "/api/task/plan/confirm":
         return goals_plans.confirm_task_plan(db, data)
     if path == "/api/session/compact":
@@ -2646,11 +2656,14 @@ def handler(store, secure=False, *, local_desktop=False):
             self.reply(200, raw, mime, static_hdrs)
 
         def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False) -> None:
-            total = int(file_path.stat().st_size)
+            st_info = file_path.stat()
+            total = int(st_info.st_size)
+            etag = f'"{int(st_info.st_mtime_ns):x}-{total:x}"'
             out_headers: dict[str, str] = {
                 "Accept-Ranges": "bytes",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
+                "ETag": etag,
             }
             if not is_poster and not uploads.is_inline_safe_upload(meta):
                 fname_safe = quote(str(meta.get("filename") or "file"))
@@ -2662,10 +2675,17 @@ def handler(store, secure=False, *, local_desktop=False):
                     "default-src 'self'; script-src 'self'; style-src 'self'; "
                     "connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
                 )
-                if mime.startswith("image/") or mime.startswith("video/"):
-                    out_headers["Cache-Control"] = "private, max-age=600" if is_poster else "private, max-age=300"
+                if mime.startswith("image/"):
+                    out_headers["Cache-Control"] = "private, max-age=86400, immutable"
+                elif mime.startswith("video/"):
+                    out_headers["Cache-Control"] = "private, max-age=300"
                 else:
                     out_headers["Cache-Control"] = "no-store"
+
+            inm = str(self.headers.get("If-None-Match") or "").strip()
+            if inm and not self.headers.get("Range") and (inm == etag or inm == f"W/{etag}" or inm == "*"):
+                self.reply(304, b"", mime, headers=out_headers)
+                return
 
             status = 200
             start = 0
@@ -5678,11 +5698,32 @@ def handler(store, secure=False, *, local_desktop=False):
                 )
                 return
             if post and path == "/api/goal/propose":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                     ctx_bundle = goals_plans.read_goal_propose_context(db, store.root, data)
                 proposal = goals_plans.build_goal_proposal(ctx_bundle)
                 self.reply(200, proposal, headers=headers)
+                return
+            if post and path == "/api/goal/evaluate":
+                from . import goal_evaluator
+                gid = str(data.get("goal_id") or data.get("id") or "").strip()
+                if not gid:
+                    raise Problem("缺少目标 ID")
+                with store.read() as db:
+                    session = self.session(db)
+                eval_out = goal_evaluator.evaluate_goal(store, gid)
+                if eval_out.get("dispatched_task_id"):
+                    wake_workers()
+                state_scope = str(data.get("state_scope") or "").strip().lower()
+                state_lite = bool(data.get("state_lite"))
+                with store.read() as db:
+                    st_obj = (
+                        mobile_snapshot(db, store.root, lite=state_lite)
+                        if state_scope == "mobile"
+                        else snapshot(db, store.root, local_desktop=eff_local_desktop, lite=state_lite)
+                    )
+                    eval_out["state"] = {**st_obj, "devices": devices(db, session)}
+                self.reply(200, {"ok": True, **eval_out}, headers=headers)
                 return
             if post and path == "/api/update/check":
                 with store.read() as db:
@@ -5705,10 +5746,49 @@ def handler(store, secure=False, *, local_desktop=False):
                 aid = path.removeprefix("/api/office/upload/")
                 qs = parse_qs(parsed_url.query)
                 want_poster = (qs.get("poster") or [""])[0] == "1"
+                req_w = uploads.normalize_thumb_width((qs.get("w") or [""])[0])
                 with store.read() as db:
                     self.session(db)
                     file_path, mime, meta = uploads.load_upload_path(db, store.root, aid, poster=want_poster)
+                if req_w > 0 and mime.startswith("image/") and uploads.is_inline_safe_upload(meta):
+                    file_path, mime = uploads.get_or_create_image_thumbnail(
+                        file_path,
+                        mime,
+                        Path(store.root) / "uploads" / ".thumbs",
+                        f"{aid}_p" if want_poster else aid,
+                        req_w,
+                    )
                 self._serve_upload_range(file_path, mime, meta, head_only=False, is_poster=want_poster)
+                return
+            if not post and path.startswith("/api/artifact/") and path.endswith("/raw"):
+                aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
+                qs = parse_qs(parsed_url.query)
+                req_w = uploads.normalize_thumb_width((qs.get("w") or [""])[0])
+                with store.read() as db:
+                    self.session(db)
+                    file_path, mime, fname, force_att = artifacts.load_artifact_file_info(db, store.root, aid)
+                dl = force_att or str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                if not dl and req_w > 0 and mime.startswith("image/"):
+                    file_path, mime = uploads.get_or_create_image_thumbnail(
+                        file_path,
+                        mime,
+                        Path(store.root) / "artifacts" / ".thumbs",
+                        aid,
+                        req_w,
+                    )
+                st_info = file_path.stat()
+                etag = f'"{int(st_info.st_mtime_ns):x}-{int(st_info.st_size):x}"'
+                raw_hdrs = {**headers, "ETag": etag}
+                if dl:
+                    raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
+                    raw_hdrs["Content-Security-Policy"] = "sandbox"
+                elif mime.startswith("image/"):
+                    raw_hdrs["Cache-Control"] = "private, max-age=86400, immutable"
+                inm = str(self.headers.get("If-None-Match") or "").strip()
+                if not dl and inm and (inm == etag or inm == f"W/{etag}" or inm == "*"):
+                    self.reply(304, b"", mime, headers=raw_hdrs)
+                    return
+                self.reply(200, file_path.read_bytes(), mime, headers=raw_hdrs)
                 return
             cancel_ids: list[str] = []
             use_write_tx = bool(post or path == "/api/providers/agents/onboarding-kit")
@@ -6209,19 +6289,6 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif not post and path.startswith("/api/artifact/") and path.endswith("/preview"):
                         aid = path.removeprefix("/api/artifact/").removesuffix("/preview").strip("/")
                         result = artifacts.preview_artifact(db, store.root, aid, include_abs=local_desktop)
-                    elif not post and path.startswith("/api/artifact/") and path.endswith("/raw"):
-                        aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
-                        raw_bytes, mime, fname, force_att = artifacts.load_raw_artifact(db, store.root, aid)
-                        qs = parse_qs(parsed_url.query)
-                        dl = force_att or str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
-                        raw_hdrs = {**headers}
-                        if dl:
-                            raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
-                            raw_hdrs["Content-Security-Policy"] = "sandbox"
-                        elif mime.startswith("image/"):
-                            raw_hdrs["Cache-Control"] = "private, max-age=300"
-                        self.reply(200, raw_bytes, mime, headers=raw_hdrs)
-                        return
                     elif post and path == "/api/ceo/channel-plan":
                         result = ceo_channels.plan_ceo_channels(
                             db,
@@ -6594,7 +6661,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 path in (
                     "/api/candidate/run", "/api/confirm", "/api/task/followup",
                     "/api/task/action", "/api/task/plan/confirm", "/api/task/question/answer",
-                    "/api/goal/launch", "/api/goal/action", "/api/goal/approval", "/api/goal/node/create", "/api/goal/node/update", "/api/my-workflows/run",
+                    "/api/goal/launch", "/api/goal/action", "/api/goal/approval", "/api/goal/criterion", "/api/goal/node/create", "/api/goal/node/update", "/api/my-workflows/run",
                     "/api/my-workflows/run/decide", "/api/collab/synthesize", "/api/tracks/item/split", "/api/tracks/review",
                 )
                 or path.startswith("/in/")
@@ -6646,9 +6713,18 @@ def handler(store, secure=False, *, local_desktop=False):
                     aid = path.removeprefix("/api/office/upload/")
                     qs = parse_qs(parsed_url.query)
                     want_poster = (qs.get("poster") or [""])[0] == "1"
+                    req_w = uploads.normalize_thumb_width((qs.get("w") or [""])[0])
                     with store.read() as db:
                         self.session(db)
                         file_path, mime, meta = uploads.load_upload_path(db, store.root, aid, poster=want_poster)
+                    if req_w > 0 and mime.startswith("image/") and uploads.is_inline_safe_upload(meta):
+                        file_path, mime = uploads.get_or_create_image_thumbnail(
+                            file_path,
+                            mime,
+                            Path(store.root) / "uploads" / ".thumbs",
+                            f"{aid}_p" if want_poster else aid,
+                            req_w,
+                        )
                     self._serve_upload_range(file_path, mime, meta, head_only=True, is_poster=want_poster)
                     return
                 self.send_response(405)

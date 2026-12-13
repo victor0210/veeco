@@ -3083,6 +3083,21 @@ def _execute_claimed_job(store, job):
                 _fh.schedule_followup_hint_async(store, job["id"])
             except Exception:
                 pass
+            if job.get("goal"):
+                try:
+                    from . import goal_evaluator as _ge, goals_plans as _gp
+                    gid_done = str(job["goal"])
+                    should_eval = False
+                    with store.read() as _rdb:
+                        _sp = _rdb.execute("SELECT status, weekly_target, milestones_json FROM goal_specs WHERE goal=?", (gid_done,)).fetchone()
+                        if _sp and not _sp["weekly_target"] and _sp["status"] in ("active", "review"):
+                            _ms = _gp._safe_json_loads(_sp["milestones_json"], [])
+                            _en = [m for m in _ms if m.get("enabled", True)]
+                            should_eval = bool(_en) and all(m.get("status") in ("done", "skipped") for m in _en)
+                    if should_eval:
+                        _ge.schedule_goal_evaluation_async(store, gid_done, wake_fn=wake_workers)
+                except Exception:
+                    pass
         if enable_shadow_steps and not stage_done and isinstance(result, dict) and result.get("output"):
             task_todolist.monitor_progress_async(
                 store,

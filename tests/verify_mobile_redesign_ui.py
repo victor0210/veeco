@@ -198,14 +198,34 @@ def main():
                 icon_box = bot_tab.locator('.mc-tab-ico svg[aria-hidden="true"]').bounding_box()
                 assert abs(icon_box["x"] + icon_box["width"] / 2 - page.viewport_size["width"] / 2) <= 1.5
 
-                # Verify 4-segment Board (待拍板 / 推进中 / 新交付 / 目标树) & Action Deck
-                assert page.locator(".mc-board-segs .mc-filter-pill").count() == 4
-                assert page.locator(".mc-action-deck").is_visible()
+                # The overview must show deliveries before decisions without duplicating the action deck.
+                assert page.locator(".mc-board-segs .mc-filter-pill").all_text_contents() == ["全部", "已完成", "待确认", "进行中", "专项"]
+                assert page.locator(".mc-board-segs .is-active").get_attribute("data-key") == "all"
+                assert page.locator(".mc-deck-title").all_text_contents()[0] == "近期完成"
+                assert page.locator(".mc-feed-row", has_text="Q4 竞品调研").is_visible()
+                assert page.locator(".mc-feed-row", has_text="外发日报审批流").count() == 0
+                assert page.locator('.mc-action-deck[aria-label="待确认"]').is_visible()
                 assert page.locator(".mc-action-card", has_text="外发日报审批流").is_visible()
                 assert page.locator(".mc-action-card", has_text="确认海外落地页首屏主标").is_visible()
                 assert page.locator(".mc-action-card", has_text="登录后台核对寄样审批").is_visible()
                 assert_mobile_invariants("mhome-light")
                 page.screenshot(path=str(shot_dir / "mobile_home_light.png"))
+
+                # The project picker replaces the duplicate board title.
+                header = page.locator(".is-board-topbar")
+                assert header.inner_text().strip() == "全部项目"
+                project = header.locator('[data-cmd="mprojectmenu"]')
+                project.click()
+                menu = page.locator(".mc-pop-menu.is-board-menu")
+                assert menu.get_by_text("筛选项目", exact=True).is_visible()
+                menu.locator('[data-cmd="msetline"][data-key="personal"]').click()
+                assert project.inner_text().strip() not in ("", "全部项目")
+                assert not menu.is_visible()
+                assert_mobile_invariants("mhome-project")
+                project.click()
+                menu.get_by_role("button", name="全部项目").click()
+                assert header.inner_text().strip() == "全部项目"
+                assert page.locator(".mc-board-segs .is-active").get_attribute("data-key") == "all"
 
                 # Test attention filter includes workflow gate in feed rows & approve gate from Action Deck
                 page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="attention"]').click()
@@ -213,7 +233,7 @@ def main():
                 page.locator('.mc-action-card', has_text="外发日报审批流").locator('[data-cmd="todowfgateapprove"]').click()
                 page.locator('.mc-action-card', has_text="外发日报审批流").wait_for(state="detached", timeout=6000)
 
-                # Board Segment 3: Inline Deliveries & Quick Ack
+                # Board Segment 2: Inline Deliveries & Quick Ack
                 page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="deliveries"]').click()
                 page.locator(".mc-deliv-card", has_text="Q4 竞品调研与功能矩阵报告").wait_for(state="visible")
                 assert_mobile_invariants("mdeliveries-light")
@@ -223,7 +243,7 @@ def main():
                 page.locator('.mc-deliv-card .mc-deliv-foot').first.wait_for(state="detached", timeout=6000)
                 page.locator('.mc-deliv-card .mc-row-tag').first.wait_for(state="visible", timeout=6000)
 
-                # Board Segment 4: Goal Tree
+                # Board Segment 5: Goal Tree
                 page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="goals"]').click()
                 assert_mobile_invariants("mgoals-light")
 
@@ -266,7 +286,9 @@ def main():
                 page.locator(".bot-mob-sheet").wait_for(state="detached")
                 page.locator("#agentForm .bot-pill-plus-btn").click()
                 page.locator('#apAgentPlusMenu [data-cmd="botmobexecpicker"]').wait_for(state="visible")
-                page.evaluate("() => closeAgentPlusMenu()")
+                page.locator('#apAgentPlusMenu [data-cmd="botmobexecpicker"]').click()
+                page.locator('#apPopover.is-exec-cascade').wait_for(state="visible")
+                page.evaluate("() => closeApPicker()")
                 page.locator('.bot-grok-topbar [data-cmd="mhome"]').click()
                 page.locator(".mc-home-page").wait_for(state="visible")
                 assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()

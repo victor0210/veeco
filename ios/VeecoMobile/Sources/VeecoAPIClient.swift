@@ -103,6 +103,7 @@ final class VeecoAPIClient: @unchecked Sendable {
     private let onUnauthorized: @Sendable () -> Void
     private let pinBox = PinBox()
     private let apiSession: URLSession
+    private let mediaSession: URLSession
     private let streamSession: URLSession
 
     init(
@@ -129,6 +130,17 @@ final class VeecoAPIClient: @unchecked Sendable {
         let apiDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
         self.apiSession = URLSession(configuration: apiConfig, delegate: apiDelegate, delegateQueue: nil)
 
+        // Separate session for image/media downloads so gallery thumbnails never starve chat/state JSON requests.
+        let mediaConfig = URLSessionConfiguration.ephemeral
+        mediaConfig.timeoutIntervalForRequest = 30
+        mediaConfig.timeoutIntervalForResource = 90
+        mediaConfig.httpMaximumConnectionsPerHost = 4
+        mediaConfig.httpShouldSetCookies = false
+        mediaConfig.httpCookieAcceptPolicy = .never
+        mediaConfig.waitsForConnectivity = false
+        let mediaDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
+        self.mediaSession = URLSession(configuration: mediaConfig, delegate: mediaDelegate, delegateQueue: nil)
+
         let streamConfig = URLSessionConfiguration.ephemeral
         streamConfig.timeoutIntervalForRequest = 300
         streamConfig.timeoutIntervalForResource = 3600
@@ -142,6 +154,7 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     deinit {
         apiSession.finishTasksAndInvalidate()
+        mediaSession.finishTasksAndInvalidate()
         streamSession.finishTasksAndInvalidate()
     }
 
@@ -627,11 +640,13 @@ final class VeecoAPIClient: @unchecked Sendable {
             )
         }
 
-        // Seed local image cache immediately so thumbnails render in 0ms without re-downloading from Mac
+        // Seed local memory + disk cache across thumbnail buckets so just-sent photos render in 0ms without re-downloading.
         if let preview = prepared.previewImage ?? UIImage(data: prepared.data) {
+            let rawBytes = prepared.data
+            let resolved = attachment.resolvedPath
+            let idPath = "/api/office/upload/\(attachment.id)"
             await MainActor.run {
-                RemoteImageCache.shared.set(preview, for: attachment.resolvedPath)
-                RemoteImageCache.shared.set(preview, for: "/api/office/upload/\(attachment.id)")
+                RemoteImageCache.shared.seedUploadedImage(preview, rawData: rawBytes, paths: [resolved, idPath])
             }
         }
         return attachment
@@ -997,9 +1012,61 @@ final class VeecoAPIClient: @unchecked Sendable {
         return nil
     }
 
-    func fetchAuthenticatedData(path: String) async throws -> Data {
-        let (data, _) = try await performRaw(path: path, timeout: 45)
+    func fetchAuthenticatedData(path: String, priority: Float = URLSessionTask.defaultPriority) async throws -> Data {
+        let req = try await buildRequest(
+            path: path,
+            method: "GET",
+            extraHeaders: ["Accept": "image/*, */*;q=0.8"],
+            timeout: 35
+        )
+        let (data, response) = try await performMediaData(request: req, priority: priority)
+        guard let http = response as? HTTPURLResponse else {
+            throw VeecoAPIError.serverError(status: 0, message: "无效响应")
+        }
+        if let cookieToken = extractSessionCookie(from: http) {
+            onTokenCaptured(cookieToken)
+        }
+        if http.statusCode == 401 {
+            onUnauthorized()
+            throw VeecoAPIError.unauthorized
+        }
+        if !(200...399).contains(http.statusCode) {
+            throw parseServerError(data: data, status: http.statusCode)
+        }
         return data
+    }
+
+    private func performMediaData(request: URLRequest, priority: Float) async throws -> (Data, URLResponse) {
+        final class TaskBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var task: URLSessionDataTask?
+            func set(_ t: URLSessionDataTask) {
+                lock.lock(); task = t; lock.unlock()
+            }
+            func cancel() {
+                lock.lock(); let t = task; lock.unlock()
+                t?.cancel()
+            }
+        }
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let t = mediaSession.dataTask(with: request) { data, response, error in
+                    if let error {
+                        cont.resume(throwing: error)
+                    } else if let data, let response {
+                        cont.resume(returning: (data, response))
+                    } else {
+                        cont.resume(throwing: VeecoAPIError.serverError(status: 0, message: "空响应"))
+                    }
+                }
+                t.priority = min(max(priority, URLSessionTask.lowPriority), URLSessionTask.highPriority)
+                box.set(t)
+                t.resume()
+            }
+        } onCancel: {
+            box.cancel()
+        }
     }
 
     // MARK: - Workflows
