@@ -1464,12 +1464,26 @@ class LineRoutingEngineTest(unittest.TestCase):
                 "flow_reason": "截图报错修复",
                 "reason": "图文调度：命中核心服务报错",
             }
-            with mock.patch.object(line_routing, "analyze_line_routing_outside_tx", return_value=fake_mm_dec) as m_rt:
+            from workbench import secretary_pulse
+            def vote(**decision):
+                return json.dumps(decision), "cli-light:stub", "fixture"
+            with (mock.patch.object(line_routing, "analyze_line_routing_outside_tx", return_value=fake_mm_dec),
+                  mock.patch.object(line_routing, "extract_image_ocr_text", return_value={"text":"acme-core"}),
+                  mock.patch.object(secretary_pulse,"run_cli_light_qa_turn", side_effect=[
+                      vote(intent="chat", answer="这是一个操作提示"),
+                      vote(intent="execute", request="点不动了", summary="修复点按响应", flow="build", constraints=[]),
+                      vote(intent="execute", request="点不动了"),
+                      vote(intent="chat", answer="崩溃是程序意外退出。"),
+                  ]) as model):
                 res_img_only = _post("/api/bot/dispatch", {"text": "", "attachment_ids": [up_img["id"]]})
                 res_short_sem = _post("/api/bot/dispatch", {"text": "点不动了"})
-            self.assertEqual(m_rt.call_count, 2)
-            self.assertEqual(res_img_only["route"], "candidate")
-            self.assertEqual(res_img_only["line"], "line_gamma")
+                negative = _post("/api/bot/dispatch", {"text":"请不要修复任何东西，只解释崩溃这个词。"})
+            self.assertEqual(model.call_count,4)
+            self.assertEqual(len(model.call_args_list[0].kwargs["image_paths"]),1)
+            self.assertEqual(res_img_only["route"], "thread")
+            self.assertNotIn("candidate", res_img_only)
+            self.assertNotIn("candidate", negative)
+            self.assertIn("程序意外退出", negative["reply"])
             self.assertEqual(res_short_sem["route"], "candidate")
             self.assertEqual(res_short_sem["line"], "line_gamma")
             self.assertEqual(res_short_sem["candidate"]["flow"], "build")

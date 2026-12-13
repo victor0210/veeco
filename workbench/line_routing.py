@@ -1419,6 +1419,29 @@ def _encode_image_for_vision(image_path: str, max_bytes: int = 220_000, max_dim:
     return f"data:{mime};base64,{b64}"
 
 
+def prewarm_image_async(image_path: str | Path, store_root: Path | str | None = None) -> None:
+    """Pre-compute OCR and resized CLI preview in background right after upload so chat send hits warm cache."""
+    if os.getenv("APLIOT_DISABLE_UPLOAD_PREWARM") or os.getenv("APLIOT_AGENT_MODE", "").strip().lower() == "local":
+        return
+    clean_path = str(image_path or "").strip()
+    if not clean_path:
+        return
+
+    def _run() -> None:
+        try:
+            extract_image_ocr_text([clean_path])
+        except Exception:
+            pass
+        try:
+            qa_cwd = (Path(store_root) / ".veeco_router_cwd") if store_root else (Path(tempfile.gettempdir()) / f"veeco-lqa-{os.getuid()}")
+            qa_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _prepare_image_path_for_cli(clean_path, qa_cwd)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="veeco-upload-prewarm").start()
+
+
 def _prepare_image_path_for_cli(
     image_path: str,
     cache_dir: Path,
@@ -1432,7 +1455,8 @@ def _prepare_image_path_for_cli(
         if not p.is_file():
             return image_path
         st = p.stat()
-        raw_head = p.read_bytes() if st.st_size <= max_bytes else p.open("rb").read(65536)
+        with p.open("rb") as image:
+            raw_head = image.read(max_bytes if st.st_size <= max_bytes else 65536)
         dims = _probe_image_dimensions(raw_head)
         oversize_dim = bool(dims and max(dims[0], dims[1]) > max_dim)
         if st.st_size <= max_bytes and not oversize_dim:
@@ -2140,6 +2164,23 @@ def _run_cli_line_routing(
     return None, "", model
 
 
+def _project_vote(signal: dict, line_names: dict[str, str]) -> tuple[str, float]:
+    """Accept only a known ID or a unique name and a finite probability."""
+    target = str(signal.get("line") or "").strip()
+    if target not in line_names and target != "uncertain":
+        key = target.casefold()
+        matches = [lid for lid, name in line_names.items() if key in (lid.casefold(), name.casefold())]
+        if not matches and key in ("个人工作", "个人", "personal") and "personal" in line_names:
+            matches = ["personal"]
+        target = matches[0] if len(matches) == 1 else "uncertain"
+    confidence = signal.get("confidence")
+    try:
+        value = float(confidence) if not isinstance(confidence, bool) else 0.0
+    except (ValueError, TypeError, OverflowError):
+        value = 0.0
+    return target, value if 0.0 <= value <= 1.0 else 0.0
+
+
 def _run_llm_line_routing(
     *,
     user_text: str,
@@ -2312,22 +2353,9 @@ def _run_llm_line_routing(
     if not parsed:
         return None
 
-    raw_line = str(parsed.get("line") or "").strip()
-    try:
-        conf = max(0.0, min(1.0, float(parsed.get("confidence") or 0.0)))
-    except (TypeError, ValueError):
-        conf = 0.0
+    names = line_names or {c["id"]: c["name"] for c in catalog}
+    raw_line, conf = _project_vote(parsed, {lid: names.get(lid, lid) for lid in valid_line_ids})
     reason = str(parsed.get("reason") or "").strip()[:48]
-    if raw_line not in valid_line_ids and raw_line != "uncertain":
-        low_r = raw_line.lower()
-        matched_id = ""
-        for c in catalog:
-            if low_r == c["id"].lower() or low_r == c["name"].lower():
-                matched_id = c["id"]
-                break
-        if not matched_id and low_r in ("个人工作", "个人", "personal"):
-            matched_id = "personal" if "personal" in valid_line_ids else ""
-        raw_line = matched_id or "uncertain"
 
     raw_flow = str(parsed.get("flow") or "").strip().lower()
     norm_flow = _FLOW_SYNONYMS.get(raw_flow, raw_flow)
@@ -2351,7 +2379,7 @@ def _run_llm_line_routing(
     out = {
         "mode": used_mode or "semantic",
         "line": raw_line,
-        "confidence": round(conf, 2),
+        "confidence": conf,
         "reason": reason,
         "suggested_flow": suggested_flow,
         "suggested_tier": suggested_tier,
@@ -2383,7 +2411,9 @@ def _score_bundle_and_decide(
     attachment_names: list[str] | None = None,
     image_paths: list[str] | None = None,
     ocr_text: str | None = None,
+    vision_signal: dict | None = None,
     allow_ocr: bool = True,
+    project_only: bool = False,
     allow_llm: bool = False,
     provider_cfg: dict | None = None,
     engine_spec: dict[str, Any] | None = None,
@@ -2443,6 +2473,9 @@ def _score_bundle_and_decide(
         }
 
     att_text = " ".join(str(x or "").strip() for x in (attachment_names or []) if str(x or "").strip())
+    if project_only and image_paths:
+        # A renamed upload must not short-circuit recognition of the actual screen.
+        att_text = ""
     combined = "\n".join(x for x in (str(title or "").strip(), str(text or "").strip(), att_text) if x).strip()
     text_low = combined.lower()
     query_terms = list(dict.fromkeys(extract_terms(combined)))
@@ -2459,6 +2492,7 @@ def _score_bundle_and_decide(
     scores: dict[str, float] = {lid: 0.0 for lid in line_ids}
     evidences: dict[str, list[dict[str, Any]]] = {lid: [] for lid in line_ids}
     direct_hit_lines: set[str] = set()
+    ambiguous_names: set[str] = set()
 
     def _add_signal(lid: str, kind: str, label: str, pts: float) -> None:
         if lid not in scores or pts <= 0:
@@ -2478,6 +2512,7 @@ def _score_bundle_and_decide(
         # 1. Exact project name or ID match (longest-first with span claiming so e.g.
         #    "veeco-operations" never triggers a spurious "veeco" prefix collision)
         exact_candidates: list[tuple[int, str, str, list[tuple[int, int]]]] = []
+        token_owners: dict[str, set[str]] = {}
         for lid in line_ids:
             if is_ocr and lid == "personal":
                 continue
@@ -2488,6 +2523,7 @@ def _score_bundle_and_decide(
                     spans = _find_token_spans(t, src_low)
                     if spans:
                         exact_candidates.append((len(t), t, lid, spans))
+                        token_owners.setdefault(t.casefold(), set()).add(lid)
         exact_candidates.sort(key=lambda item: (-item[0], item[2]))
         claimed_name_spans: list[tuple[int, int]] = []
         step1_hit_lines: set[str] = set()
@@ -2501,6 +2537,14 @@ def _score_bundle_and_decide(
             if not unclaimed:
                 continue
             claimed_name_spans.extend(unclaimed)
+            # SQLite permits case-distinct names. A shared spelling is not an
+            # exact project hit, regardless of the order of the project IDs.
+            owners = token_owners[best_tok.casefold()]
+            if len(owners) > 1:
+                ambiguous_names.update(owners)
+                for owner in owners:
+                    _add_signal(owner, "ambiguous_name", f"{prefix}项目名存在重名", 1.0)
+                continue
             step1_hit_lines.add(lid)
             if is_ocr and lid in direct_hit_lines:
                 continue
@@ -2647,7 +2691,7 @@ def _score_bundle_and_decide(
     # Zero-latency short-circuit for pure trivial greetings/pings with no attachments or project hits
     stripped_greeting = re.sub(r"[\s!！?？。.,，~～]+", "", combined)
     if (
-        stripped_greeting
+        not project_only and stripped_greeting
         and len(stripped_greeting) <= 16
         and _TRIVIAL_QUICK_RE.match(stripped_greeting)
         and not has_attachments
@@ -2698,7 +2742,7 @@ def _score_bundle_and_decide(
     # Fast-path 0b: Read-only workspace introspection queries (goals/projects/today pulse) never belong to a
     # heavy code task and must never spawn a cold CLI subprocess to guess a project line.
     if (
-        not has_attachments
+        not project_only and not has_attachments
         and not image_paths
         and not mentioned_paths
         and not mentioned_files
@@ -2778,8 +2822,9 @@ def _score_bundle_and_decide(
     )
 
     has_non_personal = len([lid for lid in line_ids if lid != "personal"]) >= 1
+    reuse_vision = bool(image_paths and isinstance(vision_signal, dict))
     has_llm_engine = bool(
-        allow_llm
+        allow_llm and vision_signal is None
         and has_non_personal
         and (engine_spec is not None or provider_cfg is not None or chat_fn is not None or cli_runner_fn is not None)
     )
@@ -2817,6 +2862,7 @@ def _score_bundle_and_decide(
 
     # Phase B: Trigger policy — Hard signals short-circuit in 0ms; fuzzy / image inputs invoke selected engine.
     vision_used = False
+    vision_line = ""
     semantic_used = False
     llm_uncertain = False
     suggested_flow = ""
@@ -2843,21 +2889,27 @@ def _score_bundle_and_decide(
             _add_signal(clean_exp, "soft_scope", f"当前视图工作线「{line_names[clean_exp]}」", 2.2)
 
         # Phase D: Lightweight Multimodal / Semantic Model Dispatch on the user's currently selected engine
-        if has_llm_engine:
-            catalog = _build_project_catalog_for_llm(bundle)
-            llm_res = _run_llm_line_routing(
-                user_text=combined,
-                ocr_text=resolved_ocr_text,
-                image_paths=list(image_paths or []),
-                catalog=catalog,
-                valid_line_ids=set(line_ids),
-                provider_cfg=provider_cfg,
-                engine_spec=engine_spec,
-                recent_thread=recent_thread,
-                line_names=line_names,
-                chat_fn=chat_fn,
-                cli_runner_fn=cli_runner_fn,
-            )
+        if reuse_vision or has_llm_engine:
+            if reuse_vision:
+                # Reuse only the project hint, never flow/tier or action fields from chat.
+                target, confidence = _project_vote(vision_signal, line_names)
+                llm_res = {"mode": "vision", "line": target, "confidence": confidence,
+                           "reason": str(vision_signal.get("reason") or "").strip()[:48]}
+            else:
+                catalog = _build_project_catalog_for_llm(bundle)
+                llm_res = _run_llm_line_routing(
+                    user_text=combined,
+                    ocr_text=resolved_ocr_text,
+                    image_paths=list(image_paths or []),
+                    catalog=catalog,
+                    valid_line_ids=set(line_ids),
+                    provider_cfg=provider_cfg,
+                    engine_spec=engine_spec,
+                    recent_thread=recent_thread,
+                    line_names=line_names,
+                    chat_fn=chat_fn,
+                    cli_runner_fn=cli_runner_fn,
+                )
             if isinstance(llm_res, dict):
                 mode = str(llm_res.get("mode") or "semantic")
                 vision_used = mode == "vision"
@@ -2874,7 +2926,11 @@ def _score_bundle_and_decide(
                 llm_line = str(llm_res.get("line") or "").strip()
                 llm_conf = float(llm_res.get("confidence") or 0.0)
                 llm_reason = str(llm_res.get("reason") or "").strip()
-                if llm_line and llm_line in scores and llm_conf >= 0.55:
+                # A weak visual guess used to score 5.5 by itself, above the 5.2
+                # high-confidence cutoff. Treat it as uncertain, preserving independent evidence.
+                if llm_line in scores and llm_conf >= (0.75 if vision_used else 0.55):
+                    if vision_used:
+                        vision_line = llm_line
                     sig_kind = "vision_llm" if vision_used else "semantic_llm"
                     sig_pref = "图文调度" if vision_used else "语义调度"
                     if llm_line != "personal":
@@ -3034,9 +3090,23 @@ def _score_bundle_and_decide(
     top1_ev_kinds = {str(e.get("kind") or "") for e in evidences.get(top1_id, [])} if top1_id else set()
     top1_has_hard_or_learned = bool(top1_ev_kinds & (_HARD_SIGNAL_KINDS | _OCR_HARD_SIGNAL_KINDS | {"learned_correction"}))
 
+    # A product name elsewhere in the screenshot can outscore even a strong
+    # visual vote. Do not let either source silently break a concrete disagreement.
+    ocr_lines = {
+        lid for lid, evidence in evidences.items()
+        if any(e["kind"] in ("ocr_name", "ocr_alias", "ocr_file") and e["score"] >= 5.2 for e in evidence)
+    }
+    image_conflict = bool(
+        (vision_line and ocr_lines and vision_line not in ocr_lines)
+        or (len(ocr_lines) > 1 and vision_line != top1_id)
+    )
+
+    name_conflict = bool(ambiguous_names and not top1_ev_kinds.intersection({"explicit_name", "ocr_name"}))
+
     # High confidence decision (when the multimodal/semantic model explicitly judged uncertain
     # and there is no hard/learned signal, do not let noisy lexical terms auto-assign silently)
-    if top1_id and top1_score >= 5.2 and margin >= 1.2 and not (llm_uncertain and not top1_has_hard_or_learned):
+    if (not name_conflict and not image_conflict and top1_id and top1_score >= 5.2 and margin >= 1.2
+            and not (llm_uncertain and not top1_has_hard_or_learned)):
         conf = round(min(0.98, 0.78 + min(0.20, (top1_score - 5.2) * 0.025 + margin * 0.015)), 2)
         top_ev = sorted(evidences[top1_id], key=lambda e: -float(e["score"]))
         reason = "；".join(e["label"] for e in top_ev[:2])
@@ -3059,7 +3129,7 @@ def _score_bundle_and_decide(
         }
 
     # Medium confidence decision
-    if top1_id and top1_score >= 2.2 and margin >= 0.55:
+    if not name_conflict and not image_conflict and top1_id and top1_score >= 2.2 and margin >= 0.55:
         conf = round(min(0.79, 0.54 + (top1_score - 2.2) * 0.06 + min(0.10, margin * 0.04)), 2)
         top_ev = sorted(evidences[top1_id], key=lambda e: -float(e["score"]))
         reason = "；".join(e["label"] for e in top_ev[:2])
@@ -3098,7 +3168,15 @@ def _score_bundle_and_decide(
         }
 
     # Ambiguous / zero-signal -> safe fallback to `personal` + candidate confirmation prompt (10s countdown)
-    if top1_id and top1_score >= 1.5 and margin < 0.55:
+    if name_conflict:
+        common_meta["name_conflict"] = True
+        fb_reason = "有多个项目名称相同"
+        conf_reason = "有多个项目同名，请选择具体项目。"
+    elif image_conflict:
+        common_meta["image_conflict"] = True
+        fb_reason = "截图中的项目线索不一致"
+        conf_reason = "截图里有多个项目线索，请选择这次要处理的项目。"
+    elif top1_id and top1_score >= 1.5 and margin < 0.55:
         fb_reason = f"多个项目特征接近（{line_names[top1_id]} 等），暂归入「{fallback_name}」"
         conf_reason = f"有几个项目听着挺像（{line_names[top1_id]} 等），帮我点一下归哪边吧"
     else:
@@ -3234,14 +3312,19 @@ def analyze_line_routing_outside_tx(
     has_attachments: bool = False,
     attachment_names: list[str] | None = None,
     attachment_ids: list[str] | None = None,
+    ocr_text: str | None = None,
+    vision_signal: dict | None = None,
     allow_ocr: bool = True,
+    project_only: bool = False,
     allow_llm: bool = True,
     agent: str = "",
     model_params: dict | None = None,
     chat_fn: Any = None,
     cli_runner_fn: Any = None,
 ) -> dict[str, Any]:
-    """Read DB context in a fast read lock, then run multimodal model/OCR routing OUTSIDE any DB lock."""
+    """Score outside DB locks. Reuse caller-provided OCR (even empty) and the current
+    turn's optional {line, confidence, reason} vision result without a second model call.
+    """
     with store.read() as db:
         bundle = _build_project_profiles(db)
         line_names: dict[str, str] = bundle["line_names"]
@@ -3256,17 +3339,7 @@ def analyze_line_routing_outside_tx(
         recent_th = _recent_thread_project_line(db, thread_id, line_names)
         recent_act = _recent_active_project_line(db, line_names)
         eff_engine = None
-        if allow_llm and chat_fn is None and cli_runner_fn is None:
-            try:
-                eff_engine = _resolve_routing_engine(
-                    db,
-                    store.root,
-                    agent=agent,
-                    model_params=model_params,
-                )
-            except Exception:
-                eff_engine = None
-        elif allow_llm and (agent or model_params):
+        if allow_llm and vision_signal is None and ((chat_fn is None and cli_runner_fn is None) or agent or model_params):
             try:
                 eff_engine = _resolve_routing_engine(
                     db,
@@ -3278,6 +3351,7 @@ def analyze_line_routing_outside_tx(
                 eff_engine = None
 
     return _score_bundle_and_decide(
+        project_only=project_only,
         bundle=bundle,
         text=text,
         title=title,
@@ -3288,6 +3362,8 @@ def analyze_line_routing_outside_tx(
         has_attachments=bool(has_attachments or attachment_ids or eff_img_paths),
         attachment_names=eff_att_names,
         image_paths=eff_img_paths,
+        ocr_text=ocr_text,
+        vision_signal=vision_signal,
         allow_ocr=allow_ocr,
         allow_llm=allow_llm,
         engine_spec=eff_engine,
@@ -3482,6 +3558,11 @@ def reassign_task_line(
     if task_row:
         db.execute("UPDATE tasks SET line=?, updated=? WHERE id=?", (new_line, stamp, clean_id))
 
+    # Refresh inherited defaults only before any work has completed. Never switch
+    # providers or change an active lease as a side effect of moving a task.
+    from . import composer_models
+    composer_models.reassign_execution(db, clean_id, new_line)
+
     # Update secondary tables that cache `line` (best-effort for optional tables)
     for sql, params in (
         ("UPDATE task_context_cards SET line=? WHERE task=?", (new_line, clean_id)),
@@ -3646,6 +3727,13 @@ def reassign_task_line(
     if record_learning:
         sample_text = f"{cand['title'] or ''}\n{str(cand['body'] or '')[:400]}"
         learned = record_routing_correction(db, sample_text, old_line, new_line, item_id=clean_id)
+        try:
+            from . import intent_feedback
+            intent_feedback.on_candidate_reassigned(
+                db, clean_id, old_line, new_line, old_name=old_name, new_name=new_name
+            )
+        except Exception:
+            pass
     else:
         invalidate_cache()
 

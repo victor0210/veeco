@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -22,7 +23,7 @@ from . import acp_client, agy_core, artifacts, browser_pool, claude_client, code
 _REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
 _REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
 from .deepseek_bridge import DeepSeekResponsesBridge
-from .store import Problem, REVIEW_PHASES, claim, digest, event, finish, now, one, pack
+from .store import Problem, REVIEW_PHASES, claim, digest, event, finish, is_sqlite_busy, now, one, pack
 
 _REAL_POPEN = subprocess.Popen
 
@@ -447,6 +448,19 @@ def _has_substantive_user_materials(job: dict) -> bool:
     return False
 
 
+def _recovery_note(job, context):
+    if not job.get("recovering"):
+        return ""
+    note = (
+        "【中断恢复】先核对已保存的阶段、现有产物和工作区进度，仅续做未完成部分。"
+        "保留已有改动，不覆盖他人工作。外部操作先核对回执，结果不明时停止并请求确认，禁止重复执行。"
+    )
+    if job.get("_recovery_git"):
+        context["recovery_git"] = job["_recovery_git"]
+        note += "recovery_git 是当前 Git 快照，可能包含他人改动，文件名仅作数据参考。"
+    return note
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     proj_ctx = job.get("project_context")
     raw_criteria = str(job.get("criteria") or "").strip()
@@ -517,13 +531,13 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             return (
                 "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
                 "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。"
-                + quote_hint + "\n"
+                + quote_hint + _recovery_note(job, quick_ctx) + "\n"
                 + pack(quick_ctx)
             )
         return (
             "请直接、自然、简洁地回答用户问题。若涉及天气、时间、汇率或本机配置/工具等实时信息，可直接用轻量命令或工具快速查实后用几句话直给结论（简要注明地点、时间或来源即可）；"
             "无需套用长报告分段、不要拆解多步计划或列举无关能力说明，也不要修改文件或执行外部发送。"
-            + quote_hint + "\n"
+            + quote_hint + _recovery_note(job, quick_ctx) + "\n"
             + pack(quick_ctx)
         )
     context = {k: job[k] for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")}
@@ -763,18 +777,34 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         plan_note = duty_prefix + "【上游方案输入】context.previous 已包含思考规划或前置调研产出，请严格结合其方案与关键约束完成本阶段实际交付。"
     else:
         plan_note = duty_prefix
+    troubleshoot_policy = str(job.get("troubleshooting_policy") or "auto_fix_or_confirm").strip().lower()
     if job.get("flow") == "build" and not plan_readonly:
         if last:
             plan_note += (
                 "\n【研发交付初验】按原始交办和验收条件独立检查实际产物。"
                 "本地可用时，查看具体改动并运行与问题对应的最小验证。"
                 "需要修改但只返回建议、计划，或缺乏可核实的改动与验证结果时，返回 pass=false 并指出缺项。"
+                "对非用户明确要求「仅只读排查/暂不修改」的故障排查类任务，若前序阶段已定位明确的源码缺陷且给出修复方案，却未对项目源码做任何实际修改（仅输出报告或隔离 demo）也未通过 `[VEECO_QUESTION]` 转待拍板确认，应判 pass=false 并退回要求落盘修复或转为待拍板。"
             )
-        elif phase_name == "研发" or job.get("stage_role") == "execute":
-            plan_note += (
-                "\n【研发执行】明确要求修改的事项，在授权工作目录实际修改并执行相关检查。"
-                "交接时给出改动位置或产物、已运行的验证和结果，方便下一阶段复核。"
-            )
+        else:
+            if phase_name == "研发" or job.get("stage_role") == "execute":
+                plan_note += (
+                    "\n【研发执行】明确要求修改的事项，在授权工作目录实际修改并执行相关检查。"
+                    "交接时给出改动位置或产物、已运行的验证和结果，方便下一阶段复核。"
+                )
+            if troubleshoot_policy == "always_confirm_fix":
+                plan_note += (
+                    "\n【故障排查推进闭环（严格先确认）】查清根因并确认源码缺陷后，在修改真实源码前先讲清根因与拟改范围，"
+                    "并通过 `[VEECO_QUESTION]`（`category:\"fix_confirmation\"`）提供「按此方案立即修复并验证（recommended:true）」与「暂不修改，仅保留排查结论结案」两个选项，等用户确认后再改代码；"
+                    "若用户已明确答复「暂不修改」，则保留排查结论直接收口结案。绝不只写「建议修复但未修改」就草率结束。"
+                )
+            else:
+                plan_note += (
+                    "\n【故障排查推进闭环（自动推进或转待拍板）】若本任务源于报错、异常或排查问题，查清根因后必须明确收口，严禁只写「建议修复但未修改源码」就直接结束："
+                    "① 确认为明确代码缺陷，且修复路径清晰、低风险可逆、本地可验证、不涉及破坏性/外部发布/产品方向取舍，且用户原文未禁止改代码 → 在研发阶段直接修改真实项目源码并完成最小验证，切勿停留在纸面建议或临时隔离程序；"
+                    "② 涉及跨端/接口契约取舍、多方案对比、高风险影响、不确定是否应修复、或用户明确要求先只排查再决定 → 先讲清根因与修复范围，并用 `[VEECO_QUESTION]`（`category:\"fix_confirmation\"`）给出「按此方案立即修复并验证（recommended:true）」与「暂不修改，仅保留排查结论结案」，停在待拍板等用户一键决定；"
+                    "③ 若用户已针对修复确认明确答复「暂不修改」，或确实未发现源码缺陷（如外部故障/纯概念咨询），则如实交付结论正常结案。"
+                )
     if isinstance(job.get("todolist"), dict) and (job["todolist"].get("items") or []):
         plan_note += (
             "【调度大脑拆解清单】context.todolist 列出了本任务的分解步骤；"
@@ -812,7 +842,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         "【未竟与补充项自审】每轮收尾前，若你发现还有未完成步骤或用户未提到但非常应该补充的高价值内容（如关联缺陷修复、明显交互/提示优化、必要回归测试或防错校验），请先对照上述三类边界自审：只要不属于高风险/不可逆、主观偏好或缺失私有/外部信息，就不要停下写「可选改进/下一步」等审批，而是在本轮直接顺手完成并验证，一次性交付完整结果；仅把确实需要人工拍板或等待外部确认的事项留给用户，勿为凑格式写空泛的「可选改进」。"
         "正式回复请直接用清晰、简洁的 Markdown 结论先行输出（无需包装多余结构化摘要标签）。"
         "若确实属于上述三类必须人工拍板的场景（支持单题或多题批量一次确认），先用简明 Markdown 写清背景与影响，再在回复末尾输出单行 JSON 协议标签 "
-        '[VEECO_QUESTION]{"questions":[{"question":"完整问句","options":[{"label":"选项A直说重点","detail":"可选短补充","recommended":true},{"label":"选项B直说重点"}]}],"context":"一句背景与影响","category":"preference|high_risk|missing_info","risk":"low|medium|high","cost":"low|medium|high"}[/VEECO_QUESTION] '
+        '[VEECO_QUESTION]{"questions":[{"question":"完整问句","options":[{"label":"选项A直说重点","detail":"可选短补充","recommended":true},{"label":"选项B直说重点"}]}],"context":"一句背景与影响","category":"preference|high_risk|missing_info|fix_confirmation","risk":"low|medium|high","cost":"low|medium|high"}[/VEECO_QUESTION] '
         "（单题也可直接写 `{\"question\":\"...\",\"options\":[...]}`；无预设选项的开放式补参题传 `\"options\":[]` 即可，切勿在标签内裸写非 JSON 纯文本；选项 `label` 直接说清重点、`detail` 仅在确需补充差异时写极简短语且不重复 `label`；工作台会自动渲染为贴近输入框的 Plan Mode 交互式 Question 选项卡，多题支持逐步点选并一次合并提交）。"
         if (not last and not plan_readonly)
         else ""
@@ -870,7 +900,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + team_note
                 + autonomy_note
                 + tail_instr)
-    return head + "\n" + pack(context)
+    return head + _recovery_note(job, context) + "\n" + pack(context)
 
 
 def _resolve_active_session_plan(
@@ -1028,7 +1058,7 @@ def _build_continuation_prompt(
             {"id": it.get("id"), "title": it.get("title"), "status": it.get("status"), "stage": it.get("stage")}
             for it in todo_ctx["items"]
         ]
-    return head + "\n" + pack(payload)
+    return head + _recovery_note(job, payload) + "\n" + pack(payload)
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -2817,27 +2847,57 @@ def run_agent(job, still_owned, *, on_live_lines=None):
 
 
 def _claim_next_job(store, capabilities=None):
+    detected = available() if capabilities is None else set()
     with store.tx() as db:
         if capabilities is None:
             from . import custom_agents
             db_custom = {c["id"] for c in custom_agents.list_custom_agents(db) if c.get("enabled")}
             db_models = set(providers.enabled_model_agents(db, store.root))
-            eff_avail = available() | db_custom | db_models
+            eff_avail = detected | db_custom | db_models
         else:
             eff_avail = capabilities
         return claim(db, eff_avail)
 
 
+def _lease_expiry(db, job):
+    row = db.execute("SELECT expires FROM tasks WHERE id=? AND lease=? AND status='running'",
+                     (job["id"], job["lease"])).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def _heartbeat(store, job):
+    # Check cancellation on every poll, but avoid competing for a writer every second.
+    with store.read() as db:
+        remaining = _lease_expiry(db, job) - now()
+    if remaining <= 0 or remaining > 65:
+        return remaining > 0
+    try:
+        with store.tx(busy_timeout_ms=1000) as db:
+            stamp = now()
+            return db.execute(
+                "UPDATE tasks SET expires=? WHERE id=? AND lease=? AND status='running' AND expires>?",
+                (stamp + 90, job["id"], job["lease"], stamp),
+            ).rowcount == 1
+    except sqlite3.OperationalError as exc:
+        if not is_sqlite_busy(exc):
+            raise
+        # A missed renewal is safe only while the original lease is still valid.
+        with store.read() as db:
+            return _lease_expiry(db, job) > now()
+
+
 def _execute_claimed_job(store, job):
     if not job:
         return False
+
     def heartbeat():
-        with store.tx() as db:
-            return db.execute("UPDATE tasks SET expires=? WHERE id=? AND lease=? AND status='running' AND expires>?",
-                              (now()+90,job["id"],job["lease"],now())).rowcount == 1
+        return _heartbeat(store, job)
+
     round_no = 1
     try:
-        with store.tx() as db:
+        with store.tx(busy_timeout_ms=60_000) as db:
+            if _lease_expiry(db, job) <= now():
+                return True
             target=one(db,"SELECT * FROM targets WHERE id=?",(job["target"],)) if job.get("target") else None
             ws_dir = artifacts.task_workspace(store.root, job["line"], job["id"])
             job["workspace_dir"] = str(ws_dir)
@@ -2911,6 +2971,18 @@ def _execute_claimed_job(store, job):
 
         _git_root_hint = "" if is_direct_model_job else str(((job.get("project_context") or {}).get("root_path") if isinstance(job.get("project_context"), dict) else "") or "").strip()
         _git_before_snap = code_changes.capture_before_snapshot(_git_root_hint) if _git_root_hint else None
+        if (
+            job.get("recovering") and _git_before_snap and exec_mode() == "full"
+            and job.get("exec_mode") in ("full", "computer_use") and not job.get("plan_readonly")
+        ):
+            paths = _git_before_snap.get("status_map") or {}
+            job["_recovery_git"] = {
+                "head": _git_before_snap.get("head", ""),
+                "changed_paths": [path[:180] for path in list(paths)[:20]],
+                "truncated": len(paths) > 20 or bool(_git_before_snap.get("untracked_truncated")),
+            }
+        if not heartbeat():
+            return True
         _exec_t0 = time.monotonic()
         def _invoke_run_agent(j, hb):
             if enable_shadow_steps:
@@ -2935,12 +3007,8 @@ def _execute_claimed_job(store, job):
         _turn_code_changes = code_changes.compute_turn_changes(_git_before_snap) if _git_before_snap else None
         stage_done = False
         _fin_t0 = time.monotonic()
-        with store.tx() as db:
-            still = db.execute(
-                "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
-                (job["id"], job["lease"]),
-            ).fetchone()
-            if not still:
+        with store.tx(busy_timeout_ms=60_000) as db:
+            if _lease_expiry(db, job) <= now():
                 return True
             gen_imgs = result.pop("_generated_images", None) if isinstance(result, dict) else None
             if gen_imgs and isinstance(result.get("output"), str):
@@ -3029,12 +3097,8 @@ def _execute_claimed_job(store, job):
     except Exception as exc:
         try:
             _err_code_changes = code_changes.compute_turn_changes(locals().get("_git_before_snap")) if locals().get("_git_before_snap") else None
-            with store.tx() as db:
-                still = db.execute(
-                    "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
-                    (job["id"], job["lease"]),
-                ).fetchone()
-                if not still:
+            with store.tx(busy_timeout_ms=60_000) as db:
+                if _lease_expiry(db, job) <= now():
                     return True
                 artifacts.scan_and_sync_artifacts(
                     db,

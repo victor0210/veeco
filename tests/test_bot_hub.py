@@ -6,15 +6,16 @@ import os
 import tempfile
 import threading
 import unittest
+from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import cf_tunnel
 import remote_access
-from workbench import bot_hub, work_tracks
+from workbench import agent_core, bot_hub, work_tracks
 from workbench.server import handler
 from workbench.store import Store, confirm, create_candidate, now
 
@@ -33,6 +34,29 @@ def _http_json(url: str, *, method: str = "GET", payload: dict | None = None, he
 
 
 class BotHubTests(unittest.TestCase):
+    def _turn(self, st, thread_id, message, decision, **kwargs):
+        if decision["intent"] in ("execute", "node_interject", "select"):
+            decision = {**decision, "request": message}
+        runner = Mock(return_value=json.dumps(decision, ensure_ascii=False))
+        with patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": ""}):
+            result = agent_core.chat_turn(
+                st, thread_id, message, cli_agent="codex", cli_qa_runner_fn=runner,
+                page_context="bot", remember_selection=False, include_state=False, **kwargs,
+            )
+        extra = int(
+            decision["intent"] == "node_interject" and bool(kwargs.get("focused_context", {}).get("linked_task_id"))
+        )
+        self.assertEqual(runner.call_count, 1 + extra)
+        if extra:
+            self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["阶段"], "独立复核")
+        context = json.loads(runner.call_args_list[0].kwargs["user_text"])
+        self.assertEqual(context["当前消息"], message)
+        if kwargs.get("attachment_ids"):
+            self.assertEqual(len(context["附件"]), len(kwargs["attachment_ids"]))
+        if (focus := kwargs.get("focused_context")) and focus.get("title"):
+            self.assertEqual(context["聚焦"]["title"], focus["title"])
+        return result
+
     def test_config_defaults_update_and_validation(self):
         with tempfile.TemporaryDirectory() as folder, Store(folder).tx() as db:
             cfg = bot_hub.get_config(db)
@@ -146,19 +170,21 @@ class BotHubTests(unittest.TestCase):
             create_candidate(db, {"line": "alpha", "title": "Alpha 待拍板事项", "body": "详情"})
             create_candidate(db, {"line": "beta", "title": "Beta 待拍板事项", "body": "详情"})
 
-            # 1. Global briefing
-            b_global = bot_hub.dispatch_message(db, {"text": "汇总一下当前待拍板和进行中的事项", "mode": "auto"})
+            # 1. Internal renderer requires an explicit command; auto is HTTP-only.
+            with self.assertRaises(bot_hub.Problem):
+                bot_hub.dispatch_message(db, {"text":"请先别修复，只讨论。", "mode":"auto"})
+            b_global = bot_hub.dispatch_message(db, {"text": "汇总一下当前待拍板和进行中的事项", "mode": "briefing"})
             self.assertEqual(b_global["route"], "briefing")
             self.assertEqual(b_global["counts"]["action_required"], 2)
 
             # 2. Project-scoped briefing inferred from text
-            b_alpha = bot_hub.dispatch_message(db, {"text": "Alpha 进度如何？有什么待处理", "mode": "auto"})
+            b_alpha = bot_hub.dispatch_message(db, {"text": "Alpha 进度如何？有什么待处理", "mode": "briefing"})
             self.assertEqual(b_alpha["route"], "briefing")
             self.assertEqual(b_alpha["counts"]["action_required"], 1)
             self.assertIn("Alpha", b_alpha["title"])
 
             # 3. Task proposal creates A1 pending candidate (never auto-runs per VEECO-PROD-001)
-            t_res = bot_hub.dispatch_message(db, {"text": "帮我排查 Alpha 项目的导出超时问题并给出修复方案", "mode": "auto"})
+            t_res = bot_hub.dispatch_message(db, {"text": "帮我排查 Alpha 项目的导出超时问题并给出修复方案", "mode": "task"})
             self.assertEqual(t_res["route"], "candidate")
             self.assertEqual(t_res["line"], "alpha")
             cand_id = t_res["candidate"]["id"]
@@ -278,7 +304,15 @@ class BotHubTests(unittest.TestCase):
                 self.assertEqual(rule_code, 200)
                 self.assertEqual(len(rule_body["config"]["policy_slot"]["rules"]), 1)
 
-                # Chat turn on persistent Bot thread with line_override & natural-language policy command
+                # Inject model responses at the runner boundary only. A policy discussion must
+                # not persist a new rule, and the supplied focus must survive HTTP decoding.
+                runner = Mock(side_effect=[
+                    json.dumps({"intent": "chat", "answer": "可以在全局规则设置这类通知静默。"}),
+                    json.dumps({"intent": "chat", "answer": "客户申请退回 1,020 积分，先核实后再 1 键发送飞书。"}),
+                ])
+                self.enterContext(patch.object(
+                    agent_core, "chat_turn", partial(agent_core.chat_turn, cli_qa_runner_fn=runner)
+                ))
                 chat_code, chat_body = _http_json(
                     f"{base}/api/agent/chat",
                     method="POST",
@@ -286,7 +320,7 @@ class BotHubTests(unittest.TestCase):
                         "thread_id": bot_tid,
                         "message": "以后把 邮箱助手 通知静默",
                         "line": "personal",
-                        "provider_id": "chat",
+                        "cli_agent": "codex",
                         "page_context": "bot",
                     },
                     headers=auth_headers,
@@ -294,6 +328,12 @@ class BotHubTests(unittest.TestCase):
                 self.assertEqual(chat_code, 200)
                 self.assertIn("静默", chat_body["assistant_message"]["content"])
 
+                # Resolve the selection against a real server-side matter. A client
+                # digest alone must not authorize a read from another project.
+                from workbench import secretary_store
+                with store.tx() as db:
+                    secretary_store.upsert_matter(db, matter_id="feishu:fp_demo", line="personal",
+                                                  title="客户申请退回 1,020 积分")
                 # Chat turn with focused_context from Kanban card / right detail drawer
                 fc_code, fc_body = _http_json(
                     f"{base}/api/agent/chat",
@@ -302,7 +342,7 @@ class BotHubTests(unittest.TestCase):
                         "thread_id": bot_tid,
                         "message": "这条怎么处理比较合适？",
                         "line": "personal",
-                        "provider_id": "chat",
+                        "cli_agent": "codex",
                         "page_context": "bot",
                         "focused_context": {
                             "id": "feishu:fp_demo",
@@ -319,6 +359,12 @@ class BotHubTests(unittest.TestCase):
                 self.assertEqual(fc_code, 200)
                 self.assertIn("客户申请退回 1,020 积分", fc_body["assistant_message"]["content"])
                 self.assertIn("1 键发送飞书", fc_body["assistant_message"]["content"])
+                policy, focused = [json.loads(c.kwargs["user_text"]) for c in runner.call_args_list]
+                self.assertEqual(policy["当前消息"], "以后把 邮箱助手 通知静默")
+                self.assertEqual(focused["聚焦"]["title"], "客户申请退回 1,020 积分")
+                with store.read() as db:
+                    self.assertEqual(bot_hub.get_config(db)["policy_slot"]["rules"],
+                                     rule_body["config"]["policy_slot"]["rules"])
 
                 # Record a task inside Bot thread (stays in Bot chat for inline progress & delivery)
                 cand_code, cand_body = _http_json(
@@ -353,8 +399,6 @@ class BotHubTests(unittest.TestCase):
                 srv.server_close()
 
     def test_policy_slot_presets_app_bot_filtering_and_hidden_bot_thread(self):
-        from workbench import agent_core
-
         with tempfile.TemporaryDirectory() as folder, Store(folder).tx() as db:
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
             stamp = now()
@@ -438,7 +482,7 @@ class BotHubTests(unittest.TestCase):
             self.assertNotIn(bot_th["id"], normal_ids)
 
     def test_bot_free_chat_natural_fix_request_and_attachment_draft_instead_of_canned_briefing(self):
-        from workbench import agent_core, uploads
+        from workbench import uploads
 
         png_1px = (
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -452,29 +496,27 @@ class BotHubTests(unittest.TestCase):
                 bot_th = bot_hub.ensure_bot_thread(db, store_root=st.root)
                 up = uploads.save_upload_bytes(db, st.root, "veeco", png_1px, "icon-issue.png")
 
-                # 1. POST /api/bot/dispatch routes mid-sentence UI fix phrasing to candidate (A1)
+                # 1. A structured task command creates only a pending candidate (A1).
                 res_disp = bot_hub.dispatch_message(
                     db,
-                    {"text": "veeco 里这个icon看着不知道是干嘛的，可以换成类似于chat agent那里的new chat吗?"},
+                    {"mode": "task", "text": "veeco 里这个icon看着不知道是干嘛的，可以换成类似于chat agent那里的new chat吗?"},
                     store_root=st.root,
                 )
                 self.assertEqual(res_disp["route"], "candidate")
                 self.assertEqual(res_disp["line"], "veeco")
 
-            # 2. Local deterministic Bot chat with UI change + image drafts a build candidate (never canned status dump)
-            res_chat = agent_core.chat_turn(
+            # 2. Model-classified UI change + image drafts a candidate for manual confirmation.
+            res_chat = self._turn(
                 st,
                 bot_th["id"],
                 "veeco 这个icon看着不知道是干嘛的，可以换成类似于chat agent那里的new chat吗?",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "execute", "flow": "build", "project": "veeco", "summary": "将这个icon改成 new chat 图标", "constraints": []}, line_override="",
                 attachment_ids=[up["id"]],
             )
             reply = res_chat["assistant_message"]["content"]
             self.assertNotIn("目前没有待确认事项", reply)
             self.assertNotIn("当前作用域共有", reply)
-            self.assertIn("任务草案", reply)
+            self.assertIn("起草任务", reply)
             cards = res_chat["assistant_message"]["cards"]
             self.assertTrue(any(c.get("kind") == "candidate" for c in cards))
             cand_id = next(c["id"] for c in cards if c.get("kind") == "candidate")
@@ -486,57 +528,102 @@ class BotHubTests(unittest.TestCase):
                 self.assertNotIn("[用户随本消息附带图片]", crow["title"])
                 self.assertIn("这个icon", crow["title"])
                 self.assertIn("new chat", crow["body"])
+                self.assertEqual([a["id"] for a in uploads.task_attachments(db, cand_id)], [up["id"]])
+                self.assertFalse(db.execute("SELECT 1 FROM tasks WHERE id=?", (cand_id,)).fetchone())
 
-            # 3. Greeting & unmatched open question in local-deterministic Bot mode stay clean (no broken deliverable dump)
-            res_hi = agent_core.chat_turn(
+            # 3. Greeting and clarification stay conversational, with no task or delivery dump.
+            res_hi = self._turn(
                 st,
                 bot_th["id"],
                 "你好",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "chat", "answer": "你好！"}, line_override="",
             )
             self.assertNotIn("目前没有待确认事项", res_hi["assistant_message"]["content"])
             self.assertEqual(res_hi["assistant_message"]["cards"], [])
 
-            res_open = agent_core.chat_turn(
+            res_open = self._turn(
                 st,
                 bot_th["id"],
                 "明天天气怎么样",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "clarify", "answer": "你想了解哪个城市的天气？"}, line_override="",
             )
             self.assertNotIn("目前没有待确认事项", res_open["assistant_message"]["content"])
-            self.assertIn("本地规则编排模式", res_open["assistant_message"]["content"])
+            self.assertIn("哪个城市", res_open["assistant_message"]["content"])
             self.assertEqual(res_open["assistant_message"]["cards"], [])
 
-            # 4. Concrete UI fix mentioning Feishu/briefing still drafts a build candidate instead of dumping briefing
-            res_feishu_fix = agent_core.chat_turn(
+            # 4. A concrete Feishu change creates a pending draft after project selection, not a briefing.
+            res_feishu_fix = self._turn(
                 st,
                 bot_th["id"],
                 "飞书消息卡片的按钮样式可以换成图标吗？",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "execute", "flow": "build", "summary": "把飞书消息卡片的按钮样式换成图标", "constraints": []}, line_override="",
             )
-            self.assertIn("任务草案", res_feishu_fix["assistant_message"]["content"])
-            self.assertTrue(any(c.get("kind") == "candidate" for c in res_feishu_fix["assistant_message"]["cards"]))
+            # No project was named. Resolve the ambiguity before inspecting the pending draft.
+            choices = res_feishu_fix["assistant_message"]["cards"]
+            self.assertEqual([c.get("kind") for c in choices], ["draft_project"])
+            self.assertIn("veeco", {p["id"] for p in choices[0]["choices"]})
+            selected = self._turn(
+                st, bot_th["id"], "veeco", {"intent": "select", "project": "veeco"}, line_override="",
+            )["assistant_message"]
+            self.assertIn("起草任务", selected["content"])
+            self.assertEqual([c.get("kind") for c in selected["cards"]], ["candidate"])
+            with st.read() as db:
+                pending = db.execute("SELECT status,line,flow,body FROM candidates WHERE id=?",
+                                     (selected["cards"][0]["id"],)).fetchone()
+                self.assertEqual((pending["status"], pending["line"], pending["flow"]), ("pending", "veeco", "build"))
+                self.assertIn("飞书消息卡片的按钮样式可以换成图标吗？", pending["body"])
+                self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
 
             # 5. Pure briefing query ("帮我判断今天先处理哪几项") stays a briefing query (no candidate drafted)
-            res_brief = agent_core.chat_turn(
+            res_brief = self._turn(
                 st,
                 bot_th["id"],
                 "帮我判断今天先处理哪几项",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "workspace", "slots": ["briefing"]}, line_override="",
             )
-            self.assertIn("按当前策略", res_brief["assistant_message"]["content"])
+            self.assertIn("项待处理", res_brief["assistant_message"]["content"])
             self.assertNotIn("任务草案", res_brief["assistant_message"]["content"])
+            self.assertFalse(res_brief["assistant_message"]["cards"])
 
-    def test_bot_focused_matter_attachment_and_question_auto_draft_task(self):
-        from workbench import agent_core, uploads
+    def test_bot_draft_uses_structured_flow_even_with_identical_ui_terms(self):
+        # Hold the text fixed to catch accidental reclassification from the word 样式.
+        message = "请按刚才的方案处理按钮样式并交付。"
+        for flow, expected in (("build", "build"), ("research", "research"), ("brief", "brief"), (None, "brief")):
+            with self.subTest(flow=flow), tempfile.TemporaryDirectory() as folder:
+                st = Store(folder)
+                with st.tx() as db:
+                    tid = bot_hub.ensure_bot_thread(db, store_root=st.root)["id"]
+                decision = {"intent": "execute", "summary": "处理按钮样式并交付", "constraints": []}
+                if flow is not None:
+                    decision["flow"] = flow
+                result = self._turn(st, tid, message, decision, line_override="personal")
+                cards = result["assistant_message"]["cards"]
+                self.assertEqual([c.get("kind") for c in cards], ["candidate"])
+                with st.read() as db:
+                    items = db.execute("SELECT id,status,flow FROM candidates").fetchall()
+                    self.assertEqual([tuple(row) for row in items], [(cards[0]["id"], "pending", expected)])
+                    self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
+
+    def test_bot_invalid_workflow_cannot_bypass_manual_review(self):
+        message = "请整理按钮样式说明"
+        with tempfile.TemporaryDirectory() as folder:
+            st = Store(folder)
+            with st.tx() as db:
+                tid = bot_hub.ensure_bot_thread(db, store_root=st.root)["id"]
+            invalid = {"intent": "execute", "request": message, "summary": message, "constraints": [], "flow": "archive"}
+            runner = Mock(return_value=json.dumps(invalid))
+            result = agent_core.chat_turn(
+                st, tid, message, cli_agent="codex", cli_qa_runner_fn=runner,
+                page_context="bot", line_override="personal", include_state=False,
+            )
+            self.assertEqual(runner.call_count, 2)
+            self.assertFalse(result["assistant_message"]["cards"])
+            with st.read() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM candidates").fetchone())
+                self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
+
+    def test_bot_focused_matter_only_explicit_changes_draft_task(self):
+        from workbench import uploads
 
         png_1px = (
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -553,13 +640,13 @@ class BotHubTests(unittest.TestCase):
                 # dispatch_message routes attachment or defect reports to candidate
                 res_att_disp = bot_hub.dispatch_message(
                     db,
-                    {"text": "看看这个按钮", "attachment_ids": [up["id"]], "line": "veeco"},
+                    {"mode": "task", "text": "看看这个按钮", "attachment_ids": [up["id"]], "line": "veeco"},
                     store_root=st.root,
                 )
                 self.assertEqual(res_att_disp["route"], "candidate")
                 res_bug_disp = bot_hub.dispatch_message(
                     db,
-                    {"text": "veeco 暗色模式下这个按钮黑底黑字看不清"},
+                    {"mode": "task", "text": "veeco 暗色模式下这个按钮黑底黑字看不清"},
                     store_root=st.root,
                 )
                 self.assertEqual(res_bug_disp["route"], "candidate")
@@ -577,80 +664,63 @@ class BotHubTests(unittest.TestCase):
                 "line_name": "个人工作",
             }
 
-            # 1. Focused matter + screenshot + question -> drafts candidate instead of canned card reply
-            res_img_q = agent_core.chat_turn(
+            from workbench import secretary_store
+            with st.tx() as db:
+                secretary_store.upsert_matter(db, matter_id=focused_info["id"], line="personal",
+                                              title=focused_info["title"], digest_md=focused_info["summary"])
+            res_img_q = self._turn(
                 st,
                 bot_th["id"],
                 "我在这里提的问题不会自动识别生成任务处理吗？感觉跟公共chat区域不太一样呢？",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "chat", "answer": "讨论问题不会自动启动任务。"}, line_override="",
                 attachment_ids=[up["id"]],
                 focused_context=focused_info,
             )
-            self.assertNotIn("已关联当前聚焦卡片", res_img_q["assistant_message"]["content"])
-            self.assertIn("任务草案", res_img_q["assistant_message"]["content"])
-            cards_img_q = res_img_q["assistant_message"]["cards"]
-            self.assertTrue(any(c.get("kind") == "candidate" for c in cards_img_q))
-            cand_id_1 = next(c["id"] for c in cards_img_q if c.get("kind") == "candidate")
-            with st.read() as db:
-                c1 = db.execute("SELECT line, title, body FROM candidates WHERE id=?", (cand_id_1,)).fetchone()
-                self.assertIsNotNone(c1)
-                self.assertEqual(c1["line"], "personal")
-                self.assertNotIn("当前聚焦上下文", c1["title"])
-                self.assertIn("当前聚焦上下文：发来文件：2026 BR.pdf", c1["body"])
+            self.assertFalse(any(c["kind"] == "candidate" for c in res_img_q["assistant_message"]["cards"]))
 
-            # 2. Focused matter + UI defect report (no screenshot) -> drafts build candidate
-            res_defect = agent_core.chat_turn(
+            res_defect = self._turn(
                 st,
                 bot_th["id"],
-                "veeco 这个按钮黑底黑字看不清",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                "请修复 veeco 这个按钮黑底黑字看不清的问题",
+                {"intent": "execute", "flow": "build", "project": "veeco", "summary": "修复按钮黑底黑字的对比度", "constraints": []}, line_override="",
                 focused_context=focused_info,
             )
-            self.assertIn("任务草案", res_defect["assistant_message"]["content"])
+            self.assertIn("起草任务", res_defect["assistant_message"]["content"])
             cand_id_2 = next(c["id"] for c in res_defect["assistant_message"]["cards"] if c.get("kind") == "candidate")
             with st.read() as db:
                 c2 = db.execute("SELECT line, flow FROM candidates WHERE id=?", (cand_id_2,)).fetchone()
                 self.assertEqual(c2["line"], "veeco")
                 self.assertEqual(c2["flow"], "build")
 
-            # 3. Focused matter + substantive question (no screenshot) -> drafts candidate
-            res_q = agent_core.chat_turn(
+            res_q = self._turn(
                 st,
                 bot_th["id"],
                 "为什么这里没有自动转成任务？",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "chat", "answer": "还没有明确交办。"}, line_override="",
                 focused_context=focused_info,
             )
-            self.assertIn("任务草案", res_q["assistant_message"]["content"])
-            self.assertTrue(any(c.get("kind") == "candidate" for c in res_q["assistant_message"]["cards"]))
+            self.assertFalse(any(c["kind"] == "candidate" for c in res_q["assistant_message"]["cards"]))
 
             # 4. Focused matter + pure briefing query with question mark -> stays briefing
-            res_brief = agent_core.chat_turn(
+            res_brief = self._turn(
                 st,
                 bot_th["id"],
                 "帮我判断今天先处理哪几项？",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "workspace", "slots": ["briefing"]}, line_override="",
                 focused_context=focused_info,
             )
-            self.assertIn("按当前策略", res_brief["assistant_message"]["content"])
+            self.assertIn("项待处理", res_brief["assistant_message"]["content"])
             self.assertNotIn("任务草案", res_brief["assistant_message"]["content"])
+            self.assertFalse(res_brief["assistant_message"]["cards"])
 
-            # 5. Focused DAG node interject -> stays node injection (no candidate drafted)
-            res_node = agent_core.chat_turn(
+            # 5. No actual task is linked to this claimed node. A model cannot invent one.
+            with st.read() as db:
+                before = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+            res_node = self._turn(
                 st,
                 bot_th["id"],
                 "为什么这一步这么慢，先跳过弱网用例",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "node_interject"}, line_override="",
                 focused_context={
                     "focus_kind": "node",
                     "matter_id": "mat_dag_1",
@@ -659,11 +729,14 @@ class BotHubTests(unittest.TestCase):
                     "node_slug": "ui-smoke",
                 },
             )
-            self.assertIn("已将指令直接注入节点", res_node["assistant_message"]["content"])
+            self.assertNotIn("已将指令直接注入节点", res_node["assistant_message"]["content"])
             self.assertEqual(res_node["assistant_message"]["cards"], [])
+            with st.read() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], before)
+                self.assertFalse(db.execute("SELECT 1 FROM events WHERE kind='material'").fetchone())
 
     def test_node_interject_unblocks_blocked_task_and_writes_material(self) -> None:
-        from workbench import agent_core, secretary_graph, secretary_store as ss
+        from workbench import secretary_graph, secretary_store as ss
 
         with tempfile.TemporaryDirectory() as td:
             st = Store(Path(td))
@@ -713,13 +786,11 @@ class BotHubTests(unittest.TestCase):
                 )
                 bot_th = agent_core.ensure_thread(db, line="personal", store_root=st.root)
 
-            res = agent_core.chat_turn(
+            res = self._turn(
                 st,
                 bot_th["id"],
                 "那就设计并且实现一下？",
-                line_override="",
-                provider_id="chat",
-                page_context="bot",
+                {"intent": "node_interject"}, line_override="",
                 focused_context={
                     "focus_kind": "node",
                     "matter_id": "mat_blk_1",
@@ -768,7 +839,7 @@ class BotHubTests(unittest.TestCase):
                 self.assertEqual(trow2["reason"], "")
 
     def test_embedded_core_attention_notify_and_followup_matter_sync(self):
-        from workbench import agent_core, secretary_prep, secretary_store
+        from workbench import secretary_prep, secretary_store
         from workbench.store import confirm, continue_task, create_candidate
 
         with tempfile.TemporaryDirectory() as folder:
@@ -862,7 +933,6 @@ class BotHubTests(unittest.TestCase):
                 self.assertNotIn("点下面卡片", msgs_after_blk[-1]["content"])
 
     def test_attention_notify_concise_copy_variants(self) -> None:
-        from workbench import agent_core
         with tempfile.TemporaryDirectory() as td:
             st = Store(Path(td))
             with st.tx() as db:

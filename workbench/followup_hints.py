@@ -546,7 +546,7 @@ def schedule_followup_hint_async(store, tid: str, *, chat_fn=None) -> threading.
     if not clean_tid:
         return None
     try:
-        with store.tx() as db:
+        with store.read() as db:
             ctx = _extract_turn_context(db, clean_tid)
             if not ctx:
                 return None
@@ -592,7 +592,7 @@ def resolve_task_followup_hint(
     clean_tid = str(tid or "").strip()
     if not clean_tid:
         return {"hint": None}
-    with store.tx() as db:
+    with store.read() as db:
         cur = get_task_followup_hint(db, store.root, clean_tid, chat_fn=chat_fn)
     if not cur:
         return {"hint": None}
@@ -603,7 +603,7 @@ def resolve_task_followup_hint(
     if ev is not None:
         ev.wait(timeout=max(0.5, float(wait_timeout or 9.0)))
 
-    with store.tx() as db:
+    with store.read() as db:
         latest = get_task_followup_hint(db, store.root, clean_tid, chat_fn=chat_fn)
     if latest and wait_llm:
         # Once the caller waited on this turn, don't ask it to immediately re-request.

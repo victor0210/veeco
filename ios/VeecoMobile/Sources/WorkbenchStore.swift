@@ -76,11 +76,7 @@ final class WorkbenchStore {
 
     init(connection: ConnectionManager) {
         self.connection = connection
-        self.api = connection.makeAPIClient()
-        let client = self.api
-        self.connection.healthProbeHandler = { baseStr, pin in
-            await client.probeHealth(baseURLString: baseStr, pinnedSHA256: pin)
-        }
+        self.api = connection.api
         self.hydrateFromLocalCacheIfMatching()
         self.connection.onReadyForSync = { [weak self] in
             await self?.refresh(force: false)
@@ -392,6 +388,13 @@ final class WorkbenchStore {
 
     var activeBotThread: AgentThreadDetail? {
         botThreads[activeBot.id]
+    }
+
+    // An empty chat scope leaves project selection to the secretary.
+    var botChatLine: String {
+        let bot = activeBot
+        if !bot.isMaster && !bot.line.isEmpty { return bot.line }
+        return selectedLineID
     }
 
     var otherBotsHaveUrgentWork: Bool {
@@ -966,7 +969,8 @@ final class WorkbenchStore {
         attachments: [UploadedAttachment] = [],
         agentOverride: String? = nil,
         modelOverride: String? = nil,
-        effortOverride: String? = nil
+        effortOverride: String? = nil,
+        speedOverride: String? = nil
     ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isSendingChat else { return }
@@ -980,18 +984,14 @@ final class WorkbenchStore {
             if !bot.threadId.isEmpty { return bot.threadId }
             return nil
         }()
-        let resolvedLine: String = {
-            if !bot.isMaster && !bot.line.isEmpty { return bot.line }
-            if let tLine = existingThread?.line, !tLine.isEmpty { return tLine }
-            if !selectedLineID.isEmpty { return selectedLineID }
-            return defaultLineID
-        }()
+        let resolvedLine = botChatLine
 
         let cleanAgent = (agentOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedAgent = cleanAgent.isEmpty ? "auto" : cleanAgent
         let modelParams = ModelParams(
             model: (modelOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-            effort: (effortOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            effort: (effortOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            speed: (speedOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         )
 
         isSendingChat = true
@@ -1018,7 +1018,7 @@ final class WorkbenchStore {
             let resp = try await api.sendAgentChat(
                 threadId: existingThreadID,
                 line: resolvedLine,
-                message: effectiveMsg,
+                message: trimmed, // The fallback is display-only, never a user instruction.
                 agent: resolvedAgent,
                 createNew: existingThreadID == nil,
                 attachmentIDs: attachments.map(\.id),
@@ -1054,7 +1054,7 @@ final class WorkbenchStore {
             }
             if let members = resp.state?.botGroup?.members, !members.isEmpty {
                 applyFetchedBotMembers(members)
-            } else if let members = try? await api.fetchBotGroup(line: ""), !members.isEmpty {
+            } else if botMembers.isEmpty, let members = try? await api.fetchBotGroup(line: ""), !members.isEmpty {
                 applyFetchedBotMembers(members)
             }
             botThreadETags.removeValue(forKey: botID)

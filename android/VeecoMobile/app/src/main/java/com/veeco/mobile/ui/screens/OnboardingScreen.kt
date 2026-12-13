@@ -206,12 +206,14 @@ fun PairAuthorizationScreen(
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    "请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。",
-                    color = c.secondaryInk,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp
-                )
+                if (!connState.needsRelayAddress) {
+                    Text(
+                        "请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。",
+                        color = c.secondaryInk,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
             }
 
             if (connState.statusMessage.isNotBlank()) {
@@ -220,39 +222,52 @@ fun PairAuthorizationScreen(
                     color = c.warn.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(connState.statusMessage, color = c.warn, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+                    Text(connState.statusMessage, color = c.ink, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
                 }
             }
 
-            OutlinedTextField(
-                value = pairCode,
-                onValueChange = { pairCode = it },
-                placeholder = { Text("输入一次性配对码") },
-                singleLine = true,
-                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-                onClick = {
-                    scope.launch {
-                        isSubmitting = true
-                        val ok = connection.submitPairCode(pairCode)
-                        isSubmitting = false
-                        if (ok) pairCode = ""
-                    }
-                },
-                enabled = !isSubmitting && pairCode.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk)
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.onInk)
+            if (connState.needsRelayAddress) {
+                Button(
+                    onClick = onOpenManual,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk)
+                ) {
+                    Icon(Icons.Rounded.Link, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
+                    Text("粘贴完整绑定链接", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text("验证并进入工作台", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it },
+                    placeholder = { Text("输入一次性配对码") },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        scope.launch {
+                            isSubmitting = true
+                            val ok = connection.submitPairCode(pairCode)
+                            isSubmitting = false
+                            if (ok) pairCode = ""
+                        }
+                    },
+                    enabled = !isSubmitting && !connState.isPairing && pairCode.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk)
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.onInk)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("验证并进入工作台", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
 
             OutlinedButton(
@@ -288,6 +303,7 @@ fun ManualConfigSheet(
     val c = VeecoTheme.colors
     val existing = connection.state.collectAsState().value.profile
     var pasteURI by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
     var hostname by remember { mutableStateOf(initialHost.ifBlank { existing?.hostname.orEmpty() }) }
     var lanURL by remember { mutableStateOf(initialLan.ifBlank { existing?.lanURL.orEmpty() }) }
     var remoteURL by remember { mutableStateOf(existing?.tailscaleURL.orEmpty()) }
@@ -315,6 +331,16 @@ fun ManualConfigSheet(
                 TextButton(onClick = onDismiss) { Text("关闭", color = c.secondaryInk) }
             }
 
+            validationError?.takeIf { it.isNotBlank() }?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.warn.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(err, color = c.ink, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+                }
+            }
+
             OutlinedTextField(
                 value = pasteURI,
                 onValueChange = { pasteURI = it },
@@ -326,7 +352,12 @@ fun ManualConfigSheet(
             if (pasteURI.isNotBlank()) {
                 Button(
                     onClick = {
-                        if (connection.applyPairInput(pasteURI)) onDismiss()
+                        if (connection.applyPairInput(pasteURI)) {
+                            validationError = null
+                            onDismiss()
+                        } else {
+                            validationError = connection.state.value.statusMessage
+                        }
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.onInk),
@@ -357,7 +388,7 @@ fun ManualConfigSheet(
             OutlinedTextField(
                 value = remoteURL,
                 onValueChange = { remoteURL = it },
-                label = { Text("远程地址（可选，自托管中继或 *.ts.net）") },
+                label = { Text("远程地址（云中继需含 /t/节点 ID）") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -382,7 +413,10 @@ fun ManualConfigSheet(
             Button(
                 onClick = {
                     if (connection.saveManualConfig(hostname, lanURL, remoteURL, certFP, pairCode)) {
+                        validationError = null
                         onDismiss()
+                    } else {
+                        validationError = connection.state.value.statusMessage
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(48.dp),

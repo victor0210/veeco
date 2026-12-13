@@ -27,7 +27,10 @@ final class ConnectionManager {
 
     var onReadyForSync: (@MainActor () async -> Void)?
     var onProfileUnbound: (@MainActor () -> Void)?
-    var healthProbeHandler: (@Sendable (String, String) async -> Bool)?
+    @ObservationIgnored lazy var api = makeAPIClient()
+    private var probeRevision = 0
+    private(set) var isPairing = false
+    private(set) var needsRelayAddress = false
 
     private var lastWorkingBaseURL: String? {
         get {
@@ -82,7 +85,7 @@ final class ConnectionManager {
         profile != nil && !activeChannel.isOnline && !isProbing && hasCompletedInitialProbe
     }
 
-    func makeAPIClient() -> VeecoAPIClient {
+    private func makeAPIClient() -> VeecoAPIClient {
         VeecoAPIClient(
             baseURLProvider: { [weak self] in
                 self?.activeURL
@@ -123,7 +126,7 @@ final class ConnectionManager {
             let clean = PairPayload.normalizeBaseURL(simURL)
             if !clean.isEmpty {
                 let host = argValue("--veeco-sim-host") ?? "MacBook Pro"
-                let remote = argValue("--veeco-sim-remote") ?? ""
+                let remote = PairPayload.normalizeBaseURL(argValue("--veeco-sim-remote") ?? "")
                 let next = HostProfile(
                     hostname: host,
                     lanURL: clean,
@@ -148,25 +151,32 @@ final class ConnectionManager {
             statusMessage = "无法识别配对二维码或链接"
             return false
         }
-        var next = profile ?? HostProfile(
-            hostname: parsed.hostname,
-            lanURL: "",
-            tailscaleURL: "",
-            certSHA256: "",
-            preference: .auto
-        )
-        if !parsed.hostname.isEmpty { next.hostname = parsed.hostname }
-        if !parsed.lanURL.isEmpty { next.lanURL = parsed.lanURL }
-        if !parsed.tailscaleURL.isEmpty { next.tailscaleURL = parsed.tailscaleURL }
-        if parsed.certSHA256.count == 64 { next.certSHA256 = parsed.certSHA256 }
+        // A new link describes its own target. Do not race a previous Mac for this code.
+        let next = HostProfile(hostname: parsed.hostname, lanURL: parsed.lanURL,
+                               tailscaleURL: parsed.tailscaleURL, certSHA256: parsed.certSHA256,
+                               preference: profile?.preference ?? .auto)
+        return configure(next, code: parsed.code)
+    }
 
+    private func configure(_ next: HostProfile, code: String) -> Bool {
+        guard !RelayEndpoint.isInvalid(next.lanURL), !RelayEndpoint.isInvalid(next.remoteURL) else {
+            statusMessage = RelayEndpoint.addressHelp
+            return false
+        }
+        guard !isPairing else {
+            statusMessage = "正在配对，请稍候"
+            return false
+        }
+        probeRevision += 1
+        activeURL = nil
+        activeChannel = .offline
+        needsRelayAddress = false
         profile = next
         KeychainStore.saveProfile(next)
-        if !parsed.code.isEmpty {
-            pendingPairCode = parsed.code
-        }
-        requiresPairing = false
-        statusMessage = "已绑定 \(next.hostname)，正在建立连接…"
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingPairCode = clean.isEmpty ? nil : clean
+        requiresPairing = !clean.isEmpty
+        statusMessage = "正在连接 \(next.hostname)…"
         Task { await resolveEndpoint(forceReconnect: true) }
         return true
     }
@@ -194,15 +204,7 @@ final class ConnectionManager {
             certSHA256: cleanFP,
             preference: profile?.preference ?? .auto
         )
-        profile = next
-        KeychainStore.saveProfile(next)
-        let code = pairCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !code.isEmpty {
-            pendingPairCode = code
-        }
-        requiresPairing = false
-        Task { await resolveEndpoint(forceReconnect: true) }
-        return true
+        return configure(next, code: pairCode)
     }
 
     func submitPairCode(_ code: String) async -> Bool {
@@ -211,23 +213,36 @@ final class ConnectionManager {
             statusMessage = "请输入 15 分钟内有效的配对码"
             return false
         }
-        if activeURL == nil {
-            pendingPairCode = clean
-            await resolveEndpoint(forceReconnect: true)
-            return isConnectedAndPaired
+        guard !isPairing else { return false }
+        if let base = activeURL {
+            return await pair(clean, at: base)
         }
-        let client = makeAPIClient()
+        pendingPairCode = clean
+        await resolveEndpoint(forceReconnect: true)
+        return isConnectedAndPaired
+    }
+
+    private func pair(_ code: String, at base: URL) async -> Bool {
+        guard !isPairing, let target = profile else { return false }
+        isPairing = true
+        defer { isPairing = false }
+        let revision = probeRevision
+        pendingPairCode = nil
         do {
-            try await client.pair(code: clean)
-            pendingPairCode = nil
+            let token = try await api.pair(code: code, at: base, pinnedSHA256: target.normalizedFingerprint)
+            guard probeRevision == revision else { return false }
+            sessionToken = token
+            KeychainStore.saveSessionToken(token)
             requiresPairing = false
             statusMessage = ""
-            await onReadyForSync?()
-            return true
         } catch {
+            guard probeRevision == revision else { return false }
+            requiresPairing = true
             statusMessage = error.localizedDescription
             return false
         }
+        await onReadyForSync?()
+        return true
     }
 
     func switchPreference(_ pref: EndpointPreference) {
@@ -239,6 +254,9 @@ final class ConnectionManager {
     }
 
     func unbindProfile() {
+        probeRevision += 1
+        isProbing = false
+        needsRelayAddress = false
         lastWorkingBaseURL = nil
         KeychainStore.clearProfile()
         profile = nil
@@ -258,56 +276,54 @@ final class ConnectionManager {
             hasCompletedInitialProbe = true
             return
         }
-        if isProbing && !forceReconnect {
-            return
-        }
+        guard !isPairing, !isProbing || forceReconnect else { return }
+        probeRevision += 1
+        let revision = probeRevision
         isProbing = true
         defer {
-            isProbing = false
-            hasCompletedInitialProbe = true
+            if revision == probeRevision {
+                isProbing = false
+                hasCompletedInitialProbe = true
+            }
         }
 
         let candidates = buildCandidates(for: current)
-        let winner: (ActiveChannel, URL)?
-        if current.preference == .auto, candidates.count > 1 {
-            winner = await raceCandidates(candidates, pinnedSHA256: current.normalizedFingerprint)
-        } else {
-            winner = await probeSequentially(candidates, pinnedSHA256: current.normalizedFingerprint)
-        }
-
-        if let (channel, url) = winner {
-            activeChannel = channel
+        let result = await selectEndpoint(candidates, profile: current)
+        guard revision == probeRevision, !Task.isCancelled else { return }
+        if result.health == .ready, let url = URL(string: result.base) {
+            needsRelayAddress = false
+            activeChannel = result.channel
             activeURL = url
             lastWorkingBaseURL = url.absoluteString
             statusMessage = ""
-
             if let code = pendingPairCode, !code.isEmpty {
-                // Atomically consume one-time pair code before network await to prevent duplicate POST /api/pair.
-                pendingPairCode = nil
-                let client = makeAPIClient()
-                do {
-                    try await client.pair(code: code)
-                    requiresPairing = false
-                } catch {
-                    if (sessionToken ?? "").isEmpty {
-                        requiresPairing = true
-                        statusMessage = error.localizedDescription
-                        return
-                    }
-                }
-            } else if (sessionToken ?? "").isEmpty {
+                _ = await pair(code, at: url)
+                return
+            }
+            if (sessionToken ?? "").isEmpty {
                 requiresPairing = true
                 statusMessage = "已连通 \(current.hostname)，请输入桌面配对码完成授权"
                 return
             }
-
             await onReadyForSync?()
             return
         }
 
         activeURL = nil
         activeChannel = .offline
-        statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+        needsRelayAddress = result.health == .invalidRelay
+        switch result.health {
+        case .invalidRelay:
+            requiresPairing = true
+            pendingPairCode = nil
+            statusMessage = RelayEndpoint.addressHelp
+        case .offline:
+            statusMessage = "目标 Mac 当前离线，请检查电脑网络和云中继连接。"
+        case .timedOut:
+            statusMessage = "连接超时，请重试或切换到局域网。"
+        default:
+            statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+        }
     }
 
     func handleTransportFailure() async {
@@ -315,49 +331,42 @@ final class ConnectionManager {
         await resolveEndpoint(forceReconnect: false)
     }
 
-    private func probeSequentially(
-        _ candidates: [(ActiveChannel, String)],
-        pinnedSHA256: String
-    ) async -> (ActiveChannel, URL)? {
-        let probe = healthProbeHandler ?? Self.probeHealthStatic
-        for (channel, baseStr) in candidates {
-            if await probe(baseStr, pinnedSHA256),
-               let url = URL(string: baseStr) {
-                return (channel, url)
-            }
-        }
-        return nil
+    private struct Probe: Sendable {
+        let channel: ActiveChannel
+        let base: String
+        let health: EndpointHealth
     }
 
-    /// Happy-Eyeballs race: gives the primary candidate a 140ms head-start, then races fallbacks in parallel
-    /// so cellular/away users connect via Cloudflare/Tailscale in ~250ms instead of waiting for a 2s LAN timeout.
-    private func raceCandidates(
-        _ candidates: [(ActiveChannel, String)],
-        pinnedSHA256: String
-    ) async -> (ActiveChannel, URL)? {
-        let probe = healthProbeHandler ?? Self.probeHealthStatic
-        return await withTaskGroup(of: (ActiveChannel, URL)?.self) { group in
-            for (index, item) in candidates.enumerated() {
-                let (channel, baseStr) = item
+    private func selectEndpoint(_ candidates: [(ActiveChannel, String)], profile: HostProfile) async -> Probe {
+        let client = api
+        let pin = profile.normalizedFingerprint
+        let race = profile.preference == .auto
+        // Invalid saved endpoints never enter the race or take the last-working head start.
+        let valid = candidates.filter { !RelayEndpoint.isInvalid($0.1) }
+        var failure = Probe(channel: .offline, base: "", health: valid.count < candidates.count ? .invalidRelay : .unavailable)
+        return await withTaskGroup(of: Probe.self) { group in
+            for (index, candidate) in valid.enumerated() {
+                let (channel, base) = candidate
                 group.addTask {
-                    if index > 0 {
+                    if race && index > 0 {
                         try? await Task.sleep(nanoseconds: UInt64(index) * 140_000_000)
-                        if Task.isCancelled { return nil }
                     }
-                    let ok = await probe(baseStr, pinnedSHA256)
-                    if ok, let url = URL(string: baseStr) {
-                        return (channel, url)
-                    }
-                    return nil
+                    let health = await client.probeHealth(baseURLString: base, pinnedSHA256: pin)
+                    return Probe(channel: channel, base: base, health: health)
+                }
+                if !race, let result = await group.next() {
+                    if result.health == .ready { return result }
+                    if result.health.failurePriority > failure.health.failurePriority { failure = result }
                 }
             }
             for await result in group {
-                if let winner = result {
+                if result.health == .ready {
                     group.cancelAll()
-                    return winner
+                    return result
                 }
+                if result.health.failurePriority > failure.health.failurePriority { failure = result }
             }
-            return nil
+            return failure
         }
     }
 
@@ -406,39 +415,6 @@ final class ConnectionManager {
             }
         }
         return list
-    }
-
-    private func probeHealth(baseURLString: String, pinnedSHA256: String) async -> Bool {
-        await Self.probeHealthStatic(baseURLString: baseURLString, pinnedSHA256: pinnedSHA256)
-    }
-
-    private nonisolated static func probeHealthStatic(baseURLString: String, pinnedSHA256: String) async -> Bool {
-        var clean = baseURLString
-        while clean.hasSuffix("/") { clean.removeLast() }
-        guard let url = URL(string: "\(clean)/health") else { return false }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 1.8
-        config.timeoutIntervalForResource = 2.5
-        let delegate = PinnedProbeDelegate(pinnedSHA256: pinnedSHA256)
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return false
-            }
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let ok = obj["ok"] as? Bool {
-                return ok
-            }
-            return true
-        } catch {
-            return false
-        }
     }
 
     private func startNetworkMonitor() {

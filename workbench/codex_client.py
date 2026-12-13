@@ -27,6 +27,10 @@ class CodexAppServerUnavailableError(RuntimeError):
     """Raised when the target binary does not support `app-server` or fails handshake."""
 
 
+class CodexHandshakeError(CodexAppServerUnavailableError):
+    """Connection setup failed before any model turn was submitted."""
+
+
 _CAP_LOCK = threading.Lock()
 _BINARY_CAPS: dict[tuple[str, int], bool] = {}
 
@@ -54,7 +58,7 @@ def _idle_ttl_sec() -> float:
         return 900.0
 
 
-def supports_app_server(codex_bin: str) -> bool:
+def supports_app_server(codex_bin: str, *, timeout: float = 2.0) -> bool:
     """Fast cached capability check so unit-test CLI stubs fall back in <15ms."""
     clean = str(codex_bin or "").strip()
     if not clean:
@@ -76,10 +80,14 @@ def supports_app_server(codex_bin: str) -> bool:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=2.0,
+            timeout=min(2.0, timeout),
         )
         out = str(proc.stdout or "").lower()
         ok = proc.returncode == 0 and ("--stdio" in out or "app server" in out)
+    except subprocess.TimeoutExpired:
+        if timeout < 2.0:
+            return False  # A short caller budget cannot establish binary capability.
+        ok = False
     except Exception:
         ok = False
     with _CAP_LOCK:
@@ -608,6 +616,7 @@ def warmup_router_async(
     base_dir: Path | str,
     src_codex_home: str = "",
     work_dir: str = "",
+    explicit_model: str = "",
     env: dict[str, str] | None = None,
 ) -> None:
     """Pre-start the tool-disabled sandbox `quick` app-server worker used by lightweight multimodal routing."""
@@ -630,7 +639,7 @@ def warmup_router_async(
                 store_root="",
                 line="router",
                 exec_mode="sandbox",
-                explicit_model="",
+                explicit_model=str(explicit_model or "").strip(),
                 full_local=False,
                 include_mcp=False,
                 disable_tools=True,
@@ -831,12 +840,24 @@ def run_codex_app_server_turn(
     still_owned: Callable[[], bool] | None = None,
     idle_timeout: float = 0.0,
     max_wall: float = 0.0,
+    request_deadline: float | None = None,
     on_live_update: Callable[[str, list[str]], None] | None = None,
     on_stream_event: Callable[[str, dict], None] | None = None,
 ) -> dict[str, Any]:
     """Run one turn on a warm `codex app-server` instance with live SSE delta streaming."""
-    if not supports_app_server(codex_bin):
-        raise CodexAppServerUnavailableError("当前 codex 二进制不支持 app-server 子命令")
+    def remaining(cap):
+        if request_deadline is None:
+            return cap
+        left = request_deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Codex 请求已超时")
+        return min(cap, left)
+
+    if request_deadline is None:
+        if not supports_app_server(codex_bin):
+            raise CodexAppServerUnavailableError("当前 codex 二进制不支持 app-server 子命令")
+    elif not supports_app_server(codex_bin, timeout=remaining(2.0)):
+        raise CodexHandshakeError("当前 codex 二进制不支持 app-server 子命令")
 
     t0 = time.monotonic()
     first_mono = 0.0
@@ -850,7 +871,8 @@ def run_codex_app_server_turn(
         tid=tid,
         prefer_quick=prefer_quick,
         preferred_thread_id=clean_resume_tid,
-        still_owned=still_owned,
+        still_owned=(still_owned if request_deadline is None else
+                     lambda: time.monotonic() < request_deadline and (still_owned is None or still_owned())),
     )
     thread_id = ""
     turn_id = ""
@@ -1015,7 +1037,7 @@ def run_codex_app_server_turn(
                 return
             turn_completed = True
             st = str(turn_obj.get("status") or "").lower()
-            if st == "failed":
+            if st == "failed" or (request_deadline is not None and st != "completed"):
                 turn_failed = True
                 err_o = turn_obj.get("error") if isinstance(turn_obj.get("error"), dict) else {}
                 turn_error_msg = str(err_o.get("message") or turn_error_msg or "Codex 回合执行失败")
@@ -1025,7 +1047,12 @@ def run_codex_app_server_turn(
 
     session_resumed = False
     try:
-        was_warm, init_ms = client.ensure_started(init_timeout=18.0)
+        try:
+            was_warm, init_ms = client.ensure_started(init_timeout=remaining(18.0))
+        except CodexAppServerUnavailableError as exc:
+            if request_deadline is None:
+                raise
+            raise CodexHandshakeError(str(exc)) from exc
         client._drain_queue()
         # Inject task-specific env vars via shell_environment_policy / cwd context when needed
         t_sess0 = time.monotonic()
@@ -1044,9 +1071,10 @@ def run_codex_app_server_turn(
                 th_p["model"] = model
             if service_tier:
                 th_p["serviceTier"] = service_tier
+            remaining(15.0)
             rid_s = client._next_id()
             client._send({"jsonrpc": "2.0", "id": rid_s, "method": "thread/start", "params": th_p})
-            resp_s = client._wait_response(rid_s, timeout=15.0, abort_ev=abort_ev, still_owned=still_owned)
+            resp_s = client._wait_response(rid_s, timeout=remaining(15.0), abort_ev=abort_ev, still_owned=still_owned)
             if "error" in resp_s:
                 err_m = str((resp_s.get("error") or {}).get("message") or resp_s.get("error"))
                 raise Problem(f"Codex 创建会话失败：{err_m[:220]}", 502)
@@ -1078,7 +1106,7 @@ def run_codex_app_server_turn(
                     res_p["serviceTier"] = service_tier
                 rid_r = client._next_id()
                 client._send({"jsonrpc": "2.0", "id": rid_r, "method": "thread/resume", "params": res_p})
-                resp_r = client._wait_response(rid_r, timeout=15.0, abort_ev=abort_ev, still_owned=still_owned)
+                resp_r = client._wait_response(rid_r, timeout=remaining(15.0), abort_ev=abort_ev, still_owned=still_owned)
                 if "error" not in resp_r:
                     r_res = resp_r.get("result") if isinstance(resp_r.get("result"), dict) else {}
                     if r_res.get("model"):
@@ -1123,16 +1151,17 @@ def run_codex_app_server_turn(
             return tp
 
         turn_params = _build_turn_params(thread_id, eff_prompt, eff_image_paths)
+        remaining(20.0)
         rid_turn = client._next_id()
         client._send({"jsonrpc": "2.0", "id": rid_turn, "method": "turn/start", "params": turn_params})
         resp_turn = client._wait_response(
             rid_turn,
-            timeout=20.0,
+            timeout=remaining(20.0),
             abort_ev=abort_ev,
             still_owned=still_owned,
             on_notification=_on_notif,
         )
-        if "error" in resp_turn and session_resumed:
+        if "error" in resp_turn and session_resumed and request_deadline is None:
             # Transparent fallback if in-memory/persisted thread was evicted server-side
             client._loaded_threads.discard(thread_id)
             thread_id = _start_fresh_thread()
@@ -1145,7 +1174,7 @@ def run_codex_app_server_turn(
             client._send({"jsonrpc": "2.0", "id": rid_turn, "method": "turn/start", "params": turn_params})
             resp_turn = client._wait_response(
                 rid_turn,
-                timeout=20.0,
+                timeout=remaining(20.0),
                 abort_ev=abort_ev,
                 still_owned=still_owned,
                 on_notification=_on_notif,
@@ -1183,7 +1212,7 @@ def run_codex_app_server_turn(
                 raise Problem(f"codex 连续 {max(1, round(idle_timeout / 60))} 分钟无输出或进展，已中止并释放工位")
 
             try:
-                kind, payload = client._msg_q.get(timeout=0.25)
+                kind, payload = client._msg_q.get(timeout=remaining(0.25))
             except queue.Empty:
                 if client.proc is None or client.proc.poll() is not None:
                     err_s = " | ".join(list(client._stderr_tail)[-4:])[:220]
@@ -1194,7 +1223,7 @@ def run_codex_app_server_turn(
             if kind == "eof":
                 err_s = " | ".join(list(client._stderr_tail)[-4:])[:220]
                 client.close()
-                if "".join(text_chunks).strip() or fallback_msg_text.strip():
+                if request_deadline is None and ("".join(text_chunks).strip() or fallback_msg_text.strip()):
                     break
                 raise Problem(f"codex 连接意外断开：{err_s}", 502)
             if kind == "err":
@@ -1212,6 +1241,11 @@ def run_codex_app_server_turn(
                 _on_notif(str(payload["method"]), n_params)
 
         client._last_used = time.monotonic()
+    except Exception:
+        # Never return a client with an unresolved turn to the quick pool.
+        if request_deadline is not None:
+            client.close()
+        raise
     finally:
         if tid:
             with _ACTIVE_TURNS_LOCK:
@@ -1219,7 +1253,7 @@ def run_codex_app_server_turn(
         client._turn_lock.release()
 
     final_text = ("".join(final_chunks).strip() or fallback_msg_text.strip() or "".join(text_chunks).strip())
-    if turn_failed and not final_text:
+    if turn_failed and (request_deadline is not None or not final_text):
         raise Problem(f"codex 执行失败：{turn_error_msg[:240]}", 502)
     if not final_text:
         detail = f"：{turn_error_msg[:200]}" if turn_error_msg else ""

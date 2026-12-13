@@ -525,9 +525,11 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                     self.assertNotIn("live_seq", by_id[active_cid])
                     self.assertNotIn("current_title", by_id[active_cid])
                     self.assertNotIn("model_params", by_id[active_cid])
-                    self.assertEqual(by_id[arch_cid]["delivery_excerpt"], "")
-                    self.assertEqual(by_id[arch_cid]["body_excerpt"], "")
-                    self.assertIsNone(by_id[arch_cid]["track"])
+                    # Lite omits empty fields, but must retain the active delivery preview.
+                    self.assertIn("第一项验证通过", by_id[active_cid]["delivery_excerpt"])
+                    self.assertNotIn("delivery_excerpt", by_id[arch_cid])
+                    self.assertNotIn("body_excerpt", by_id[arch_cid])
+                    self.assertNotIn("track", by_id[arch_cid])
 
                     tips_lite = lite_mob.get("tips", [])
                     self.assertEqual(len(tips_lite), 1)
@@ -931,7 +933,8 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                     return {"output": f"ok-{job['id']}"}
 
                 stop = threading.Event()
-                with patch.object(agents, "run_agent", side_effect=_fake_run_agent):
+                with (patch.object(agents, "run_agent", side_effect=_fake_run_agent),
+                      patch("workbench.followup_hints.schedule_followup_hint_async", return_value=None)):
                     th = threading.Thread(
                         target=agents.loop,
                         args=(s, stop),
@@ -957,6 +960,13 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                         stop.set()
                         agents.wake_workers()
                         th.join(timeout=2.0)
+                        # 'done' is committed before post-processing. Drain this test's
+                        # workers before removing the temporary database.
+                        names = {"veeco-job-" + cid[:8] for cid in cids}
+                        for worker in threading.enumerate():
+                            if worker.name in names:
+                                worker.join(timeout=2)
+                                self.assertFalse(worker.is_alive(), worker.name)
         finally:
             if old_workers is None:
                 os.environ.pop("APLIOT_WORKERS", None)
@@ -1006,7 +1016,8 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                     return {"output": f"cap-{job['id']}"}
 
                 stop = threading.Event()
-                with patch.object(agents, "run_agent", side_effect=_fake_run_agent):
+                with (patch.object(agents, "run_agent", side_effect=_fake_run_agent),
+                      patch("workbench.followup_hints.schedule_followup_hint_async", return_value=None)):
                     th = threading.Thread(
                         target=agents.loop,
                         args=(s, stop),
@@ -1031,6 +1042,13 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                         stop.set()
                         agents.wake_workers()
                         th.join(timeout=2.0)
+                        # 'done' is committed before post-processing. Drain this test's
+                        # workers before removing the temporary database.
+                        names = {"veeco-job-" + cid[:8] for cid in cids}
+                        for worker in threading.enumerate():
+                            if worker.name in names:
+                                worker.join(timeout=2)
+                                self.assertFalse(worker.is_alive(), worker.name)
         finally:
             if old_workers is None:
                 os.environ.pop("APLIOT_WORKERS", None)

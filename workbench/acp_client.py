@@ -573,6 +573,7 @@ class _AcpWorker:
         still_owned: Callable[[], bool] | None = None,
         idle_timeout: float = 0.0,
         max_wall: float = 0.0,
+        request_deadline: float | None = None,
         on_live_update: Callable[[str, list[str]], None] | None = None,
         on_stream_event: Callable[[str, dict], None] | None = None,
         _lock_held: bool = False,
@@ -587,6 +588,8 @@ class _AcpWorker:
                     break
         try:
             turn_deadline = (time.monotonic() + float(max_wall)) if max_wall and max_wall > 0 else 0.0
+            if request_deadline is not None:
+                turn_deadline = min(turn_deadline or request_deadline, request_deadline)
 
             def _wall_timeout(cap: float) -> float:
                 if turn_deadline <= 0:
@@ -939,6 +942,8 @@ class _AcpWorker:
                             "data": str(ib["data"]),
                             "mimeType": str(ib["mimeType"]),
                         })
+                if request_deadline is not None:
+                    _wall_timeout(1.0)  # Do not submit after a delayed handshake.
                 self._send({
                     "jsonrpc": "2.0",
                     "id": rid_p,
@@ -1255,10 +1260,13 @@ def run_agy_acp_turn(
     still_owned: Callable[[], bool] | None = None,
     idle_timeout: float = 0.0,
     max_wall: float = 0.0,
+    request_deadline: float | None = None,
     on_live_update: Callable[[str, list[str]], None] | None = None,
     on_stream_event: Callable[[str, dict], None] | None = None,
 ) -> dict[str, Any]:
     outer_deadline = (time.monotonic() + float(max_wall)) if max_wall and max_wall > 0 else 0.0
+    if request_deadline is not None:
+        outer_deadline = min(outer_deadline or request_deadline, request_deadline)
     cur_resume_sid = str(resume_session_id or "").strip()
     cur_prompt = prompt
     cur_image_blocks = image_blocks
@@ -1274,10 +1282,15 @@ def run_agy_acp_turn(
             env=env,
             lane=lane,
             preferred_session_id=cur_resume_sid,
-            still_owned=still_owned,
+            still_owned=(still_owned if request_deadline is None else
+                         lambda: time.monotonic() < outer_deadline and (still_owned is None or still_owned())),
             on_live_update=on_live_update,
         )
         try:
+            if request_deadline is not None:
+                rem_wall = outer_deadline - time.monotonic()
+                if rem_wall < 0.5:
+                    raise Problem("antigravity (ACP) 执行超时", 504)
             return worker.run_turn(
                 tid=tid,
                 prompt=cur_prompt,
@@ -1296,11 +1309,15 @@ def run_agy_acp_turn(
                 still_owned=still_owned,
                 idle_timeout=idle_timeout,
                 max_wall=rem_wall if outer_deadline > 0 else max_wall,
+                **({"request_deadline": outer_deadline} if request_deadline is not None else {}),
                 on_live_update=on_live_update,
                 on_stream_event=on_stream_event,
                 _lock_held=True,
             )
         except (_AcpRetryablePreToolError, _AcpResumeFallbackError):
+            # An inline model error is already a submitted prompt, even with no tools.
+            if request_deadline is not None:
+                raise
             if attempt == 0 and (outer_deadline <= 0 or (outer_deadline - time.monotonic()) >= 3.0):
                 if cur_resume_sid:
                     cur_resume_sid = ""

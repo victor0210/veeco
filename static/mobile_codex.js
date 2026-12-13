@@ -1069,9 +1069,9 @@ function renderMobileTabbar() {
   const activeTab = (page === 'mhome' || page === 'mdeliveries') ? 'mhome'
     : ((page === 'bot' || page === 'today' || page === 'agent') ? 'bot' : 'mterminal');
   const tabs = [
-    { id: 'mhome', label: '看板', cmd: 'mhome', key: '', icon: ICONS.inbox, badge: attentionCount, subDot: !attentionCount && unackedCount > 0 },
-    { id: 'bot', label: 'Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.spark || ICONS.chat, badge: 0 },
-    { id: 'mterminal', label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.sliders || ICONS.laptop, channelTone: term.channel?.tone || 'muted' },
+    { id: 'mhome', label: '看板', cmd: 'mhome', key: '', icon: ICONS.mobileBoardTab, activeIcon: ICONS.mobileBoardTabActive, badge: attentionCount, subDot: !attentionCount && unackedCount > 0 },
+    { id: 'bot', label: 'Bot', cmd: 'page', key: 'bot', icon: ICONS.mobileBotTab, activeIcon: ICONS.mobileBotTabActive, badge: 0 },
+    { id: 'mterminal', label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.mobileWorkbenchTab, activeIcon: ICONS.mobileWorkbenchTabActive, channelTone: term.channel?.tone || 'muted' },
   ];
   host.hidden = false;
   host.innerHTML = tabs.map(tb => {
@@ -1081,7 +1081,7 @@ function renderMobileTabbar() {
     else if (tb.subDot) ind = `<i class="mc-tab-dot is-ok" aria-hidden="true"></i>`;
     else if (tb.channelTone) ind = `<i class="mc-tab-dot is-${tb.channelTone}" aria-hidden="true"></i>`;
     return `<button type="button" class="mc-tab-btn ${isAct ? 'is-active' : ''}" data-cmd="${tb.cmd}" data-key="${esc(tb.key)}" aria-current="${isAct ? 'page' : 'false'}">`+
-      `<span class="mc-tab-ico">${tb.icon}${ind}</span>`+
+      `<span class="mc-tab-ico">${isAct ? tb.activeIcon : tb.icon}${ind}</span>`+
       `<span class="mc-tab-lbl">${esc(tb.label)}</span>`+
     `</button>`;
   }).join('');

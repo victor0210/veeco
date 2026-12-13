@@ -1298,10 +1298,54 @@ def _build_task_auto_graph(
     return nodes_out, edges_out
 
 
+def graph_needs_external_sync(db, matter: dict[str, Any]) -> bool:
+    """Fast read-only check: return True only when bot_task_nodes may drift from linked external entities."""
+    mid = str(matter.get("id") or "").strip()
+    if not mid:
+        return False
+    links = ss.list_matter_links(db, mid, exclude_kinds=("feishu_item",))
+    if not links:
+        return False
+    existing_nodes = rows(db, "SELECT id, status, linked_task_id FROM bot_task_nodes WHERE matter_id=?", (mid,))
+    if any(lk.get("source_kind") in ("workflow_run", "work_track") for lk in links):
+        # Workflow runs / work tracks can mutate asynchronously; sync unless all existing nodes are terminal and no active run exists.
+        if not existing_nodes:
+            return True
+        if any(str(n.get("status") or "") not in ("done", "cancelled") for n in existing_nodes):
+            return True
+    task_ids = [str(lk["source_id"]) for lk in links if lk.get("source_kind") == "task" and lk.get("source_id")]
+    if not task_ids:
+        return False
+    by_task = {str(n["linked_task_id"]): n for n in existing_nodes if n.get("linked_task_id")}
+    # Any non-terminal node in graph requires syncing.
+    if any(str(n.get("status") or "") not in ("done", "cancelled") for n in existing_nodes):
+        return True
+    placeholders = ",".join("?" for _ in task_ids)
+    trows = rows(
+        db,
+        f"SELECT id, status, reason FROM tasks WHERE id IN ({placeholders})",
+        tuple(task_ids),
+    )
+    if not existing_nodes:
+        if any(str(tr.get("status") or "") not in ("done", "cancelled") for tr in trows):
+            return True
+        auto_nodes, _ = _build_task_auto_graph(db, matter, task_ids, [])
+        return len(auto_nodes) >= 2
+    for tr in trows:
+        tid = str(tr["id"])
+        st = str(tr.get("status") or "")
+        if st not in ("done", "cancelled"):
+            return True
+        nd = by_task.get(tid)
+        if nd and _map_task_status_to_node(st, str(tr.get("reason") or "")) != str(nd.get("status") or ""):
+            return True
+    return False
+
+
 def _project_external_sources_into_graph(db, matter: dict[str, Any]) -> None:
     """Auto-project linked tasks, work_tracks, collab links, and workflow runs into bot_task_nodes."""
     mid = matter["id"]
-    links = ss.list_matter_links(db, mid)
+    links = ss.list_matter_links(db, mid, exclude_kinds=("feishu_item",))
     if not links:
         return
     existing_nodes = rows(db, "SELECT * FROM bot_task_nodes WHERE matter_id=?", (mid,))

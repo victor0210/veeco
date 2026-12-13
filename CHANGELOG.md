@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.3.1] - 2026-12-13
+
+### Highlights (English)
+
+- Bot now distinguishes conversation, project inspection and task requests more reliably. Follow-ups keep the confirmed project, and image requests pass attachments to Codex.
+- Review and correct what Bot learns from your feedback. Quick actions leave unsent drafts and references intact.
+- Independent tasks can start in parallel. Task details and follow-up suggestions spend less time waiting for database writes, and the scheduler recovers stalled work after a lease expires.
+- Mobile sync transfers less data. Relay pairing checks node addresses earlier and gives clearer guidance when a connection needs to be set up again.
+
+### 更新摘要（简体中文）
+
+- Bot 更准确地区分闲聊、项目排查和任务请求。追问沿用已确认的项目，发给 Codex 的图片会随请求一起传递。
+- 可查看并纠正 Bot 从反馈中学到的内容。点击快捷操作时保留尚未发送的草稿和引用。
+- 独立任务可并行调度。打开任务详情、加载追问建议时减少数据库写入等待，调度器可在执行租约过期后恢复停滞任务。
+- 移动端同步的数据量更小。中继配对提前校验节点地址，需要重新连接时提供更清晰的指引。
+
+---
+
 ## [v0.3.0] - 2026-12-12
 
 ### Highlights (English)

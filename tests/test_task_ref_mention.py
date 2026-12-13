@@ -1,9 +1,11 @@
 """Unit & integration tests for @-referenced task tags (#task1) and context-continuation injection."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from workbench import agent_core, collab, native_agent, providers
 from workbench.agents import _build_continuation_prompt, _build_prompt
@@ -312,13 +314,14 @@ class TaskRefMentionTests(unittest.TestCase):
                 })
                 confirm(db, [{"id": node_tid, "version": 1}])
                 _complete_round(db, output="初版框架已完成。")
+                thread = agent_core.ensure_thread(db, line="personal", store_root=st.root)
 
-            agent_core.run_local_deterministic_turn(
-                st,
-                "personal",
-                f"结合 #task1 的结论继续补齐回调\n\n[附带上下文]\n- 引用任务 #task1：渠道配置前置方案 (task:{ref_tid})",
-                [],
-                page_context="bot",
+            message = f"结合 #task1 的结论继续补齐回调\n\n[附带上下文]\n- 引用任务 #task1：渠道配置前置方案 (task:{ref_tid})"
+            authored = "结合 #task1 的结论继续补齐回调"
+            runner = Mock(return_value=json.dumps({"intent": "node_interject", "request": authored}))
+            agent_core.chat_turn(
+                st, thread["id"], message, line_override="personal", page_context="bot",
+                cli_agent="codex", cli_qa_runner_fn=runner, include_state=False,
                 focused_context={
                     "focus_kind": "node",
                     "node_slug": "执行节点",
@@ -327,6 +330,13 @@ class TaskRefMentionTests(unittest.TestCase):
                 referenced_task_ids=[ref_tid],
             )
 
+            self.assertEqual(runner.call_count, 2)
+            self.assertIn("渠道配置前置方案", runner.call_args_list[0].kwargs["user_text"])
+            review = json.loads(runner.call_args.kwargs["user_text"])
+            self.assertEqual(review["当前消息"], authored)
+            self.assertNotIn("渠道配置前置方案", runner.call_args.kwargs["user_text"])
+            self.assertNotIn("引用", review)
+            self.assertNotIn("channel_registry", runner.call_args.kwargs["user_text"])
             with st.tx() as db:
                 stored = collab.load_stored_task_references(db, node_tid)
                 self.assertEqual([r["id"] for r in stored], [ref_tid])

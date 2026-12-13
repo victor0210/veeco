@@ -467,17 +467,8 @@ struct ChatTabView: View {
         store.activeBot
     }
 
-    private var activeBotLine: String {
-        if !activeBot.isMaster && !activeBot.line.isEmpty {
-            return activeBot.line
-        }
-        if let tLine = store.activeBotThread?.line, !tLine.isEmpty {
-            return tLine
-        }
-        if !store.selectedLineID.isEmpty {
-            return store.selectedLineID
-        }
-        return store.defaultLineID
+    private var botUploadLine: String {
+        store.botChatLine.isEmpty ? "personal" : store.botChatLine
     }
 
     private var hasExecutionOverride: Bool {
@@ -551,7 +542,7 @@ struct ChatTabView: View {
         .sheet(isPresented: $showPlusSheet) {
             BotAttachmentAndEngineSheet(
                 bot: activeBot,
-                effectiveLineID: activeBotLine,
+                effectiveLineID: store.botChatLine,
                 remainingAttachmentSlots: max(0, TextClean.maxAttachments - pendingAttachments.count - uploadingItems.count),
                 selectedPhotos: $selectedPhotos,
                 agentOverride: $agentOverride,
@@ -990,9 +981,9 @@ struct ChatTabView: View {
 
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Spacer(minLength: 74)
-
+                // Measure the current page before SwiftUI resolves the bottom anchor.
+                // Estimated Markdown heights can place the viewport past the last row.
+                VStack(alignment: .leading, spacing: 14) {
                     if hiddenCount > 0 {
                         Button {
                             Haptics.light()
@@ -1055,6 +1046,7 @@ struct ChatTabView: View {
                         .frame(height: 1)
                         .id("bot-bottom-anchor")
                 }
+                .padding(.top, 88) // Floating header clearance, including row spacing.
                 .padding(.bottom, 12)
             }
             .id("\(activeBot.id)-\(thread.id)")
@@ -1164,30 +1156,21 @@ struct ChatTabView: View {
                     }
                 }
 
-                if !msg.content.isEmpty || !msg.model.isEmpty {
-                    HStack(spacing: 8) {
-                        if !msg.model.isEmpty {
-                            Text(TextClean.compactModelDisplayName(msg.model, maxLength: 22))
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        if !msg.content.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = msg.content
-                                Haptics.light()
-                                store.showToast("已复制内容")
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
-                                    .padding(3)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("复制回复")
-                        }
+                if !msg.content.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = msg.content
+                        Haptics.light()
+                        store.showToast("已复制内容")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .padding(3)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("复制回复")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .padding(.horizontal, 14)
@@ -1391,7 +1374,7 @@ struct ChatTabView: View {
         }
         await store.uploadPickedPhotos(
             items,
-            line: activeBotLine,
+            line: botUploadLine,
             filenamePrefix: "bot",
             existingCount: pendingAttachments.count,
             onPlaceholdersInit: { placeholders in
@@ -1426,7 +1409,7 @@ struct ChatTabView: View {
         }
         do {
             let filename = "camera_\(Int(Date().timeIntervalSince1970)).jpg"
-            let uploaded = try await store.api.uploadImage(line: activeBotLine, filename: filename, data: data)
+            let uploaded = try await store.api.uploadImage(line: botUploadLine, filename: filename, data: data)
             pendingAttachments.append(uploaded)
             Haptics.light()
         } catch {
@@ -1444,7 +1427,7 @@ struct ChatTabView: View {
         defer { isUploadingAttachments = false }
         for url in urls.prefix(slotsLeft) {
             do {
-                let uploaded = try await store.api.uploadFile(line: activeBotLine, fileURL: url)
+                let uploaded = try await store.api.uploadFile(line: botUploadLine, fileURL: url)
                 pendingAttachments.append(uploaded)
             } catch {
                 store.showToast(error.localizedDescription, isError: true)

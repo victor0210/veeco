@@ -220,6 +220,14 @@ if [ "$MODE" = "staged" ]; then
     done
     echo "[veeco-verify] Staged JS/MJS syntax: OK (${#STAGED_JS[@]} files)"
   fi
+  # Run behavioral replays locally even when a change never reaches remote CI.
+  if [ -f tests/test_routing_replay.py ] && ! git diff --cached --quiet -- \
+      tests/routing_replay tests/test_routing_replay.py \
+      workbench/{agent_core,bot_group,bot_hub,composer_models,harness,learning,line_routing,project_inspection,secretary_pulse,server,smart_routing,store,uploads}.py \
+      static/{app,bot}.js 'ios/**/VeecoAPIClient.swift' 'ios/**/WorkbenchStore.swift' \
+      'android/**/VeecoAPIClient.kt' 'android/**/WorkbenchStore.kt'; then
+    PYTHONPATH=. python3 -B tests/test_routing_replay.py --summary
+  fi
   exit 0
 fi
 

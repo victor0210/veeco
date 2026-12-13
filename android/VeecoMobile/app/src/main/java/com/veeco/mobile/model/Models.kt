@@ -12,6 +12,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,13 +73,68 @@ data class HostProfile(
         get() {
             val uri = runCatching { Uri.parse(tailscaleURL) }.getOrNull()
             val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
-            val path = uri?.path.orEmpty()
             return when {
                 host.endsWith(".ts.net") -> ActiveChannel.TAILSCALE
-                path.startsWith("/t/") || host == "m.veeco.dev" -> ActiveChannel.RELAY
+                RelayEndpoint.isRelay(tailscaleURL) -> ActiveChannel.RELAY
                 else -> ActiveChannel.CLOUDFLARE
             }
         }
+}
+
+object RelayEndpoint {
+    const val ADDRESS_HELP =
+        "云中继地址缺少有效节点。请在 Mac「连接手机端」选择「Veeco App」，复制完整链接后重新绑定。"
+
+    private val nodePathRegex = Regex("^/t/[A-Za-z0-9_-]{16,64}/?$")
+
+    private fun isBuiltInHost(host: String?): Boolean {
+        val h = host?.lowercase(Locale.ROOT) ?: return false
+        return h == "m.veeco.dev" || h == "m.veeco.dev."
+    }
+
+    fun isRelay(base: String): Boolean {
+        val trimmed = base.trim()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val path = uri.rawPath.orEmpty()
+        return isBuiltInHost(uri.host) || path.contains("/t/")
+    }
+
+    // Only the built-in relay has a fixed public origin. A self-hosted proxy may add a prefix.
+    fun isInvalid(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: return trimmed.lowercase(Locale.ROOT).contains("m.veeco.dev")
+        if (!isBuiltInHost(uri.host)) return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "https") return true
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return true
+        val path = uri.rawPath.orEmpty()
+        return !nodePathRegex.matches(path)
+    }
+}
+
+enum class EndpointHealth(val failurePriority: Int) {
+    READY(-1),
+    INVALID_RELAY(3),
+    OFFLINE(2),
+    TIMED_OUT(1),
+    UNAVAILABLE(0);
+
+    companion object {
+        fun classify(status: Int, body: String): EndpointHealth {
+            val obj = runCatching { VeecoJson.parseToJsonElement(body).jsonObject }.getOrNull()
+                ?: return UNAVAILABLE
+            val offline = (obj["offline"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
+            if (status == 503 && offline) return OFFLINE
+            if (status !in 200..299) return UNAVAILABLE
+            val service = (obj["service"] as? JsonPrimitive)?.contentOrNull
+            if (service == "veeco-relay") return INVALID_RELAY
+            val ok = (obj["ok"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
+            return if (ok) READY else UNAVAILABLE
+        }
+    }
 }
 
 data class PairPayload(
@@ -116,9 +173,14 @@ data class PairPayload(
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
             val host = uri.host
             if ((scheme == "https" || scheme == "http") && !host.isNullOrBlank()) {
-                val portPart = if (uri.port > 0) ":${uri.port}" else ""
-                val pathPart = uri.path.orEmpty().trimEnd('/')
-                val base = normalizeBaseURL("$scheme://$host$portPart$pathPart")
+                val withoutFragment = trimmed.substringBefore('#').trimEnd('/')
+                val base = if (RelayEndpoint.isInvalid(withoutFragment)) {
+                    withoutFragment
+                } else {
+                    val portPart = if (uri.port > 0) ":${uri.port}" else ""
+                    val pathPart = uri.path.orEmpty().trimEnd('/')
+                    normalizeBaseURL("$scheme://$host$portPart$pathPart")
+                }
                 var code = ""
                 val frag = uri.fragment.orEmpty()
                 for (part in frag.split("&")) {
@@ -196,7 +258,8 @@ data class WorkbenchState(
     val devices: List<DeviceSession> = emptyList(),
     val providers: ProvidersSnapshot? = null,
     @SerialName("line_last_exec") val lineLastExec: Map<String, LineLastExec> = emptyMap(),
-    @SerialName("usage_summary") val usageSummary: UsageSummary? = null
+    @SerialName("usage_summary") val usageSummary: UsageSummary? = null,
+    @SerialName("bot_group") val botGroup: BotGroupState? = null
 ) {
     val agentProposals: Map<String, AgentProposal>
         get() = when (val raw = agentProposalsRaw) {
@@ -529,6 +592,11 @@ data class WorkflowItem(
 ) {
     val enabled: Boolean get() = enabledRaw?.booleanOrNull ?: ((enabledRaw?.intOrNull ?: 1) != 0)
 }
+
+@Serializable
+data class BotGroupState(
+    val members: List<BotGroupMember> = emptyList()
+)
 
 @Serializable
 data class BotGroupMember(

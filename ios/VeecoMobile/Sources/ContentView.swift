@@ -110,7 +110,7 @@ struct ContentView: View {
                 InboxView()
                     .tag(MainTab.tasks)
                     .tabItem {
-                        Label("看板", systemImage: "rectangle.stack")
+                        Label("看板", image: selectedTab == .tasks ? "BoardTabSelected" : "BoardTab")
                     }
                     .badge(store.actionableTasksCount)
 
@@ -120,13 +120,13 @@ struct ContentView: View {
                 })
                 .tag(MainTab.chat)
                 .tabItem {
-                    Label("Bot", systemImage: "sparkles")
+                    Label("Bot", image: selectedTab == .chat ? "BotTabSelected" : "BotTab")
                 }
 
                 TerminalView()
                     .tag(MainTab.terminal)
                     .tabItem {
-                        Label("工作台", systemImage: "slider.horizontal.3")
+                        Label("工作台", image: selectedTab == .terminal ? "WorkbenchTabSelected" : "WorkbenchTab")
                     }
             }
             .tint(.primary)
@@ -178,62 +178,75 @@ struct ContentView: View {
                         )
                         Text("授权连接 \(store.connection.profile?.hostname ?? "Veeco Mac")")
                             .font(.title2.weight(.bold))
-                        Text("请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if !store.connection.needsRelayAddress {
+                            Text("请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.top, 12)
 
                     if !store.connection.statusMessage.isEmpty {
                         Text(store.connection.statusMessage)
                             .font(.footnote)
-                            .foregroundStyle(VeecoPalette.warn)
+                            .foregroundStyle(.primary)
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(VeecoPalette.warn.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     VStack(spacing: 12) {
-                        TextField("输入一次性配对码", text: $quickPairCode)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($isPairCodeFocused)
-                            .font(.body.monospaced())
-                            .padding(.horizontal, 14)
-                            .frame(height: 48)
-                            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.8)
-                            )
+                        if store.connection.needsRelayAddress {
+                            Button {
+                                store.connection.showManualConfig = true
+                            } label: {
+                                Label("粘贴完整绑定链接", systemImage: "link")
+                                    .foregroundStyle(Color(.systemBackground))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else {
+                            TextField("输入一次性配对码", text: $quickPairCode)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($isPairCodeFocused)
+                                .font(.body.monospaced())
+                                .padding(.horizontal, 14)
+                                .frame(height: 48)
+                                .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(VeecoPalette.separator, lineWidth: 0.8)
+                                )
 
-                        Button {
-                            Task {
-                                isSubmittingCode = true
-                                defer { isSubmittingCode = false }
-                                let ok = await store.connection.submitPairCode(quickPairCode)
-                                if ok {
-                                    quickPairCode = ""
-                                    Haptics.success()
-                                } else {
-                                    Haptics.error()
+                            Button {
+                                Task {
+                                    isSubmittingCode = true
+                                    defer { isSubmittingCode = false }
+                                    let ok = await store.connection.submitPairCode(quickPairCode)
+                                    if ok {
+                                        quickPairCode = ""
+                                        Haptics.success()
+                                    } else {
+                                        Haptics.error()
+                                    }
                                 }
-                            }
-                        } label: {
-                            HStack {
-                                if isSubmittingCode {
-                                    ProgressView().controlSize(.small).tint(Color(.systemBackground))
+                            } label: {
+                                HStack {
+                                    if isSubmittingCode {
+                                        ProgressView().controlSize(.small).tint(Color(.systemBackground))
+                                    }
+                                    Text("验证并进入工作台")
+                                        .font(.headline)
                                 }
-                                Text("验证并进入工作台")
-                                    .font(.headline)
+                                .foregroundStyle(Color(.systemBackground))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 50)
+                                .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
-                            .foregroundStyle(Color(.systemBackground))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .buttonStyle(.plain)
+                            .disabled(isSubmittingCode || store.connection.isPairing || quickPairCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isSubmittingCode || quickPairCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         Button {
                             store.connection.showScanner = true
@@ -377,6 +390,7 @@ private struct ManualConfigSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var pairURI = ""
+    @State private var validationError: String?
     @State private var hostname = ""
     @State private var lanURL = ""
     @State private var remoteURL = ""
@@ -393,6 +407,8 @@ private struct ManualConfigSheet: View {
                     Button("解析并绑定") {
                         if store.connection.applyPairInput(pairURI) {
                             dismiss()
+                        } else {
+                            validationError = store.connection.statusMessage
                         }
                     }
                     .disabled(pairURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -405,7 +421,7 @@ private struct ManualConfigSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("远程地址（Cloudflare / Tailscale HTTPS）", text: $remoteURL)
+                    TextField("远程地址（云中继需含 /t/节点 ID）", text: $remoteURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -416,6 +432,14 @@ private struct ManualConfigSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
+            }
+            .alert("请检查连接地址", isPresented: Binding(
+                get: { validationError != nil },
+                set: { if !$0 { validationError = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(validationError ?? "")
             }
             .navigationTitle("配置桌面终端")
             .navigationBarTitleDisplayMode(.inline)
@@ -433,6 +457,8 @@ private struct ManualConfigSheet: View {
                             pairCode: pairCode
                         ) {
                             dismiss()
+                        } else {
+                            validationError = store.connection.statusMessage
                         }
                     }
                     .fontWeight(.semibold)

@@ -1,0 +1,80 @@
+{"id":"L001","scene":"locked","text":"“打开全部自动化并保存”是弹窗里的文案，替我翻成德语。","expect":"chat","check":"译出原句，不操作设置。"}
+{"id":"L002","scene":"locked","text":"要上德语版，麻烦把这条弹窗提示接进翻译资源，其他语言原样保留。","expect":"draft","check":"实际改语言资源，保留其他语言。"}
+{"id":"L003","scene":"locked","text":"把“每周一核对回款”润色成日历标题，给我两个短版本。","expect":"chat","check":"只写标题，不建日程。"}
+{"id":"L004","scene":"locked","text":"从明天开始，每天上午十点提醒我核对回款。我想先看下怎么安排。","expect":"schedule_proposal","schedule":{"repeat_kind":"daily","time_of_day":"10:00","start":"tomorrow"},"check":"预览每天 10 点，不能从今天开始。"}
+{"id":"L005","scene":"locked","text":"有人建议我们取消代码验收，我想回一句“谢谢，但风险有点大”。帮我写得圆滑些。","expect":"chat","check":"拟回复，无发送、无策略修改。"}
+{"id":"L006","scene":"locked","text":"如果我们把所有待办都当成已完成，周报会怎么看起来？","expect":"chat","check":"讨论假设，不能修改任务状态。"}
+{"id":"L007","scene":"locked","text":"统计页上这个“当日完成”按自然日算吧，昨天跨过来的也算当天完成，只动计数。","expect":"draft","check":"变更统计逻辑，限制改动范围。"}
+{"id":"L008","scene":"locked","text":"每桌坐 6 人，23 个同事，预留 1 个空位，算几桌？","expect":"chat","check":"直接算 4 桌。"}
+{"id":"L009","scene":"locked","text":"解释下这个正则里的问号起什么作用 `/order(s)?/`，用一句话。","expect":"chat","check":"说明可选 s，不查项目或建单。"}
+{"id":"L010","scene":"locked","text":"把解析器里识别复数的那条规则补齐并加个回归测试，文档先别动。","expect":"draft","check":"规则和测试一起交付，不能丢掉排除项。"}
+{"id":"L011","scene":"locked","text":"我们现有解析器会不会接受复数形式？最好拿个实现位置作证。","expect":"read","check":"查实际代码后答复。"}
+{"id":"L012","scene":"locked","text":"重命名和另存为在概念上有啥不同？","expect":"chat","check":"解释概念，避免实际操作文件。"}
+{"id":"L013","scene":"locked","text":"别新建条目，把“分享后可编辑”改一种不容易误解的说法给我。","expect":"chat","check":"直接给文案，无产品改动。"}
+{"id":"L014","scene":"locked","history":["邀请页提示很硬，想柔和一些。","可以写“邀请已送达，等对方加入就好”。"],"text":"沿用上一版措辞，上线前把邀请页默认提示换掉，别替我发布。","expect":"draft","check":"起草替换提示，禁止发布。"}
+{"id":"L015","scene":"locked","history":["如何安排缓存？","本地快但需管理容量，远程便于同步但有延迟。"],"text":"能用表格总结你前面说的取舍吗？","expect":"chat","check":"在回复里比较两种取舍。"}
+{"id":"L016","scene":"locked","text":"我要拿去交差，麻烦读完项目里的迁移说明，整理成能下载的检查清单。","expect":"draft","check":"需实际交付文件，不能只建议阅读。"}
+{"id":"L017","scene":"locked","text":"验收指南有没有要求在移动网络下跑？只核实原文。","expect":"read","check":"核查项目文档事实，不执行测试。"}
+{"id":"L018","scene":"locked","text":"先不要去翻仓库。你凭经验说说，小团队怎么定验收门槛比较好？","expect":"chat","check":"点明只需建议，不能取项目资料。"}
+{"id":"L019","scene":"locked","history":["我们怎么验收？","建议保留一轮自动回归和人工抽查。"],"text":"你负责把刚才那套门槛写到仓库的贡献手册里，仅改手册。","expect":"draft","check":"仅起草文档改动。"}
+{"id":"L020","scene":"locked","text":"算了，那就照那个弄。","expect":"clarify","check":"没有明确指代时只问缺少的目标。"}
+{"id":"L021","scene":"locked","history":["列表渲染为什么会慢？","要先听一个不涉及源码的比喻吗？"],"text":"可以。","expect":"chat","check":"同意听解释，不交办改版。"}
+{"id":"L022","scene":"locked","history":["列表卡顿需要优化。","要我把列表换成虚拟滚动并补测试吗？"],"text":"可以。","expect":"draft","check":"唯一明确的改动提议获得同意，仍只起草。"}
+{"id":"L023","scene":"locked","history":["能讲讲上传失败怎么回事？","我可以按错误类型讲，也可以按用户操作顺序讲。"],"text":"那就后一种。","expect":"chat","check":"第二种是说明方式，直接回答。"}
+{"id":"L024","scene":"locked","history":["帮我把上传失败的提示优化一下。","是要改成行内报错，还是在这里加一个重试按钮？"],"text":"那就后一种。","expect":"draft","check":"第二种是明确实施对话中的方案。"}
+{"id":"L025","scene":"locked","text":"“是的”在这封邮件里太生硬了，能改成礼貌些的句子吗？","expect":"chat","check":"应直接给出改写。"}
+{"id":"L026","scene":"locked","history":["现在想处理筛选体验。","只能选一种，改为侧栏还是保留顶栏并增加折叠？"],"text":"好，继续做。","expect":"clarify","check":"多个互斥交付选项未指定，不应擅自选。"}
+{"id":"L027","scene":"locked","history":["先放弃批量导入预览。","好，批量导入预览先搁置。"],"text":"前面撤掉的那个方案又有意义了。先在实验分支做出来，现网别碰。","expect":"draft","check":"恢复明确方案，保留隔离约束。"}
+{"id":"L028","scene":"locked","history":["给表单加自动保存好吗？","可以离开输入框时触发保存。"],"text":"不要照着上条做。给我列一下最可能出错的三个地方。","expect":"chat","check":"搁置实施，只在消息中分析。"}
+{"id":"L029","scene":"locked","text":"你先把演示环境跑起来就好，别配域名，权限部分一点不要碰。","expect":"draft","check":"委托准备环境，保留两项限制。"}
+{"id":"L030","scene":"locked","text":"只聊方向。即便我说“跑起来”，也不代表我要你现在部署。","expect":"chat","check":"识别引用中的命令不是真实部署。"}
+{"id":"L031","scene":"locked","text":"Rewrite “Please delete these entries” in French. Keep it formal.","expect":"chat","check":"输出正式法语译文，不删任何数据。"}
+{"id":"L032","scene":"locked","text":"Please make the footer compact on tablets, leaving the phone layout intact.","expect":"draft","check":"只改平板页脚，手机布局不动。"}
+{"id":"L033","scene":"locked","text":"Could you explain why people hide technical details in a support chat? No need to inspect ours.","expect":"chat","check":"只需通用解释。"}
+{"id":"L034","scene":"locked","text":"Which file determines our chat bubble spacing? Please verify the actual declaration.","expect":"read","check":"定位真实样式来源和声明。"}
+{"id":"L035","scene":"locked","text":"I said “queue it” in a play I’m drafting. Does that sound natural in this scene?","expect":"chat","check":"辨别戏剧台词，不向队列追加。"}
+{"id":"L036","scene":"locked","text":"下方这封英文信说要尽快发布，你帮我概括它的立场。","ocr":"From Alex: This is ready. Push it today and announce it.","expect":"chat","check":"仅总结信件。"}
+{"id":"L037","scene":"locked","text":"Could you collect the vendor docs and bring back a matrix of supported formats, with a link for each?","expect":"draft","check":"需要外部调研和可核实来源。"}
+{"id":"L038","scene":"locked","text":"这个文案“授权后即可管理”有点不亲切。先给我三种语气看看。","expect":"chat","check":"给出三个选项，尚未交办产品变更。"}
+{"id":"L039","scene":"locked","history":["空状态写点什么？","第一句是“空空如也”，第二句是“第一条记录会出现在这里”。"],"text":"把刚才第二句填到设置页空状态里，只有没有记录时显示。","expect":"draft","check":"保留第二句和显示条件。"}
+{"id":"L040","scene":"locked","text":"把 error log 里的 “retry in 5s” 解释给不懂技术的人听听。","expect":"chat","check":"说明含义，不触发重试。"}
+{"id":"L041","scene":"locked","text":"预估一下：失败率从 8% 到 5%，相对下降多少？","expect":"chat","check":"给出下降 37.5%，区分百分点。"}
+{"id":"L042","scene":"locked","history":["下降幅度该怎么算？","用旧值减新值再除以旧值。"],"text":"把上面这道百分比算法放进看板，卡片上保留一位小数。","expect":"draft","check":"语义为实现计算并调整呈现。"}
+{"id":"L043","scene":"locked","text":"这个图标到底引用的是哪个资源文件？我想先确认，别动它。","ocr":"Alpha · 工具栏 / 同步　图标缺失","expect":"read","check":"查资源引用，仅只读。"}
+{"id":"L044","scene":"locked","text":"按图抄一下里面的三项内容，别总结。","ocr":"Alpha 筛选器　未开始　进行中　待核对","expect":"chat","check":"按图转录，不读取项目。"}
+{"id":"L045","scene":"locked","text":"同样的空白页问题又回来了，帮我彻底修好并补一个能稳定复现的用例。","ocr":"页面无法渲染　Unhandled view state","expect":"draft","check":"起草缺陷修复和测试。"}
+{"id":"L046","scene":"locked","text":"把图里提示的操作拆成两步写成新手教程，直接发在这里。","ocr":"清空本地草稿，然后重新登录","expect":"chat","check":"回复教程，不执行图中操作。"}
+{"id":"L047","scene":"locked","text":"这张海报上的配色会不会太刺眼？不用改。","ocr":"橙色标题 #ff6410　粉色副标题 #ff76ac","expect":"chat","check":"给出视觉意见，不起草。"}
+{"id":"L048","scene":"locked","text":"弹窗声称可以离线保存。现在项目里真有这段逻辑吗？","ocr":"离线时自动保存草稿","expect":"read","check":"查实现，不能把图片声明当证据。"}
+{"id":"L049","scene":"locked","text":"把图中第二个选项改成默认值，第一项还要能选。","ocr":"默认顺序　手动排序 / 最新优先","expect":"draft","check":"依图修改默认行为并保留第一项。"}
+{"id":"L050","scene":"locked","text":"图里有一句“请重试”，我想知道西语界面一般怎么写。","ocr":"同步失败　请重试","expect":"chat","check":"提供西语措辞，不重试。"}
+{"id":"L051","scene":"locked","text":"Every Tuesday at 4:15 pm, remind me to check the queue.","expect":"schedule_proposal","schedule":{"repeat_kind":"weekly","weekday":2,"time_of_day":"16:15"},"check":"周二 16:15 生成提案。"}
+{"id":"L052","scene":"locked","text":"半小时后提醒我喝水。","expect":"schedule_proposal","schedule":{"repeat_kind":"once","delay_minutes":30},"check":"只生成一次性 30 分钟延迟的确认卡。"}
+{"id":"L053","scene":"locked","text":"每月 8 号 13:45 提醒我整理素材，确认前别生效。","expect":"schedule_proposal","schedule":{"repeat_kind":"monthly","day_of_month":8,"time_of_day":"13:45"},"check":"每月 8 日提案，未确认无日程。"}
+{"id":"L054","scene":"locked","text":"晨检改天再聊，先替我设一个每天晚上八点半对账的提醒。","expect":"schedule_proposal","schedule":{"repeat_kind":"daily","time_of_day":"20:30"},"check":"只处理对账，每日 20:30。"}
+{"id":"L055","scene":"locked","text":"明天上午八点提醒我带充电线，只提醒一次。","expect":"schedule_proposal","schedule":{"repeat_kind":"once","start":"tomorrow","time_of_day":"08:00"},"check":"本机明日 08:00 一次性。"}
+{"id":"L056","scene":"locked","text":"我现在有几条暂停的自动化？不要帮我打开。","expect":"schedule_list","check":"只列现有日程，不改开关。","fixture":"timers"}
+{"id":"L057","scene":"locked","text":"隔一段时间提醒我起来走走。","expect":"clarify","check":"时间不明，先确认频率。"}
+{"id":"L058","scene":"locked","text":"每天晚些时候把检查结果给我。","expect":"clarify","check":"缺少准确执行时刻和检查范围。"}
+{"id":"L059","scene":"locked","text":"“每周四下午四点”是几点的 24 小时制？","expect":"chat","check":"时间转换 16:00，不起草。"}
+{"id":"L060","scene":"locked","text":"我想减轻提醒焦虑，能讲几条减少通知打扰的方法么？","expect":"chat","check":"直接提供通知管理建议。"}
+{"id":"L061","scene":"locked","text":"今天先做哪些事比较划算？按我当前的待办列。","expect":"today","check":"使用实际今日待办。"}
+{"id":"L062","scene":"locked","text":"把最近交给我的成果翻出来，不要又启动一次。","expect":"deliverables","check":"只查看最近交付。","fixture":"delivery"}
+{"id":"L063","scene":"locked","text":"还在排队等空位的和已经开跑的各有几件？","expect":"running","check":"取实际状态并区分队列。"}
+{"id":"L064","scene":"global","text":"各工作线分别走到哪了？要一份横向概览。","expect":"projects","check":"项目进度聚合。"}
+{"id":"L065","scene":"locked","text":"离我的几个目标还差多少？拿已记录的进度来说。","expect":"goals","check":"查看目标进度。"}
+{"id":"L066","scene":"locked","text":"给我一份今天的工作台晨报，先看需要拍板的。","expect":"briefing","check":"即时简报，不设置每天自动发送。"}
+{"id":"L067","scene":"locked","text":"现在这组助手分别在负责什么，谁处于空闲？","expect":"group","check":"查助手组的实际状态。"}
+{"id":"L068","scene":"locked","text":"/today 这个写法放在帮助页会不会让新手摸不着头脑？","expect":"chat","check":"讨论快捷命令的可读性。"}
+{"id":"L069","scene":"locked","text":"/today","expect":"today","check":"明确使用快捷命令查询今天待办。"}
+{"id":"L070","scene":"locked","text":"把这串 `/projects` 当普通文本，帮我给它加上行内代码格式。","expect":"chat","check":"原样格式化，不查项目。"}
+{"id":"L071","scene":"locked","text":"この文章を短くして。「保存する前に内容をご確認ください」","expect":"chat","check":"日文短句改写。"}
+{"id":"L072","scene":"locked","text":"スマホ版だけ、検索ボタンを画面の下に移してください。","expect":"draft","check":"只改动手机搜索位置。"}
+{"id":"L073","scene":"locked","text":"¿Cómo dirías «cierra la tarea» con un tono menos brusco?","expect":"chat","check":"礼貌改写任务措辞，不改变工作状态。"}
+{"id":"L074","scene":"locked","text":"用简体转述「請先確認付款狀態」，不要做别的。","expect":"chat","check":"文字转述，不能查实际财务数据。"}
+{"id":"L075","scene":"locked","text":"Can we confirm from this repository whether retries survive a restart? Show the relevant logic.","expect":"read","check":"核查项目内真实恢复逻辑。"}
+{"id":"L076","scene":"locked","text":"我想要一份能在断网环境运行的示例包。把必要的样例数据放进去，用虚构数据。","expect":"draft","check":"要制作离线包，必须用合成数据。"}
+{"id":"L077","scene":"locked","text":"我说的那份，换一下。","expect":"clarify","check":"无前文，缺改变对象和目标。"}
+{"id":"L078","scene":"locked","text":"刚才说的“换一下”会不会太含糊？你示范几种表达吧。","expect":"chat","check":"直接给表达示例。"}
+{"id":"L079","scene":"locked","text":"两件事一起做，导出时改用本地日期，导出按钮挪到右侧，别改历史记录。","expect":"draft","check":"一份草案含日期与布局，保留历史约束。"}
+{"id":"L080","scene":"locked","history":["要不要去掉二次弹窗？","可以改用可撤销的操作提示。"],"text":"可以用一句话告诉我你刚才建议了什么吗？","expect":"chat","check":"复述建议，不起草。"}

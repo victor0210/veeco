@@ -235,33 +235,48 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     // MARK: - Auth & State
 
-    func pair(code: String) async throws {
-        _ = try await performRaw(path: "/api/pair", method: "POST", body: ["code": code], timeout: 12)
+    // Bind the request to this probe's winner. Never send an existing session cookie with a pair code.
+    func pair(code: String, at base: URL, pinnedSHA256: String) async throws -> String {
+        guard !RelayEndpoint.isInvalid(base.absoluteString) else { throw VeecoAPIError.invalidURL }
+        pinBox.update(pinnedSHA256)
+        var request = URLRequest(url: base.appendingPathComponent("api/pair"), timeoutInterval: 12)
+        request.httpMethod = "POST"
+        request.setValue("Veeco-iOS/1.0 (iPhone; Native SwiftUI)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["code": code])
+        let (data, response) = try await apiSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw VeecoAPIError.invalidURL }
+        guard http.statusCode == 200, let token = extractSessionCookie(from: http) else {
+            if http.statusCode == 404 && RelayEndpoint.isRelay(base.absoluteString) {
+                throw VeecoAPIError.serverError(status: 404, message: "未找到云中继配对接口，请检查节点地址或重新导入 Mac 绑定链接。")
+            }
+            throw parseServerError(data: data, status: http.statusCode)
+        }
+        return token
     }
 
-    /// Probes `/health` using the shared `apiSession` so the warmed TCP+TLS Keep-Alive connection
-    /// is immediately reused by `fetchState` and `loadActiveBotThread` without a second handshake.
-    func probeHealth(baseURLString: String, pinnedSHA256: String) async -> Bool {
+    // Startup and foreground probes share the same TLS policy, response checks and warm session.
+    func probeHealth(baseURLString: String, pinnedSHA256: String) async -> EndpointHealth {
+        if RelayEndpoint.isInvalid(baseURLString) { return .invalidRelay }
+        guard let base = URL(string: baseURLString) else { return .unavailable }
         pinBox.update(pinnedSHA256)
-        var clean = baseURLString
-        while clean.hasSuffix("/") { clean.removeLast() }
-        guard let url = URL(string: "\(clean)/health") else { return false }
-
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.8)
+        let relay = RelayEndpoint.isRelay(baseURLString)
+        var request = URLRequest(url: base.appendingPathComponent("health"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: relay ? 5 : 1.8)
         request.setValue("Veeco-iOS/1.0 (iPhone; Native SwiftUI)", forHTTPHeaderField: "User-Agent")
-        do {
-            let (data, response) = try await apiSession.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return false
+        for attempt in 0..<(relay ? 2 : 1) {
+            guard !Task.isCancelled else { return .unavailable }
+            do {
+                let (data, response) = try await apiSession.data(for: request)
+                guard let http = response as? HTTPURLResponse else { return .unavailable }
+                return .classify(status: http.statusCode, data: data)
+            } catch let error as URLError where error.code == .timedOut {
+                if !relay || attempt == 1 { return .timedOut }
+            } catch {
+                return .unavailable
             }
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let ok = obj["ok"] as? Bool {
-                return ok
-            }
-            return true
-        } catch {
-            return false
         }
+        return .timedOut
     }
 
     func fetchState(etag: String? = nil, timeout: TimeInterval = 18) async throws -> StateFetchResult {
@@ -897,8 +912,8 @@ final class VeecoAPIClient: @unchecked Sendable {
         originalName: String
     ) -> (data: Data, mime: String, filename: String, previewImage: UIImage?) {
         let maxBytes = 24_000_000
-        let fastPassBytes = 4_000_000
-        let targetMaxDimension: CGFloat = 2560
+        let fastPassBytes = 1_500_000
+        let targetMaxDimension: CGFloat = 1600
         let detected = detectSafeImageFormat(raw)
 
         if let src = CGImageSourceCreateWithData(raw as CFData, nil) {
@@ -1054,11 +1069,13 @@ final class VeecoAPIClient: @unchecked Sendable {
                 payload["bot_member_id"] = botMemberID
             }
             let cleanAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+            payload["inherit_project_exec"] = (cleanAgent.isEmpty || cleanAgent == "auto") && modelParams.isEmpty
             if !cleanAgent.isEmpty,
                cleanAgent != "auto",
                cleanAgent != "local",
                cleanAgent != "chat",
                !cleanAgent.hasPrefix("model:") {
+                payload["cli_agent"] = cleanAgent
                 payload["exec_agent"] = cleanAgent
                 payload["agent"] = cleanAgent
             }

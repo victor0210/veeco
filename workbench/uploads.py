@@ -511,6 +511,7 @@ def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool
             raise Problem("附件不属于当前组织线", 403)
         items.append({
             "id": aid,
+            "source_line": meta.get("line"),
             "filename": meta["filename"],
             "mime": meta["mime"],
             "kind": _infer_kind(meta),
@@ -542,7 +543,7 @@ def resolve_chat_attachments(db, line: str, attachment_ids, root: Path | None = 
             full = (base / it["rel"]).resolve()
             if full.is_relative_to(up_root) and full.is_file():
                 pub = {**pub, "path": str(full)}
-        resolved_items.append(pub)
+        resolved_items.append({**pub, "source_line": it.get("source_line")})
     return public_items, resolved_items
 
 
@@ -574,6 +575,36 @@ def message_attachments_map(db, prefix: str, item_ids) -> dict[str, list[dict]]:
         if isinstance(items, list) and items:
             out[k] = [_strip_public(it) for it in items if isinstance(it, dict)]
     return out
+
+
+def draft_attachment_ids(db, thread, message, line, ids):
+    """Give explicitly supplied personal uploads a project reference without moving the original."""
+    if not ids:
+        return []
+    owner = db.execute("SELECT 1 FROM agent_messages WHERE thread=? AND id=? AND role='user'",
+                       (thread, message)).fetchone()
+    submitted = message_attachments_map(db, "agent_msg_attachments", [message]).get(message, [])
+    if not owner or not set(ids).issubset({a["id"] for a in submitted}):
+        raise Problem("附件不属于这条消息", 403)
+    scoped = []
+    for aid in ids:
+        row = db.execute("SELECT value FROM meta WHERE key=?", ("upload:" + aid,)).fetchone()
+        if not row:
+            raise Problem("附件已不可用，请重新上传")
+        meta = json.loads(row[0])
+        if meta["line"] == line:
+            scoped.append(aid)
+        elif meta["line"] == "personal":
+            # Upload bytes are immutable. Only the new ID belongs to the selected line.
+            ref = uid()
+            meta.update(id=ref, line=line)
+            if meta.get("poster_url"):
+                meta["poster_url"] = f"/api/office/upload/{ref}?poster=1"
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ("upload:" + ref, pack(meta)))
+            scoped.append(ref)
+        else:
+            raise Problem("请在附件所属项目起草，或在目标项目重新上传附件", 403)
+    return scoped
 
 
 def bind_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:

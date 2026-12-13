@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY REFERENCES candidates,line 
  lease TEXT DEFAULT '',expires INTEGER DEFAULT 0,tries INTEGER DEFAULT 0,created INTEGER,updated INTEGER);
 CREATE TRIGGER IF NOT EXISTS task_revision AFTER UPDATE OF status,stage,priority,reason,wake,updated ON tasks WHEN NEW.revision=OLD.revision
 BEGIN UPDATE tasks SET revision=OLD.revision+1 WHERE id=NEW.id; END;
+CREATE TABLE IF NOT EXISTS task_recovery(
+ task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ busy_count INTEGER NOT NULL, lost_count INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS reset_task_recovery AFTER UPDATE OF tries,stage ON tasks
+ WHEN NEW.tries=0 OR NEW.stage<>OLD.stage
+BEGIN DELETE FROM task_recovery WHERE task=NEW.id; END;
 CREATE TABLE IF NOT EXISTS steps(task TEXT REFERENCES tasks,stage INTEGER,output TEXT,agent TEXT,created INTEGER,
  PRIMARY KEY(task,stage));
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,task TEXT REFERENCES tasks,kind TEXT,body TEXT,created INTEGER);
@@ -519,12 +525,16 @@ class Store:
             from .feishu_proxy import SCHEMA as feishu_proxy_schema
             from .secretary_store import SCHEMA as secretary_schema, ensure_schema_columns as ensure_secretary_columns
             from .bot_group import SCHEMA as bot_group_schema
+            from .secretary_scope import SCHEMA as secretary_scope_schema
+            from .intent_feedback import SCHEMA as intent_feedback_schema
             from .my_workflows import SCHEMA as my_workflows_schema
-            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+"\nPRAGMA user_version=5; COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+"\nPRAGMA user_version=5;")
             ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
             ensure_line_team_columns(db)
             ensure_secretary_columns(db)
+            # Legacy habit tables receive bot_id above, before its feedback index.
+            db.executescript("BEGIN IMMEDIATE;\n"+intent_feedback_schema)
             # Backward-compatible additive columns on usage_records (stays v5-compatible)
             usage_cols = {r[1] for r in db.execute("PRAGMA table_info(usage_records)").fetchall()}
             if "context_tokens" not in usage_cols:
@@ -550,8 +560,17 @@ class Store:
             except Exception:
                 pass
             db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('personal','个人工作')")
-        with closing(self.connect()) as db:
-            db.execute("PRAGMA journal_mode=WAL")
+        # Concurrent first launches may both try to upgrade a rollback journal.
+        # Release the reader between attempts. Never rerun the data migration.
+        for attempt in range(6):
+            try:
+                with closing(self.connect()) as db:
+                    db.execute("PRAGMA journal_mode=WAL").fetchone()
+                break
+            except sqlite3.OperationalError as exc:
+                if not is_sqlite_busy(exc) or attempt == 5:
+                    raise
+                time.sleep(0.01 * (2 ** attempt))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
@@ -602,7 +621,7 @@ class Store:
             return self._write_version
 
     @contextmanager
-    def tx(self):
+    def tx(self, *, busy_timeout_ms=None):
         db = self.connect()
         prev_hooks = getattr(_TX_LOCAL, "post_commit_hooks", None)
         prev_write_db = getattr(_TX_LOCAL, "active_write_db", None)
@@ -611,6 +630,8 @@ class Store:
         _TX_LOCAL.active_write_db = db
         committed = False
         try:
+            if busy_timeout_ms is not None:
+                db.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -1491,6 +1512,8 @@ def create_candidate(db, data, source="手动", external=None):
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
     if flow != "archive":
         from . import composer_models
+        if data.get("inherit_project_exec") is True:
+            db.execute("INSERT INTO meta VALUES(?, '1')", ("candidate:inherit_exec:" + cid,))
         composer_models.inherit(db, cid, line, execution=agent == "auto",
                                 review=not data.get("reviewer") or reviewer == "auto")
     if raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred")):
@@ -1498,7 +1521,7 @@ def create_candidate(db, data, source="手动", external=None):
     from . import collab, knowledge
     knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
     ref_items = collab.extract_task_ref_items(
-        body,
+        "" if source == "Agent 起草" else body,
         data.get("referenced_task_ids"),
         exclude_task_id=cid,
     )
@@ -1852,8 +1875,9 @@ def confirm(db, ids):
             db.execute("DELETE FROM meta WHERE key=?", ("pin:candidate:" + c["id"],))
         db.execute("INSERT INTO tasks(id,line,status,created,updated) VALUES(?,?,'queued',?,?)",
                    (c["id"],line,now(),now()))
-        from . import work_tracks
+        from . import work_tracks, intent_feedback
         work_tracks.on_candidate_confirmed(db, c["id"])
+        intent_feedback.on_candidate_confirmed(db, c["id"])
         _sync_task_phases_for_confirm(db, c["id"], c["flow"], c["agent"])
         if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
             from . import providers as _prov_cf, task_todolist, uploads
@@ -1936,6 +1960,7 @@ def task_action(db, tid, action, data):
         if task_mode == "computer_use" and not _is_routing_agent(next_agent):
             from .agents import validate_computer_use_assignment
             validate_computer_use_assignment(next_agent, c["flow"])
+        db.execute("DELETE FROM meta WHERE key=?", ("candidate:inherit_exec:" + tid,))
         db.execute("DELETE FROM composer_task_models WHERE candidate=?", (tid,))
         if data.get("remember_selection") is False:
             db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", ("candidate:skip_last_exec:" + tid, "1"))
@@ -2543,7 +2568,8 @@ def continue_task(db, tid, data):
     agent = providers.normalize_agent_spec(c["agent"] if raw_agent is None or str(raw_agent).strip() == "" else str(raw_agent))
     if not is_valid_agent_spec(agent):
         raise Problem("未知执行者")
-    if raw_agent and (agent != c["agent"] or "model_params" in data):
+    if agent != c["agent"] or "model_params" in data:
+        db.execute("DELETE FROM meta WHERE key=?", ("candidate:inherit_exec:" + tid,))
         db.execute("DELETE FROM composer_task_models WHERE candidate=? AND scene='execute'", (tid,))
     next_flow = c["flow"]
     next_criteria = c["criteria"]
@@ -2942,18 +2968,75 @@ def _resolve_auto_agent(db, c, pool, atts, peer_contexts, *, is_plan: bool, is_r
     return choose(db, c["line"], c["flow"], c["stage"], pool_set)
 
 
-def recover_orphaned_leases(db) -> int:
-    """Immediately requeue tasks left in `running` from a terminated previous daemon process."""
+_BUSY_LIMIT = 6
+_LOST_LIMIT = 3
+_SQLITE_BUSY_RE = re.compile(
+    r"\b(?:database(?: (?:table|schema))? is (?:locked|busy)|sqlite_(?:busy|locked)(?:_\w+)?)\b", re.I,
+)
+
+
+def is_sqlite_busy(error):
+    return bool(_SQLITE_BUSY_RE.search(str(error)))
+
+
+def _recover_execution(db, task, cause):
+    """Refund this claim only. Keep independent, stage-local bounds on automatic retries."""
+    from . import task_todolist
+
+    tid = task["id"]
+    counts = db.execute("SELECT busy_count,lost_count FROM task_recovery WHERE task=?", (tid,)).fetchone()
+    busy, lost = tuple(counts) if counts else (0, 0)
+    delay = 0
+    blocked = False
+    if cause == "busy":
+        busy += 1
+        blocked = busy >= _BUSY_LIMIT
+        reason = f"数据库写入繁忙（{busy}/{_BUSY_LIMIT}）"
+        if not blocked:
+            delay = _retry_backoff_seconds(busy, "")
+    elif cause == "expired":
+        lost += 1
+        blocked = lost >= _LOST_LIMIT
+        reason = f"执行节点失联，租约已到期（{lost}/{_LOST_LIMIT}）"
+    elif cause == "restart":
+        reason = "服务重启，准备续做当前阶段"
+    else:
+        raise ValueError(cause)
+    if blocked:
+        reason += "，已达自动恢复上限，请检查后重试当前阶段"
+    elif delay:
+        reason += f"，{delay} 秒后自动重试"
+    elif cause == "expired":
+        reason += "，已重新排队"
     stamp = now()
-    cur = db.execute(
-        """UPDATE tasks
-           SET status='queued', lease='', expires=0, reason='',
-               tries=CASE WHEN tries>0 THEN tries-1 ELSE 0 END,
-               updated=?
-           WHERE status='running'""",
-        (stamp,),
+    status = "blocked" if blocked else "queued"
+    db.execute(
+        """UPDATE tasks SET status=?,lease='',expires=0,tries=max(0,tries-1),
+           reason=?,wake=?,updated=? WHERE id=?""",
+        (status, reason, stamp + delay if delay else 0, stamp, tid),
     )
-    return int(cur.rowcount or 0)
+    # The reset trigger clears counters on tries=0 for every normal stage/user reset.
+    # Restore them only here, in the same transaction as the refunded claim.
+    db.execute("INSERT OR REPLACE INTO task_recovery(task,busy_count,lost_count) VALUES(?,?,?)",
+               (tid, busy, lost))
+    event(db, tid, "error" if blocked else "recovery", reason)
+    if cause != "restart":
+        task_todolist.on_stage_finished(db, tid, stage=task["stage"], phases=[], status=status, error=reason)
+        if blocked:
+            candidate = one(db, "SELECT goal FROM candidates WHERE id=?", (tid,))
+            if candidate["goal"]:
+                from . import goals_plans
+                goals_plans.on_goal_task_blocked(db, tid, reason)
+        emit_stream_signal(tid, "done", {"tid": tid, "stage": task["stage"], "status": status})
+    _auto_sync_track(db, "task", tid)
+
+
+def recover_orphaned_leases(db) -> int:
+    """Restarting the daemon does not consume an execution or recovery attempt."""
+    interrupted = rows(db, "SELECT id,stage FROM tasks WHERE status='running'")
+    for task in interrupted:
+        _recover_execution(db, task, "restart")
+    return len(interrupted)
 
 
 def claim(db, available, line=None, *, remote=False):
@@ -2976,18 +3059,19 @@ def claim(db, available, line=None, *, remote=False):
             db,
             """SELECT t.id FROM tasks t
                JOIN work_tracks wt ON wt.entity_kind='task' AND wt.entity_id=t.id
-               WHERE (t.status='waiting' AND t.wake>0 AND t.wake<=?)
-                  OR (t.status='running' AND t.expires<?)""",
-            (stamp, stamp),
+               WHERE t.status='waiting' AND t.wake>0 AND t.wake<=?""",
+            (stamp,),
         )
     ]
     db.execute("DELETE FROM meta WHERE key IN (SELECT 'archive:task:' || id FROM tasks WHERE status='waiting' AND wake>0 AND wake<=?)", (stamp,))
     db.execute("UPDATE tasks SET status='queued',wake=0,reason='' WHERE status='waiting' AND wake>0 AND wake<=? AND reason NOT LIKE 'peer_inquiry:%'",(stamp,))
-    db.execute("""UPDATE tasks SET status=CASE WHEN tries>=3 THEN 'blocked' ELSE 'queued' END,
-                  lease='',reason='执行节点失联，已保存上一阶段',updated=? WHERE status='running' AND expires<?""",(stamp,stamp))
+    for expired in rows(db, "SELECT id,stage FROM tasks WHERE status='running' AND expires<=?", (stamp,)):
+        _recover_execution(db, expired, "expired")
     for wid in sync_wake_ids:
         _auto_sync_track(db, "task", wid)
-    jobs = rows(db,"""SELECT c.*,t.stage,t.tries FROM tasks t JOIN candidates c ON c.id=t.id
+    jobs = rows(db,"""SELECT c.*,t.stage,t.tries,r.task IS NOT NULL AS recovering
+                    FROM tasks t JOIN candidates c ON c.id=t.id
+                    LEFT JOIN task_recovery r ON r.task=t.id
                     WHERE t.status='queued' AND t.wake<=? AND (? IS NULL OR t.line=?)
                     ORDER BY t.priority DESC,t.created""",(stamp,line,line))
     for c in jobs:
@@ -3618,7 +3702,12 @@ def claim(db, available, line=None, *, remote=False):
             )
         except Exception:
             session_plan = None
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
+        try:
+            from . import bot_hub as _bot_hub_mod
+            troubleshooting_policy = str(_bot_hub_mod.get_config(db).get("troubleshooting_policy") or "auto_fix_or_confirm")
+        except Exception:
+            troubleshooting_policy = "auto_fix_or_confirm"
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -3711,7 +3800,7 @@ _TRANSIENT_RETRYABLE_ERROR_RE = re.compile(
     r"rate[_ -]?limit|too many requests|\(429\)|http 429|status 429|overloaded|server_error|"
     r"bad gateway|service unavailable|gateway timeout|temporarily unavailable|try again later|"
     r"\((?:500|502|503|504|520|522|524)\)|http (?:500|502|503|504)|"
-    r"database is locked|sqlite_busy|resource temporarily unavailable|"
+    r"resource temporarily unavailable|"
     r"连接超时|执行超时|网络超时|请求超时|连接中断|连接被重置|网络异常|网络不可达|服务繁忙|请求过于频繁|触发限流|临时不可用",
     re.I,
 )
@@ -3723,7 +3812,7 @@ def is_transient_retryable_error(error: str) -> bool:
     txt = str(error or "").strip()
     if not txt or _PERMANENT_ERROR_RE.search(txt):
         return False
-    return bool(_TRANSIENT_RETRYABLE_ERROR_RE.search(txt))
+    return bool(is_sqlite_busy(txt) or _TRANSIENT_RETRYABLE_ERROR_RE.search(txt))
 
 
 def _retry_backoff_seconds(tries: int, error: str) -> int:
@@ -3750,8 +3839,11 @@ def finish(db, job, result=None, error=None):
     from .learning import observe
     from . import task_todolist
     if error:
-        observe(db,job,False,error)
         retryable = is_transient_retryable_error(error)
+        if retryable and is_sqlite_busy(error):
+            _recover_execution(db, t, "busy")
+            return
+        observe(db,job,False,error)
         blocked = (not retryable) or (t["tries"] >= 3)
         backoff_sec = 0 if blocked else _retry_backoff_seconds(t["tries"], error)
         db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",

@@ -7,8 +7,10 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from workbench import agent_core, bot_group, bot_hub, secretary_prep
 from workbench.server import handler
@@ -507,18 +509,19 @@ class BotGroupHttpApiTests(unittest.TestCase):
         self.assertEqual(st, 200)
         sm_id = s_res["memory"]["id"]
 
-        # Send a deterministic Bot chat turn to this sub-bot asking @全组进度
-        st, chat_res, _ = self._req(
-            "POST",
-            "/api/agent/chat",
-            {
-                "thread_id": tid,
-                "message": "@全组进度 汇总大家各自的进度",
-                "page_context": "bot",
-                "provider_id": "chat",
-                "focused_context": {"focus_kind": "bot_member", "bot_id": bid, "bot_name": "前端架构"},
-            },
-        )
+        # Keep the HTTP handler and thread lookup real. Only the model decision is fixed.
+        runner = Mock(return_value=json.dumps({"intent": "workspace", "slots": ["group"], "private": False}))
+        with patch.object(agent_core, "chat_turn", partial(agent_core.chat_turn, cli_qa_runner_fn=runner)):
+            st, chat_res, _ = self._req(
+                "POST", "/api/agent/chat", {
+                    "thread_id": tid,
+                    "message": "@全组进度 汇总大家各自的进度",
+                    "page_context": "bot",
+                    "cli_agent": "codex",
+                    "focused_context": {"focus_kind": "bot_member", "bot_id": bid, "bot_name": "前端架构"},
+                },
+            )
+        runner.assert_called_once()
         self.assertEqual(st, 200)
         reply = chat_res["assistant_message"]["content"]
         self.assertIn("前端架构", reply)

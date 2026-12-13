@@ -169,15 +169,41 @@ class VeecoAPIClient(
 
     // MARK: - Auth & State
 
-    suspend fun pair(code: String) {
+    // Bind the request to this probe's winner. Never send an existing session cookie with a pair code.
+    suspend fun pair(code: String, baseOverride: String? = null) = withContext(Dispatchers.IO) {
+        val base = (baseOverride ?: baseURLProvider())?.trim()?.trimEnd('/') ?: throw VeecoAPIException.NotConnected()
+        if (base.isEmpty()) throw VeecoAPIException.NotConnected()
+        if (RelayEndpoint.isInvalid(base)) throw VeecoAPIException.InvalidURL()
         val body = JsonObject(mapOf("code" to JsonPrimitive(code))).toString()
-        val (_, resp) = performRaw("/api/pair", "POST", body, readTimeoutSeconds = 15)
-        resp.close()
+        val req = Request.Builder()
+            .url("$base/api/pair")
+            .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        val client = apiClient.newBuilder().readTimeout(12, TimeUnit.SECONDS).build()
+        client.newCall(req).execute().use { resp ->
+            val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+            val token = extractSessionCookie(resp.headers)
+            if (resp.code == 200 && !token.isNullOrBlank()) {
+                onTokenCaptured(token)
+                return@withContext
+            }
+            if (resp.code == 404 && RelayEndpoint.isRelay(base)) {
+                throw VeecoAPIException.ServerError(404, "未找到云中继配对接口，请检查节点地址或重新导入 Mac 绑定链接。")
+            }
+            val msg = runCatching {
+                VeecoJson.parseToJsonElement(bodyBytes.decodeToString())
+                    .jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }.getOrDefault("")
+            throw VeecoAPIException.ServerError(resp.code, msg)
+        }
     }
 
     suspend fun fetchState(etag: String? = null): StateFetchResult {
         val headers = if (!etag.isNullOrBlank()) mapOf("If-None-Match" to etag) else emptyMap()
-        val (bytes, resp) = performRaw("/api/state?scope=mobile", "GET", extraHeaders = headers, readTimeoutSeconds = 20)
+        val (bytes, resp) = performRaw("/api/state?scope=mobile&lite=1", "GET", extraHeaders = headers, readTimeoutSeconds = 20)
         val newEtag = resp.header("ETag")
         val code = resp.code
         resp.close()
@@ -606,27 +632,46 @@ class VeecoAPIClient(
 
     private fun prepareImageForUpload(raw: ByteArray, originalName: String): Triple<ByteArray, String, String> {
         val maxBytes = MAX_IMAGE_BYTES
+        val fastPassBytes = 1_500_000
+        val targetMaxDim = 1600
         val detected = detectImageFormat(raw)
-        if (detected != null && raw.size <= maxBytes) {
+        if (detected?.first == "image/gif" && raw.size <= maxBytes) {
+            val name = originalName.ifBlank { "photo.gif" }
+            return Triple(raw, "image/gif", name)
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        if (detected != null && raw.size <= fastPassBytes && longest in 1..targetMaxDim) {
             val name = originalName.ifBlank { "photo${detected.second}" }
             return Triple(raw, detected.first, name)
         }
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        val decodeOpts = BitmapFactory.Options()
+        if (longest > targetMaxDim * 2) {
+            var sample = 1
+            while (longest / (sample * 2) >= targetMaxDim) sample *= 2
+            decodeOpts.inSampleSize = sample
+        }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts)
         if (bmp != null) {
-            val scaled = downscaleBitmap(bmp, 2560)
-            for (q in listOf(88, 76, 62)) {
+            val scaled = downscaleBitmap(bmp, targetMaxDim)
+            val stem = originalName.substringBeforeLast('.', "photo").ifBlank { "photo" }
+            for (q in listOf(84, 74, 62)) {
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
                 val arr = out.toByteArray()
-                if (arr.size <= maxBytes) {
-                    val stem = originalName.substringBeforeLast('.', "photo").ifBlank { "photo" }
+                if (arr.size <= 3_500_000 || (q <= 62 && arr.size <= maxBytes)) {
+                    if (detected?.first == "image/jpeg" && raw.size < arr.size && raw.size <= maxBytes && longest in 1..targetMaxDim) {
+                        val name = originalName.ifBlank { "photo.jpg" }
+                        return Triple(raw, "image/jpeg", name)
+                    }
                     return Triple(arr, "image/jpeg", "$stem.jpg")
                 }
             }
-            val smaller = downscaleBitmap(bmp, 1600)
+            val smaller = downscaleBitmap(bmp, 1280)
             val out = ByteArrayOutputStream()
             smaller.compress(Bitmap.CompressFormat.JPEG, 65, out)
-            return Triple(out.toByteArray(), "image/jpeg", "photo.jpg")
+            return Triple(out.toByteArray(), "image/jpeg", "$stem.jpg")
         }
         return Triple(raw, detected?.first ?: "image/jpeg", originalName.ifBlank { "photo.jpg" })
     }
@@ -803,10 +848,14 @@ class VeecoAPIClient(
             "line" to JsonPrimitive(line),
             "page_context" to JsonPrimitive(effectiveContext),
             "create_new" to JsonPrimitive(createNew),
-            "state_scope" to JsonPrimitive("mobile")
+            "state_scope" to JsonPrimitive("mobile"),
+            "state_lite" to JsonPrimitive(true)
         )
         if (isBotContext) {
             map["remember_selection"] = JsonPrimitive(false)
+            map["inherit_project_exec"] = JsonPrimitive(
+                (agent.isBlank() || agent == "auto") && modelParams?.isEmpty != false
+            )
             if (!botMemberId.isNullOrBlank()) {
                 map["bot_member_id"] = JsonPrimitive(botMemberId)
             }
@@ -816,8 +865,9 @@ class VeecoAPIClient(
             map["provider_id"] = JsonPrimitive("chat")
         } else if (agent.startsWith("model:")) {
             map["provider_id"] = JsonPrimitive(agent.removePrefix("model:"))
-            map["runtime"] = JsonPrimitive("chat")
+            if (!isBotContext) map["runtime"] = JsonPrimitive("chat")
         } else if (isBotContext && agent.isNotBlank() && agent != "auto") {
+            map["cli_agent"] = JsonPrimitive(agent)
             map["exec_agent"] = JsonPrimitive(agent)
         }
         modelParams?.toJsonObjectOrNull()?.let { mp ->
@@ -838,14 +888,26 @@ class VeecoAPIClient(
     }
 
     suspend fun confirmProposal(id: String): WorkbenchState? {
-        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "state_scope" to JsonPrimitive("mobile"))).toString()
+        val body = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive(id),
+                "state_scope" to JsonPrimitive("mobile"),
+                "state_lite" to JsonPrimitive(true)
+            )
+        ).toString()
         val (bytes, resp) = performRaw("/api/agent/proposal/confirm", "POST", body)
         resp.close()
         return runCatching { VeecoJson.decodeFromString(WireStateResp.serializer(), bytes.decodeToString()).state }.getOrNull()
     }
 
     suspend fun dismissProposal(id: String): WorkbenchState? {
-        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "state_scope" to JsonPrimitive("mobile"))).toString()
+        val body = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive(id),
+                "state_scope" to JsonPrimitive("mobile"),
+                "state_lite" to JsonPrimitive(true)
+            )
+        ).toString()
         val (bytes, resp) = performRaw("/api/agent/proposal/dismiss", "POST", body)
         resp.close()
         return runCatching { VeecoJson.decodeFromString(WireStateResp.serializer(), bytes.decodeToString()).state }.getOrNull()

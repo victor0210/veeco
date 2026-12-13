@@ -2822,14 +2822,16 @@ def build_workspace(
     rules_line = "" if include_all_rules else clean_line
     proposals = ss.list_proposals(db, line=rules_line)
     habits = ss.list_habits(db, line=rules_line, with_revisions=True)
-    habit_lessons = ss.list_habit_lessons(db, line=rules_line, limit=50)
+    habit_lessons = ss.list_habit_lessons(db, line=rules_line, limit=50, include_intent_scopes=True)
     pending_proposals_count = sum(1 for p in proposals if p["status"] == "pending")
     approved_proposals_count = sum(1 for p in proposals if p["status"] == "approved")
     active_lessons_count = sum(1 for l in habit_lessons if l.get("lesson_enabled"))
 
     from . import bot_group, bot_hub, line_routing
     cfg = bot_hub.get_config(db)
-    group_data = bot_group.build_group_payload(db, line=clean_line, store_root=store_root)
+    group_data = bot_group.build_group_payload(
+        db, line=clean_line, store_root=store_root, ensure_master=sync or _st.Store.is_write_connection(db),
+    )
     routing_corrections = line_routing.list_routing_corrections(
         db, line=rules_line, limit=60 if include_all_rules else 20,
     )
@@ -2941,12 +2943,39 @@ def ensure_matter_thread(db, matter: dict[str, Any], *, store_root: Path | None 
     return agent_core.get_thread(db, tid)
 
 
+def matter_detail_needs_write(db, matter_id: str) -> bool:
+    """Read-only check: return True only if get_matter_detail must persist thread/ack/graph updates."""
+    mat = ss.get_matter(db, matter_id)
+    if not mat:
+        raise Problem("未找到对应事项", 404)
+    tid = str(mat.get("thread_id") or "").strip()
+    if not tid or not one(db, "SELECT id FROM agent_threads WHERE id=?", (tid,)):
+        return True
+    if not one(db, "SELECT 1 FROM meta WHERE key=?", (agent_core.BOT_THREAD_META_PREFIX + tid,)):
+        return True
+    if mat.get("sub_bucket") == "recent_done":
+        fp = str(mat.get("source_fingerprint") or "")
+        primary_tid = fp[5:].strip() if fp.startswith("task:") else ""
+        if not primary_tid:
+            non_feishu = ss.list_matter_links(db, mat["id"], exclude_kinds=("feishu_item",))
+            primary_tid = next(
+                (str(lk["source_id"]) for lk in non_feishu if lk.get("source_kind") == "task" and lk.get("source_id")),
+                "",
+            )
+        if primary_tid and not one(db, "SELECT 1 FROM meta WHERE key=?", (f"ack:task:{primary_tid}",)):
+            return True
+    if sg.graph_needs_external_sync(db, mat):
+        return True
+    return False
+
+
 def get_matter_detail(
     db,
     matter_id: str,
     *,
     store_root: Path | None = None,
     focus_node_id: str = "",
+    read_only: bool = False,
 ) -> dict[str, Any]:
     mat = ss.get_matter(db, matter_id)
     if not mat:
@@ -2985,12 +3014,19 @@ def get_matter_detail(
             stripped_m = goals_plans.strip_goal_title_prefix(str(mat.get("title") or ""), gtitle_m)
             if stripped_m and stripped_m != mat.get("title"):
                 mat["title"] = stripped_m
-    thread = ensure_matter_thread(db, mat, store_root=store_root)
+    if read_only:
+        existing_tid = str(mat.get("thread_id") or "").strip()
+        thread = agent_core.get_thread(db, existing_tid) if existing_tid else None
+        if not thread:
+            thread = ensure_matter_thread(db, mat, store_root=store_root)
+    else:
+        thread = ensure_matter_thread(db, mat, store_root=store_root)
     mat["thread_id"] = str(thread["id"])
-    graph = sg.get_graph(db, mat["id"], sync_external=True, focus_node_id=focus_node_id)
+    graph = sg.get_graph(db, mat["id"], sync_external=not read_only, focus_node_id=focus_node_id)
     active_nid = focus_node_id or graph.get("default_focus_node_id") or ""
     focused_live = sg.get_node_live_snapshot(db, mat["id"], active_nid, store_root=store_root) if active_nid else None
-    links = ss.list_matter_links(db, mat["id"])
+    links = ss.list_matter_links(db, mat["id"], limit_feishu=50)
+    links_total = ss.count_matter_links(db, mat["id"]) if len(links) >= 50 else len(links)
     primary_tid = ""
     fp = str(mat.get("source_fingerprint") or "")
     if fp.startswith("task:"):
@@ -2999,7 +3035,8 @@ def get_matter_detail(
         primary_tid = next((str(lk["source_id"]) for lk in links if lk.get("source_kind") == "task" and lk.get("source_id")), "")
     if primary_tid and mat.get("sub_bucket") == "recent_done":
         # Viewing a «近期完成» matter consumes its unread reminder (`ack:task:`) while keeping it in the recent buffer
-        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{primary_tid}", str(now())))
+        if not read_only and not one(db, "SELECT 1 FROM meta WHERE key=?", (f"ack:task:{primary_tid}",)):
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{primary_tid}", str(now())))
         mat["is_seen"] = True
         m_vs, t_vs = _verify_source_maps(db)
         v_src_det = _resolve_matter_verify_source(mat, m_vs, t_vs) or VERIFY_SOURCE_IMPLICIT_PASS
@@ -3019,7 +3056,7 @@ def get_matter_detail(
     if not next_matter and siblings and siblings[0]["id"] != mat["id"]:
         next_matter = {"id": siblings[0]["id"], "title": siblings[0]["title"]}
 
-    return {
+    out: dict[str, Any] = {
         "matter": mat,
         "thread": thread,
         "graph": graph,
@@ -3028,6 +3065,9 @@ def get_matter_detail(
         "links": links,
         "next_matter": next_matter,
     }
+    if links_total > len(links):
+        out["links_total"] = links_total
+    return out
 
 
 def execute_matter_action(

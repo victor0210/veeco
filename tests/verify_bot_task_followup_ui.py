@@ -1,5 +1,6 @@
 """Exercise the Bot task follow-up bar against the real workbench server."""
 
+import json
 import os
 import tempfile
 import threading
@@ -9,12 +10,12 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from workbench import bot_hub, providers, secretary_graph, secretary_prep, secretary_store
+from workbench import bot_hub, providers, secretary_graph, secretary_prep, secretary_store, task_queue
 from workbench.server import handler
-from workbench.store import Store, confirm, create_candidate, digest, now
+from workbench.store import Store, confirm, create_candidate, digest, now, task_params_map
 
 
-def verify(page, store, url, running, delivered, draft, single, single_matter):
+def verify(page, store, url, running, delivered, draft, single, single_matter, model):
     screenshots = os.environ.get("VEECO_BOT_UI_SHOTS")
     if screenshots:
         Path(screenshots).mkdir(parents=True, exist_ok=True)
@@ -29,7 +30,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
     single_bar = page.locator(f'[data-bot-key="followup:{single}"]')
     single_main = single_bar.locator(".bot-task-followup-main")
     expect(single_bar.locator(".bot-task-followup-jump")).to_have_count(0)
-    assert page.evaluate("() => botState.tab") == "todo"
+    assert page.evaluate("() => botState.tab") == "all"
     single_main.click()
     page.wait_for_function("() => Boolean(botState.activeDetail?.matter)", timeout=5000)
     assert page.evaluate("() => page === 'bot'")
@@ -49,7 +50,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
     delivered_bar = page.locator(f'[data-bot-key="followup:{delivered}"]')
     draft_bar = page.locator(f'[data-bot-key="followup:{draft}"]')
     expect(main).to_contain_text("执行中")
-    expect(delivered_bar).to_contain_text("已交付")
+    expect(delivered_bar).to_contain_text("已汇总")
     running_icon = bar.locator(".bot-task-followup-glyph .bg-st-ico.is-running")
     delivered_icon = delivered_bar.locator(".bot-task-followup-glyph .bg-st-ico.is-done")
     progress = bar.locator(".bot-task-followup-count")
@@ -138,7 +139,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
     bar.locator(".bot-task-followup-reply").click()
     chip = page.locator(".bot-followup-target-chip")
     expect(chip).to_be_visible()
-    expect(chip).to_contain_text("执行中 · 排入下轮")
+    expect(chip).to_contain_text("执行中")
     expect(bar.locator(".bot-task-followup-reply")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#agentInput")).to_be_focused()
     if screenshots:
@@ -147,25 +148,66 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
     expect(chip).to_have_count(0)
     expect(bar.locator(".bot-task-followup-reply")).to_have_attribute("aria-pressed", "false")
 
-    # Queue follow-up onto running task directly from Bot chat
+    # A pinned card supplies context only. The same chat endpoint handles both
+    # read-only questions and instructions to continue an explicitly selected task.
+    posts = []
+    page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
+
+    def send(tid, text, mode):
+        model.reset_mock()
+        decision = ({"intent": "chat", "answer": "本次只解释排版。"} if mode == "chat" else
+                    {"intent": "node_interject", "request": text})
+        model.return_value = (json.dumps(decision), "cli-light:codex", "demo")
+        page.fill("#agentInput", text)
+        with page.expect_response(lambda res: res.url.endswith("/api/agent/chat"), timeout=7500) as response:
+            page.locator("#agentInput").press("Enter")
+        assert response.value.ok, response.value.status
+        payload = response.value.request.post_data_json
+        focus = payload["focused_context"]
+        assert focus["linked_task_id"] == tid and focus["focus_kind"] == "task"
+        assert focus["line"] == payload["line"] == "vmeg-tkp" and type(focus["revision"]) is int
+        assert model.call_count == (1 if mode == "chat" else 2)
+        if mode != "chat":
+            assert json.loads(model.call_args.kwargs["user_text"])["阶段"] == "独立复核"
+        context = json.loads(model.call_args_list[0].kwargs["user_text"])
+        assert context["聚焦"]["类型"] == "选中任务" and context["当前消息"] == text
+        outcome = response.value.json()["followup"]
+        assert outcome["mode"] == mode and outcome["task_id"] == tid, outcome
+        expect(chip).to_have_count(0, timeout=8000)
+        expect(page.locator(".bot-v4-stream-inner")).to_contain_text(text, timeout=8000)
+        return payload
+
+    bar.locator(".bot-task-followup-reply").click()
+    send(running, "只解释一下当前排版，先别改", "chat")
+    expect(page.locator(".bot-v4-stream-inner")).to_contain_text("本次只解释排版。")
+    with store.read() as db:
+        assert not task_queue.list_queue(db, running)
+
     bar.locator(".bot-task-followup-reply").click()
     expect(chip).to_be_visible()
-    page.fill("#agentInput", "顺便检查下窄屏截断")
-    page.locator("#agentInput").press("Enter")
-    expect(chip).to_have_count(0, timeout=8000)
-    expect(page.locator(".bot-v4-stream-inner")).to_contain_text("顺便检查下窄屏截断", timeout=8000)
-    expect(page.locator(".bot-v4-stream-inner")).to_contain_text("下一轮队列", timeout=8000)
+    with page.expect_response(lambda res: res.url.endswith("/api/office/upload")) as upload:
+        page.locator("#agentImageFile").set_input_files({
+            "name": "sample.txt", "mimeType": "text/plain", "buffer": b"test note",
+        })
+    assert upload.value.json()["line"] == "vmeg-tkp"
+    page.wait_for_function("() => getComposerAttBucket('agent', document.querySelector('#agentInput').dataset.draftScope).items.length === 1")
+    queued = send(running, "顺便检查下窄屏截断", "queued")
+    with store.read() as db:
+        items = task_queue.list_queue(db, running)
+        assert len(items) == 1 and items[0]["attachment_ids"] == queued["attachment_ids"]
     expect(page.locator(f'[data-bot-key="followup:{running}"] .bot-task-followup-queued').first).to_contain_text("+1 排队")
 
-    # Direct follow-up onto delivered task (bypasses smart routing, starts Round 2)
     delivered_bar.locator(".bot-task-followup-reply").click()
     expect(chip).to_be_visible()
     expect(chip).to_contain_text("整理桌面端截图")
-    page.fill("#agentInput", "好的，顺便补一份浅色截图")
-    page.locator("#agentInput").press("Enter")
-    expect(chip).to_have_count(0, timeout=8000)
-    expect(page.locator(".bot-v4-stream-inner")).to_contain_text("好的，顺便补一份浅色截图", timeout=8000)
-    expect(page.locator(".bot-v4-stream-inner")).to_contain_text("第 2 轮追问", timeout=8000)
+    page.evaluate("""() => setBotConversationExec(document.querySelector('#agentForm').dataset.botExecKey,
+            {agent:'codex',params:{model:'chosen-model'}})""")
+    sent = send(delivered, "好的，顺便补一份浅色截图", "followup")
+    assert sent["focused_context"]["override_params"]["model"] == "chosen-model"
+    with store.read() as db:
+        assert task_params_map(db)[delivered]["model"] == "chosen-model"
+    assert not any(path.endswith(("/api/task/followup", "/api/task/queue/add", "/api/bot/thread/record-task"))
+                   for path in posts), posts
     expect(page.locator(f'[data-bot-key="followup:{delivered}"] .bot-task-followup-rounds').first).to_contain_text("2 轮")
     if screenshots:
         page.screenshot(path=Path(screenshots) / "task-quick-followup-sent-dark.png")
@@ -212,7 +254,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
         db.execute("UPDATE tasks SET status='done', reason='', updated=? WHERE id=?", (now(), running))
         db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (running, "测试交付", now()))
     page.evaluate("async () => { await refresh(true); await loadBotWorkspace(true); }")
-    expect(main).to_contain_text("已交付")
+    expect(main).to_contain_text("已汇总")
     expect(bar.locator(".bot-task-followup-glyph .bg-st-ico.is-done")).to_be_visible()
     expect(progress).to_have_text("2/2")
 
@@ -226,6 +268,8 @@ def verify(page, store, url, running, delivered, draft, single, single_matter):
 
 def main():
     with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+        "APLIOT_AGENT_MODE": "auto",
+        "CODEX_HOME": folder,
         "APLIOT_DISABLE_LARK_PROBE": "1",
         "APLIOT_DISABLE_REMOTE_ACCESS": "1",
         "APLIOT_DISABLE_UPDATE_CHECK": "1",
@@ -271,12 +315,15 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True)) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                with sync_playwright() as playwright:
+                with (patch("workbench.server.desktop.owner_browser", return_value=True),
+                      patch("workbench.server.wake_workers"), patch.object(
+                    providers, "_find_cli_binary", side_effect=lambda exe: "/usr/local/bin/codex" if exe == "codex" else None,
+                ), patch("workbench.secretary_pulse.run_cli_light_qa_turn") as model, sync_playwright() as playwright):
                     cdp = os.environ.get("VEECO_TEST_CDP")
                     browser = playwright.chromium.connect_over_cdp(cdp) if cdp else playwright.chromium.launch()
                     context = browser.new_context(viewport={"width": 1440, "height": 900})
                     try:
-                        verify(context.new_page(), store, f"http://127.0.0.1:{server.server_port}", running, delivered, draft, single, single_matter)
+                        verify(context.new_page(), store, f"http://127.0.0.1:{server.server_port}", running, delivered, draft, single, single_matter, model)
                     finally:
                         context.close()
                         browser.close()

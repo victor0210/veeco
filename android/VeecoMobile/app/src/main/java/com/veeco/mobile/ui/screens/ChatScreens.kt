@@ -111,7 +111,8 @@ fun GrokBotScreen(
     val keyboard = LocalSoftwareKeyboardController.current
 
     val activeBot = ui.activeBot
-    val effectiveLineID = activeBot.line.ifBlank { ui.defaultLineID }
+    val effectiveLineID = ui.botChatLine
+    val uploadLine = effectiveLineID.ifBlank { "personal" }
 
     var draftText by remember { mutableStateOf("") }
     var selectedAgent by remember { mutableStateOf("auto") }
@@ -156,7 +157,7 @@ fun GrokBotScreen(
             uploadPickedVisualMedia(
                 context = context,
                 store = store,
-                line = effectiveLineID,
+                line = uploadLine,
                 uris = uris,
                 currentCount = pendingAttachments.size,
                 prefix = "bot"
@@ -176,7 +177,7 @@ fun GrokBotScreen(
             uploadPickedDocuments(
                 context = context,
                 store = store,
-                line = effectiveLineID,
+                line = uploadLine,
                 uris = uris,
                 currentCount = pendingAttachments.size,
                 prefix = "bot_file"
@@ -204,7 +205,7 @@ fun GrokBotScreen(
             file.delete()
             if (bytes != null && bytes.isNotEmpty()) {
                 runCatching {
-                    store.api.uploadImage(effectiveLineID, "camera_${System.currentTimeMillis()}.jpg", bytes)
+                    store.api.uploadImage(uploadLine, "camera_${System.currentTimeMillis()}.jpg", bytes)
                 }.onSuccess { att ->
                     pendingAttachments = pendingAttachments + att
                 }.onFailure { err ->
@@ -843,35 +844,20 @@ private fun GrokCardStreamMessageItem(
                 msg.cards.forEach { card ->
                     InlineDecisionCard(card, store, ui, onSwitchRoute)
                 }
-                if (msg.content.isNotBlank() || msg.model.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val modelLabel = msg.model.ifBlank { msg.runtime }.trim()
-                        if (modelLabel.isNotEmpty()) {
-                            Text(
-                                text = TextClean.compactModelDisplayName(modelLabel, maxLength = 22),
-                                color = c.tertiaryInk,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (msg.content.isNotBlank()) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "复制",
-                                tint = c.tertiaryInk,
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Veeco Bot", msg.content))
-                                        store.showToast("已复制回复内容")
-                                    }
-                            )
-                        }
-                    }
+                if (msg.content.isNotBlank()) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "复制",
+                        tint = c.tertiaryInk,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .size(15.dp)
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Veeco Bot", msg.content))
+                                store.showToast("已复制回复内容")
+                            }
+                    )
                 }
             }
         }

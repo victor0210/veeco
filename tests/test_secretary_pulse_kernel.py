@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from workbench import (
     a2ui,
@@ -21,6 +22,16 @@ from workbench.store import Problem, Store, confirm, create_candidate
 
 
 class SecretaryPulseKernelTests(unittest.TestCase):
+    def _workspace_turn(self, st, tid, question, slots, **kwargs):
+        runner = Mock(return_value=json.dumps({"intent": "workspace", "slots": slots}))
+        result = agent_core.chat_turn(
+            st, tid, question, page_context="bot", line_override="", cli_agent="codex",
+            cli_qa_runner_fn=runner, remember_selection=False, include_state=False, **kwargs,
+        )
+        runner.assert_called_once()
+        self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["当前消息"], question)
+        return result
+
     def _seed_workspace(self, st: Store) -> dict:
         with st.tx() as db:
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
@@ -182,21 +193,38 @@ class SecretaryPulseKernelTests(unittest.TestCase):
             secretary_pulse.classify_workspace_pulse_intent("今天需要做什么？", has_focused_card=True)["is_pulse"]
         )
 
+    def test_running_only_uses_live_scoped_task_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = Store(Path(td))
+            ids = self._seed_workspace(st)
+            def ask(key):
+                return self._workspace_turn(
+                    st, ids[key], "现在有什么任务在进行中", ["running"], workspace_action="running",
+                )["assistant_message"]
+            answer = ask("master_thread_id")
+            self.assertIn("截至", answer["content"])
+            self.assertIn("1 项正在执行", answer["content"])
+            self.assertNotIn("待验收", answer["content"])
+            self.assertEqual(answer["cards"][0]["component"], "veeco.task_status")
+            self.assertEqual(ask("tiki_thread_id")["cards"], [])
+            with st.tx() as db:
+                db.execute("UPDATE tasks SET status='paused' WHERE id=?", (answer["cards"][0]["props"]["id"],))
+            self.assertIn("暂无进行中的任务", ask("master_thread_id")["content"])
+
     def test_composite_goal_and_today_pulse_ordering_speed_and_memory_gate(self):
         with tempfile.TemporaryDirectory() as td:
             st = Store(Path(td))
             ids = self._seed_workspace(st)
 
             # Execute via full chat_turn on master Vixi
-            turn = agent_core.chat_turn(
+            turn = self._workspace_turn(
                 st,
                 ids["master_thread_id"],
                 "我现在的目标进行什么情况了，今天需要做什么？",
-                page_context="bot",
-                remember_selection=False,
+                ["goals", "today"], workspace_action="pulse",
             )
             asst = turn["assistant_message"]
-            self.assertEqual(asst["runtime"], "local-deterministic")
+            self.assertEqual(asst["runtime"], "cli-light:codex")
             self.assertNotIn("任务草案", asst["content"])
             self.assertIn("未完项专项", asst["content"])
 
@@ -236,12 +264,11 @@ class SecretaryPulseKernelTests(unittest.TestCase):
             ids = self._seed_workspace(st)
 
             # Sub-bot Tiki (bound to vmeg-tkp, ctx_mode='rw') asks global-phrased goal question
-            tiki_turn = agent_core.chat_turn(
+            tiki_turn = self._workspace_turn(
                 st,
                 ids["tiki_thread_id"],
                 "我现在的目标进行什么情况了，今天需要做什么？",
-                page_context="bot",
-                remember_selection=False,
+                ["goals", "today"], workspace_action="pulse",
             )
             tiki_cards = a2ui.normalize_cards_to_a2ui(tiki_turn["assistant_message"]["cards"])
             gp = next(c for c in tiki_cards if c["component"] == "veeco.goal_pulse")
@@ -254,12 +281,11 @@ class SecretaryPulseKernelTests(unittest.TestCase):
                 self.assertEqual(item["line"], "vmeg-tkp")
 
             # Master Vixi queries project radar
-            radar_turn = agent_core.chat_turn(
+            radar_turn = self._workspace_turn(
                 st,
                 ids["master_thread_id"],
                 "看看各个项目什么情况，尤其是未开始和进行中的项目和风险",
-                page_context="bot",
-                remember_selection=False,
+                ["projects"], workspace_action="projects",
             )
             r_cards = a2ui.normalize_cards_to_a2ui(radar_turn["assistant_message"]["cards"])
             pr = next(c for c in r_cards if c["component"] == "veeco.project_radar")
@@ -333,7 +359,6 @@ class SecretaryPulseKernelTests(unittest.TestCase):
             self.assertEqual(len(traces), 2)
 
     def test_light_qa_intent_matrix_and_direct_vs_cli_fastpath(self):
-        from unittest.mock import patch
         from workbench import providers
 
         line_rows = [

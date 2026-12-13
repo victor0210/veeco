@@ -15,7 +15,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 
 from workbench import lan_tls, relay_client, uploads
-from workbench.server import handler
+from workbench.server import _build_app_pair_uri, _is_invalid_builtin_relay_url, _terminal_info, handler
 from workbench.store import Store, digest, now, uid
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +94,57 @@ class TestRelayTunnelAndStability(unittest.TestCase):
             # 5. Non-empty invalid URL still rejected
             with self.assertRaises(ValueError):
                 relay_client.update_relay_tunnel_config(root, enabled=True, relay_base_url="not-a-valid-url")
+
+    def test_terminal_info_and_pair_uri_reject_bare_builtin_relay_override(self):
+        valid_node = "https://m.veeco.dev/t/Ab_c-123Ab_c-123"
+        for bad in (
+            "https://m.veeco.dev",
+            "https://m.veeco.dev/",
+            "https://M.VEECO.DEV.",
+            "https://m.veeco.dev/t/short15charxxxx",
+            f"{valid_node}/api/pair",
+            f"{valid_node}?q=1",
+            f"http://m.veeco.dev/t/Ab_c-123Ab_c-123",
+            f"https://user@m.veeco.dev/t/Ab_c-123Ab_c-123",
+        ):
+            self.assertTrue(_is_invalid_builtin_relay_url(bad), bad)
+        for ok_url in (
+            valid_node,
+            valid_node + "/",
+            "https://relay.example.com/proxy/t/Ab_c-123Ab_c-123",
+            "https://desk.ts.net",
+            "https://192.168.1.2:8766",
+            "",
+        ):
+            self.assertFalse(_is_invalid_builtin_relay_url(ok_url), ok_url)
+
+        uri_bare = _build_app_pair_uri(
+            "demo-code",
+            {"hostname": "Mac", "lan_url": "https://192.168.1.2:8766", "tailscale_url": "https://m.veeco.dev"},
+        )
+        self.assertNotIn("ts=", uri_bare)
+        self.assertIn("lan=https%3A%2F%2F192.168.1.2%3A8766", uri_bare)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            relay_client.update_relay_tunnel_config(root, enabled=True, relay_base_url="")
+            (root / "remote-url").write_text("https://m.veeco.dev/\n", encoding="utf-8")
+            old_env = (os.environ.get("APLIOT_REMOTE_URL"), os.environ.get("APLIOT_TAILSCALE_URL"))
+            try:
+                os.environ["APLIOT_REMOTE_URL"] = "https://m.veeco.dev"
+                os.environ.pop("APLIOT_TAILSCALE_URL", None)
+                info = _terminal_info(agents=[], cu_enabled=False, data_root=root)
+            finally:
+                if old_env[0] is None:
+                    os.environ.pop("APLIOT_REMOTE_URL", None)
+                else:
+                    os.environ["APLIOT_REMOTE_URL"] = old_env[0]
+                if old_env[1] is None:
+                    os.environ.pop("APLIOT_TAILSCALE_URL", None)
+                else:
+                    os.environ["APLIOT_TAILSCALE_URL"] = old_env[1]
+            self.assertTrue(info["tailscale_url"].startswith("https://m.veeco.dev/t/"), info)
+            self.assertEqual(info["remote_kind"], "relay")
 
     def test_mask_bytes_edge_lengths(self):
         mask = b"\x37\xfa\x21\x3d"

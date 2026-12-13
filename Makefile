@@ -46,3 +46,16 @@ wt-clean:
 
 release-check:
 	python3 scripts/release-prepare.py check $(if $(TAG),--tag "$(TAG)",)
+
+.PHONY: routing-replay
+routing-replay:
+	PYTHONPATH=. python3 -B tests/test_routing_replay.py $(ARGS)
+
+.PHONY: secretary-cases secretary-check
+secretary-cases:
+	PYTHONPATH=.:tests APLIOT_AGENT_MODE=local python3 -B -m routing_replay.semantics $(ARGS)
+
+secretary-check:
+	PYTHONPATH=. python3 -B tests/test_routing_replay.py --summary --strict
+	PYTHONPATH=.:tests APLIOT_AGENT_MODE=local python3 -B -m unittest test_semantic_corpus test_semantic_workspace test_intent_memory
+	PYTHONPATH=. APLIOT_DISABLE_REMOTE_ACCESS=1 APLIOT_DISABLE_UPDATE_CHECK=1 APLIOT_AGENT_MODE=auto python3 -B -m unittest discover -s tests -p 'test_secretary*.py'
