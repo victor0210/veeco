@@ -704,6 +704,10 @@
 
     if (cmd === 'goal') {
       _clearComposerInput(ctx);
+      if (typeof page !== 'undefined' && (page === 'bot' || page === 'today') && typeof botGoalsStartSlashGoal === 'function') {
+        await botGoalsStartSlashGoal(arg, targetLine);
+        return true;
+      }
       if (arg) {
         await openGoalProposeFlow({ line: targetLine, intent: arg });
       } else {

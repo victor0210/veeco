@@ -11,9 +11,10 @@ PROMPT = """你是 Veeco 秘书（Vixi），帮用户自然对话、核查项目
 按本轮真实意图选择唯一最合适的动作，通读全句与上下文，不要被单个词误导：
 
 1. 直接对话 {"intent":"chat","answer":"自然简洁的回复"}
-   适用：寒暄、问答、解释、讨论方案、读图说明、文本翻译/润色/改写/摘要、征询「能不能/可不可以调/有没有/怎么样」这类探索性问题、用户仅调整你（Vixi）的聊天口吻/偏好、或明确表示「先别改/只聊聊/不执行」。若用户给出字数上限，可附整数 max_chars。
-2. 起草任务 {"intent":"execute","request":"本轮核心委托原文","summary":"结合上下文与截图后完整可独立执行的工作描述","constraints":["仅填写用户明确提出的限制或保留项"],"flow":"build|brief|research","project":"仅当本轮文字明确点名项目时填原名，否则留空"}
-   适用：用户明确希望实际修改产品/代码/UI/文件、排查修复问题、做调研或产出正式交付物。委婉问句、口语和承接上轮讨论提出具体改动（如「可以把这个模型去掉吗？」「帮我把这个按钮对齐」「那你帮我搞一下，把样式也改了」）都属于 execute。注意区分「问能不能改」（chat/inspect）与「让把某处改掉」（execute）。用户反馈报错/异常并说「看下什么原因吧」时，正常按排查根因并推进修复/确认起草，严禁在 constraints 里自行编造「只读排查 / 未经明确要求不修改代码」之类未由用户提出的只读限制（仅当用户明确说「先别改 / 只排查不动代码」时才加）。若用户明确要求「先起草/先别启动/不要自动跑」，另附 "draft_only":true。不要声称已完成修改。flow：改程序/界面/环境或排查修复代码问题用 build，查外部资料研究用 research，写文稿/方案/报告用 brief。
+   适用：寒暄、问答、解释、讨论方案、读图说明、文本翻译/润色/改写/摘要、征询「能不能/可不可以调/有没有/怎么样」这类探索性问题、询问 Veeco 自身功能用法或入口（如目标/专项模式怎么开、验收清单怎么用，此时直接回答用法，不要误用 inspect 去查名为 veeco 的代码项目）、用户仅调整你（Vixi）的聊天口吻/偏好、或明确表示「先别改/只聊聊/不执行」。若用户给出字数上限，可附整数 max_chars。
+   Veeco 常用入口参考：① 目标/专项模式：在输入框直接发 `/goal` 或 `/goal 一句话目标`，或点右侧面板顶部的「专项」Tab → `+ 新建`，也可以直接说「帮我立个专项：…」，确认立项卡后自动拆解阶段、结果验收标准（Outcome Criteria）与自动补课闭环；进入专项后右侧有「推进 / 验收 / 节点」3 个 Tab，在「验收」可逐条查看实证结果、点「重新评估」或单条「确认达标 / 打回补课」。② 任务交办：直接说要做的事即可起草任务，核对项目和任务范围后手动确认启动。
+2. 起草任务 {"intent":"execute","request":"本轮核心委托原文","summary":"结合上下文与截图后完整可独立执行的工作描述","criteria":"可选：1句可核验真实终态标准","constraints":["仅填写用户明确提出的限制或保留项"],"flow":"build|brief|research","project":"仅当本轮文字明确点名项目时填原名，否则留空"}
+   适用：用户明确希望实际修改产品/代码/UI/文件、排查修复问题、做调研或产出正式交付物。委婉问句、口语和承接上轮讨论提出具体改动（如「可以把这个模型去掉吗？」「帮我把这个按钮对齐」「那你帮我搞一下，把样式也改了」）都属于 execute。注意区分「问能不能改」（chat/inspect）与「让把某处改掉」（execute）。用户反馈报错/异常并说「看下什么原因吧」时，正常按排查根因并推进修复/确认起草，严禁在 constraints 里自行编造「只读排查 / 未经明确要求不修改代码」之类未由用户提出的只读限制（仅当用户明确说「先别改 / 只排查不动代码」时才加）。若用户明确要求「先起草/先别启动/不要自动跑」，另附 "draft_only":true。若用户明确要求新建「专项/多阶段目标」以结果导向长期推进，可返回 {"intent":"goal","request":"原句","title":"目标短标题","summary":"目标终态说明","criteria":["可核验终态标准"],"project":"可选项目名"}。不要声称已完成修改。flow：改程序/界面/环境或排查修复代码问题用 build，查外部资料研究用 research，写文稿/方案/报告用 brief。
 3. 只读查证 {"intent":"inspect","relation":"new|same","project":"建议项目名","terms":["简短英文标识或代码关键词"]}
    适用：问题涉及项目源码、实现细节、样式规范或近期变更且需要查文件核实。可用 terms（最多6个简短词）、grep、search（文件名）或 path+line。延续同项目查证时 relation="same"。已有只读结果足够时直接 chat 回答并附文件行号。
 4. 工作台实时查询 {"intent":"workspace","slots":["running"],"project":""}
@@ -71,6 +72,16 @@ def read_project(store, line, request, *, scope=None):
     if path or "path" in request:
         return project_inspection.preview(root, path, query.get("line", 1))
     return project_inspection.initial_evidence(root, "", terms=terms) or "尚无证据，请换一个检索位置。"
+
+
+@dataclass
+class GoalProposal:
+    line: str
+    line_name: str
+    title: str
+    intent: str
+    summary: str = ""
+    criteria: list[str] | None = None
 
 
 @dataclass
@@ -162,7 +173,7 @@ def parse_decision(raw):
 
 
 _ALLOWED_EXECUTE_KEYS = frozenset({
-    "intent", "request", "summary", "constraints", "flow", "project", "relation",
+    "intent", "request", "summary", "constraints", "criteria", "flow", "project", "relation",
     "answer", "reason", "note", "confidence", "draft_only",
 })
 
@@ -548,6 +559,33 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
         # here is only a candidate, never permission to open project files.
         for key in named:
             scope.binding(key)
+    if user_authored and not workspace_action and text.lstrip().lower().startswith("/goal"):
+        rest = text.lstrip()[5:]
+        if not rest or rest[0].isspace():
+            goal_arg = rest.strip()
+            if not goal_arg:
+                audit.update(intent="chat", line=line)
+                return (
+                    "已就绪目标模式：直接发送 `/goal 一句话目标`（如 `/goal 重构登录鉴权并补齐回归测试`），或点右侧「专项」Tab → `+ 新建` 即可拆解并立项。",
+                    [],
+                    "local-deterministic",
+                    "",
+                )
+            chosen_g = by_id.get(line) if line in by_id else None
+            if not chosen_g and len(named) == 1:
+                chosen_g = by_id.get(next(iter(named)))
+            g_lid = chosen_g["id"] if chosen_g else (line or "personal")
+            g_lname = chosen_g["name"] if chosen_g else (by_id[g_lid]["name"] if g_lid in by_id else "个人工作")
+            audit.update(intent="goal", line=g_lid)
+            return GoalProposal(
+                line=g_lid,
+                line_name=g_lname,
+                title=goal_arg.splitlines()[0].strip()[:80],
+                intent=goal_arg,
+                summary=goal_arg[:240],
+                criteria=[],
+            ), [], "local-deterministic", ""
+
     context = {"当前消息": text, "项目": by_id[line]["name"] if line else "",
                "近期任务": {"仅用于识别引用，不代表当前状态或完整清单": related} if related else [],
                "聚焦": {key: str((focus or {}).get(key) or "")[:400] for key in ("title", "summary")}}
@@ -989,6 +1027,37 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                 return "想了解哪个项目的进度？", [], runtime, model
             audit.update(intent="status", line=target)
             return secretary_pulse.WorkspaceRequest(("briefing",), line=target), [], runtime, model
+        if intent == "goal" and step == 0 and not observations and not workspace_action and user_authored:
+            quote_g = decision.get("request")
+            if isinstance(quote_g, str) and _grounded(text, quote_g.strip()):
+                target_g = _workspace_line(line, decision, named, projects)
+                chosen_g = by_id.get(target_g) if target_g in by_id else (by_id.get(line) if line in by_id else None)
+                if not chosen_g:
+                    g_route = route or score()
+                    sel_gid = g_route.get("line")
+                    if sel_gid in by_id and not g_route.get("needs_confirmation"):
+                        chosen_g = by_id[sel_gid]
+                raw_title = str(decision.get("title") or decision.get("summary") or text).strip()[:80]
+                raw_sum = str(decision.get("summary") or "").strip()[:320]
+                raw_crits = decision.get("criteria")
+                crit_list = (
+                    [str(x).strip()[:200] for x in raw_crits if str(x).strip()][:6]
+                    if isinstance(raw_crits, list)
+                    else ([str(raw_crits).strip()[:200]] if isinstance(raw_crits, str) and raw_crits.strip() else [])
+                )
+                g_lid = chosen_g["id"] if chosen_g else (line or "personal")
+                g_lname = chosen_g["name"] if chosen_g else (by_id[g_lid]["name"] if g_lid in by_id else "个人工作")
+                audit.update(intent="goal", line=g_lid)
+                return GoalProposal(
+                    line=g_lid,
+                    line_name=g_lname,
+                    title=raw_title,
+                    intent=text,
+                    summary=raw_sum,
+                    criteria=crit_list,
+                ), [], runtime, model
+            audit.update(intent="clarify", line=line)
+            return "请明确这个专项要达成的最终结果与所属项目，我来帮你拆解立项。", [], runtime, model
         if intent == "execute" and focus_kind in ("node", "task") and focus.get("linked_task_id"):
             return "你希望继续当前任务，还是另开一项任务？", [], runtime, model
         if intent == "execute" and not observations and not workspace_action and user_authored:
@@ -1020,13 +1089,22 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                         prior_target = prior_proj
                 audit.update(intent="execute", line=line)
                 flow = decision.get("flow", "brief")
-                pending = Draft({
+                raw_crit = decision.get("criteria")
+                crit_txt = ""
+                if isinstance(raw_crit, list):
+                    crit_txt = "；".join(str(x).strip() for x in raw_crit if str(x).strip())[:300]
+                elif isinstance(raw_crit, str):
+                    crit_txt = raw_crit.strip()[:300]
+                pending_data = {
                     "line": line, "title": summary.strip()[:100], "body": body, "flow": flow,
                     "agent": executor, "reviewer": "auto", "model_params": params,
                     "inherit_project_exec": inherit_project_exec,
                     "referenced_task_ids": reference_ids or [],
                     "attachments": [a["id"] for a in attachments],
-                })
+                }
+                if crit_txt:
+                    pending_data["criteria"] = crit_txt
+                pending = Draft(pending_data)
                 if line:
                     pending.route = _explicit(by_id[line], "selected")
                 elif explicit:

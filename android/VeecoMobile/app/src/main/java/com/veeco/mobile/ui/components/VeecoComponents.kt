@@ -743,31 +743,62 @@ fun ComposerRunningSegment(
 
 // MARK: - Authenticated Remote Image & Attachments
 
+internal fun remoteImageVariantPath(path: String, width: Int?): String {
+    if (width == null || width <= 0) return path
+    val trimmed = path.trim()
+    val eligible = trimmed.startsWith("/api/office/upload/") ||
+        (trimmed.startsWith("/api/artifact/") && trimmed.contains("/raw"))
+    if (!eligible || trimmed.contains("w=") || trimmed.contains("download=1")) return path
+    val sep = if (trimmed.contains("?")) "&" else "?"
+    return "$trimmed${sep}w=$width"
+}
+
 @Composable
 fun AuthenticatedRemoteImage(
     path: String,
     store: WorkbenchStore,
     contentDescription: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
+    targetWidth: Int? = 640,
     modifier: Modifier = Modifier
 ) {
     val c = VeecoTheme.colors
-    var bitmap by remember(path) { mutableStateOf(RemoteBitmapCache.get(path)) }
-    var failed by remember(path) { mutableStateOf(false) }
+    val fetchPath = remember(path, targetWidth) { remoteImageVariantPath(path, targetWidth) }
+    var reloadNonce by remember(fetchPath) { mutableIntStateOf(0) }
+    var bitmap by remember(fetchPath) {
+        mutableStateOf(
+            RemoteBitmapCache.get(fetchPath)
+                ?: RemoteBitmapCache.get(path)
+                ?: RemoteBitmapCache.get(remoteImageVariantPath(path, 1600))
+                ?: RemoteBitmapCache.get(remoteImageVariantPath(path, 640))
+        )
+    }
+    var failed by remember(fetchPath) { mutableStateOf(false) }
 
-    LaunchedEffect(path) {
-        if (bitmap == null) {
-            val loaded = store.loadRemoteBitmap(path)
-            if (loaded != null) {
-                bitmap = loaded
-            } else {
-                failed = true
-            }
+    LaunchedEffect(fetchPath, reloadNonce) {
+        if (RemoteBitmapCache.get(fetchPath) != null) {
+            bitmap = RemoteBitmapCache.get(fetchPath)
+            failed = false
+            return@LaunchedEffect
+        }
+        failed = false
+        var loaded = store.loadRemoteBitmap(fetchPath)
+        if (loaded == null) {
+            kotlinx.coroutines.delay(900)
+            loaded = store.loadRemoteBitmap(fetchPath)
+        }
+        if (loaded != null) {
+            bitmap = loaded
+            failed = false
+        } else if (bitmap == null) {
+            failed = true
         }
     }
 
     Box(
-        modifier = modifier.background(c.ink.copy(alpha = 0.05f)),
+        modifier = modifier
+            .background(c.ink.copy(alpha = 0.05f))
+            .then(if (failed) Modifier.clickable { failed = false; reloadNonce++ } else Modifier),
         contentAlignment = Alignment.Center
     ) {
         when {
@@ -778,8 +809,8 @@ fun AuthenticatedRemoteImage(
                 modifier = Modifier.fillMaxSize()
             )
             failed -> Icon(
-                imageVector = Icons.Rounded.Image,
-                contentDescription = null,
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "点击重试",
                 tint = c.tertiaryInk,
                 modifier = Modifier.size(20.dp)
             )
@@ -1872,6 +1903,7 @@ fun ImageGalleryLightbox(
                                     AuthenticatedRemoteImage(
                                         path = item.path,
                                         store = store,
+                                        targetWidth = 160,
                                         modifier = Modifier
                                             .size(if (selected) 48.dp else 42.dp)
                                             .clip(RoundedCornerShape(8.dp))
@@ -1922,13 +1954,22 @@ private fun ZoomableRemoteImagePage(
     onSingleTap: () -> Unit,
     onScaleChanged: (Float) -> Unit
 ) {
-    var bitmap by remember(path) { mutableStateOf(RemoteBitmapCache.get(path)) }
+    val hiResPath = remember(path) { remoteImageVariantPath(path, 1600) }
+    var bitmap by remember(path) {
+        mutableStateOf(
+            RemoteBitmapCache.get(hiResPath)
+                ?: RemoteBitmapCache.get(path)
+                ?: RemoteBitmapCache.get(remoteImageVariantPath(path, 640))
+                ?: RemoteBitmapCache.get(remoteImageVariantPath(path, 160))
+        )
+    }
     var scale by remember(path, resetSignal) { mutableFloatStateOf(1f) }
     var offset by remember(path, resetSignal) { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(path) {
-        if (bitmap == null) {
-            bitmap = store.loadRemoteBitmap(path)
+    LaunchedEffect(hiResPath) {
+        if (RemoteBitmapCache.get(hiResPath) == null && RemoteBitmapCache.get(path) == null) {
+            val loaded = store.loadRemoteBitmap(hiResPath)
+            if (loaded != null) bitmap = loaded
         }
     }
 

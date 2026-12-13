@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -32,9 +35,10 @@ import com.veeco.mobile.ui.theme.VeecoTheme
 import kotlinx.coroutines.launch
 
 enum class TaskSegment(val label: String) {
-    PENDING("待拍板"),
-    ACTIVE("推进中"),
-    DELIVERED("新交付"),
+    ALL("全部"),
+    DELIVERED("已完成"),
+    PENDING("待确认"),
+    ACTIVE("进行中"),
     GOALS("专项")
 }
 
@@ -58,43 +62,58 @@ fun TasksScreen(
     val ui by store.ui.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var segment by remember { mutableStateOf(TaskSegment.PENDING) }
-    var deliveredFilter by remember { mutableStateOf(DeliveredFilter.ALL) }
+    var selectedSegment by remember(ui.selectedLineID) { mutableStateOf(TaskSegment.ALL) }
+    var deliveredFilter by remember(ui.selectedLineID) { mutableStateOf(DeliveredFilter.ALL) }
+    var showSearch by remember(ui.selectedLineID) { mutableStateOf(false) }
+    var searchText by remember(ui.selectedLineID) { mutableStateOf("") }
     var showLineMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showArchivedSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(requestedSegment) {
         if (requestedSegment != null) {
-            segment = requestedSegment
+            selectedSegment = requestedSegment
             onConsumedRequestedSegment()
         }
     }
 
-    val pendingCands = remember(ui.scopedCandidates) {
+    val query = searchText.trim()
+    fun matches(line: String, vararg fields: String): Boolean =
+        query.isEmpty() || ui.lineName(line).contains(query, ignoreCase = true) ||
+            fields.any { it.contains(query, ignoreCase = true) }
+
+    val matchingTasks = remember(ui.scopedTasks, ui.state.lines, query) {
+        ui.scopedTasks.filter {
+            !it.isArchived && matches(it.line, it.title, it.currentTitle, it.bodyExcerpt, it.deliveryExcerpt, it.liveSummary)
+        }
+    }
+    val pendingCands = remember(ui.scopedCandidates, ui.state.lines, query) {
         ui.scopedCandidates
-            .filter { it.archivedAt == 0L }
+            .filter { it.archivedAt == 0L && matches(it.line, it.title, it.body) }
             .sortedWith(compareByDescending<CandidateItem> { it.pinnedAt > 0 }.thenByDescending { it.created })
     }
-    val pendingGates = remember(ui.scopedWorkflowGates) {
-        ui.scopedWorkflowGates.sortedByDescending { it.startedAt }
+    val pendingGates = remember(ui.scopedWorkflowGates, ui.state.lines, query) {
+        ui.scopedWorkflowGates.filter { matches(it.line, it.workflowName, it.nodeTitle, it.gatePrompt) }
+            .sortedByDescending { it.startedAt }
     }
-    val decisionTasks = remember(ui.scopedTasks) {
-        ui.scopedTasks
+    val decisionTasks = remember(matchingTasks) {
+        matchingTasks
             .filter { it.needsDecision }
             .sortedWith(compareByDescending<TaskSummary> { it.isPinned }.thenByDescending { it.sortTimestamp })
     }
-    val activeTasks = remember(ui.scopedTasks) {
-        ui.scopedTasks
-            .filter { !it.isArchived && it.isRunning }
-            .sortedWith(compareByDescending<TaskSummary> { it.isPinned }.thenByDescending { it.sortTimestamp })
+    val activeTasks = remember(matchingTasks) {
+        matchingTasks
+            .filter { it.isRunning || it.status == "paused" }
+            .sortedWith(compareByDescending<TaskSummary> { it.isRunning }
+                .thenByDescending { it.isPinned }
+                .thenByDescending { it.sortTimestamp })
     }
-    val unackedCount = remember(ui.scopedTasks) {
-        ui.scopedTasks.count { it.isUnackedDelivery }
+    val completed = remember(matchingTasks) {
+        matchingTasks.filter { it.status == "done" }
+            .sortedByDescending { if (it.deliveredAt > 0) it.deliveredAt else it.sortTimestamp }
     }
-    val deliveredTasks = remember(ui.scopedTasks, deliveredFilter) {
-        ui.scopedTasks
-            .filter { !it.isArchived && it.status == "done" }
+    val deliveredTasks = remember(completed, deliveredFilter) {
+        completed
             .filter {
                 when (deliveredFilter) {
                     DeliveredFilter.ALL -> true
@@ -104,38 +123,41 @@ fun TasksScreen(
             }
             .sortedWith(compareByDescending<TaskSummary> { it.isUnackedDelivery }.thenByDescending { it.sortTimestamp })
     }
-    val scopedGoals = remember(ui.scopedGoals) {
-        ui.scopedGoals.sortedWith(
+    val scopedGoals = remember(ui.scopedGoals, ui.state.lines, query) {
+        ui.scopedGoals.filter { it.status != "archived" && matches(it.line, it.title, it.summary) }.sortedWith(
             compareBy<GoalItem> { it.status == "done" || it.status == "completed" }
                 .thenByDescending { it.updated }
         )
     }
 
     val pendingTotal = pendingGates.size + decisionTasks.size + pendingCands.size
+    val segment = requestedSegment ?: selectedSegment
+    val overview = segment == TaskSegment.ALL
+    val listState = rememberLazyListState()
+    LaunchedEffect(segment, ui.selectedLineID, deliveredFilter, query) {
+        listState.scrollToItem(0)
+    }
 
     Scaffold(
         containerColor = c.canvas,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = c.canvas),
-                title = { Text("看板", color = c.ink, fontWeight = FontWeight.Bold, fontSize = 22.sp) },
-                navigationIcon = {
-                    Box(modifier = Modifier.padding(start = 10.dp)) {
-                        Surface(onClick = { showLineMenu = true }, shape = CircleShape, color = c.subtleFill) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    ui.lineName(ui.selectedLineID),
-                                    color = c.ink,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = c.secondaryInk, modifier = Modifier.size(15.dp))
-                            }
+                title = {
+                    Box {
+                        Row(
+                            modifier = Modifier.clickable(onClickLabel = "筛选项目") { showLineMenu = true }
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                ui.lineName(ui.selectedLineID),
+                                modifier = Modifier.weight(1f, fill = false),
+                                color = c.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = c.secondaryInk, modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = showLineMenu, onDismissRequest = { showLineMenu = false }) {
                             DropdownMenuItem(
@@ -158,6 +180,13 @@ fun TasksScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        showSearch = !showSearch
+                        if (!showSearch) searchText = ""
+                    }) {
+                        Icon(if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                            if (showSearch) "关闭搜索" else "搜索看板", tint = c.ink)
+                    }
                     IconButton(onClick = onOpenComposeSheet) {
                         Icon(Icons.Rounded.Add, "新建任务", tint = c.ink)
                     }
@@ -188,7 +217,23 @@ fun TasksScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // 4-Segment v0.3 Control (待拍板 | 推进中 | 新交付 | 目标树)
+            if (showSearch) {
+                val focus = remember { FocusRequester() }
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus),
+                    placeholder = { Text("搜索任务、交付或专项") },
+                    singleLine = true,
+                    shape = CircleShape,
+                    trailingIcon = {
+                        if (searchText.isNotEmpty()) {
+                            IconButton(onClick = { searchText = "" }) { Icon(Icons.Rounded.Clear, "清除搜索") }
+                        }
+                    }
+                )
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -200,50 +245,22 @@ fun TasksScreen(
             ) {
                 TaskSegment.entries.forEach { seg ->
                     val selected = segment == seg
-                    val badgeCount = when (seg) {
-                        TaskSegment.PENDING -> pendingTotal
-                        TaskSegment.ACTIVE -> activeTasks.size
-                        TaskSegment.DELIVERED -> unackedCount
-                        TaskSegment.GOALS -> 0
-                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(35.dp)
                             .clip(RoundedCornerShape(9.dp))
                             .background(if (selected) c.surface else Color.Transparent)
-                            .clickable { segment = seg },
+                            .clickable { selectedSegment = seg },
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                seg.label,
-                                color = if (selected) c.ink else c.secondaryInk,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1
-                            )
-                            if (badgeCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) c.ink else c.ink.copy(alpha = 0.10f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (badgeCount > 99) "99+" else "$badgeCount",
-                                        color = if (selected) c.onInk else c.ink,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            seg.label,
+                            color = if (selected) c.ink else c.secondaryInk,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -259,7 +276,10 @@ fun TasksScreen(
                     DeliveredFilter.entries.forEach { f ->
                         val active = deliveredFilter == f
                         Surface(
-                            onClick = { deliveredFilter = f },
+                            onClick = {
+                                selectedSegment = TaskSegment.DELIVERED
+                                deliveredFilter = f
+                            },
                             shape = CircleShape,
                             color = if (active) c.ink else c.surface,
                             border = BorderStroke(0.75.dp, if (active) c.ink else c.separator)
@@ -277,134 +297,175 @@ fun TasksScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                when (segment) {
-                    TaskSegment.PENDING -> {
-                        if (pendingGates.isNotEmpty()) {
-                            item(key = "hdr_gates") { SectionLabel("流程审批门禁 (${pendingGates.size})") }
-                            items(pendingGates, key = { "gate_${it.id}" }) { gate ->
-                                VeecoCard(borderColor = c.warn.copy(alpha = 0.35f)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        StatusPill("流程门禁", SemanticTone.WARN, showDot = true)
-                                        Text(ui.lineName(gate.line), color = c.secondaryInk, fontSize = 12.sp)
-                                    }
-                                    Spacer(Modifier.height(8.dp))
+                if (overview && completed.isNotEmpty()) {
+                    item(key = "recent") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable {
+                                deliveredFilter = DeliveredFilter.ALL
+                                selectedSegment = TaskSegment.DELIVERED
+                            },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SectionLabel("近期完成")
+                            SectionLabel("查看全部 ›")
+                        }
+                        VeecoCard {
+                            (if (query.isEmpty()) completed.take(2) else completed).forEachIndexed { index, task ->
+                                if (index > 0) HorizontalDivider(color = c.separator)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onOpenTask(task.id) },
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(task.title, modifier = Modifier.weight(1f), color = c.ink, fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val timestamp = if (task.deliveredAt > 0) task.deliveredAt else task.sortTimestamp
+                                    Text(if (task.isUnackedDelivery) "待验收" else TextClean.relativeTime(timestamp),
+                                        color = if (task.isUnackedDelivery) c.ok else c.secondaryInk, fontSize = 12.sp)
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = c.tertiaryInk, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (overview && completed.isEmpty() && pendingTotal == 0 && activeTasks.isEmpty() && scopedGoals.isEmpty()) {
+                    item(key = "empty_all") {
+                        if (query.isEmpty()) {
+                            EmptyTasksNotice("暂无任务或专项", "点右上角新建任务，或向 Bot 交办。")
+                        } else {
+                            EmptyTasksNotice("没有匹配的内容", "换个关键词或切换项目再试试。", Icons.Rounded.Search)
+                        }
+                    }
+                }
+                if (overview || segment == TaskSegment.PENDING) {
+                    if (pendingTotal > 0) item(key = "hdr_pending") { SectionLabel("待确认 ($pendingTotal)") }
+                    if (pendingGates.isNotEmpty()) {
+                        items(pendingGates, key = { "gate_${it.id}" }) { gate ->
+                            VeecoCard(borderColor = c.warn.copy(alpha = 0.35f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusPill("流程门禁", SemanticTone.WARN, showDot = true)
+                                    Text(ui.lineName(gate.line), color = c.secondaryInk, fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "${gate.workflowName} · ${gate.nodeTitle}",
+                                    color = c.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(gate.gatePrompt, color = c.secondaryInk, fontSize = 13.sp)
+                                if (gate.preview.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
                                     Text(
-                                        "${gate.workflowName} · ${gate.nodeTitle}",
-                                        color = c.ink,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        TextClean.markdownPreview(gate.preview, 120),
+                                        color = c.tertiaryInk,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(gate.gatePrompt, color = c.secondaryInk, fontSize = 13.sp)
-                                    if (gate.preview.isNotBlank()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            TextClean.markdownPreview(gate.preview, 120),
-                                            color = c.tertiaryInk,
-                                            fontSize = 12.5.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    SecondaryCapsuleButton("驳回") {
+                                        scope.launch { store.rejectWorkflowGate(gate) }
                                     }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        SecondaryCapsuleButton("驳回") {
-                                            scope.launch { store.rejectWorkflowGate(gate) }
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        PrimaryCapsuleButton("放行继续", Icons.Rounded.Check) {
-                                            scope.launch { store.approveWorkflowGate(gate) }
-                                        }
+                                    Spacer(Modifier.width(8.dp))
+                                    PrimaryCapsuleButton("放行继续", Icons.Rounded.Check) {
+                                        scope.launch { store.approveWorkflowGate(gate) }
                                     }
                                 }
-                            }
-                        }
-
-                        if (decisionTasks.isNotEmpty()) {
-                            item(key = "hdr_decisions") { SectionLabel("待回复提问与确认 (${decisionTasks.size})") }
-                            items(decisionTasks, key = { "dec_${it.id}" }) { task ->
-                                DecisionActionCardItem(
-                                    task = task,
-                                    lineName = ui.lineName(task.line),
-                                    store = store,
-                                    onOpenTask = { onOpenTask(task.id) }
-                                )
-                            }
-                        }
-
-                        if (pendingCands.isNotEmpty()) {
-                            item(key = "hdr_cands") { SectionLabel("待确认候选任务 (${pendingCands.size})") }
-                            items(pendingCands, key = { "cand_${it.id}" }) { cand ->
-                                VeecoCard(borderColor = c.separator) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        StatusPill("待手动确认", SemanticTone.INFO, showDot = true)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(ui.lineName(cand.line), color = c.secondaryInk, fontSize = 12.sp)
-                                            if (cand.created > 0) {
-                                                Text(TextClean.relativeTime(cand.created), color = c.tertiaryInk, fontSize = 11.5.sp)
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(cand.title, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    if (cand.body.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            TextClean.markdownPreview(cand.body, 120),
-                                            color = c.secondaryInk,
-                                            fontSize = 13.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        SecondaryCapsuleButton("忽略") {
-                                            scope.launch { store.ignoreCandidate(cand) }
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        PrimaryCapsuleButton("确认并派工", Icons.Rounded.PlayArrow) {
-                                            scope.launch { store.confirmCandidate(cand) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (pendingGates.isEmpty() && decisionTasks.isEmpty() && pendingCands.isEmpty()) {
-                            item(key = "empty_pending") {
-                                EmptyTasksNotice(
-                                    title = "当前没有待拍板任务",
-                                    subtitle = "所有候选任务、Agent 提问与流程审批都已清空，可切到「Bot」随时下达新指令。",
-                                    icon = Icons.Rounded.TaskAlt
-                                )
                             }
                         }
                     }
 
-                    TaskSegment.ACTIVE -> {
-                        if (activeTasks.isEmpty()) {
-                            item(key = "empty_active") {
-                                EmptyTasksNotice(
-                                    title = "暂无推进中任务",
-                                    subtitle = "派工确认后，可在这里实时查看各执行引擎的推进摘要。",
-                                    icon = Icons.Rounded.Autorenew
-                                )
+                    if (decisionTasks.isNotEmpty()) {
+                        items(decisionTasks, key = { "dec_${it.id}" }) { task ->
+                            DecisionActionCardItem(
+                                task = task,
+                                lineName = ui.lineName(task.line),
+                                store = store,
+                                onOpenTask = { onOpenTask(task.id) }
+                            )
+                        }
+                    }
+
+                    if (pendingCands.isNotEmpty()) {
+                        items(pendingCands, key = { "cand_${it.id}" }) { cand ->
+                            VeecoCard(borderColor = c.separator) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusPill("待手动确认", SemanticTone.INFO, showDot = true)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(ui.lineName(cand.line), color = c.secondaryInk, fontSize = 12.sp)
+                                        if (cand.created > 0) {
+                                            Text(TextClean.relativeTime(cand.created), color = c.tertiaryInk, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(cand.title, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                if (cand.body.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        TextClean.markdownPreview(cand.body, 120),
+                                        color = c.secondaryInk,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    SecondaryCapsuleButton("忽略") {
+                                        scope.launch { store.ignoreCandidate(cand) }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    PrimaryCapsuleButton("确认并派工", Icons.Rounded.PlayArrow) {
+                                        scope.launch { store.confirmCandidate(cand) }
+                                    }
+                                }
                             }
-                        } else {
-                            items(activeTasks, key = { "act_${it.id}" }) { task ->
+                        }
+                    }
+
+                    if (!overview && pendingTotal == 0) {
+                        item(key = "empty_pending") {
+                            EmptyTasksNotice(
+                                title = "暂无待确认任务",
+                                subtitle = "所有候选任务、Agent 提问与流程审批都已清空，可切到「Bot」随时下达新指令。",
+                                icon = Icons.Rounded.TaskAlt
+                            )
+                        }
+                    }
+                }
+
+                if (overview || segment == TaskSegment.ACTIVE) {
+                    if (!overview && activeTasks.isEmpty()) {
+                        item(key = "empty_active") {
+                            EmptyTasksNotice(
+                                title = "暂无进行中任务",
+                                subtitle = "派工确认后，可在这里实时查看各执行引擎的推进摘要。",
+                                icon = Icons.Rounded.Autorenew
+                            )
+                        }
+                    } else {
+                        activeTasks.groupBy { if (it.isRunning) "进行中" else "已暂停" }.forEach { (label, tasks) ->
+                            item(key = "hdr_$label") { SectionLabel("$label (${tasks.size})") }
+                            items(tasks, key = { "act_${it.id}" }) { task ->
                                 ActiveTaskCardItem(
                                     task = task,
                                     lineName = ui.lineName(task.line),
@@ -414,41 +475,42 @@ fun TasksScreen(
                             }
                         }
                     }
+                }
 
-                    TaskSegment.DELIVERED -> {
-                        if (deliveredTasks.isEmpty()) {
-                            item(key = "empty_delivered") {
-                                EmptyTasksNotice(
-                                    title = "暂无新交付成果",
-                                    subtitle = "任务执行完成后会在此汇总交付摘要与产物，支持一键验收通过。",
-                                    icon = Icons.Rounded.Inventory2
-                                )
-                            }
-                        } else {
-                            items(deliveredTasks, key = { "del_${it.id}" }) { task ->
-                                DeliveryCardItem(
-                                    task = task,
-                                    lineName = ui.lineName(task.line),
-                                    onOpen = { onOpenTask(task.id) },
-                                    onAck = { scope.launch { store.ackTask(task) } }
-                                )
-                            }
+                if (segment == TaskSegment.DELIVERED) {
+                    if (deliveredTasks.isEmpty()) {
+                        item(key = "empty_delivered") {
+                            EmptyTasksNotice(
+                                title = "暂无新交付成果",
+                                subtitle = "任务执行完成后会在此汇总交付摘要与产物，支持一键验收通过。",
+                                icon = Icons.Rounded.Inventory2
+                            )
+                        }
+                    } else {
+                        items(deliveredTasks, key = { "del_${it.id}" }) { task ->
+                            DeliveryCardItem(
+                                task = task,
+                                lineName = ui.lineName(task.line),
+                                onOpen = { onOpenTask(task.id) },
+                                onAck = { scope.launch { store.ackTask(task) } }
+                            )
                         }
                     }
+                }
 
-                    TaskSegment.GOALS -> {
-                        if (scopedGoals.isEmpty()) {
-                            item(key = "empty_goals") {
-                                EmptyTasksNotice(
-                                    title = "暂无专项",
-                                    subtitle = "在「Bot」中发起跨阶段专项与里程碑，确认立项后会自动沉淀至此。",
-                                    icon = Icons.Rounded.AccountTree
-                                )
-                            }
-                        } else {
-                            items(scopedGoals, key = { "goal_${it.id}" }) { goal ->
-                                GoalTreeCardItem(goal = goal, lineName = ui.lineName(goal.line))
-                            }
+                if (overview || segment == TaskSegment.GOALS) {
+                    if (!overview && scopedGoals.isEmpty()) {
+                        item(key = "empty_goals") {
+                            EmptyTasksNotice(
+                                title = "暂无专项",
+                                subtitle = "在「Bot」中发起跨阶段专项与里程碑，确认立项后会自动沉淀至此。",
+                                icon = Icons.Rounded.AccountTree
+                            )
+                        }
+                    } else {
+                        if (overview && scopedGoals.isNotEmpty()) item(key = "hdr_goals") { SectionLabel("专项 (${scopedGoals.size})") }
+                        items(scopedGoals, key = { "goal_${it.id}" }) { goal ->
+                            GoalTreeCardItem(goal = goal, lineName = ui.lineName(goal.line))
                         }
                     }
                 }
@@ -685,11 +747,13 @@ private fun ActiveTaskCardItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 1.6.dp,
-                        color = c.info
-                    )
+                    if (task.isRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = c.info
+                        )
+                    }
                     Text(
                         liveText,
                         color = c.secondaryInk,

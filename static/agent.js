@@ -540,6 +540,18 @@ function _agDisplayTaskTitle(item, fallback = ''){
 
 function renderInlineCard(card){
   if(!card||!card.kind)return '';
+  if(card.kind==='goal_blueprint'){
+    const crits=Array.isArray(card.criteria)?card.criteria.slice(0,4):[];
+    return `<article class="card bot-inline-task-card is-goal-bp">
+      <div class="bot-inline-task-head"><div class="marks">${org(card.line||'personal')}${pill('目标工程立项','accent')}</div></div>
+      <h3 class="bot-inline-task-title">${esc(card.title||'新建专项')}</h3>
+      ${card.summary?`<p class="hint">${esc(String(card.summary).slice(0,220))}</p>`:''}
+      ${crits.length?`<ul class="bot-goal-bp-crits">${crits.map(c=>`<li>${esc(c)}</li>`).join('')}</ul>`:''}
+      <div class="bot-card-actions">
+        <button type="button" class="btn-sm primary" data-cmd="botgoalopenproposal" data-line="${esc(card.line||'personal')}" data-title="${esc(card.title||'')}" data-intent="${esc(card.intent||card.title||'')}">拆解并立项</button>
+      </div>
+    </article>`;
+  }
   if(['knowledge_proposal','goal_proposal','schedule_proposal','mcp_tool_proposal'].includes(card.kind)){
     return renderProposalCard(card.kind,card.id);
   }

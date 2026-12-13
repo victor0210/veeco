@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import collab, line_context, providers, schedules, weekly_goals
 from .deepseek_bridge import call_deepseek_chat
@@ -73,7 +75,10 @@ CREATE TABLE IF NOT EXISTS goal_specs(
  revision INTEGER NOT NULL DEFAULT 1,
  summary TEXT NOT NULL DEFAULT '',
  created INTEGER NOT NULL DEFAULT 0,
- updated INTEGER NOT NULL DEFAULT 0
+ updated INTEGER NOT NULL DEFAULT 0,
+ outcome_eval_json TEXT NOT NULL DEFAULT '{}',
+ replan_history_json TEXT NOT NULL DEFAULT '[]',
+ budget_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS task_plans(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -103,6 +108,9 @@ def ensure_schema_columns(db) -> None:
         ("report_schedule", "TEXT NOT NULL DEFAULT ''"),
         ("pm_feed_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("pending_approvals_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("outcome_eval_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("replan_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("budget_json", "TEXT NOT NULL DEFAULT '{}'"),
     )
     for col_name, col_def in additions:
         if col_name not in cols:
@@ -208,6 +216,75 @@ def _clean_prompt_headline(body: str, fallback_title: str = "") -> str:
     return str(fallback_title or "").strip()[:60]
 
 
+CRITERION_KINDS = ("command", "diff", "artifact", "rubric", "human")
+CRITERION_STATUSES = ("pending", "passed", "failed", "need_human")
+DEFAULT_GOAL_BUDGET: dict[str, Any] = {
+    "max_replan_rounds": 2,
+    "replan_rounds_used": 0,
+    "max_same_failure_streak": 2,
+    "stop_on_proxy_violation": True,
+}
+
+
+def _normalize_budget(raw_budget) -> dict[str, Any]:
+    src = raw_budget if isinstance(raw_budget, dict) else {}
+    try:
+        max_rounds = max(0, min(5, int(src.get("max_replan_rounds", DEFAULT_GOAL_BUDGET["max_replan_rounds"]))))
+    except (TypeError, ValueError):
+        max_rounds = DEFAULT_GOAL_BUDGET["max_replan_rounds"]
+    try:
+        used = max(0, int(src.get("replan_rounds_used", 0) or 0))
+    except (TypeError, ValueError):
+        used = 0
+    try:
+        max_streak = max(1, min(5, int(src.get("max_same_failure_streak", DEFAULT_GOAL_BUDGET["max_same_failure_streak"]))))
+    except (TypeError, ValueError):
+        max_streak = DEFAULT_GOAL_BUDGET["max_same_failure_streak"]
+    return {
+        "max_replan_rounds": max_rounds,
+        "replan_rounds_used": used,
+        "max_same_failure_streak": max_streak,
+        "stop_on_proxy_violation": bool(src.get("stop_on_proxy_violation", True)),
+    }
+
+
+def _normalize_replan_history(raw_hist) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw_hist, list):
+        return out
+    for idx, item in enumerate(raw_hist):
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "round": int(item.get("round") or (idx + 1)),
+            "trigger": str(item.get("trigger") or "evaluator_failed")[:32],
+            "failed_criteria_ids": [str(x)[:32] for x in (item.get("failed_criteria_ids") or []) if str(x).strip()][:8],
+            "reason": str(item.get("reason") or "")[:300],
+            "added_milestone_id": str(item.get("added_milestone_id") or "")[:40],
+            "task_id": str(item.get("task_id") or "")[:40],
+            "created": int(item.get("created") or 0),
+        })
+    return out[-12:]
+
+
+def _normalize_evidence_refs(raw_refs) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw_refs, list):
+        return out
+    for ref in raw_refs[:6]:
+        if not isinstance(ref, dict):
+            continue
+        lbl = str(ref.get("label") or "").strip()[:120]
+        if not lbl:
+            continue
+        out.append({
+            "kind": str(ref.get("kind") or "task")[:24],
+            "id": str(ref.get("id") or "")[:80],
+            "label": lbl,
+        })
+    return out
+
+
 def _normalize_criteria_list(raw_items, fallback_text: str = "", *, allow_empty: bool = False) -> list[dict]:
     items = []
     if isinstance(raw_items, str):
@@ -217,24 +294,126 @@ def _normalize_criteria_list(raw_items, fallback_text: str = "", *, allow_empty:
             if isinstance(item, str):
                 txt = _strip_model_markup(item).strip()
                 if txt and (not allow_empty or txt not in _GENERIC_PLAN_CRITERIA):
-                    items.append({"id": f"c{idx + 1}", "text": txt[:240], "checked": True, "evidence": ""})
+                    items.append({
+                        "id": f"c{idx + 1}",
+                        "text": txt[:240],
+                        "kind": "rubric",
+                        "verifier": "",
+                        "anti_proxy": "",
+                        "required": True,
+                        "status": "pending",
+                        "checked": True,
+                        "evidence": "",
+                        "evidence_refs": [],
+                        "verified_by": "",
+                        "verified_at": 0,
+                        "failure_streak": 0,
+                    })
             elif isinstance(item, dict):
                 txt = _strip_model_markup(str(item.get("text") or item.get("title") or "")).strip()
                 if txt and (not allow_empty or txt not in _GENERIC_PLAN_CRITERIA):
+                    kind = str(item.get("kind") or "rubric").strip().lower()
+                    if kind not in CRITERION_KINDS:
+                        kind = "rubric"
+                    raw_st = str(item.get("status") or "").strip().lower()
+                    if raw_st not in CRITERION_STATUSES:
+                        raw_st = "need_human" if kind == "human" else "pending"
                     items.append({
                         "id": str(item.get("id") or f"c{idx + 1}")[:32],
                         "text": txt[:240],
+                        "kind": kind,
+                        "verifier": str(item.get("verifier") or "").strip()[:240],
+                        "anti_proxy": str(item.get("anti_proxy") or "").strip()[:240],
+                        "required": bool(item.get("required", True)),
+                        "status": raw_st,
                         "checked": bool(item.get("checked", True)),
-                        "evidence": str(item.get("evidence") or "")[:300],
+                        "evidence": str(item.get("evidence") or "")[:400],
+                        "evidence_refs": _normalize_evidence_refs(item.get("evidence_refs")),
+                        "verified_by": str(item.get("verified_by") or "")[:24],
+                        "verified_at": int(item.get("verified_at") or 0),
+                        "failure_streak": max(0, int(item.get("failure_streak") or 0)),
                     })
     if not items and fallback_text.strip():
         for idx, ln in enumerate(fallback_text.splitlines()):
             s = ln.strip(" -•*\t")
             if s and (not allow_empty or s not in _GENERIC_PLAN_CRITERIA):
-                items.append({"id": f"c{idx + 1}", "text": s[:240], "checked": True, "evidence": ""})
+                items.append({
+                    "id": f"c{idx + 1}",
+                    "text": s[:240],
+                    "kind": "rubric",
+                    "verifier": "",
+                    "anti_proxy": "",
+                    "required": True,
+                    "status": "pending",
+                    "checked": True,
+                    "evidence": "",
+                    "evidence_refs": [],
+                    "verified_by": "",
+                    "verified_at": 0,
+                    "failure_streak": 0,
+                })
     if not items and not allow_empty:
-        items.append({"id": "c1", "text": "产出完整且可独立核验的交付结果与依据说明", "checked": True, "evidence": ""})
+        items.append({
+            "id": "c1",
+            "text": "产出完整且可独立核验的交付结果与依据说明",
+            "kind": "rubric",
+            "verifier": "",
+            "anti_proxy": "",
+            "required": True,
+            "status": "pending",
+            "checked": True,
+            "evidence": "",
+            "evidence_refs": [],
+            "verified_by": "",
+            "verified_at": 0,
+            "failure_streak": 0,
+        })
     return items[:8]
+
+
+def _compute_outcome_summary(
+    criteria: list[dict],
+    outcome_eval: dict | None = None,
+    budget: dict | None = None,
+) -> dict[str, Any]:
+    req = [c for c in (criteria or []) if isinstance(c, dict) and c.get("required", True)]
+    if not req:
+        req = [c for c in (criteria or []) if isinstance(c, dict)]
+    total = len(req)
+    passed = sum(1 for c in req if c.get("status") == "passed")
+    failed = sum(1 for c in req if c.get("status") == "failed")
+    need_human = sum(1 for c in req if c.get("status") == "need_human")
+    pending = max(0, total - passed - failed - need_human)
+    outcome_pct = int(round((passed * 100.0) / total)) if total > 0 else 0
+    ev = outcome_eval if isinstance(outcome_eval, dict) else {}
+    bd = _normalize_budget(budget)
+    verdict = str(ev.get("verdict") or "")
+    if not verdict and total > 0:
+        if passed == total:
+            verdict = "passed"
+        elif failed > 0:
+            verdict = "failed"
+        elif need_human > 0 and pending == 0:
+            verdict = "need_human"
+        elif passed > 0:
+            verdict = "partial"
+        else:
+            verdict = "pending"
+    return {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "need_human": need_human,
+        "pending": pending,
+        "outcome_pct": outcome_pct,
+        "verdict": verdict or "pending",
+        "anti_proxy_warnings": list(ev.get("anti_proxy_warnings") or [])[:4],
+        "summary": str(ev.get("summary") or "")[:300],
+        "evaluated_at": int(ev.get("evaluated_at") or 0),
+        "round": int(ev.get("round") or 0),
+        "replan_rounds_used": bd["replan_rounds_used"],
+        "max_replan_rounds": bd["max_replan_rounds"],
+    }
 
 
 def _normalize_boundaries_list(raw_items) -> list[str]:
@@ -385,7 +564,7 @@ def _normalize_approvals_list(raw_items) -> list[dict]:
             continue
         seen.add(aid)
         kind = str(it.get("kind") or "nudge").strip().lower()
-        if kind not in ("nudge", "delegate", "launch", "verify_delegation"):
+        if kind not in ("nudge", "delegate", "launch", "verify_delegation", "replan_decision"):
             kind = "nudge"
         status = str(it.get("status") or "pending").strip().lower()
         if status not in ("pending", "sent", "manual", "dismissed"):
@@ -393,7 +572,7 @@ def _normalize_approvals_list(raw_items) -> list[dict]:
         channel = str(it.get("channel") or "feishu").strip().lower()
         if channel not in ("feishu", "team", "local"):
             channel = "feishu"
-        out.append({
+        row_out = {
             "id": aid,
             "kind": kind,
             "node_id": str(it.get("node_id") or it.get("milestone_id") or "").strip()[:48],
@@ -408,7 +587,10 @@ def _normalize_approvals_list(raw_items) -> list[dict]:
             "status": status,
             "created": int(it.get("created") or 0),
             "updated": int(it.get("updated") or 0),
-        })
+        }
+        if isinstance(it.get("failed_criteria_ids"), list) and it["failed_criteria_ids"]:
+            row_out["failed_criteria_ids"] = [str(x).strip()[:48] for x in it["failed_criteria_ids"] if str(x).strip()][:12]
+        out.append(row_out)
         if len(out) >= 24:
             break
     return out
@@ -785,8 +967,8 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
         return None
     prov = ctx_bundle.get("fast_provider_cfg")
     use_ds = ctx_bundle.get("has_deepseek_key")
-    if not prov and not use_ds:
-        return None
+    store_root = ctx_bundle.get("store_root")
+    cli_spec = ctx_bundle.get("cli_routing_spec")
 
     line_ctx = ctx_bundle.get("line_ctx") or {}
     team_members = ctx_bundle.get("team_members") or []
@@ -813,29 +995,59 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
             for c in team_caps[:10]
         ]
     prompt = (
-        "你是 Vixi（Veeco 项目经理助手）。请把用户的长期目标拆解为 2 层直白结构（目标 → 2-3 个阶段分组 → 3-7 项带前后依赖的任务），不要使用 OKR / KR 术语。\n"
-        "若上下文提供了团队成员目录或职能目录，且任务明确需要同事配合，可将对应节点 owner_type 设为 external 并填入匹配的 owner_member_id、owner_capability 与 owner_label。\n"
+        "你是 Vixi（Veeco 目标工程助手）。请把用户的目标拆解为【结果导向（Outcome-First）】的 2 层直白结构（目标 → 2-3 个阶段分组 → 3-7 项带前后依赖的任务），不要使用 OKR / KR 术语。\n"
+        "关键要求（Goal Engineering）：\n"
+        "1. criteria 必须描述可验证的真实终态（Outcome）而非空泛过程，每条带 kind：\n"
+        "   - diff：真实项目源码改动（verifier 可填关键文件/目录线索，anti_proxy 写明不可用临时隔离脚本代替）\n"
+        "   - command：可在本机目录运行的验证命令（如 unittest/pytest/verify.sh，仅限只读/测试命令，verifier 填命令）\n"
+        "   - artifact：需产出的持久化文件/截图/报告（verifier 填文件名或后缀）\n"
+        "   - rubric：由独立评估器核对真实交付证据的语义标准\n"
+        "   - human：必须由人工肉眼或真机拍板的终态（如视觉满意度、真机扫码）\n"
+        "2. 若上下文提供了团队成员目录或职能目录，且任务明确需要同事配合，可将对应节点 owner_type 设为 external 并填入匹配的 owner_member_id、owner_capability 与 owner_label。\n"
         "请只输出一个 JSON 对象，不要附加 markdown 解释：\n"
         "{\n"
         '  "title": "精炼目标标题（<=40字）",\n'
         '  "scope": "personal 或 org",\n'
-        '  "summary": "1-2句推进策略说明",\n'
+        '  "summary": "1-2句推进与验收策略说明",\n'
         '  "phases": [{"id":"p1","title":"阶段 1 · 短标题","date_range":""}],\n'
-        '  "criteria": ["可核验成功标准1", "可核验成功标准2"],\n'
+        '  "criteria": [{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"可选测试命令或路径线索","anti_proxy":"防假完成约束（如不可仅写报告未改源码）"}],\n'
         '  "boundaries": ["不做什么/何时必须停下问用户"],\n'
         '  "questions": [{"id":"q1","question":"仅存在真实分歧时提1-2题，否则[]","options":[{"label":"推荐做法","recommended":true},{"label":"备选做法","recommended":false}]}],\n'
         '  "milestones": [{"id":"m1","phase_id":"p1","title":"任务短标题","body":"具体交付要求","criteria":"本阶段验收标准","owner_type":"agent|external|me","owner_label":"本地 Agent 或 我 或 同事名","owner_member_id":"","owner_capability":"","deps":[],"flow":"research或build或brief","risk":"low或write或external"}]\n'
         "}\n"
         f"上下文：{pack(ctx_summary)}"
     )
-    payload = {"messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1600}
+    if not prov and not use_ds:
+        # Support local CLI engines (Codex / Antigravity / Claude) when no API provider is configured!
+        if cli_spec and store_root:
+            try:
+                from . import secretary_pulse
+                cli_res = secretary_pulse._light_transport(
+                    Path(store_root),
+                    cli_spec,
+                    time.monotonic() + 20.0,
+                    pack(ctx_summary),
+                    prompt,
+                    "",
+                    prompt,
+                    (),
+                )
+                if cli_res and cli_res[0]:
+                    parsed = _extract_json_block(cli_res[0])
+                    if parsed and parsed.get("milestones"):
+                        parsed["source"] = f"ai:{cli_spec.get('cli_id') or 'cli'}"
+                        return parsed
+            except Exception:
+                return None
+        return None
+    payload = {"messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1800}
     try:
         if prov:
             payload["model"] = prov["model"]
-            resp = providers.call_provider_chat(prov, payload, timeout=15)
+            resp = providers.call_provider_chat(prov, payload, timeout=18)
         else:
             payload["model"] = os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
-            resp = call_deepseek_chat(payload, timeout=15)
+            resp = call_deepseek_chat(payload, timeout=18)
         choices = resp.get("choices") or []
         msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
         content = msg.get("content") if isinstance(msg, dict) else ""
@@ -878,6 +1090,15 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
                 scope = "org"
     except Exception:
         pass
+    cli_routing_spec = None
+    if not fast_prov and not has_ds:
+        try:
+            from . import line_routing
+            cand_spec = line_routing._resolve_routing_engine(db, store_root)
+            if isinstance(cand_spec, dict) and cand_spec.get("kind") == "cli":
+                cli_routing_spec = cand_spec
+        except Exception:
+            cli_routing_spec = None
     return {
         "line": target_line,
         "line_name": line_row["name"],
@@ -890,6 +1111,8 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
         "recent_goals": recent_goals,
         "fast_provider_cfg": fast_prov,
         "has_deepseek_key": has_ds,
+        "cli_routing_spec": cli_routing_spec,
+        "store_root": str(store_root) if store_root else "",
         "team_binding": team_binding,
         "team_members": team_members,
         "team_capabilities": team_capabilities,
@@ -1203,6 +1426,7 @@ def launch_goal(db, data: dict) -> dict:
     if autonomy not in GOAL_AUTONOMIES:
         raise Problem("无效的目标推进模式")
     criteria = _normalize_criteria_list(data.get("criteria"), fallback_text=str(data.get("metric") or ""))
+    budget = _normalize_budget(data.get("budget"))
     metric = _format_criteria_metric(criteria, fallback=summary or title)
     boundaries = _normalize_boundaries_list(data.get("boundaries"))
     questions = _normalize_questions_list(data.get("questions"))
@@ -1235,8 +1459,9 @@ def launch_goal(db, data: dict) -> dict:
     db.execute(
         """INSERT INTO goal_specs(goal,status,autonomy,scope,start_date,phases_json,report_schedule,
            pm_feed_json,pending_approvals_json,criteria_json,boundaries_json,questions_json,
-           milestones_json,current_milestone,schedule_id,revision,summary,created,updated)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           milestones_json,current_milestone,schedule_id,revision,summary,created,updated,
+           outcome_eval_json,replan_history_json,budget_json)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             gid,
             "active",
@@ -1257,6 +1482,9 @@ def launch_goal(db, data: dict) -> dict:
             summary,
             stamp,
             stamp,
+            "{}",
+            "[]",
+            pack(budget),
         ),
     )
     if req_key:
@@ -1767,13 +1995,16 @@ def _enrich_goal_row(
     resolved_line_name = line_name or goal_row.get("line") or "个人工作"
     if spec_row:
         spec_d = dict(spec_row)
-        criteria = _safe_json_loads(spec_d.get("criteria_json"), [])
+        criteria = _normalize_criteria_list(_safe_json_loads(spec_d.get("criteria_json"), []), allow_empty=True)
         boundaries = _safe_json_loads(spec_d.get("boundaries_json"), [])
         questions = _safe_json_loads(spec_d.get("questions_json"), [])
         milestones = _safe_json_loads(spec_d.get("milestones_json"), [])
         raw_phases = _safe_json_loads(spec_d.get("phases_json"), [])
         pending_approvals = _normalize_approvals_list(_safe_json_loads(spec_d.get("pending_approvals_json"), []))
         pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec_d.get("pm_feed_json"), []))
+        outcome_eval = _safe_json_loads(spec_d.get("outcome_eval_json"), {})
+        replan_history = _normalize_replan_history(_safe_json_loads(spec_d.get("replan_history_json"), []))
+        budget = _normalize_budget(_safe_json_loads(spec_d.get("budget_json"), {}))
         status = spec_d["status"] if spec_d.get("status") in GOAL_STATUSES else "active"
         autonomy = spec_d["autonomy"] if spec_d.get("autonomy") in GOAL_AUTONOMIES else "auto"
         scope = _normalize_scope(spec_d.get("scope"), goal_row.get("line") or "")
@@ -1793,6 +2024,9 @@ def _enrich_goal_row(
         raw_phases = []
         pending_approvals = []
         pm_feed = []
+        outcome_eval = {}
+        replan_history = []
+        budget = _normalize_budget({})
         has_blocked = any(t["status"] == "blocked" for t in tasks_for_goal)
         has_active = any(t["status"] in ("queued", "running", "waiting", "publishing", "remote") for t in tasks_for_goal)
         all_done = bool(tasks_for_goal) and all(t["status"] == "done" for t in tasks_for_goal)
@@ -1890,6 +2124,10 @@ def _enrich_goal_row(
         "auto_briefing": tree_view["auto_briefing"],
         "next_hint": tree_view["next_hint"],
         "criteria": criteria,
+        "outcome_eval": outcome_eval,
+        "outcome_summary": _compute_outcome_summary(criteria, outcome_eval, budget),
+        "replan_history": replan_history,
+        "budget": budget,
         "boundaries": boundaries,
         "questions": questions,
         "milestones": milestones,
@@ -2815,6 +3053,25 @@ def handle_goal_approval(db, data: dict) -> dict:
                         "body": f"已按你的确认启动「{target_ap['title']}」{hint_tail}。",
                         "created": stamp,
                     })
+        elif target_ap["kind"] == "replan_decision":
+            from . import goal_evaluator
+            failed_ids = [
+                str(c.get("id") or "")
+                for c in _normalize_criteria_list(_safe_json_loads(spec.get("criteria_json"), []), allow_empty=True)
+                if c.get("status") == "failed"
+            ]
+            re_res = goal_evaluator.dispatch_remediation_milestone(
+                db,
+                gid,
+                failed_criteria_ids=failed_ids,
+                trigger="human_approved_replan",
+                reason=str(data.get("note") or target_ap.get("desc") or "用户确认补课重跑未达标项"),
+                reset_streaks=True,
+            )
+            dispatched_task_id = str(re_res.get("task_id") or "")
+            fresh_spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (gid,)))
+            milestones = _safe_json_loads(fresh_spec.get("milestones_json"), [])
+            pm_feed = _normalize_pm_feed_list(_safe_json_loads(fresh_spec.get("pm_feed_json"), []))
         else:
             pm_feed.append({
                 "id": f"pm_{uid()[:8]}",

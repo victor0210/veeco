@@ -8111,8 +8111,8 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:mentions">${ICONS.atSign}<span>引用知识库</span><em class="ap-ctx-item-badge">@</em></button>`);
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:actions">${ICONS.slashBox}<span>快捷指令</span><em class="ap-ctx-item-badge">/</em></button>`);
     if(isMobPlus){
-      const execBtn=document.getElementById('agentExecAgent_btn');
-      const rawExecLbl=String(execBtn?.innerText||'').replace(/\s+/g,' ').trim()||'自动调度';
+      const execBtn=document.querySelector('#agentForm [data-picker-trigger="agentExecAgent"]');
+      const rawExecLbl=String(execBtn?.textContent||'').replace(/\s+/g,' ').trim()||'自动调度';
       items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
       items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="botmobexecpicker" data-key="">${ICONS.cpu||ICONS.spark}<span>模型与推理档位</span><em class="ap-ctx-item-badge truncate">${esc(rawExecLbl.slice(0,18))}</em></button>`);
     }
@@ -8968,7 +8968,7 @@ async function command(cmd,key,triggerEl=null){
     case 'apmobexecpicker':
     case 'botmobexecpicker':{
       closeAgentPlusMenu();
-      const execBtn=document.getElementById('agentExecAgent_btn');
+      const execBtn=document.querySelector('#agentForm [data-picker-trigger="agentExecAgent"]');
       if(execBtn&&typeof openExecCascadePopover==='function')openExecCascadePopover(execBtn);
       break;}
     case 'composerctx':{openAgentPlusMenu(triggerEl,key||'followup');break;}
@@ -13681,6 +13681,21 @@ document.addEventListener('submit',async e=>{
       if(focusBotInlineOnboardingForDraft(rawMsg,{scopeKey:agentScopeKey}))return;
     }
     if(isBotForm){
+      const goalSlashMatch=!agentAtts.length&&rawMsg.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+      if(goalSlashMatch&&typeof botGoalsStartSlashGoal==='function'){
+        const inpEl=f.querySelector('#agentInput');
+        if(inpEl){
+          inpEl.value='';
+          if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(inpEl);
+          if(typeof syncComposerTextareaHeight==='function')syncComposerTextareaHeight(inpEl,{keepScrollPinned:false});
+        }
+        if(agentScopeKey&&typeof clearAgentScopeDraft==='function')clearAgentScopeDraft(agentScopeKey);
+        if(typeof botState!=='undefined')botState.draftInput='';
+        if(typeof closeSlashPopover==='function')closeSlashPopover();
+        const gLine=(typeof botState!=='undefined'&&String(botState.line||'').trim())||line||'personal';
+        await botGoalsStartSlashGoal(String(goalSlashMatch[1]||'').trim(),gLine);
+        return;
+      }
       await sendAgentMessage(f.elements.message?.value,{
         attachments:agentAtts,isBot:true,botExec:resolveBotComposerExec(f.dataset.botExecKey),scopeKey:agentScopeKey,
       });

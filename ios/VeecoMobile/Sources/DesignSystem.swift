@@ -345,6 +345,7 @@ struct SecondaryCapsuleButton: View {
 struct VeecoSearchBar: View {
     @Binding var text: String
     var prompt: String
+    var focusOnAppear = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -359,6 +360,7 @@ struct VeecoSearchBar: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($isFocused)
+                .onAppear { if focusOnAppear { isFocused = true } }
 
             if !text.isEmpty {
                 Button {
@@ -1049,38 +1051,128 @@ final class RemoteImageCache {
         cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
     }
 
-    func loadImage(path: String, api: VeecoAPIClient) async -> UIImage? {
-        if let mem = image(for: path) {
+    nonisolated static func variantPath(for path: String, width: Int?) -> String {
+        guard let width, width > 0 else { return path }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/api/office/upload/") || (trimmed.hasPrefix("/api/artifact/") && trimmed.contains("/raw")) else {
+            return path
+        }
+        if trimmed.contains("w=") || trimmed.contains("download=1") {
+            return path
+        }
+        let sep = trimmed.contains("?") ? "&" : "?"
+        return "\(trimmed)\(sep)w=\(width)"
+    }
+
+    func bestCachedImage(for path: String, preferredWidth: Int? = nil) -> UIImage? {
+        if let preferredWidth, let exact = image(for: Self.variantPath(for: path, width: preferredWidth)) {
+            return exact
+        }
+        if let orig = image(for: path) {
+            return orig
+        }
+        for w in [1600, 640, 320, 160] {
+            if let hit = image(for: Self.variantPath(for: path, width: w)) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    func seedUploadedImage(_ image: UIImage, rawData: Data, paths: [String]) {
+        var uniqueKeys: [String] = []
+        for base in paths where !base.isEmpty {
+            let variants = [
+                base,
+                Self.variantPath(for: base, width: 160),
+                Self.variantPath(for: base, width: 640),
+                Self.variantPath(for: base, width: 1600),
+            ]
+            for k in variants where !uniqueKeys.contains(k) {
+                uniqueKeys.append(k)
+                set(image, for: k)
+            }
+        }
+        let diskKeys = paths.filter { !$0.isEmpty }
+        if !diskKeys.isEmpty {
+            Task.detached(priority: .utility) {
+                for base in diskKeys {
+                    Self.writeToDiskAndPrune(data: rawData, for: base)
+                    Self.writeToDiskAndPrune(data: rawData, for: Self.variantPath(for: base, width: 640))
+                }
+            }
+        }
+    }
+
+    func loadImage(
+        path: String,
+        api: VeecoAPIClient,
+        targetWidth: Int? = nil,
+        priority: Float = URLSessionTask.defaultPriority
+    ) async -> UIImage? {
+        let fetchPath = Self.variantPath(for: path, width: targetWidth)
+        if let mem = image(for: fetchPath) {
             return mem
         }
+        // If we already have the original full-res image in memory, reuse it immediately for any smaller thumbnail bucket.
+        if fetchPath != path, let fullMem = image(for: path) {
+            return fullMem
+        }
         let gen = generation
-        if let existing = inFlight[path] {
+        if let existing = inFlight[fetchPath] {
             return await existing.value
         }
+        // Use a shared uncancelled inner task so scrolling a chat bubble offscreen never aborts an in-flight download for sibling views.
         let task = Task<UIImage?, Never> {
             let diskImg = await Task.detached(priority: .userInitiated) {
-                Self.readAndDecodeFromDisk(for: path)
+                Self.readAndDecodeFromDisk(for: fetchPath)
+                    ?? (fetchPath != path ? Self.readAndDecodeFromDisk(for: path) : nil)
             }.value
             if let diskImg {
                 return diskImg
             }
-            guard let data = try? await api.fetchAuthenticatedData(path: path),
-                  !Task.isCancelled else {
+            var fetchedData: Data?
+            for attempt in 0..<2 {
+                do {
+                    fetchedData = try await api.fetchAuthenticatedData(path: fetchPath, priority: priority)
+                    break
+                } catch let err as VeecoAPIError {
+                    switch err {
+                    case .unauthorized, .notConnected, .invalidURL:
+                        return nil
+                    case .serverError(let status, _) where (400...499).contains(status) && status != 408 && status != 429:
+                        return nil
+                    default:
+                        if attempt == 0 {
+                            try? await Task.sleep(for: .milliseconds(900))
+                            continue
+                        }
+                        return nil
+                    }
+                } catch {
+                    if attempt == 0 {
+                        try? await Task.sleep(for: .milliseconds(900))
+                        continue
+                    }
+                    return nil
+                }
+            }
+            guard let data = fetchedData else {
                 return nil
             }
             return await Task.detached(priority: .userInitiated) {
                 guard let raw = UIImage(data: data) else { return nil }
                 let decoded = raw.preparingForDisplay() ?? raw
-                Self.writeToDiskAndPrune(data: data, for: path)
+                Self.writeToDiskAndPrune(data: data, for: fetchPath)
                 return decoded
             }.value
         }
-        inFlight[path] = task
+        inFlight[fetchPath] = task
         let result = await task.value
         guard generation == gen else { return nil }
-        inFlight.removeValue(forKey: path)
+        inFlight.removeValue(forKey: fetchPath)
         if let result {
-            set(result, for: path)
+            set(result, for: fetchPath)
         }
         return result
     }
@@ -1163,9 +1255,12 @@ final class RemoteImageCache {
 struct AuthenticatedRemoteImage: View {
     let path: String
     var contentMode: ContentMode = .fill
+    var targetWidth: Int? = 640
+    var priority: Float = URLSessionTask.defaultPriority
     @Environment(WorkbenchStore.self) private var store
     @State private var uiImage: UIImage?
     @State private var failed = false
+    @State private var reloadNonce = 0
 
     var body: some View {
         Group {
@@ -1174,12 +1269,26 @@ struct AuthenticatedRemoteImage: View {
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
             } else if failed {
-                ZStack {
-                    Color.primary.opacity(0.05)
-                    Image(systemName: "photo")
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
+                Button {
+                    Haptics.light()
+                    failed = false
+                    reloadNonce += 1
+                } label: {
+                    ZStack {
+                        Color.primary.opacity(0.05)
+                        VStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if (targetWidth ?? 640) >= 320 {
+                                Text("点击重试")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
             } else {
                 ZStack {
                     Color.primary.opacity(0.04)
@@ -1188,17 +1297,31 @@ struct AuthenticatedRemoteImage: View {
                 }
             }
         }
-        .task(id: path) {
-            if let cached = RemoteImageCache.shared.image(for: path) {
+        .task(id: "\(path)#\(targetWidth ?? 0)#\(reloadNonce)") {
+            if let cached = RemoteImageCache.shared.bestCachedImage(for: path, preferredWidth: targetWidth) {
                 uiImage = cached
                 failed = false
-                return
+                if RemoteImageCache.shared.image(for: RemoteImageCache.variantPath(for: path, width: targetWidth)) != nil
+                    || RemoteImageCache.shared.image(for: path) != nil {
+                    return
+                }
             }
             failed = false
-            if let img = await RemoteImageCache.shared.loadImage(path: path, api: store.api) {
+            if let img = await RemoteImageCache.shared.loadImage(
+                path: path,
+                api: store.api,
+                targetWidth: targetWidth,
+                priority: priority
+            ) {
                 uiImage = img
-            } else if !Task.isCancelled {
+            } else if !Task.isCancelled && uiImage == nil {
                 failed = true
+            }
+        }
+        .onAppear {
+            if failed && uiImage == nil {
+                failed = false
+                reloadNonce += 1
             }
         }
     }
@@ -1496,7 +1619,7 @@ private struct GalleryPageContentView: View {
         self.onDismissDragChanged = onDismissDragChanged
         self.onDismissDragEnded = onDismissDragEnded
         self.onImageLoaded = onImageLoaded
-        _uiImage = State(initialValue: RemoteImageCache.shared.image(for: item.path))
+        _uiImage = State(initialValue: RemoteImageCache.shared.bestCachedImage(for: item.path, preferredWidth: 1600))
     }
 
     var body: some View {
@@ -1544,17 +1667,26 @@ private struct GalleryPageContentView: View {
             }
         }
         .task(id: "\(item.path)#\(reloadNonce)") {
-            if let cached = RemoteImageCache.shared.image(for: item.path) {
-                uiImage = cached
+            let hiResPath = RemoteImageCache.variantPath(for: item.path, width: 1600)
+            if let exact = RemoteImageCache.shared.image(for: hiResPath) ?? RemoteImageCache.shared.image(for: item.path) {
+                uiImage = exact
                 failed = false
-                onImageLoaded(cached)
+                onImageLoaded(exact)
                 return
             }
+            if uiImage == nil, let preview = RemoteImageCache.shared.bestCachedImage(for: item.path, preferredWidth: 640) {
+                uiImage = preview
+            }
             failed = false
-            if let img = await RemoteImageCache.shared.loadImage(path: item.path, api: store.api) {
+            if let img = await RemoteImageCache.shared.loadImage(
+                path: item.path,
+                api: store.api,
+                targetWidth: 1600,
+                priority: URLSessionTask.highPriority
+            ) {
                 uiImage = img
                 onImageLoaded(img)
-            } else if !Task.isCancelled {
+            } else if !Task.isCancelled && uiImage == nil {
                 failed = true
             }
         }
@@ -1804,7 +1936,12 @@ struct ImageGalleryLightbox: View {
                                             selectedID = item.id
                                         }
                                     } label: {
-                                        AuthenticatedRemoteImage(path: item.path, contentMode: .fill)
+                                        AuthenticatedRemoteImage(
+                                            path: item.path,
+                                            contentMode: .fill,
+                                            targetWidth: 160,
+                                            priority: URLSessionTask.lowPriority
+                                        )
                                             .frame(width: isSelected ? 48 : 42, height: isSelected ? 48 : 42)
                                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                             .overlay(
@@ -1874,18 +2011,29 @@ struct ImageGalleryLightbox: View {
     }
 
     private func prefetchNeighbors(around index: Int) {
-        let neighborIndices = [index - 1, index + 1, index + 2].filter { $0 >= 0 && $0 < items.count }
+        let neighborIndices = [index + 1, index - 1].filter { $0 >= 0 && $0 < items.count }
         let pathsToLoad = neighborIndices.compactMap { idx -> String? in
             let path = items[idx].path
-            return RemoteImageCache.shared.image(for: path) == nil ? path : nil
+            let hi = RemoteImageCache.variantPath(for: path, width: 1600)
+            return (RemoteImageCache.shared.image(for: hi) == nil && RemoteImageCache.shared.image(for: path) == nil) ? path : nil
         }
         guard !pathsToLoad.isEmpty else { return }
         let api = store.api
         Task {
+            // Let the active main photo win the relay tunnel first before background-prefetching neighbors.
+            try? await Task.sleep(for: .milliseconds(350))
             for path in pathsToLoad {
                 guard !Task.isCancelled else { break }
-                if RemoteImageCache.shared.image(for: path) != nil { continue }
-                _ = await RemoteImageCache.shared.loadImage(path: path, api: api)
+                let hi = RemoteImageCache.variantPath(for: path, width: 1600)
+                if RemoteImageCache.shared.image(for: hi) != nil || RemoteImageCache.shared.image(for: path) != nil {
+                    continue
+                }
+                _ = await RemoteImageCache.shared.loadImage(
+                    path: path,
+                    api: api,
+                    targetWidth: 1600,
+                    priority: URLSessionTask.lowPriority
+                )
             }
         }
     }

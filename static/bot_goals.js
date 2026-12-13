@@ -16,7 +16,8 @@ const botGoalsState = {
   activeGoalId: '',
   detailById: {},           // gid -> full goal detail from /api/goal/<gid>
   loadingGoalId: '',
-  rpTab: 'feed',            // 'feed' | 'node'
+  evaluatingGoalId: '',
+  rpTab: 'feed',            // 'feed' | 'criteria' | 'node'
   groupBy: 'phase',         // 'phase' | 'owner'
   highlightRisk: true,
   selectedNodeId: '',
@@ -968,7 +969,12 @@ function renderBotGoalRightPanelHtml() {
   const allApprovals = Array.isArray(g?.pending_approvals) ? g.pending_approvals : [];
   const pendingApprovals = allApprovals.filter(a => a.status === 'pending');
   const pendingCount = pendingApprovals.length;
-  const rpTab = botGoalsState.rpTab === 'node' ? 'node' : 'feed';
+  const outSum = (g && typeof g.outcome_summary === 'object' && g.outcome_summary) ? g.outcome_summary : null;
+  const critList = Array.isArray(g?.criteria) ? g.criteria : [];
+  const critTotal = Number(outSum?.total ?? critList.length ?? 0);
+  const critPassed = Number(outSum?.passed ?? 0);
+  const critFailed = Number(outSum?.failed ?? 0);
+  const rpTab = ['feed', 'criteria', 'node'].includes(botGoalsState.rpTab) ? botGoalsState.rpTab : 'feed';
 
   // Goal Switcher Popover
   const popoverHtml = botGoalsState.switcherOpen
@@ -995,6 +1001,10 @@ function renderBotGoalRightPanelHtml() {
         <span>推进</span>
         ${pendingCount > 0 ? `<span class="bgt-rp-tab-count">${pendingCount}</span>` : ''}
       </button>
+      <button type="button" class="bgt-rp-tab${rpTab === 'criteria' ? ' is-active' : ''}" data-cmd="botgoalrptab" data-key="criteria" aria-selected="${rpTab === 'criteria'}">
+        <span>验收</span>
+        ${critTotal > 0 ? (critFailed > 0 ? `<span class="bgt-rp-tab-count is-danger">!${critFailed}</span>` : `<span class="bgt-rp-tab-meta${critPassed >= critTotal ? ' is-ok' : ''}">${critPassed}/${critTotal}</span>`) : ''}
+      </button>
       <button type="button" class="bgt-rp-tab${rpTab === 'node' ? ' is-active' : ''}" data-cmd="botgoalrptab" data-key="node" aria-selected="${rpTab === 'node'}">
         <span>节点</span>
       </button>
@@ -1016,16 +1026,24 @@ function renderBotGoalRightPanelHtml() {
   if (rpTab === 'feed') {
     let reviewCardHtml = '';
     if (g && g.status === 'review') {
+      const outcomeLine = critTotal > 0
+        ? (critFailed > 0
+          ? `验收标准 ${critPassed}/${critTotal} 通过，尚有 ${critFailed} 项未达标，请先核查。`
+          : (Number(outSum?.need_human || 0) > 0
+            ? `自动验收通过 ${critPassed}/${critTotal}，余 ${Number(outSum.need_human)} 项待你核验确认。`
+            : `全部 ${critTotal} 项验收标准已实证通过，可直接验收达成。`))
+        : '所有里程碑已完成，可直接在此验收达成，无需逐条进入任务详情。';
       reviewCardHtml = `<div class="bgt-v4-approval is-review-card" data-bot-key="goal-review-card:${_bgtEsc(g.id)}">
         <div class="bgt-app-top">
           <span class="bgt-app-title">
             <span class="bgt-dot is-accent" aria-hidden="true"></span>
             <span>待终验 · 确认专项达成</span>
           </span>
-          <span class="bgt-app-time">${Number(g.pct || 0)}%</span>
+          <span class="bgt-app-time">${critTotal > 0 ? `${critPassed}/${critTotal}` : `${Number(g.pct || 0)}%`}</span>
         </div>
-        <div class="bgt-app-desc">所有里程碑已完成，可直接在此验收达成，无需逐条进入任务详情。</div>
+        <div class="bgt-app-desc">${_bgtEsc(outcomeLine)}</div>
         <div class="bgt-app-foot">
+          ${critTotal > 0 ? '<button type="button" class="bgt-btn-text" data-cmd="botgoalrptab" data-key="criteria">查看验收清单</button>' : ''}
           ${g.final_review_task_id ? `<button type="button" class="bgt-btn-text" data-cmd="botopentaskdetail" data-key="${_bgtEsc(g.final_review_task_id)}" data-kind="task">查看终验报告</button>` : ''}
           <button type="button" class="bgt-btn-primary" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete">验收达成</button>
         </div>
@@ -1038,8 +1056,13 @@ function renderBotGoalRightPanelHtml() {
       approvalHtml = shownList.map(ap => {
         const primaryLabel = ap.kind === 'verify_delegation'
           ? '验收通过并解锁'
-          : (ap.kind === 'delegate' ? '确认委派' : '发送飞书提醒');
-        const secondaryLabel = ap.kind === 'verify_delegation' ? '退回修改' : '我自己聊';
+          : (ap.kind === 'replan_decision'
+            ? '确认补课重跑'
+            : (ap.kind === 'delegate' ? '确认委派' : '发送飞书提醒'));
+        const secondaryLabel = ap.kind === 'verify_delegation'
+          ? '退回修改'
+          : (ap.kind === 'replan_decision' ? '暂不补课' : '我自己聊');
+        const secondaryOp = ap.kind === 'replan_decision' ? 'dismiss' : 'manual';
         return `<div class="bgt-v4-approval" data-bot-key="goal-ap:${_bgtEsc(ap.id)}">
           <div class="bgt-app-top">
             <span class="bgt-app-title">
@@ -1051,7 +1074,7 @@ function renderBotGoalRightPanelHtml() {
           ${ap.desc ? `<div class="bgt-app-desc">${_bgtEsc(ap.desc)}</div>` : ''}
           ${ap.preview_text ? `<div class="bgt-app-quote">“${_bgtEsc(ap.preview_text)}”</div>` : ''}
           <div class="bgt-app-foot">
-            <button type="button" class="bgt-btn-text" data-cmd="botgoalapproval" data-goal="${_bgtEsc(g.id)}" data-ap="${_bgtEsc(ap.id)}" data-op="manual">${secondaryLabel}</button>
+            <button type="button" class="bgt-btn-text" data-cmd="botgoalapproval" data-goal="${_bgtEsc(g.id)}" data-ap="${_bgtEsc(ap.id)}" data-op="${secondaryOp}">${secondaryLabel}</button>
             <button type="button" class="bgt-btn-primary" data-cmd="botgoalapproval" data-goal="${_bgtEsc(g.id)}" data-ap="${_bgtEsc(ap.id)}" data-op="confirm">${primaryLabel}</button>
           </div>
         </div>`;
@@ -1088,6 +1111,76 @@ function renderBotGoalRightPanelHtml() {
       </div>
       ${nextHint ? `<div class="bgt-v4-next-hint">${_bgtEsc(nextHint)}</div>` : ''}
       ${feedItemsHtml}
+    </div>`;
+  } else if (rpTab === 'criteria') {
+    // TAB 2: Outcome Engineering Checklist (Real Evidence + Anti-Proxy + Surgical Single-Criterion Actions)
+    const kindLabels = { diff: '源码改动', command: '命令验证', artifact: '产物核验', rubric: '语义复核', human: '人工拍板' };
+    const stMeta = {
+      passed: { lbl: '已实证', cls: 'is-ok', icon: '✓' },
+      failed: { lbl: '未达标', cls: 'is-warn', icon: '✕' },
+      need_human: { lbl: '待核验', cls: 'is-accent', icon: '!' },
+      pending: { lbl: '待评估', cls: 'is-muted', icon: '○' },
+    };
+    const verdictMap = {
+      passed: { lbl: '全部实证达标', cls: 'is-ok' },
+      failed: { lbl: '存在未达标项', cls: 'is-warn' },
+      need_human: { lbl: '待人工核验', cls: 'is-accent' },
+      partial: { lbl: '部分达标', cls: 'is-accent' },
+      pending: { lbl: '尚未评估', cls: 'is-muted' },
+    };
+    const vInfo = verdictMap[outSum?.verdict || 'pending'] || verdictMap.pending;
+    const warnings = Array.isArray(outSum?.anti_proxy_warnings) ? outSum.anti_proxy_warnings : [];
+    const replanHist = Array.isArray(g?.replan_history) ? g.replan_history : [];
+    const evalBusy = Boolean(botGoalsState.evaluatingGoalId && botGoalsState.evaluatingGoalId === g?.id);
+    const critRowsHtml = critList.length
+      ? critList.map(c => {
+          const st = stMeta[c.status] || stMeta.pending;
+          const kLbl = kindLabels[c.kind] || '验收标准';
+          const canEdit = g && !['done', 'archived'].includes(g.status);
+          const refs = Array.isArray(c.evidence_refs) ? c.evidence_refs : [];
+          return `<div class="bgt-crit-item ${st.cls}" data-bot-key="goal-crit:${_bgtEsc(c.id)}">
+            <div class="bgt-crit-top">
+              <span class="bgt-crit-mark ${st.cls}" aria-hidden="true">${st.icon}</span>
+              <span class="bgt-crit-text">${_bgtEsc(c.text)}</span>
+            </div>
+            <div class="bgt-crit-meta">
+              <span class="bgt-crit-chip">${_bgtEsc(kLbl)}</span>
+              <span class="bgt-crit-state ${st.cls}">${_bgtEsc(st.lbl)}${c.verified_by === 'human' ? ' · 人工' : ''}</span>
+              ${c.verifier ? `<code class="bgt-crit-verifier">${_bgtEsc(c.verifier)}</code>` : ''}
+            </div>
+            ${c.evidence ? `<div class="bgt-crit-ev">${_bgtEsc(c.evidence)}</div>` : ''}
+            ${refs.length ? `<div class="bgt-crit-refs">${refs.map(r => `<span class="bgt-crit-ref">${_bgtEsc(r.label)}</span>`).join('')}</div>` : ''}
+            ${c.status === 'failed' && c.anti_proxy ? `<div class="bgt-crit-guard">防假完成：${_bgtEsc(c.anti_proxy)}</div>` : ''}
+            ${canEdit ? `<div class="bgt-crit-acts">
+              ${c.status !== 'passed' ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalcritpass" data-goal="${_bgtEsc(g.id)}" data-cid="${_bgtEsc(c.id)}">确认达标</button>` : ''}
+              <button type="button" class="bgt-btn-text is-warn" data-cmd="botgoalcritreject" data-goal="${_bgtEsc(g.id)}" data-cid="${_bgtEsc(c.id)}">打回补课</button>
+            </div>` : ''}
+          </div>`;
+        }).join('')
+      : '<p class="hint">当前专项暂无结构化验收标准。</p>';
+
+    const replanHtml = replanHist.length
+      ? `<div class="bgt-replan-sec">
+          <div class="bgt-replan-head">自动补课轨迹（${Number(outSum?.replan_rounds_used || 0)}/${Number(outSum?.max_replan_rounds || 2)} 轮）</div>
+          ${replanHist.slice().reverse().map(rh => `<div class="bgt-replan-row">
+            <span class="bgt-replan-round">#${Number(rh.round || 1)}</span>
+            <span class="bgt-replan-body">${_bgtEsc(rh.reason || '针对未达标项补课')}</span>
+            ${rh.task_id ? `<button type="button" class="bgt-btn-text" data-cmd="botopentaskdetail" data-key="${_bgtEsc(rh.task_id)}" data-kind="task">看任务</button>` : ''}
+          </div>`).join('')}
+        </div>`
+      : '';
+
+    bodyHtml = `<div class="bgt-rp-stream bgt-crit-view" id="bgtRpCriteriaView">
+      <div class="bgt-crit-head">
+        <div class="bgt-crit-head-l">
+          <span class="bgt-crit-verdict ${vInfo.cls}">${_bgtEsc(vInfo.lbl)}</span>
+          <span class="bgt-crit-ratio">${critPassed}/${critTotal}</span>
+        </div>
+        ${g ? `<button type="button" class="bgt-btn-subtle" data-cmd="botgoaleval" data-key="${_bgtEsc(g.id)}"${evalBusy ? ' disabled' : ''}>${evalBusy ? '评估中…' : '重新评估'}</button>` : ''}
+      </div>
+      ${warnings.length ? `<div class="bgt-crit-warn-box">${warnings.map(w => `<div>${_bgtEsc(w)}</div>`).join('')}</div>` : ''}
+      <div class="bgt-crit-list">${critRowsHtml}</div>
+      ${replanHtml}
     </div>`;
   } else {
     // TAB 2: Clean Typographic Node Inspector (Zero card-stacking!)
@@ -1741,8 +1834,63 @@ async function handleBotGoalCommand(cmd, key, el) {
   }
 
   if (cmd === 'botgoalrptab') {
-    botGoalsState.rpTab = key === 'node' ? 'node' : 'feed';
+    botGoalsState.rpTab = ['feed', 'criteria', 'node'].includes(key) ? key : 'feed';
     if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaleval') {
+    const gid = String(key || botGoalsState.activeGoalId || '').trim();
+    if (!gid || botGoalsState.evaluatingGoalId === gid) return true;
+    botGoalsState.evaluatingGoalId = gid;
+    if (typeof render === 'function') render();
+    try {
+      const res = await api('/api/goal/evaluate', { id: gid });
+      if (res?.state && typeof data !== 'undefined') data = res.state;
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      const actMsg = res?.action === 'replanned'
+        ? '发现未达标项，已自动追加补课任务并启动'
+        : (res?.action === 'escalated'
+          ? '存在未达标项且触达停机条件，已转入待拍板'
+          : (res?.eval?.summary || '目标验收评估已完成'));
+      if (typeof toast === 'function') toast(actMsg);
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '目标评估失败');
+    } finally {
+      botGoalsState.evaluatingGoalId = '';
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalcritpass' || cmd === 'botgoalcritreject') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const cid = String(el?.dataset?.cid || '').trim();
+    const g = _bgtGetGoal(gid);
+    if (!g || !cid) return true;
+    const isPass = cmd === 'botgoalcritpass';
+    try {
+      const res = await api('/api/goal/criterion', {
+        goal_id: gid,
+        criterion_id: cid,
+        action: isPass ? 'pass' : 'reject',
+        revision: g.revision,
+      });
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+      if (typeof toast === 'function') toast(isPass ? '已确认该验收标准达标' : '已针对该条标准打回并启动精准补课');
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '更新验收标准失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalopenproposal') {
+    const gLine = String(el?.dataset?.line || botState?.line || 'personal').trim() || 'personal';
+    const gIntent = String(el?.dataset?.intent || el?.dataset?.title || '').trim();
+    if (!gIntent) return true;
+    await botGoalsStartSlashGoal(gIntent, gLine);
     return true;
   }
 
@@ -2223,8 +2371,54 @@ async function handleBotGoalCommand(cmd, key, el) {
   return false;
 }
 
+async function botGoalsStartSlashGoal(rawIntent = '', preferredLine = '') {
+  const cleanIntent = String(rawIntent || '').trim();
+  const curRailLine = String(preferredLine || (typeof botState !== 'undefined' && botState.line) || '').trim();
+  const targetLine = curRailLine || 'personal';
+  const scope = targetLine === 'personal' ? 'personal' : 'org';
+  if (!cleanIntent) {
+    botGoalsState.createDraft = {
+      intent: '',
+      line: targetLine,
+      scope,
+      due: '',
+    };
+    botGoalsState.createModalOpen = true;
+    if (typeof botState !== 'undefined') {
+      botState.tab = 'goals';
+    }
+    if (typeof render === 'function') render();
+    setTimeout(() => document.getElementById('bgtCreateIntentInput')?.focus(), 20);
+    return true;
+  }
+  botGoalsState.createModalOpen = false;
+  botGoalsState.createLoading = true;
+  if (typeof toast === 'function') toast('正在拆解目标方案与验收标准…');
+  if (typeof render === 'function') render();
+  try {
+    const proposal = await api('/api/goal/propose', { line: targetLine, intent: cleanIntent, scope });
+    botGoalsState.createLoading = false;
+    botGoalsState.inlineProposal = { proposal, line: targetLine, scope, due: '', launching: false };
+    if (typeof botState !== 'undefined') {
+      botState.rightMode = 'chat';
+      botState.tab = 'goals';
+    }
+    if (typeof render === 'function') render();
+    setTimeout(() => {
+      const sc = document.querySelector('.bot-v4-stream-scroll');
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    }, 40);
+  } catch (err) {
+    botGoalsState.createLoading = false;
+    if (typeof toast === 'function') toast(err?.message || '拆解目标失败');
+    if (typeof render === 'function') render();
+  }
+  return true;
+}
+
 if (typeof window !== 'undefined') {
   window.botGoalsState = botGoalsState;
+  window.botGoalsStartSlashGoal = botGoalsStartSlashGoal;
   window.openBotGoalTree = openBotGoalTree;
   window.loadBotGoalDetail = loadBotGoalDetail;
   window.getBotGoalsSummary = getBotGoalsSummary;
