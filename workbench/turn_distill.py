@@ -1392,6 +1392,20 @@ def evaluate_question_preflight(
             "alternatives": alternatives,
         }
 
+    # 3b. Explicit fix confirmation after root-cause diagnosis -> always ask user
+    if explicit_cat in ("fix_confirmation", "fix_decision", "repair_confirm"):
+        return {
+            "action": "ask_user",
+            "category": "fix_confirmation",
+            "risk": explicit_risk if explicit_risk in ("low", "medium", "high") else "medium",
+            "cost": explicit_cost if explicit_cost in ("low", "medium", "high") else "low",
+            "reversible": True,
+            "badge": "修复方案待拍板",
+            "reason": "已定位问题根因与修复范围，需你确认立即修复或仅保留排查结论",
+            "chosen": "",
+            "alternatives": alternatives,
+        }
+
     # 4. Personal preference / subjective style / output format -> ask user
     if explicit_cat in ("preference", "taste", "direction", "style") or bool(_PREFERENCE_RE.search(combined)):
         return {

@@ -16,7 +16,9 @@ from workbench.server import handler
 from workbench.store import Store, digest, now
 
 
-def run() -> None:
+# Keep the simulated upgrade independent of the checkout version.
+@patch.object(app_update, "current_version", return_value="0.3.0")
+def run(_current_version) -> None:
     out_dir = Path(os.environ.get("VEECO_UPDATE_SHOTS", "/tmp/veeco-update-ui-shots"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -37,15 +39,15 @@ def run() -> None:
                 app_update._save_cached_release(
                     db,
                     {
-                        "latest_version": "0.2.0",
-                        "latest_tag": "v0.2.0",
-                        "name": "Veeco v0.2.0",
+                        "latest_version": "0.3.1",
+                        "latest_tag": "v0.3.1",
+                        "name": "Veeco v0.3.1",
                         "body": (
-                            "## Veeco v0.2.0\n\n"
+                            "## Veeco v0.3.1\n\n"
                             "### Fast Download Mirrors / 高速下载通道\n\n"
                             "| Package | Platform | Global Direct | China Mirror (`gh-proxy`) |\n"
                             "| --- | --- | --- | --- |\n"
-                            "| `Veeco-0.2.0-arm64.dmg` | macos (arm64) | [GitHub](https://github.com/victor0210/veeco/releases/download/v0.2.0/Veeco-0.2.0-arm64.dmg) | [gh-proxy](https://gh-proxy.com/example.dmg) |\n\n"
+                            "| `Veeco-0.3.1-arm64.dmg` | macos (arm64) | [GitHub](https://github.com/victor0210/veeco/releases/download/v0.3.1/Veeco-0.3.1-arm64.dmg) | [gh-proxy](https://gh-proxy.com/example.dmg) |\n\n"
                             "### Checksums & Manifest\n"
                             "- Verify downloads with `SHA256SUMS.txt` (automatic in Veeco's built-in updater).\n"
                             "- Machine-readable update manifest: `latest.json`.\n\n"
@@ -58,11 +60,11 @@ def run() -> None:
                             "- **像素办公室高清适配**：优化 Retina 屏清晰度与刘海屏桌宠动画。\n"
                         ),
                         "published_at": "2026-12-06T09:00:00Z",
-                        "release_url": "https://github.com/victor0210/veeco/releases/tag/v0.2.0",
+                        "release_url": "https://github.com/victor0210/veeco/releases/tag/v0.3.1",
                         "assets": [
                             {
-                                "name": "Veeco-0.2.0-arm64.dmg",
-                                "url": "https://github.com/victor0210/veeco/releases/download/v0.2.0/Veeco-0.2.0-arm64.dmg",
+                                "name": "Veeco-0.3.1-arm64.dmg",
+                                "url": "https://github.com/victor0210/veeco/releases/download/v0.3.1/Veeco-0.3.1-arm64.dmg",
                                 "size": 94_500_000,
                                 "sha256": "e" * 64,
                                 "platform": "macos",
@@ -114,9 +116,9 @@ def run() -> None:
                     page.wait_for_selector("#vuRailUpdateBtn:not([hidden])", timeout=8000)
                     page.wait_for_selector("#vuToastCard:not([hidden])", timeout=8000)
                     assert page.locator("#officeNav").count() == 0, "Office rail entry must be removed"
-                    assert page.locator("#vuTitlebarPill").inner_text().strip() == "v0.2.0"
+                    assert page.locator("#vuTitlebarPill").inner_text().strip() == "v0.3.1"
                     rail_tip = page.locator("#vuRailUpdateBtn").get_attribute("data-tip") or ""
-                    assert "v0.2.0" in rail_tip, f"Expected version in rail update tooltip, got: {rail_tip!r}"
+                    assert "v0.3.1" in rail_tip, f"Expected version in rail update tooltip, got: {rail_tip!r}"
                     rail_pos = page.evaluate("""() => {
                       const vu = document.getElementById('vuRailUpdateBtn').getBoundingClientRect();
                       const foot = document.querySelector('#sidebar .bot-group-foot').getBoundingClientRect();

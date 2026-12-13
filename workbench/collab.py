@@ -229,6 +229,28 @@ _DELIVERABLE_CREATE_RE = re.compile(
 )
 
 
+def split_composer_text(text: str) -> tuple[str, str]:
+    """Separate composer-generated transport blocks from authored text.
+
+    A selection without typed text is valid context, but cannot independently
+    request work. These markers are the existing composer wire format.
+    """
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    for marker in ("[附带上下文]\n", "---\n[veeco-ui-annotations]\n",
+                   "---\n延续参考对话：", "---\n延续参考任务：", "---\n当前聚焦上下文："):
+        if raw.startswith(marker):
+            return "", raw
+    positions = [offset for marker in ("\n\n[附带上下文]\n", "\n\n---\n[veeco-ui-annotations]\n")
+                 if (offset := raw.find(marker)) >= 0]
+    legacy = _SYSTEM_CONTEXT_FOOTER_RE.search(raw)
+    if legacy:
+        positions.append(legacy.start())
+    if not positions:
+        return raw, ""
+    offset = min(positions)
+    return raw[:offset].strip(), raw[offset:].strip()
+
+
 def strip_context_footer(text: str) -> str:
     return _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(text or "")).strip()
 
@@ -1414,7 +1436,17 @@ def extract_task_ref_items(
 
     raw_text = str(text or "")
     if raw_text and "(task:" in raw_text:
-        for m in _TASK_REF_LINE_RE.finditer(raw_text):
+        # Only the legacy composer's structured footer grants a text reference.
+        # Bare example lines and fenced excerpts do not opt in to a task read.
+        prefix, marker, footer = raw_text.replace("\r\n", "\n").rpartition("[附带上下文]\n")
+        if not marker or (prefix and not prefix.endswith("\n\n")):
+            return out
+        if any(len(re.findall(r"(?m)^ {0,3}" + fence, prefix)) % 2 for fence in ("~~~", "```")):
+            return out
+        entries = footer.partition("\n\n---\n[veeco-ui-annotations]\n")[0].rstrip()
+        if not all(line.startswith("- ") for line in entries.splitlines()):
+            return out
+        for m in _TASK_REF_LINE_RE.finditer(entries):
             tag_part = f"#{m.group(1)}" if m.group(1) else ""
             title_part = (m.group(2) or "").strip()
             tid_part = (m.group(3) or "").strip()

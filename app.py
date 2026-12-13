@@ -164,22 +164,28 @@ def main():
                         full_local=is_full,
                         work_dir=str(store.root),
                     )
-                    if is_full:
-                        router_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-                        acp_client.warmup_pool_async(
-                            agy_bin,
-                            full_local=False,
-                            work_dir=str(router_cwd),
-                            lanes=("quick",),
-                        )
+                    router_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    acp_client.warmup_pool_async(
+                        agy_bin,
+                        full_local=False,
+                        work_dir=str(router_cwd),
+                        lanes=("quick",),
+                    )
             if "codex" in avail_agents and codex_client.is_enabled():
                 cdx_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
                 cdx_bin = agents_mod._resolve_binary(cdx_raw)
                 if cdx_bin:
+                    cdx_model = ""
+                    try:
+                        with store.read() as _db_wm:
+                            cdx_model = providers.cli_agent_model("codex", db=_db_wm) or providers._codex_local_defaults().get("model", "")
+                    except Exception:
+                        cdx_model = ""
                     codex_client.warmup_router_async(
                         cdx_bin,
                         base_dir=store.root,
                         work_dir=str(router_cwd),
+                        explicit_model=cdx_model,
                     )
         except Exception:
             pass

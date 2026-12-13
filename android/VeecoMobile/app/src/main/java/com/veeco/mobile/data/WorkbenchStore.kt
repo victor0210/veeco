@@ -44,6 +44,10 @@ data class WorkbenchUiState(
     val activeBotThread: AgentThreadDetail?
         get() = botThreads[activeBot.id]
 
+    // Empty means global. The first listed project is not an explicit selection.
+    val botChatLine: String
+        get() = activeBot.line.takeIf { !activeBot.isMaster && it.isNotBlank() } ?: selectedLineID
+
     val otherBotsHaveActiveOrUrgent: Boolean
         get() = botMembers.any { it.id != activeBot.id && it.isBusyOrUrgent }
 
@@ -260,17 +264,22 @@ class WorkbenchStore(
         }
     }
 
+    private fun applyFetchedBotMembers(members: List<BotGroupMember>) {
+        if (members.isEmpty()) return
+        val normalized = normalizeBotMembers(members)
+        _ui.update { cur ->
+            val nextActive = if (normalized.any { it.id == cur.activeBotId }) {
+                cur.activeBotId
+            } else {
+                normalized.first().id
+            }
+            cur.copy(botMembers = normalized, activeBotId = nextActive)
+        }
+    }
+
     private suspend fun refreshBotGroupNonFatal() {
         runCatching { api.fetchBotGroup() }.getOrNull()?.let { fetched ->
-            val normalized = normalizeBotMembers(fetched)
-            _ui.update { cur ->
-                val nextActive = if (normalized.any { it.id == cur.activeBotId }) {
-                    cur.activeBotId
-                } else {
-                    normalized.first().id
-                }
-                cur.copy(botMembers = normalized, activeBotId = nextActive)
-            }
+            applyFetchedBotMembers(fetched)
         }
     }
 
@@ -284,7 +293,12 @@ class WorkbenchStore(
             if (!res.notModified && res.state != null) {
                 consecutiveRefreshFailures = 0
                 _ui.update { it.copy(state = res.state, hasLoadedOnce = true, lastError = "") }
-                refreshBotGroupNonFatal()
+                val inlineMembers = res.state.botGroup?.members.orEmpty()
+                if (inlineMembers.isNotEmpty()) {
+                    applyFetchedBotMembers(inlineMembers)
+                } else {
+                    refreshBotGroupNonFatal()
+                }
             } else if (res.notModified) {
                 consecutiveRefreshFailures = 0
                 _ui.update { it.copy(hasLoadedOnce = true, lastError = "") }
@@ -555,11 +569,12 @@ class WorkbenchStore(
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || _ui.value.isSendingChat) return
-        val bot = _ui.value.activeBot
+        val current = _ui.value
+        val bot = current.activeBot
         val botId = bot.id
-        val effectiveLine = bot.line.ifBlank { _ui.value.defaultLineID }
+        val effectiveLine = current.botChatLine
         val effectiveMsg = trimmed.ifEmpty { TextClean.defaultAttachmentPrompt(attachments) }
-        val prevThread = _ui.value.botThreads[botId]
+        val prevThread = current.botThreads[botId]
         val existingThreadId = prevThread?.id?.takeIf { it.isNotBlank() }
             ?: bot.threadId.takeIf { it.isNotBlank() }
         val optimistic = AgentMessage(role = "user", content = effectiveMsg, attachments = attachments)
@@ -576,14 +591,12 @@ class WorkbenchStore(
             )
         }
         try {
-            val resolvedThreadId = existingThreadId
-                ?: runCatching { api.fetchBotMemberThread(botId)?.id?.takeIf { it.isNotBlank() } }.getOrNull()
             val resp = api.sendAgentChat(
-                threadId = resolvedThreadId,
+                threadId = existingThreadId,
                 line = effectiveLine,
-                message = effectiveMsg,
+                message = trimmed, // The fallback is display-only, never a user instruction.
                 agent = agent,
-                createNew = resolvedThreadId == null,
+                createNew = existingThreadId == null,
                 attachmentIDs = attachments.map { it.id },
                 modelParams = modelParams,
                 pageContext = "bot",
@@ -600,7 +613,12 @@ class WorkbenchStore(
             if (resp.state != null) {
                 lastETag = null
                 _ui.update { it.copy(state = resp.state, hasLoadedOnce = true, lastError = "") }
-                refreshBotGroupNonFatal()
+                val inlineMembers = resp.state.botGroup?.members.orEmpty()
+                if (inlineMembers.isNotEmpty()) {
+                    applyFetchedBotMembers(inlineMembers)
+                } else if (_ui.value.botMembers.size <= 1) {
+                    refreshBotGroupNonFatal()
+                }
             } else {
                 refresh(force = true)
             }

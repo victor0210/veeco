@@ -159,15 +159,41 @@ def _detect_lan_ip():
     return ip
 
 
+_BUILTIN_RELAY_NODE_PATH_RE = re.compile(r"^/t/[A-Za-z0-9_-]{16,64}/?$")
+
+
+def _is_invalid_builtin_relay_url(raw_url: str) -> bool:
+    """Return True when *raw_url* targets the built-in relay origin without a valid /t/<node_id> path."""
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if host not in ("m.veeco.dev", "m.veeco.dev."):
+        return False
+    if (parts.scheme or "").lower() != "https":
+        return True
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        return True
+    return _BUILTIN_RELAY_NODE_PATH_RE.match(parts.path or "") is None
+
+
 def _terminal_info(*, agents=None, cu_enabled=None, data_root=None):
     host = socket.gethostname().removesuffix(".local")
     lan_ip = _detect_lan_ip()
     default_lan_url = f"https://{lan_ip}:8766" if lan_ip else ""
     lan_url = _LAN_STATUS["url"] or default_lan_url
     runtime_root = Path(data_root) if data_root is not None else (Path(__file__).resolve().parent.parent / ".runtime")
-    remote_url = str(os.getenv("APLIOT_REMOTE_URL") or "").strip()
-    tailscale_url = str(os.getenv("APLIOT_TAILSCALE_URL") or "").strip()
-    explicit_env_remote = remote_url or tailscale_url
+    remote_url = str(os.getenv("APLIOT_REMOTE_URL") or "").strip().rstrip("/")
+    tailscale_url = str(os.getenv("APLIOT_TAILSCALE_URL") or "").strip().rstrip("/")
+    explicit_env_remote = ""
+    for cand in (remote_url, tailscale_url):
+        if cand and not _is_invalid_builtin_relay_url(cand):
+            explicit_env_remote = cand
+            break
     relay_status = relay_client.get_relay_tunnel_status(runtime_root)
     relay_pub = str(relay_status.get("public_url") or "").strip().rstrip("/")
     relay_live_url = relay_pub if (relay_status.get("enabled") and relay_status.get("connected") and relay_pub) else ""
@@ -178,7 +204,7 @@ def _terminal_info(*, agents=None, cu_enabled=None, data_root=None):
             if fpath.is_file():
                 try:
                     val = fpath.read_text(encoding="utf-8").strip().rstrip("/")
-                    if val:
+                    if val and not _is_invalid_builtin_relay_url(val):
                         file_remote = val
                         break
                 except OSError:
@@ -229,6 +255,8 @@ def _build_app_pair_uri(code: str, terminal: dict) -> str:
     host = str(terminal.get("hostname") or "").strip()
     lan_url = str(terminal.get("lan_url") or "").strip().rstrip("/")
     ts_url = str(terminal.get("tailscale_url") or "").strip().rstrip("/")
+    if _is_invalid_builtin_relay_url(ts_url):
+        ts_url = ""
     fp = str(terminal.get("lan_cert_sha256") or "").strip().lower()
     if host:
         params.append(("host", host[:64]))
@@ -546,27 +574,50 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
             "pinned_at": pins.get(("candidate", c["id"]), 0),
         })
 
-    delivery_head_sql = (
-        "'' AS _delivery_head,"
-        if lite
-        else "(SELECT substr(d.body, 1, 1600) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS _delivery_head,"
-    )
     delivery_excerpt_len = 220 if lite else 280
     task_rows = rows(
         db,
-        f"""SELECT t.id, t.status, t.revision, t.priority, t.created, t.updated, t.line, t.reason,
-                  COALESCE((SELECT s.agent FROM steps s WHERE s.task=t.id
-                            ORDER BY CASE WHEN s.stage = (SELECT MAX(s2.stage) FROM steps s2 WHERE s2.task=s.task)
-                                               AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
-                                          THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
-                  (SELECT substr(d.body, 1, {delivery_excerpt_len}) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
-                  {delivery_head_sql}
-                  (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
+        """SELECT t.id, t.status, t.revision, t.priority, t.created, t.updated, t.line, t.reason,
                   substr(c.body, 1, 200) AS body_excerpt,
                   c.title, c.flow, c.agent, COALESCE(c.target, '') AS target
            FROM tasks t JOIN candidates c ON c.id=t.id
            ORDER BY t.priority DESC, t.created DESC, t.rowid DESC""",
     )
+    # Batch-fetch delivery excerpts & delivery agents in O(N) instead of correlated subqueries per task.
+    delivery_map: dict[str, tuple[str, str, int]] = {}
+    if lite:
+        for dr in rows(
+            db,
+            f"SELECT task, substr(body, 1, {delivery_excerpt_len}) AS excerpt, created FROM deliveries",
+        ):
+            tid_k = str(dr["task"] or "")
+            if tid_k and tid_k not in delivery_map:
+                delivery_map[tid_k] = (str(dr["excerpt"] or ""), "", int(dr["created"] or 0))
+    else:
+        for dr in rows(
+            db,
+            f"SELECT task, substr(body, 1, {delivery_excerpt_len}) AS excerpt, substr(body, 1, 1600) AS head, created FROM deliveries",
+        ):
+            tid_k = str(dr["task"] or "")
+            if tid_k and tid_k not in delivery_map:
+                delivery_map[tid_k] = (str(dr["excerpt"] or ""), str(dr["head"] or ""), int(dr["created"] or 0))
+    steps_by_task: dict[str, list[tuple[int, str]]] = {}
+    for sr in rows(db, "SELECT task, stage, agent FROM steps ORDER BY task, stage DESC"):
+        tid_k = str(sr["task"] or "")
+        if tid_k:
+            steps_by_task.setdefault(tid_k, []).append((int(sr["stage"] or 0), str(sr["agent"] or "")))
+    delivery_agent_map: dict[str, str] = {}
+    for tid_k, st_list in steps_by_task.items():
+        if len(st_list) == 1:
+            delivery_agent_map[tid_k] = st_list[0][1]
+        elif len(st_list) > 1:
+            max_stage = st_list[0][0]
+            chosen = ""
+            for stg, ag in st_list:
+                if stg < max_stage:
+                    chosen = ag
+                    break
+            delivery_agent_map[tid_k] = chosen or st_list[0][1]
     changes_count_map = (
         {}
         if lite
@@ -580,6 +631,10 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
     params_map = task_params_map(db)
     compact_tasks: list[dict] = []
     acked_done_seen = 0
+    archived_seen = 0
+    tasks_truncated = 0
+    _LITE_ACKED_CAP = 80
+    _LITE_ARCHIVED_CAP = 40
     for t in task_rows:
         tid = t["id"]
         tinfo = title_map.get(tid)
@@ -593,40 +648,60 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
         art_cnt = art_counts.get(tid, 0)
         archived_at = arch.get(("task", tid), 0)
         acked_at = acks.get(tid, 0)
+        pinned_at_val = pins.get(("task", tid), 0)
         track_val = tracks_map.get(("task", tid))
+        deliv_info = delivery_map.get(tid)
+        deliv_excerpt_raw = deliv_info[0] if deliv_info else ""
+        deliv_head_raw = deliv_info[1] if deliv_info else ""
+        delivered_at_val = deliv_info[2] if deliv_info else 0
+        delivery_agent_val = delivery_agent_map.get(tid, "")
         if lite:
+            has_active_track = isinstance(track_val, dict) and track_val.get("state") not in ("done", "cancelled")
             is_acked_done = (archived_at == 0 and t["status"] == "done" and acked_at > 0)
-            if is_acked_done:
+            if archived_at > 0:
+                archived_seen += 1
+                if archived_seen > _LITE_ARCHIVED_CAP and pinned_at_val == 0:
+                    tasks_truncated += 1
+                    continue
+            elif is_acked_done:
                 acked_done_seen += 1
-            is_old_acked = is_acked_done and acked_done_seen > 50
+                if acked_done_seen > _LITE_ACKED_CAP and pinned_at_val == 0 and not has_active_track:
+                    tasks_truncated += 1
+                    continue
+            is_old_acked = is_acked_done and acked_done_seen > 40
             if archived_at > 0 or is_old_acked:
                 delivery_excerpt = ""
                 body_excerpt = ""
                 if archived_at > 0:
                     track_val = None
             else:
-                delivery_excerpt = str(t["delivery_excerpt"] or "")[:150]
+                delivery_excerpt = deliv_excerpt_raw[:150]
                 if t["status"] == "done" and delivery_excerpt:
                     body_excerpt = ""
                 else:
                     body_excerpt = str(t["body_excerpt"] or "")[:140]
-            if is_acked_done and (not isinstance(track_val, dict) or track_val.get("state") in ("done", "cancelled")):
+            if is_acked_done and not has_active_track:
                 track_val = None
             entry = {
                 "id": tid,
                 "title": title,
                 "line": t["line"],
                 "status": t["status"],
-                "priority": t["priority"],
-                "revision": t["revision"],
                 "created": t["created"],
                 "updated": t["updated"],
                 "flow": t["flow"],
                 "agent": t["agent"],
-                "delivery_excerpt": delivery_excerpt,
-                "body_excerpt": body_excerpt,
-                "track": track_val,
             }
+            if t["priority"] != 1:
+                entry["priority"] = t["priority"]
+            if t["revision"] != 1:
+                entry["revision"] = t["revision"]
+            if delivery_excerpt:
+                entry["delivery_excerpt"] = delivery_excerpt
+            if body_excerpt:
+                entry["body_excerpt"] = body_excerpt
+            if track_val is not None:
+                entry["track"] = track_val
             if current_title and current_title != title:
                 entry["current_title"] = current_title
             if t["reason"]:
@@ -634,18 +709,16 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
             run_started_val = run_start_map.get(tid, 0)
             if run_started_val > 0:
                 entry["run_started_at"] = run_started_val
-            delivered_at_val = t["delivered_at"] or 0
             if delivered_at_val > 0:
                 entry["delivered_at"] = delivered_at_val
             if acked_at > 0:
                 entry["acked_at"] = acked_at
             if archived_at > 0:
                 entry["archived_at"] = archived_at
-            pinned_at_val = pins.get(("task", tid), 0)
             if pinned_at_val > 0:
                 entry["pinned_at"] = pinned_at_val
-            if t["delivery_agent"]:
-                entry["delivery_agent"] = t["delivery_agent"]
+            if delivery_agent_val:
+                entry["delivery_agent"] = delivery_agent_val
             exec_mode_val = mode_map.get(tid, "full")
             if exec_mode_val != "full":
                 entry["exec_mode"] = exec_mode_val
@@ -675,7 +748,7 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
                 title=str(title or ""),
                 body=str(t.get("body_excerpt") or ""),
             )
-            deliv_head = str(t.get("_delivery_head") or "")
+            deliv_head = deliv_head_raw
             deliv_sum = bot_hub.extract_task_inline_summary(deliv_head) if (t["status"] == "done" and deliv_head) else None
             entry = {
                 "id": tid,
@@ -689,16 +762,16 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
                 "created": t["created"],
                 "updated": t["updated"],
                 "run_started_at": run_start_map.get(tid, 0),
-                "delivered_at": t["delivered_at"] or 0,
+                "delivered_at": delivered_at_val,
                 "acked_at": acked_at,
                 "archived_at": archived_at,
-                "pinned_at": pins.get(("task", tid), 0),
+                "pinned_at": pinned_at_val,
                 "flow": t["flow"],
                 "agent": t["agent"],
-                "delivery_agent": t["delivery_agent"] or "",
-                "delivery_excerpt": t["delivery_excerpt"] or "",
+                "delivery_agent": delivery_agent_val,
+                "delivery_excerpt": deliv_excerpt_raw,
                 "delivery_summary": deliv_sum,
-                "body_excerpt": t["body_excerpt"] or "",
+                "body_excerpt": str(t["body_excerpt"] or ""),
                 "exec_mode": mode_map.get(tid, "full"),
                 "artifacts_count": art_cnt,
                 "changed_files_count": changed_fc,
@@ -948,7 +1021,11 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
         "bot_group": {"members": bot_group_members},
         "terminal": _terminal_info(agents=avail_agents, cu_enabled=False),
     }
-    if not lite:
+    if lite:
+        out["tasks_total"] = len(task_rows)
+        if tasks_truncated > 0:
+            out["tasks_truncated"] = tasks_truncated
+    else:
         out["project_model_rules"] = composer_models.all_project_rules(db)
         out["work_tracks_radar"] = work_tracks.get_radar_status(db)
         out["team"] = team.snapshot_summary(db)
@@ -1900,10 +1977,7 @@ def mutate(db,path,data,store_root=None):
                                     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"upload:{aid}", pack(um)))
                             except ValueError:
                                 pass
-        if data.get("inherit_project_exec") is True:
-            rule = composer_models.project_rules(db, line).get("execute")
-            if rule:
-                data = {**data, "agent": rule["agent"], "model_params": rule["params"]}
+        data = composer_models.resolve_execution(db, {**data, "line": line})
         collab_strategy = str(data.get("collab_strategy") or "").strip().lower()
         collab_raw = data.get("collab_target")
         collab_targets = ([str(x).strip() for x in collab_raw if str(x).strip()]
@@ -2220,6 +2294,8 @@ def mutate(db,path,data,store_root=None):
             for scene, changed in (("execute", agent != c["agent"] or "model_params" in data),
                                    ("review", reviewer != c["reviewer"])):
                 if changed:
+                    if scene == "execute":
+                        db.execute("DELETE FROM meta WHERE key=?", ("candidate:inherit_exec:" + c["id"],))
                     db.execute("DELETE FROM composer_task_models WHERE candidate=? AND scene=?", (c["id"], scene))
             target = data.get("target") or None
             if target:
@@ -3140,6 +3216,12 @@ def handler(store, secure=False, *, local_desktop=False):
                         allow_file=allow_file,
                         allow_video=allow_video,
                     )
+                    if result.get("kind") == "image" and result.get("id"):
+                        try:
+                            up_p, _, _ = uploads.load_upload_path(db, store.root, result["id"])
+                            line_routing.prewarm_image_async(up_p, store.root)
+                        except Exception:
+                            pass
                 self.reply(200, result, headers=headers)
                 return
             if post:
@@ -3850,6 +3932,12 @@ def handler(store, secure=False, *, local_desktop=False):
                 b_rules = (qsp.get("rules") or [""])[0] == "1"
                 with store.read() as db:
                     self.session(db)
+                    master_ready = bot_group.has_ready_master_member(db)
+                if not master_ready:
+                    # Persist the thread before rendering or caching it. A read
+                    # snapshot rolls back any lazy initialization on exit.
+                    with store.tx() as db:
+                        bot_group.ensure_master_member(db, store_root=store.root)
                 if b_sync:
                     secretary_prep.sync_matters_if_needed(store, store_root=store.root)
                 can_ws_cache = (
@@ -4303,9 +4391,18 @@ def handler(store, secure=False, *, local_desktop=False):
                 if len(parts) == 1 and not post:
                     qsp = parse_qs(parsed_url.query)
                     fnode = (qsp.get("node") or [""])[0]
-                    with store.tx() as db:
+                    det = None
+                    with store.read() as db:
                         self.session(db)
-                        det = secretary_prep.get_matter_detail(db, parts[0], store_root=store.root, focus_node_id=fnode)
+                        if not secretary_prep.matter_detail_needs_write(db, parts[0]):
+                            det = secretary_prep.get_matter_detail(
+                                db, parts[0], store_root=store.root, focus_node_id=fnode, read_only=True
+                            )
+                    if det is None:
+                        with store.tx() as db:
+                            det = secretary_prep.get_matter_detail(
+                                db, parts[0], store_root=store.root, focus_node_id=fnode, read_only=False
+                            )
                     self.reply(200, det, headers=headers)
                     return
                 if len(parts) == 2 and parts[1] == "action" and post:
@@ -4375,45 +4472,18 @@ def handler(store, secure=False, *, local_desktop=False):
                     ov = bot_hub.overview(db, store_root=store.root)
                 self.reply(200, {"config": cfg, "overview": ov}, headers=headers)
                 return
-            if post and path == "/api/bot/dispatch":
-                payload_d = data if isinstance(data, dict) else {}
-                pre_rt = None
-                raw_att_ids = (
-                    payload_d.get("attachment_ids")
-                    if isinstance(payload_d.get("attachment_ids"), list)
-                    else (payload_d.get("attachments") if isinstance(payload_d.get("attachments"), list) else [])
-                )
-                clean_att_ids = [str(a) for a in raw_att_ids if str(a or "").strip()]
-                if (str(payload_d.get("text") or "").strip() or clean_att_ids) and not str(payload_d.get("line") or "").strip():
-                    with store.read() as db:
-                        self.session(db)
-                    req_agent = str(payload_d.get("agent") or "").strip()
-                    req_mp = payload_d.get("model_params") if isinstance(payload_d.get("model_params"), dict) else None
-                    pre_rt = line_routing.analyze_line_routing_outside_tx(
-                        store,
-                        str(payload_d.get("text") or ""),
-                        explicit_line="",
-                        line_locked=False,
-                        focused_line=str(payload_d.get("focused_line") or "").strip(),
-                        thread_id=str(payload_d.get("thread_id") or "").strip(),
-                        has_attachments=bool(clean_att_ids),
-                        attachment_ids=clean_att_ids,
-                        allow_ocr=True,
-                        allow_llm=True,
-                        agent=req_agent,
-                        model_params=req_mp,
-                    )
-                with store.tx() as db:
-                    self.session(db)
-                    res = bot_hub.dispatch_message(
-                        db,
-                        payload_d,
-                        store_root=store.root,
-                        routing_decision=pre_rt,
-                    )
-                    ov = bot_hub.overview(db, store_root=store.root)
-                self.reply(200, {**res, "overview": ov}, headers=headers)
-                return
+            legacy_dispatch = post and path == "/api/bot/dispatch"
+            if legacy_dispatch:
+                # Keep old request/response shapes but route through the same
+                # authenticated turn. No text or attachment shortcut to a draft.
+                dispatch_mode = str(data.get("mode") or "auto").strip().lower()
+                legacy_attachments = data.get("attachment_ids")
+                if not isinstance(legacy_attachments, list):
+                    legacy_attachments = data.get("attachments")
+                data = {**data, "page_context":"bot", "message":data.get("text") or "",
+                        "attachment_ids":legacy_attachments, "remember_selection":False,
+                        "workspace_action":dispatch_mode if dispatch_mode in ("briefing","chat") else ""}
+                path = "/api/agent/chat"
             if post and path == "/api/bot/ack-all":
                 with store.tx() as db:
                     self.session(db)
@@ -5087,7 +5157,20 @@ def handler(store, secure=False, *, local_desktop=False):
                     effective_msg = clean_msg or "请分析附带内容"
                     tid = str(data.get("thread_id") or "").strip()
                     req_page_ctx = str(data.get("page_context") or "agent").strip().lower()
-                    if not tid:
+                    member_id = str(data.get("bot_member_id") or "").strip()
+                    if req_page_ctx == "bot" and member_id:
+                        # Resolve the requested member before chat_turn loads history or attachments.
+                        if not tid:
+                            tid = bot_group.ensure_member_thread(db, member_id, store_root=store.root)["id"]
+                        else:
+                            if member_id == "master":
+                                bot_group.ensure_master_member(db, store_root=store.root)
+                            if not db.execute(
+                                "SELECT 1 FROM bot_group_members WHERE id=? AND thread_id=? AND archived=0",
+                                (member_id, tid),
+                            ).fetchone():
+                                raise Problem("Bot 与当前会话不匹配，请刷新后重试", 409)
+                    elif not tid:
                         target_line = str(data.get("line") or "")
                         if req_page_ctx == "bot":
                             tid = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
@@ -5104,16 +5187,29 @@ def handler(store, secure=False, *, local_desktop=False):
                         else:
                             tid = agent_core.ensure_thread(db, line=target_line, store_root=store.root)["id"]
                 line_override = data["line"] if "line" in data else None
+                cli_agent = str(data.get("cli_agent") or "").strip()
+                runtime = data.get("runtime")
+                if req_page_ctx == "bot":
+                    # Older mobile clients send exec_agent. Android also sent a generic
+                    # chat runtime with an explicit model provider.
+                    if data.get("provider_id"):
+                        if runtime == "chat":
+                            runtime = None
+                    elif not cli_agent:
+                        cli_agent = str(data.get("exec_agent") or data.get("agent") or "").strip()
                 result = agent_core.chat_turn(
                     store,
                     tid,
                     data.get("message", ""),
                     model=data.get("model"),
                     model_override=data.get("model_override"),
-                    runtime_override=data.get("runtime"),
+                    runtime_override=runtime,
                     line_override=line_override,
                     provider_id=data.get("provider_id"),
-                    cli_agent=str(data.get("cli_agent") or "").strip() or None,
+                    cli_agent=cli_agent or None,
+                    inherit_project_exec=(data["inherit_project_exec"]
+                                          if type(data.get("inherit_project_exec")) is bool else None),
+                    workspace_action=str(data.get("workspace_action") or "") if req_page_ctx == "bot" else "",
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
                     page_context=str(data.get("page_context") or "agent"),
                     attachment_ids=raw_att_ids or None,
@@ -5122,8 +5218,14 @@ def handler(store, secure=False, *, local_desktop=False):
                     remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                 )
+                if legacy_dispatch:
+                    with store.read() as db:
+                        response = bot_hub.legacy_dispatch_result(db, store.root, result, dispatch_mode)
+                    self.reply(200, response, headers=headers)
+                    return
                 fc_payload = data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None
-                if fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node":
+                if ((fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node")
+                        or (result.get("followup") or {}).get("mode") in ("queued", "followup")):
                     wake_workers()
                 state_scope = str(data.get("state_scope") or "").strip().lower()
                 state_lite = bool(data.get("state_lite"))
@@ -5131,7 +5233,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     st_obj = (
                         mobile_snapshot(db, store.root, lite=state_lite)
                         if state_scope == "mobile"
-                        else snapshot(db, store.root, local_desktop=eff_local_desktop)
+                        else snapshot(db, store.root, local_desktop=eff_local_desktop, lite=state_lite)
                     )
                     result["state"] = {**st_obj, "devices": devices(db, session)}
                 self.reply(200, result, headers=headers)

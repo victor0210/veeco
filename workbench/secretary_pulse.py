@@ -23,13 +23,16 @@ kernel with zero user-facing configuration jargon:
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Callable
 
@@ -74,12 +77,39 @@ _POLICY_STYLE_BRIEFING_RE = re.compile(
 
 _SLASH_PULSE_MAP: dict[str, list[str]] = {
     "/goals": ["goals"],
+    "/risk": ["goals"],
     "/risks": ["goals"],
     "/today": ["today"],
     "/agenda": ["today"],
     "/projects": ["projects"],
     "/pulse": ["goals", "today"],
 }
+
+_PULSE_SLOTS = frozenset({"running", "goals", "today", "projects", "deliverables", "decisions"})
+_SINGLE_SLOTS = frozenset({"briefing", "group", "schedule_list", "schedule_proposal"})
+
+
+@dataclass(frozen=True)
+class WorkspaceRequest:
+    """Internal intent only. Scope comes from the host, not a model-provided ID."""
+    slots: tuple[str, ...]
+    line: str = ""
+    schedule: dict | None = None
+
+
+def valid_workspace_slots(slots) -> bool:
+    if not isinstance(slots, (list, tuple)) or not slots or not all(isinstance(s, str) for s in slots):
+        return False
+    if len(slots) == 1 and slots[0] in _SINGLE_SLOTS:
+        return True
+    return len(set(slots)) == len(slots) and set(slots) <= _PULSE_SLOTS
+
+
+@dataclass(frozen=True)
+class NodeInterjection:
+    """Model recognized the user's instruction. The host resolves its target and text."""
+    use_previous: bool = False
+
 
 _GOAL_PULSE_RE = re.compile(
     r"(?:"
@@ -116,6 +146,13 @@ _PROJECT_RADAR_RE = re.compile(
     r"|项目(?:整体|全局)?(?:进展|进度|情况|风险|总览|概览|盘点)"
     r")",
     re.I,
+)
+
+_RUNNING_ONLY_RE = re.compile(
+    r"(?:(?:有(?:哪些|什么|多少)|哪些|什么|几个).{0,8}(?:任务|事情|工作|事项).{0,4}(?:在跑|运行中|执行中|进行中|正在执行|在执行|在进行)"
+    r"|(?:执行中|运行中|进行中|正在跑|在跑|正在执行)的?(?:任务|事项|工作).{0,5}(?:有多少|有哪些|有什么|是哪些|有几个)"
+    r"|(?:现在|目前|后台)(?:有(?:哪些|什么))?在跑(?:什么)?)"
+    r"(?:呢|吗|了)?[?？。！!]*$", re.I,
 )
 
 _TODAY_AGENDA_RE = re.compile(
@@ -211,7 +248,7 @@ def classify_workspace_pulse_intent(
         slots.append("goals")
     if _PROJECT_RADAR_RE.search(clean):
         slots.append("projects")
-    if _TODAY_AGENDA_RE.search(clean):
+    if _TODAY_AGENDA_RE.search(clean) or _RUNNING_ONLY_RE.search(clean):
         slots.append("today")
     if _COLLOQUIAL_GOAL_AND_TODAY_RE.search(clean):
         if "goals" not in slots:
@@ -226,6 +263,10 @@ def classify_workspace_pulse_intent(
     if not slots:
         return {"is_pulse": False, "slots": [], "veto": "no_slot_match"}
 
+    if slots == ["today"] and _RUNNING_ONLY_RE.search(clean) and not re.search(
+        r"未开始|暂停|停掉|停止|取消|删除|重试|阻塞|卡住|待办|待验收|待拍板|怎么|为什么", clean
+    ):
+        slots.append("running")
     include_policy = bool(_POLICY_STYLE_BRIEFING_RE.search(clean))
     return {
         "is_pulse": True,
@@ -684,6 +725,233 @@ def _reflect_and_sanitize_pulse(
     return clean_md, clean_cards
 
 
+@dataclass(frozen=True)
+class _OwnedWorkspace:
+    """Only records attributable to one unbound Bot; an empty set is never global."""
+    threads: set[str]
+    items: dict[str, dict]
+
+
+def _owned_workspace(db, member, line):
+    from . import bot_hub
+
+    # Include previous conversations of this same Bot, excluding threads since reassigned.
+    owner = member["id"]
+    threads = {r[0] for r in db.execute("""
+        SELECT t.id FROM agent_threads t
+        LEFT JOIN bot_group_members b ON b.thread_id=t.id AND b.archived=0
+        LEFT JOIN meta m ON m.key=? || t.id
+        WHERE coalesce(b.id,m.value)=?
+    """, (bot_hub.BOT_THREAD_OWNER_META_PREFIX, owner))}
+    ids = set()
+    variables = ",".join("?" for _ in threads) or "NULL"
+    for (raw,) in db.execute(f"""SELECT cards FROM agent_messages WHERE thread IN ({variables})
+                             AND role='assistant' AND cards NOT IN ('','[]')""", tuple(threads)):
+        try:
+            cards = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(cards, list):
+            continue
+        for card in cards:
+            # Passive task references and status query results do not transfer ownership.
+            if isinstance(card, dict) and card.get("kind") in ("bot_task", "candidate"):
+                if isinstance(card.get("id"), str) and card["id"]:
+                    ids.add(card["id"])
+    variables = ",".join("?" for _ in ids) or "NULL"
+    items = rows(db, f"""SELECT c.id,c.line,c.title,coalesce(t.status,c.status) AS status,t.reason
+                         FROM candidates c LEFT JOIN tasks t ON c.id=t.id AND t.line=c.line
+                         WHERE c.id IN ({variables}) AND (?='' OR c.line=?)
+                         AND (t.id IS NOT NULL OR c.status='pending')
+                         AND NOT EXISTS (SELECT 1 FROM meta WHERE key='archive:task:' || c.id)
+                         AND NOT EXISTS (SELECT 1 FROM meta WHERE key='archive:candidate:' || c.id)
+                         ORDER BY t.status='running' DESC,coalesce(t.updated,c.created) DESC,c.rowid DESC""",
+                 (*ids, line, line))
+    return _OwnedWorkspace(threads, {r["id"]: r for r in items})
+
+
+def _owned_matters(db, owned, line):
+    """Filter before aggregation, including same-line peers and manually linked matters."""
+    thread_vars = ",".join("?" for _ in owned.threads) or "NULL"
+    id_vars = ",".join("?" for _ in owned.items) or "NULL"
+    selected = rows(db, f"""SELECT m.id,m.line,m.bucket,m.sub_bucket,m.title,m.one_line_meta,m.revision,
+                               m.source_fingerprint
+                        FROM bot_matters m
+                        WHERE m.bucket IN ('todo','tracking') AND (?='' OR m.line=?)
+                          AND (m.thread_id IN ({thread_vars})
+                            OR substr(m.source_fingerprint,1,5) IN ('task:', 'cand:')
+                               AND substr(m.source_fingerprint,6) IN ({id_vars})
+                            OR EXISTS (SELECT 1 FROM bot_matter_links l WHERE l.matter_id=m.id
+                               AND l.source_kind IN ('candidate','task') AND l.source_id IN ({id_vars})))
+                        ORDER BY m.priority_score DESC,m.updated_at DESC LIMIT 200""",
+                    (line, line, *owned.threads, *owned.items, *owned.items))
+    links = {m["id"]: set() for m in selected}
+    variables = ",".join("?" for _ in links) or "NULL"
+    for mid, source in db.execute(f"""SELECT matter_id,source_id FROM bot_matter_links
+                                      WHERE matter_id IN ({variables}) AND source_kind IN ('candidate','task')""",
+                                  tuple(links)):
+        links[mid].add(source)
+    result = []
+    seen = set()
+    for matter in selected:
+        sources = links[matter["id"]]
+        fingerprint = matter["source_fingerprint"]
+        if fingerprint.startswith(("task:", "cand:")):
+            sources.add(fingerprint[5:])
+        # A shared card may mix multiple owners. When any source is out of
+        # scope, use only the underlying owned task below, never the merged title.
+        if sources & seen or any(owned.items.get(tid, {}).get("line") != matter["line"] for tid in sources):
+            continue
+        if fingerprint.startswith("cand:") and owned.items[fingerprint[5:]]["status"] != "pending":
+            continue
+        if sources and matter["sub_bucket"] == "running" and all(
+                owned.items[tid]["status"] in ("done", "paused") for tid in sources):
+            continue
+        seen.update(sources)
+        result.append(matter)
+
+    # The task may have been dispatched since the last matter projection. Don't
+    # run a global sync or mint a new actionable matter to fill that gap.
+    for tid, item in owned.items.items():
+        state = item["status"]
+        if tid in seen or state in ("done", "paused"):
+            continue
+        waiting = state == "waiting" and item["reason"] in ("plan_confirm", "agent_question")
+        if state == "pending" or waiting:
+            bucket, sub = "todo", "decision"
+        elif state in ("blocked", "failed"):
+            bucket, sub = "tracking", "blocked"
+        else:
+            bucket, sub = "tracking", "running"
+        result.append({"line": item["line"], "title": item["title"], "bucket": bucket, "sub_bucket": sub,
+                       "source_fingerprint": ("cand:" if state == "pending" else "task:") + tid})
+    return result
+
+
+def _decision_items(db, line, names, owned):
+    """Read v4 decisions and reconcile projections against their live, scoped sources."""
+    explicit, pinned_matters = secretary_prep._explicit_verify_sets(db)
+    archived_tasks = secretary_prep._archived_set(db, "task")
+    archived_candidates = secretary_prep._archived_set(db, "candidate")
+    accepted = secretary_prep._acked_done_set(db)
+    matter_verdicts, task_verdicts = secretary_prep._verify_source_maps(db)
+
+    # A matter can contain several source links, including a repeated fingerprint.
+    # Keep the source ID as identity; labels are neither unique nor authoritative.
+    projected, links, archived = {}, {}, set()
+    for row in db.execute("""
+        SELECT m.id,m.line,m.title,m.thread_id,m.sub_bucket,m.source_fingerprint,m.bucket,
+               l.source_id,l.source_kind FROM bot_matters m LEFT JOIN bot_matter_links l ON l.matter_id=m.id
+                 AND l.source_kind IN ('candidate','task','research_candidate')
+        WHERE (?='' OR m.line=?) AND (m.bucket='archived' OR
+              (m.bucket='todo' AND m.sub_bucket IN ('decision','verify','urgent')))
+        ORDER BY m.priority_score DESC,m.updated_at DESC""", (line, line)):
+        mid, lid, title, thread, sub, fingerprint, bucket, linked, kind = row
+        # A retired draft and a live task can share an ID. Never let one hide the other.
+        if bucket == "archived":
+            if linked:
+                archived.add((lid, linked, kind != "task"))
+            if fingerprint.startswith(("task:", "cand:")):
+                archived.add((lid, fingerprint[5:], fingerprint.startswith("cand:")))
+            continue
+        sources = links.setdefault(mid, set())
+        if linked:
+            sources.add(linked)
+        if fingerprint.startswith(("task:", "cand:")):
+            sources.add(fingerprint[5:])
+        projected[mid] = (lid, title, thread, sub)
+
+    def item(lid, title, label, step, tid="", mid=""):
+        return {"kind": "matter", "lane": "verify", "lane_label": label, "sub_text": step,
+                "line": lid, "line_name": names.get(lid, lid)[:40], "title": title[:72],
+                "task_id": tid, "matter_id": mid}
+
+    # Pending drafts and human gates need not have a matter yet. A completed
+    # task, unlike a draft, requires positive evidence that verification is due.
+    live, completed = {}, set()
+    for tid, lid, title, status, reason in db.execute("""
+        SELECT c.id,c.line,c.title,coalesce(t.status,c.status),t.reason
+        FROM candidates c LEFT JOIN tasks t ON t.id=c.id AND t.line=c.line
+        WHERE (?='' OR c.line=?) AND ((t.id IS NULL AND c.status='pending') OR
+              (c.status='confirmed' AND (t.status='done' OR
+               (t.status='waiting' AND t.reason IN ('plan_confirm','agent_question')))))
+        ORDER BY coalesce(t.updated,c.created) DESC,c.rowid DESC""", (line, line)):
+        pending = status == "pending"
+        if (tid in (archived_candidates if pending else archived_tasks) or (lid, tid, pending) in archived
+                or (owned is not None and tid not in owned.items)):
+            continue
+        if status == "done":
+            if tid in accepted or (tid in task_verdicts and tid not in explicit):
+                continue
+            completed.add(tid)
+            label, step = "待验收", "检查交付结果，再验收或提出修改"
+        elif status == "pending":
+            label, step = "待确认草案", "核对范围后确认是否启动"
+        elif reason == "plan_confirm":
+            label, step = "待确认方案", "查看执行计划，决定是否批准"
+        else:
+            label, step = "待答复", "打开任务，回答待确认的问题"
+        live[tid] = item(lid, title, label, step, tid)
+
+    standalone = []
+    for mid, (lid, title, thread, sub) in projected.items():
+        sources = links[mid]
+        if mid in matter_verdicts and mid not in pinned_matters:
+            continue
+        if not sources:
+            if sub != "urgent" and (owned is None or thread in owned.threads):
+                label, step = ("待验收", "查看交付结果并验收") if sub == "verify" else ("待拍板", "打开事项，确认处理方式")
+                standalone.append(item(lid, title, label, step, mid=mid))
+            continue
+        if any(live.get(tid, {}).get("line") != lid for tid in sources):
+            continue  # Never expose an aggregate that includes a peer's or another project's source.
+        for tid in sources:
+            if sub == "verify" or mid in pinned_matters:
+                explicit.add(tid)
+            if not live[tid]["matter_id"]:
+                live[tid]["matter_id"] = mid
+
+    return [row for tid, row in live.items() if tid not in completed or tid in explicit] + standalone
+
+
+def unbound_workspace_reply(db, member, request):
+    """Answer locally. A model-suggested project can narrow, never replace, ownership."""
+    from . import schedules
+
+    if not db.execute("""SELECT 1 FROM bot_group_members WHERE id=? AND thread_id=?
+                         AND archived=0 AND is_master=0 AND line=''""",
+                      (member["id"], member["thread_id"])).fetchone():
+        return "Bot 绑定已变更，请重新选择。", []
+    if request.slots == ("group",):
+        people = rows(db, """SELECT name,is_master FROM bot_group_members
+                             WHERE archived=0 AND (is_master=1 OR id=?) ORDER BY is_master DESC""",
+                      (member["id"],))
+        return "\n".join(f"- {p['name']}（{'主 Bot' if p['is_master'] else '当前 Bot'}）" for p in people), []
+
+    owned = _owned_workspace(db, member, request.line)
+    if request.slots == ("schedule_list",):
+        thread_vars = ",".join("?" for _ in owned.threads) or "NULL"
+        id_vars = ",".join("?" for _ in owned.items) or "NULL"
+        entries = rows(db, f"""SELECT * FROM schedules WHERE (?='' OR line=?)
+                               AND ((session_kind='thread' AND session_id IN ({thread_vars}))
+                                OR (session_kind='task' AND session_id IN ({id_vars})))
+                               ORDER BY updated DESC,rowid DESC""",
+                       (request.line, request.line, *owned.threads, *owned.items))
+        if not entries:
+            return "此 Bot 暂无定时任务。", []
+        lines = [f"此 Bot 有 {len(entries)} 项定时任务。"]
+        for entry in entries[:6]:
+            status = "运行中" if entry["status"] == "active" else "已暂停"
+            lines.append(f"- {entry['title']}（{status} · {schedules.format_summary(entry)}）")
+        return "\n".join(lines), []
+
+    slots = ("today",) if request.slots == ("briefing",) else request.slots
+    if not valid_workspace_slots(slots) or not set(slots) <= _PULSE_SLOTS:
+        return "请说明要查看哪些工作台信息。", []
+    result = execute_workspace_pulse(db, text="", request=WorkspaceRequest(slots, request.line), owned=owned)
+    return result["summary_md"], result["cards"]
+
+
 def execute_workspace_pulse(
     db,
     *,
@@ -692,21 +960,29 @@ def execute_workspace_pulse(
     is_master_bot: bool = True,
     store_root: Path | str | None = None,
     policy_short_label: str = "",
+    request: WorkspaceRequest | None = None,
+    owned: _OwnedWorkspace | None = None,
 ) -> dict[str, Any] | None:
     """Execute `<50ms` in-process workspace pulse query, returning `{summary_md, cards, slots, elapsed_ms, ephemeral_pulse}`."""
     t0 = time.perf_counter()
-    intent = classify_workspace_pulse_intent(text)
-    if not intent["is_pulse"]:
-        return None
-
-    slots: list[str] = intent["slots"]
+    if request:
+        if not valid_workspace_slots(request.slots) or not set(request.slots) <= _PULSE_SLOTS:
+            return None
+        slots = list(request.slots)
+        include_policy_lead = False
+    else:
+        intent = classify_workspace_pulse_intent(text)
+        if not intent["is_pulse"]:
+            return None
+        slots = intent["slots"]
+        include_policy_lead = intent.get("include_policy_lead")
     line_rows = rows(db, "SELECT id, name FROM lines ORDER BY rowid ASC")
     line_names = {str(r["id"]): str(r["name"] or r["id"]) for r in line_rows}
 
     # Pattern 10 & VEECO-PROD-002: Sub-bots strictly lock to their bound line; Master Vixi aggregates globally unless a line is named
     locked_line = ""
-    if not is_master_bot and str(line or "").strip():
-        scope_line = str(line).strip()
+    if request or (not is_master_bot and str(line or "").strip()):
+        scope_line = str(line or (request.line if request else "")).strip()
         locked_line = scope_line
     else:
         mentioned_id, _ = _match_mentioned_line(text, line_rows)
@@ -717,39 +993,117 @@ def execute_workspace_pulse(
         else:
             scope_line = ""
 
+    if not request and "running" in slots and line and not scope_line and "全部" not in text and "所有" not in text:
+        scope_line = line
     scope_label = line_names.get(scope_line, scope_line) if scope_line else "全部工作线"
+    if owned is not None:
+        scope_label = f"此 Bot 在「{scope_label}」中" if scope_line else "此 Bot 当前"
+    lead_clauses: list[str] = []
+    cards: list[dict[str, Any]] = []
+    if "running" in slots:
+        # A point-in-time answer. The linked task cards may advance after this message.
+        labels = {"running": "正在执行", "queued": "排队中", "publishing": "正在交付",
+                  "remote": "远端执行", "waiting": "等待中"}
+        if owned is not None:
+            active = [t for t in owned.items.values() if t["status"] in labels
+                      and not (t["status"] == "waiting" and t["reason"] in ("plan_confirm", "agent_question"))]
+        else:
+            active = rows(db, """SELECT t.id,t.status FROM tasks t WHERE (?='' OR t.line=?)
+                             AND t.status IN ('running','queued','publishing','remote','waiting')
+                             AND NOT (t.status='waiting' AND t.reason IN ('plan_confirm','agent_question'))
+                             AND NOT EXISTS (SELECT 1 FROM meta WHERE key='archive:task:' || t.id)
+                             ORDER BY t.status='running' DESC,t.updated DESC""", (scope_line, scope_line))
+        counts = [f"{sum(t['status']==key for t in active)} 项{label}" for key, label in labels.items()
+                  if any(t["status"] == key for t in active)]
+        summary = "，".join(counts) or "暂无进行中的任务"
+        if len(active) > 5:
+            summary += "，下方列出前 5 项"
+        lead_clauses.append(f"截至 {time.strftime('%H:%M')}，{scope_label}{summary}。")
+        cards.extend({"type": "a2ui", "component": "veeco.task_status", "surface_id": "running:" + t["id"],
+                      "props": {"kind": "task", "id": t["id"], "note": labels[t["status"]]}} for t in active[:5])
+        if not request or len(slots) == 1:
+            return {
+                "summary_md": lead_clauses[0], "cards": cards,
+                "slots": slots, "scope_line": scope_line, "scope_label": scope_label,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "ephemeral_pulse": True,
+            }
 
-    try:
-        secretary_prep.sync_matters_from_sources(db, store_root=store_root)
-    except Exception:
-        pass
+    decisions = []
+    if "decisions" in slots:
+        decisions = _decision_items(db, scope_line, line_names, owned)
+        if decisions:
+            labels = list(dict.fromkeys(row["lane_label"] for row in decisions))
+            counts = "、".join(f"{sum(r['lane_label'] == label for r in decisions)} 项{label}" for label in labels)
+            lead_clauses.append(f"{scope_label}有 {len(decisions)} 项需要你处理（{counts}）。"
+                                f"下一步，先看「{decisions[0]['title']}」，{decisions[0]['sub_text']}。")
+            if "today" not in slots:
+                cards.append({"type": "a2ui", "component": "veeco.today_agenda",
+                              "surface_id": f"decisions:{scope_line or 'all'}",
+                              "props": {"scope_line": scope_line, "scope_label": scope_label,
+                                        "verify_count": len(decisions), "items": decisions[:10]}})
+        else:
+            lead_clauses.append(f"{scope_label}暂无待拍板或待验收的事项。")
+        if set(slots) <= {"running", "decisions"}:
+            summary, cards = _reflect_and_sanitize_pulse(" ".join(lead_clauses), cards, locked_line=locked_line)
+            return {"summary_md": summary, "cards": cards, "slots": slots, "scope_line": scope_line,
+                    "scope_label": scope_label, "elapsed_ms": round((time.perf_counter()-t0)*1000, 2),
+                    "ephemeral_pulse": True}
 
-    raw_goals = goals_plans.list_enriched_goals(db)
-    matters = ss.list_matters(db, line=scope_line, include_archived=False, limit=200)
-    cand_rows = rows(
-        db,
-        "SELECT line, COUNT(*) AS cnt FROM candidates WHERE status='pending' AND (?='' OR line=?) "
-        "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:candidate:' || candidates.id) GROUP BY line",
-        (scope_line, scope_line),
-    )
-    pending_cands_by_line = {str(r["line"]): int(r["cnt"] or 0) for r in cand_rows}
+    if owned is not None:
+        # A task never grants access to the whole project's goals or other members' work.
+        raw_goals = []
+        if "goals" in slots:
+            slots.remove("goals")
+            lead_clauses.append("请先选择项目再查看该项目的目标。")
+        matters = _owned_matters(db, owned, scope_line)
+        visible_lines = {m["line"] for m in matters}
+        pending_cands_by_line = {}
+        for item in owned.items.values():
+            visible_lines.add(item["line"])
+            if item["status"] == "pending":
+                lid = item["line"]
+                pending_cands_by_line[lid] = pending_cands_by_line.get(lid, 0) + 1
+        line_rows = [r for r in line_rows if r["id"] in visible_lines]
+        recent_done_rows = [t for t in owned.items.values() if t["status"] == "done"][:3]
+    else:
+        if "decisions" not in slots:
+            try:
+                secretary_prep.sync_matters_from_sources(db, store_root=store_root)
+            except Exception:
+                pass
 
-    recent_done_rows: list[dict[str, Any]] = []
-    if "deliverables" in slots:
-        recent_done_rows = rows(
+        raw_goals = goals_plans.list_enriched_goals(db)
+        matters = ss.list_matters(db, line=scope_line, include_archived=False, limit=200)
+        cand_rows = rows(
             db,
-            "SELECT t.id, t.line, t.updated, c.title, c.flow FROM tasks t JOIN candidates c ON c.id=t.id "
-            "WHERE t.status='done' AND (?='' OR t.line=?) ORDER BY t.updated DESC LIMIT 3",
+            "SELECT line, COUNT(*) AS cnt FROM candidates WHERE status='pending' AND (?='' OR line=?) "
+            "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:candidate:' || candidates.id) GROUP BY line",
             (scope_line, scope_line),
         )
+        pending_cands_by_line = {str(r["line"]): int(r["cnt"] or 0) for r in cand_rows}
+
+        recent_done_rows: list[dict[str, Any]] = []
+        if "deliverables" in slots:
+            recent_done_rows = rows(
+                db,
+                "SELECT t.id, t.line, t.updated, c.title, c.flow FROM tasks t JOIN candidates c ON c.id=t.id "
+                "WHERE t.status='done' AND (?='' OR t.line=?) ORDER BY t.updated DESC LIMIT 3",
+                (scope_line, scope_line),
+            )
 
     # First compute normalized goals (shared input for today/projects collectors)
     goals_bundle = _collect_goals_bundle(raw_goals, scope_line)
     classified_goals = goals_bundle["all_classified"]
 
     collector_jobs: dict[str, Callable[[], Any]] = {}
-    if "today" in slots or ("goals" in slots and len(slots) == 1 and re.search(r"今天|今日|待办|做什么", text)):
-        collector_jobs["today"] = lambda: _collect_today_bundle(matters, classified_goals, line_names)
+    if "today" in slots or (not request and "goals" in slots and len(slots) == 1 and re.search(r"今天|今日|待办|做什么", text)):
+        today_matters = matters
+        if "decisions" in slots:
+            mids = {row["matter_id"] for row in decisions if row["matter_id"]}
+            sources = {prefix + row["task_id"] for row in decisions if row["task_id"] for prefix in ("task:", "cand:")}
+            today_matters = [m for m in matters if m["sub_bucket"] not in ("verify", "decision")
+                             and m.get("id") not in mids and m.get("source_fingerprint") not in sources]
+        collector_jobs["today"] = lambda: _collect_today_bundle(today_matters, classified_goals, line_names)
     if "projects" in slots:
         collector_jobs["projects"] = lambda: _collect_projects_bundle(
             line_rows, classified_goals, matters, pending_cands_by_line, scope_line
@@ -758,10 +1112,7 @@ def execute_workspace_pulse(
     today_bundle = parallel_out.get("today")
     projects_bundle = parallel_out.get("projects")
 
-    cards: list[dict[str, Any]] = []
-    lead_clauses: list[str] = []
-
-    if intent.get("include_policy_lead") and policy_short_label:
+    if include_policy_lead and policy_short_label:
         lead_clauses.append(f"按当前策略「**{policy_short_label}**」过滤后：")
 
     if "goals" in slots:
@@ -833,17 +1184,21 @@ def execute_workspace_pulse(
         bc = today_bundle["blocker_count"]
         vc = today_bundle["verify_count"]
         fc_cnt = today_bundle["focus_count"]
+        if decisions:
+            today_bundle["items"] = (decisions + today_bundle["items"])[:10]
+            vc = len(decisions)
         if bc + vc + fc_cnt == 0:
             lead_clauses.append("今日桌面已清空，暂无阻塞、待验收或待启动事项。")
         else:
             t_segs = []
             if bc:
                 t_segs.append(f"**{bc}** 项阻塞/风险需先清障")
-            if vc:
+            if vc and not decisions:
                 t_segs.append(f"**{vc}** 项待你验收/拍板")
             if fc_cnt:
                 t_segs.append(f"**{fc_cnt}** 项待启动或后台推进中")
-            lead_clauses.append(f"今日建议按优先级处理：{'，'.join(t_segs)}（运行中任务 {rc['running']} 项）。")
+            if t_segs:
+                lead_clauses.append(f"今日建议按优先级处理：{'，'.join(t_segs)}（运行中任务 {rc['running']} 项）。")
         cards.append({
             "type": "a2ui",
             "surface_id": f"today-agenda:{scope_line or 'all'}",
@@ -927,6 +1282,51 @@ def classify_light_qa_intent(
     return {"is_light_qa": True, "veto": ""}
 
 
+def _remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("秘书模型请求已超时")
+    return left
+
+
+# A stalled worker retains its slot until it exits, even after caller timeout.
+# Bound blocked I/O across concurrent conversations, not just within a turn.
+_TRANSPORT_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _wait_for_transport(deadline, invoke):
+    """Bound the caller even if DNS, streamed reads or client teardown stall.
+
+    The worker only performs I/O. It cannot commit a response or start an
+    additional attempt after expiry. Socket/process timeouts govern cleanup.
+    """
+    result = Future()
+
+    def run():
+        if not result.set_running_or_notify_cancel():
+            return
+        try:
+            _remaining(deadline)
+            result.set_result(invoke())
+        except Exception as exc:
+            result.set_exception(exc)
+
+    if not _TRANSPORT_SLOTS.acquire(blocking=False):
+        return None
+    try:
+        threading.Thread(target=run, name="veeco-secretary-transport", daemon=True).start()
+    except RuntimeError:
+        _TRANSPORT_SLOTS.release()
+        return None
+    result.add_done_callback(lambda _: _TRANSPORT_SLOTS.release())
+    try:
+        value = result.result(timeout=_remaining(deadline))
+        return value if time.monotonic() < deadline else None
+    except (FuturesTimeoutError, OSError):
+        result.cancel()
+        return None
+
+
 def run_cli_light_qa_turn(
     store,
     *,
@@ -935,6 +1335,8 @@ def run_cli_light_qa_turn(
     cli_agent: str = "",
     model_params: dict[str, Any] | None = None,
     cli_runner_fn: Callable[..., Any] | None = None,
+    system_prompt: str = "",
+    image_paths: list[str] | None = None,
     timeout_sec: float = 18.0,
 ) -> tuple[str, str, str] | None:
     """Execute a fast, zero-tool, lowest-thinking single conversational turn on the bound CLI engine.
@@ -942,10 +1344,18 @@ def run_cli_light_qa_turn(
     Never binds a project worktree, never spawns `/api/candidate/run`, and never creates task cards.
     Returns `(reply_text, runtime_tag, effective_model)` or `None` if no CLI engine is available.
     """
-    from . import line_routing, providers
+    from . import line_routing
 
     clean_q = str(user_text or "").strip()
-    if not clean_q:
+    if not clean_q or not math.isfinite(timeout_sec) or timeout_sec <= 0:
+        return None
+    deadline = time.monotonic() + timeout_sec
+
+    # Local mode and the legacy "chat" selector never authorize a default provider.
+    # An injected transport can still replay the exact conversation protocol offline.
+    local = str(os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local"
+    disabled = str(cli_agent or "").strip().lower() in ("chat", "local", "none")
+    if cli_runner_fn is None and (local or disabled):
         return None
 
     with store.read() as db:
@@ -956,7 +1366,7 @@ def run_cli_light_qa_turn(
             model_params=model_params if isinstance(model_params, dict) else None,
         )
 
-    sys_prompt = (
+    sys_prompt = system_prompt or (
         "你是 Vixi（Veeco 个人 AI 工作台的轻量对话助手）。"
         "请直接用简洁、自然、准确的中文回答用户的轻量问答、概念解释、翻译或文案润色；"
         "无需调用外部工具，不要输出多余寒暄或思考过程标签。"
@@ -970,6 +1380,8 @@ def run_cli_light_qa_turn(
     ctx_block = ("\n".join(hist_lines) + "\n\n") if hist_lines else ""
     full_prompt = f"{sys_prompt}\n\n{ctx_block}用户：{clean_q}\nVixi："
 
+    if time.monotonic() >= deadline:
+        return None
     if cli_runner_fn is not None:
         res = cli_runner_fn(
             prompt=full_prompt,
@@ -977,6 +1389,8 @@ def run_cli_light_qa_turn(
             engine_spec=engine_spec,
             cli_agent=cli_agent,
         )
+        if time.monotonic() >= deadline:
+            return None
         if isinstance(res, dict):
             txt = str(res.get("text") or "").strip()
             if txt:
@@ -989,25 +1403,20 @@ def run_cli_light_qa_turn(
             return res.strip(), f"cli-light:{cli_agent or 'cli'}", str((engine_spec or {}).get("model") or "")
         return None
 
-    stub_reply = (os.getenv("VEECO_LIGHT_QA_STUB_REPLY") or "").strip()
-    if stub_reply:
-        cid = str((engine_spec or {}).get("cli_id") or cli_agent or "cli").strip()
-        mdl = str((engine_spec or {}).get("model") or cid).strip()
-        if stub_reply == "__AUTO__":
-            if "润色" in clean_q:
-                ans = "润色建议：「我们计划于下周二正式发布新版本，届时将同步完整更新说明。」"
-            else:
-                ans = "MCP（Model Context Protocol）是用于连接 AI 助手与外部数据源及工具的开放标准协议。"
-            return ans, f"cli-light:{cid}", mdl
-        return stub_reply, f"cli-light:{cid}", mdl
-
-    if str(os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
-        return None
     if not isinstance(engine_spec, dict):
         return None
 
+    return _wait_for_transport(deadline, lambda: _light_transport(
+        store.root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths,
+        model_params=model_params,
+    ))
+
+
+def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None):
+    from . import line_routing, providers
+
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
-        pcfg = engine_spec["provider_cfg"]
+        pcfg = {**engine_spec["provider_cfg"], "_request_deadline": deadline}
         mdl = str(engine_spec.get("model") or pcfg.get("model") or "").strip()
         payload: dict[str, Any] = {
             "model": mdl,
@@ -1017,12 +1426,28 @@ def run_cli_light_qa_turn(
             ],
             "stream": False,
         }
+        if image_paths and engine_spec.get("supports_vision"):
+            message = payload["messages"][-1]
+            parts = [{"type": "text", "text": message["content"]}]
+            for path in image_paths[:3]:
+                url = line_routing._encode_image_for_vision(path)
+                if url:
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+            message["content"] = parts
         low_eff = str(engine_spec.get("lowest_effort") or "").strip()
         if low_eff:
             payload["_effort"] = low_eff
+        proto = str(pcfg.get("protocol") or "openai").strip().lower()
+        if proto == "openai" and "JSON" in sys_prompt and not payload.get("response_format"):
+            payload["response_format"] = {"type": "json_object"}
+        if not payload.get("max_tokens"):
+            payload["max_tokens"] = 1024
         try:
             resp = providers.call_provider_chat(pcfg, payload)
-            msg = (resp.get("choices") or [{}])[0].get("message") or {}
+            choice = (resp.get("choices") or [{}])[0]
+            if choice.get("finish_reason") in ("length", "content_filter", "error", "cancelled"):
+                return None
+            msg = choice.get("message") or {}
             txt = str(msg.get("content") or "").strip()
             if txt:
                 return txt, "provider-direct", mdl
@@ -1030,17 +1455,18 @@ def run_cli_light_qa_turn(
             return None
         return None
 
-    if engine_spec.get("kind") not in ("cli", "custom_cli"):
+    # Only launch adapters that support tool-free conversation.
+    if engine_spec.get("kind") != "cli":
         return None
 
     cli_id = str(engine_spec.get("cli_id") or "").strip().lower()
-    bin_path = str(engine_spec.get("bin_path") or "").strip()
+    bin_path = str(engine_spec.get("bin") or "").strip()
     model = str(engine_spec.get("model") or "").strip()
     if not bin_path:
         return None
 
     clean_env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
-    base_root = Path(store.root) if getattr(store, "root", None) else (Path(tempfile.gettempdir()) / f"veeco-lqa-{os.getuid()}")
+    base_root = Path(store_root) if store_root else (Path(tempfile.gettempdir()) / f"veeco-lqa-{os.getuid()}")
     qa_cwd = base_root / ".veeco_router_cwd"
     try:
         qa_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1050,7 +1476,21 @@ def run_cli_light_qa_turn(
 
     if cli_id == "antigravity":
         from . import acp_client
+        import base64
         low_model = line_routing._rebase_cli_low_model(cli_id, model)
+        eff_agy_model = low_model or model
+        image_blocks: list[dict[str, Any]] = []
+        for path in (image_paths or [])[:3]:
+            prep = line_routing._prepare_image_path_for_cli(path, qa_cwd)
+            try:
+                p_obj = Path(prep)
+                if p_obj.is_file() and p_obj.stat().st_size <= 4 * 1024 * 1024:
+                    ext = p_obj.suffix.lower()
+                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
+                    b64 = base64.b64encode(p_obj.read_bytes()).decode("ascii")
+                    image_blocks.append({"type": "image", "mimeType": mime, "data": b64})
+            except OSError:
+                continue
         if acp_client.is_agy_acp_enabled():
             try:
                 acp_res = acp_client.run_agy_acp_turn(
@@ -1060,24 +1500,32 @@ def run_cli_light_qa_turn(
                     work_dir=td,
                     full_local=False,
                     env=clean_env,
-                    model=model,
+                    model=eff_agy_model,
                     effort="low",
                     lane="quick",
                     prefer_fast_model=False,
                     no_tools=True,
-                    max_wall=timeout_sec,
+                    image_blocks=image_blocks or None,
+                    max_wall=_remaining(deadline),
+                    request_deadline=deadline,
                 )
+                if acp_res.get("stop_reason") not in (None, "", "end_turn"):
+                    return None
                 txt = str(acp_res.get("text") or "").strip()
                 if txt:
-                    return txt, "cli-light:antigravity", str(acp_res.get("model") or low_model or model or "antigravity")
+                    return txt, "cli-light:antigravity", str(acp_res.get("model") or eff_agy_model or "antigravity")
+                return None
+            except acp_client.AcpUnavailableError:
+                pass  # Initialization failed before sending a prompt.
             except Exception:
-                pass
+                return None
+        timeout_sec = _remaining(deadline)
         cmd = [bin_path, "--sandbox", "--disable-slash-commands", "--effort", "low", "--print-timeout", f"{int(max(5, timeout_sec))}s"]
         if low_model:
             cmd.extend(["--model", low_model])
         cmd.extend(["-p", full_prompt])
         try:
-            proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=timeout_sec, check=False)
+            proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:antigravity", (low_model or model or "antigravity")
         except (OSError, subprocess.SubprocessError):
@@ -1085,8 +1533,15 @@ def run_cli_light_qa_turn(
         return None
 
     if cli_id == "codex":
-        from . import codex_client
+        from . import codex_client, providers as _prov_cdx
         src_home = (os.getenv("CODEX_HOME") or "").strip() or str(Path.home() / ".codex")
+        raw_speed = str((model_params or {}).get("speed") or "").strip().lower()
+        if not raw_speed:
+            try:
+                raw_speed = str(_prov_cdx._codex_local_defaults().get("speed") or "").strip().lower()
+            except Exception:
+                raw_speed = ""
+        eff_service_tier = "priority" if raw_speed == "fast" else ("standard" if raw_speed == "standard" else "")
         iso_home = codex_client.prepare_persistent_codex_home(
             base_root,
             src_codex_home=src_home,
@@ -1099,7 +1554,9 @@ def run_cli_light_qa_turn(
             disable_tools=True,
             work_dir=td,
         )
-        if codex_client.is_enabled() and codex_client.supports_app_server(bin_path):
+        images = [line_routing._prepare_image_path_for_cli(path, qa_cwd)
+                  for path in (image_paths or [])[:3]]
+        if codex_client.is_enabled() and codex_client.supports_app_server(bin_path, timeout=_remaining(deadline)):
             try:
                 c_res = codex_client.run_codex_app_server_turn(
                     codex_bin=bin_path,
@@ -1111,14 +1568,20 @@ def run_cli_light_qa_turn(
                     codex_home=iso_home,
                     model=model,
                     effort="low",
+                    service_tier=eff_service_tier,
+                    image_paths=images or None,
                     prefer_quick=True,
-                    max_wall=timeout_sec,
+                    max_wall=_remaining(deadline),
+                    request_deadline=deadline,
                 )
                 txt = str(c_res.get("text") or "").strip()
                 if txt:
                     return txt, "cli-light:codex", str(c_res.get("model") or model or "codex")
+                return None
+            except codex_client.CodexHandshakeError:
+                pass  # No turn/start was submitted. Exec may spend the remainder.
             except Exception:
-                pass
+                return None
         with tempfile.TemporaryDirectory(prefix="veeco-lqa-cdx-", ignore_cleanup_errors=True) as out_td:
             out_file = Path(out_td) / "qa_out.txt"
             cmd = [
@@ -1127,13 +1590,19 @@ def run_cli_light_qa_turn(
                 "--skip-git-repo-check", "--sandbox", "read-only",
                 "--disable", "shell_tool", "-c", 'model_reasoning_effort="low"',
             ]
+            if eff_service_tier == "priority":
+                cmd.extend(["-c", 'service_tier="priority"', "-c", "features.fast_mode=true"])
+            elif eff_service_tier:
+                cmd.extend(["-c", f'service_tier="{eff_service_tier}"'])
             if model:
                 cmd.extend(["-m", model])
+            for image in images:
+                cmd.extend(["-i", image])
             cmd.extend(["-o", str(out_file), "-"])
             try:
                 proc = subprocess.run(
                     cmd, input=full_prompt, cwd=td, env={**clean_env, "CODEX_HOME": iso_home},
-                    capture_output=True, text=True, timeout=timeout_sec, check=False,
+                    capture_output=True, text=True, timeout=_remaining(deadline), check=False,
                 )
                 raw_out = out_file.read_text(encoding="utf-8", errors="ignore").strip() if out_file.is_file() else (proc.stdout or "").strip()
                 if proc.returncode == 0 and raw_out:
@@ -1147,6 +1616,7 @@ def run_cli_light_qa_turn(
             bin_path, "-p", "--output-format", "text",
             "--tools", "", "--no-session-persistence", "--disable-slash-commands",
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--setting-sources", "user",
             "--effort", "low", "--system-prompt", sys_prompt,
         ]
         if model:
@@ -1154,7 +1624,7 @@ def run_cli_light_qa_turn(
         try:
             proc = subprocess.run(
                 cmd, input=f"{ctx_block}{clean_q}" if ctx_block else clean_q,
-                cwd=td, env=clean_env, capture_output=True, text=True, timeout=timeout_sec, check=False,
+                cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False,
             )
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:claude", (model or "claude")
@@ -1162,13 +1632,4 @@ def run_cli_light_qa_turn(
             pass
         return None
 
-    cmd = [bin_path, "-p", full_prompt]
-    if cli_id == "gemini" and model:
-        cmd.extend(["-m", model])
-    try:
-        proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=timeout_sec, check=False)
-        if proc.returncode == 0 and (proc.stdout or "").strip():
-            return proc.stdout.strip(), f"cli-light:{cli_id or 'custom'}", (model or cli_id or "cli")
-    except (OSError, subprocess.SubprocessError):
-        pass
     return None

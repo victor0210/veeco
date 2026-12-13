@@ -23,6 +23,7 @@ BOT_THREAD_META_PREFIX = "bot:thread:"
 BOT_THREAD_OWNER_META_PREFIX = "bot:thread_member:"
 
 AUTONOMY_LEVELS = ("A0", "A1", "A2")
+TROUBLESHOOTING_POLICIES = ("auto_fix_or_confirm", "always_confirm_fix")
 AUTONOMY_META: dict[str, dict[str, str]] = {
     "A0": {
         "id": "A0",
@@ -116,6 +117,7 @@ DEFAULT_VERIFY_POLICY: dict[str, Any] = {
 DEFAULT_BOT_CONFIG: dict[str, Any] = {
     "autonomy_level": "A1",
     "single_entry": True,
+    "troubleshooting_policy": "auto_fix_or_confirm",
     "sources": {
         "local": True,
         "feishu": True,
@@ -130,10 +132,6 @@ _APP_BOT_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_BRIEFING_RE = re.compile(
-    r"(?:待拍板|待审批|待处理|待办|未读|未竟|进行中|正在做|已完成|最近交付|汇总|总结一下|概览|进度如何|有什么消息|收到什么|飞书.*消息|今天.*安排|工作台.*状态|status|briefing|summary)",
-    re.IGNORECASE,
-)
 _SUMMARY_PROGRESS_CUE_RE = re.compile(
     r"(?:进展|进度|状态|近况|情况|汇总|总结|梳理|盘点|概览|概况|列出|统计|有哪些|做了哪些|到哪|版本|回顾|整理)",
     re.IGNORECASE,
@@ -336,14 +334,6 @@ def extract_task_inline_summary(
         "lines": list(all_lines),
         "truncated": truncated,
     }
-_TASK_INTENT_RE = re.compile(
-    r"(?:^(?:请帮我|帮我|帮忙|麻烦|需要|新建任务|建个任务|交办|派工|安排|开发|实现|修复|重构|优化|排查并修复|调研并输出|写一份)"
-    r"|(?:新建|创建|建个|起草|交办|派工|拆成|分发|派发).{0,8}任务"
-    r"|(?:修复|修掉|修一下|修好|重构|排查|改一下|改成|改为|换成|替换成?|优化|补齐|新增|删掉|移除|处理一下)"
-    r"|(?:有问题|出问题|报错|异常|崩溃|卡住|失效|不生效|点不动|看不清|黑底|错位|样式|\bbug\b|\berror\b)"
-    r"|(?:可以|能否|能不能|麻烦|帮我|请).{0,14}(?:换|改|修|调|加|删|去|做|写|排查|优化|处理|分发|派发))",
-    re.IGNORECASE,
-)
 
 
 def _clean_text(val: Any, max_len: int = 240) -> str:
@@ -469,6 +459,7 @@ def get_config(db) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "autonomy_level": DEFAULT_BOT_CONFIG["autonomy_level"],
         "single_entry": DEFAULT_BOT_CONFIG["single_entry"],
+        "troubleshooting_policy": DEFAULT_BOT_CONFIG["troubleshooting_policy"],
         "sources": dict(DEFAULT_BOT_CONFIG["sources"]),
         "policy_slot": _normalize_policy_slot(DEFAULT_POLICY_SLOT),
         "verify_policy": _normalize_verify_policy(DEFAULT_VERIFY_POLICY),
@@ -487,6 +478,9 @@ def get_config(db) -> dict[str, Any]:
                 cfg["autonomy_level"] = lvl
             if "single_entry" in saved:
                 cfg["single_entry"] = bool(saved.get("single_entry"))
+            raw_tp = str(saved.get("troubleshooting_policy") or "").strip().lower()
+            if raw_tp in TROUBLESHOOTING_POLICIES:
+                cfg["troubleshooting_policy"] = raw_tp
             saved_sources = saved.get("sources")
             if isinstance(saved_sources, dict):
                 for key in ("local", "feishu", "team"):
@@ -527,6 +521,11 @@ def _persist_config(db, next_cfg: dict[str, Any]) -> dict[str, Any]:
     stored = {
         "autonomy_level": next_cfg["autonomy_level"],
         "single_entry": bool(next_cfg["single_entry"]),
+        "troubleshooting_policy": (
+            str(next_cfg.get("troubleshooting_policy") or "auto_fix_or_confirm").strip().lower()
+            if str(next_cfg.get("troubleshooting_policy") or "").strip().lower() in TROUBLESHOOTING_POLICIES
+            else "auto_fix_or_confirm"
+        ),
         "sources": dict(next_cfg["sources"]),
         "policy_slot": {
             "preset": ps.get("preset", "balanced"),
@@ -558,6 +557,7 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
     next_cfg = {
         "autonomy_level": cur["autonomy_level"],
         "single_entry": cur["single_entry"],
+        "troubleshooting_policy": str(cur.get("troubleshooting_policy") or "auto_fix_or_confirm"),
         "sources": dict(cur["sources"]),
         "policy_slot": {
             "preset": cur["policy_slot"]["preset"],
@@ -579,6 +579,11 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
         next_cfg["autonomy_level"] = lvl
     if "single_entry" in patch:
         next_cfg["single_entry"] = bool(patch.get("single_entry"))
+    if "troubleshooting_policy" in patch:
+        tp_val = str(patch.get("troubleshooting_policy") or "").strip().lower()
+        if tp_val not in TROUBLESHOOTING_POLICIES:
+            raise Problem(f"不支持的排查推进策略：{tp_val or '(空)'}")
+        next_cfg["troubleshooting_policy"] = tp_val
     if "default_model" in patch:
         next_cfg["default_model"] = str(patch.get("default_model") or "").strip()[:120]
     if "default_agent" in patch:
@@ -3051,6 +3056,38 @@ def _build_local_briefing(ov: dict[str, Any], text: str, *, scope_label: str = "
     }
 
 
+def legacy_dispatch_result(db, store_root, result, mode):
+    """Project the shared model turn into the route envelope used by older clients."""
+    from . import bot_group
+    message = result["assistant_message"]
+    thread = result["thread"]["id"]
+    from .secretary_scope import TurnScope
+    scope = TurnScope.current_receipt(db, thread, message["id"])
+    if result.get("superseded") or not scope or (scope["bot"]=="legacy" and not scope["line"]):
+        return {"route":"thread", "title":"会话已更新", "line":"", "line_name":"", "thread_id":thread,
+                "superseded":True, "overview":{}, "cards":[], "line_routing":{},
+                "reply":"会话已更新，请刷新后再试。", "prompt":""}
+    line, intent = scope["line"], scope["intent"]
+    member = bot_group.find_member_by_thread(db, thread)
+    unbound = member and not member.get("is_master") and not member.get("line")
+    ov = {} if unbound else overview(db, store_root, line=line)
+    name = db.execute("SELECT name FROM lines WHERE id=?", (line,)).fetchone()
+    output = {"route":"thread", "title":"助手回复", "line":line,
+              "line_name":name[0] if name else "工作台", "thread_id":thread, "overview":ov,
+              "reply":message["content"], "cards":message["cards"],
+              "prompt":result["user_message"]["content"], "line_routing":{}}
+    card = next((c for c in message["cards"] if c.get("kind") == "candidate"), None)
+    if card:
+        row = one(db, "SELECT id,line,title,version,flow,agent FROM candidates WHERE id=? AND line=?",
+                  (card["id"], line))
+        output.update(route="candidate", title=row["title"], candidate=dict(row),
+                      line_routing=line_routing.get_task_routing_decision(db, card["id"]) or {})
+    elif mode == "briefing" or intent in ("workspace","status"):
+        output.update(route="briefing", title="工作台概览", counts=ov.get("counts", {}),
+                      query=output["prompt"], highlights=[])
+    return output
+
+
 def dispatch_message(
     db,
     payload: dict[str, Any],
@@ -3058,7 +3095,7 @@ def dispatch_message(
     store_root: Path | None = None,
     routing_decision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """First-layer unified proactive router for Veeco Bot (`POST /api/bot/dispatch`).
+    """Internal structured commands only. Natural language uses agent_core.chat_turn.
 
     Respects `VEECO-PROD-001`: creating a task ALWAYS creates a pending candidate
     requiring explicit 1-click user confirmation; never auto-starts unconfirmed
@@ -3076,8 +3113,8 @@ def dispatch_message(
     if not text:
         raise Problem("请输入想交办或咨询的内容")
     mode = str(payload.get("mode") or "auto").strip().lower()
-    if mode not in ("auto", "briefing", "chat", "task"):
-        mode = "auto"
+    if mode not in ("briefing", "chat", "task"):
+        raise Problem("自动调度需要先通过秘书模型判断。")
     explicit_line = str(payload.get("line") or "").strip()
     if not (isinstance(routing_decision, dict) and str(routing_decision.get("line") or "").strip()):
         routing_decision = line_routing.analyze_line_routing(
@@ -3094,19 +3131,14 @@ def dispatch_message(
     target_line = str(routing_decision.get("line") or "")
     target_line_name = str(routing_decision.get("line_name") or "工作台")
     matched_line = bool(routing_decision.get("matched_specifically"))
-    model_used = bool(routing_decision.get("vision_used") or routing_decision.get("semantic_used"))
-    model_flow = str(routing_decision.get("suggested_flow") or "").strip().lower() if model_used else ""
-    model_task_intent = model_flow in ("build", "research")
-
-    # 1. Instant local briefing for status/summary queries
-    if mode == "briefing" or (mode == "auto" and not has_attachments and _BRIEFING_RE.search(text) and not _TASK_INTENT_RE.search(text) and not model_task_intent):
+    if mode == "briefing":
         brief_line = target_line if matched_line else ""
         brief_label = target_line_name if matched_line else ""
         ov = _build_buckets(db, store_root=store_root, line=brief_line)
         return _build_local_briefing(ov, text, scope_label=brief_label)
 
     # 2. Task proposal route (A1 boundary: create pending candidate for 1-click confirmation)
-    if mode == "task" or (mode == "auto" and (has_attachments or model_task_intent or (_TASK_INTENT_RE.search(text) and len(text) >= 10))):
+    if mode == "task":
         clean_title = _clean_text(text.splitlines()[0], 80)
         cand_payload: dict[str, Any] = {
             "line": target_line or "personal",

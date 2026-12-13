@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -101,10 +101,13 @@ class SecretaryV4Tests(unittest.TestCase):
                 thread = bot_group.ensure_member_thread(db, member["id"], store_root=store.root)
                 memories = bot_group.list_shared_memories(db)
 
+            runner = Mock(return_value=json.dumps({"intent": "workspace", "slots": ["briefing"]}))
             result = agent_core.chat_turn(
                 store, thread["id"], "请给我一份今天的工作简报",
-                provider_id="chat", page_context="bot", line_override="", include_state=False,
+                cli_agent="codex", cli_qa_runner_fn=runner, page_context="bot", line_override="", include_state=False,
             )
+            runner.assert_called_once()
+            self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["项目"], "Alpha")
             reply = result["assistant_message"]["content"]
             self.assertIn("急件 1", reply)
             self.assertIn("Alpha 待处理事项", reply)

@@ -93,6 +93,13 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
 
     ov = overrides if isinstance(overrides, dict) else {}
     payload = dict(rec.get("payload") or {})
+    typed_schedule = rec.get("kind") == "schedule_proposal" and "secretary_schedule_version" in payload
+    if typed_schedule and (ov or type(payload["secretary_schedule_version"]) is not int
+                           or payload["secretary_schedule_version"] != 1 or payload.get("line") != rec.get("line")
+                           or not payload.get("time_of_day") or payload.get("confirm_mode") != "pending"
+                           or payload.get("agent") != "auto" or payload.get("flow") != "brief"
+                           or payload.get("repeat_kind") not in ("once", "daily", "hourly", "weekly", "monthly")):
+        raise Problem("定时提案已变更或版本不支持，请重新起草。", 409)
     for k, v in ov.items():
         if v is not None:
             payload[k] = v
@@ -169,6 +176,7 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
                 "day_of_month": int(payload.get("day_of_month", 1)),
                 "interval_hours": int(payload.get("interval_hours", 4)),
                 "cron_expr": payload.get("cron_expr") or "",
+                **({"run_at": payload["run_at"]} if typed_schedule and "run_at" in payload else {}),
                 "flow": payload.get("flow") or "brief",
                 "agent": payload.get("agent") or "auto",
                 "confirm_mode": payload.get("confirm_mode") or "auto",
@@ -176,6 +184,7 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
                 "session_id": rec.get("thread_id") or "",
                 "request_id": rec["id"],
             },
+            not_before=payload.get("not_before", 0) if typed_schedule else 0,
         )
         result_id = str(res.get("id") or "")
         payload["line"] = target_line

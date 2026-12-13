@@ -1399,13 +1399,6 @@ function resolveBotComposerExec(scope = '', { task = false } = {}) {
   return { ...(turn || saved || fallback), turn, saved, quickRule, scope };
 }
 
-function renderBotReplyModel(msg) {
-  const rt = String(msg?.runtime || '');
-  return msg.model && (['provider-direct', 'deepseek-direct', 'codex-deepseek'].includes(rt) || rt.startsWith('cli-light:'))
-    ? `<span class="bot-msg-ts bot-reply-model">${_botEsc(msg.model)}</span>`
-    : '';
-}
-
 async function saveBotComposerDefault(config, scope, member) {
   const current = resolveBotComposerExec(scope);
   const result = await api('/api/bot/config', {quick_model_member: member, quick_model: config});
@@ -4515,6 +4508,49 @@ function _botResolveFollowupTargetTask(taskId = '') {
   return allTasks.find(x => x && x.id === tid) || null;
 }
 
+function _botComposerUploadLine() {
+  const task = botState.rightMode === 'chat' && botState.followupTaskId
+    ? _botResolveFollowupTargetTask() : null;
+  const member = _getActiveBotMember();
+  if (member && !member.is_master && member.line) return member.line;
+  return task?.line || botState.dispatchLine || '';
+}
+
+function _botTaskFocus(task, exec, thread) {
+  const explicit = exec?.turn || (exec?.saved && !exec.quickRule);
+  const agent = explicit ? (exec.agent || '') : '';
+  const direct = agent.startsWith('model:') && !resolveModelAgentCoreEnabled(agent, exec.params);
+  const plan = !direct && thread.execMode === 'plan' && agent !== 'local';
+  const mode = direct ? 'full' : thread.execMode === 'sandbox' ? 'sandbox'
+    : thread.execEnv === 'computer_use' && !plan ? 'computer_use' : 'full';
+  return {
+    focus_kind: 'task', linked_task_id: task.id, line: task.line,
+    title: task.title || '', revision: task.revision, exec_mode: mode, plan_mode: plan,
+    ...(agent && agent !== 'local'
+      ? { override_agent: agent, override_params: compactClientModelParams(exec.params) } : {}),
+  };
+}
+
+async function _botTaskAttachmentIds(attachments, line, signal) {
+  const ids = [];
+  for (const item of attachments) {
+    if (!item?.id) throw new Error('附件尚未上传，请稍后重试');
+    if (!item.line || item.line === line) {
+      ids.push(item.id);
+      continue;
+    }
+    if (item.line !== 'personal') throw new Error('附件来自其他项目，请在目标项目重新上传');
+    const response = await fetch('/api/office/upload/' + encodeURIComponent(item.id), { signal });
+    if (!response.ok) throw new Error(`附件同步至目标项目失败 (HTTP ${response.status})`);
+    const blob = await response.blob();
+    const file = new File([blob], item.filename || 'attachment', { type: item.mime || blob.type });
+    const uploaded = await uploadOfficeBinaryFile(file, line, item.kind || 'image');
+    if (!uploaded?.id) throw new Error('附件同步至目标项目失败');
+    ids.push(uploaded.id);
+  }
+  return ids;
+}
+
 function _botReplyIcoSvg(cls = 'bot-task-followup-icon') {
   return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 9.9a1.6 1.6 0 0 1-1.6 1.6H5.3L2.4 13.8V3.8a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6Z"/></svg>`;
 }
@@ -4649,13 +4685,10 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
         ${isFallback ? '<span class="bot-task-followup-line-dot" aria-hidden="true"></span>' : _botFolderIcoSvg('bot-task-followup-line-ico')}<span class="bot-task-followup-line-label">${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-task-followup-line-caret')}
       </button>`
     : '';
-  const isQueuedTarget = status === 'running' || status === 'publishing' || status === 'queued';
   const isFollowupTargeted = !isCandidate && botState.rightMode === 'chat' && botState.followupTaskId === item.id;
   const replyTip = isFollowupTargeted
     ? `取消定向追问「${title}」`
-    : (isQueuedTarget
-      ? `定向追加到「${title}」下一轮队列（跳过智能调度）`
-      : `定向追问「${title}」（跳过智能调度，直接发到此任务）`);
+    : `向秘书追问「${title}」`;
   const replyBtn = !isCandidate
     ? `<button type="button" class="bot-task-followup-reply${isFollowupTargeted ? ' is-active' : ''}" data-cmd="botquickfollowup" data-key="${_botEsc(item.id)}" aria-label="${_botEsc(replyTip)}" title="${_botEsc(replyTip)}" aria-pressed="${isFollowupTargeted ? 'true' : 'false'}">${_botReplyIcoSvg('bot-task-followup-icon')}</button>`
     : '';
@@ -5206,7 +5239,6 @@ function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHi
     return `${tsDivHtml}<div class="bot-chat-msg is-sec is-grok-card${histCls}" data-bot-key="${chatMsgKey}">
       <div class="bot-grok-card-surface">
         <div class="bot-msg-body cf-prose reading">${_botMd(msg.content)}</div>
-        ${renderBotReplyModel(msg)}
         ${cardsHtml}
       </div>
     </div>`;
@@ -5214,7 +5246,6 @@ function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHi
   return `<div class="bot-chat-msg is-sec${histCls}" data-bot-key="${chatMsgKey}">
       <div class="bot-msg-head">${botAvHtml}<span class="bot-sec-name">${_botEsc(activeBot.name)}</span><span class="bot-msg-ts">${_botFmtClock(msg.created)}</span></div>
       <div class="bot-msg-body cf-prose reading">${_botMd(msg.content)}</div>
-        ${renderBotReplyModel(msg)}
       ${cardsHtml}
     </div>`;
 }
@@ -5321,9 +5352,9 @@ function _renderFreeChatRightHtml() {
     const quickPulseHtml = isZeroEngine
       ? ''
       : `<div class="bot-welcome-pulses" role="group" aria-label="即时状态速查">
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="我现在的专项进行什么情况了，今天需要做什么？">专项进展与今日待办</button>
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="看看各个项目什么情况，尤其是未开始和进行中的项目和风险">各项目盘点</button>
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="今天有哪些待验收和阻塞的任务？">待验收与阻塞</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="pulse" data-pulse="我现在的专项进行什么情况了，今天需要做什么？">专项进展与今日待办</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="projects" data-pulse="看看各个项目什么情况，尤其是未开始和进行中的项目和风险">各项目盘点</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="today" data-pulse="今天有哪些待验收和阻塞的任务？">待验收与阻塞</button>
       </div>`;
     const greetCopy = isZeroEngine
       ? '你好，我是 Vixi。先连接一个 AI 引擎，我就能帮你跟进待办、查资料和执行任务。'
@@ -5918,8 +5949,9 @@ async function _flushBotOnboardingPendingAutoSend() {
     form.requestSubmit();
     return true;
   }
-  if (typeof dispatchNewSessionTask === 'function') {
-    await dispatchNewSessionTask(pending.rawMsg, { isBot: true, scopeKey: pending.scopeKey });
+  if (typeof sendAgentMessage === 'function') {
+    const bucket = typeof getComposerAttBucket === 'function' ? getComposerAttBucket('agent', pending.scopeKey) : null;
+    await sendAgentMessage(pending.rawMsg, { isBot: true, scopeKey: pending.scopeKey, attachments: [...(bucket?.items || [])] });
     return true;
   }
   return false;
@@ -7214,15 +7246,43 @@ function _renderRulesRightHtml() {
   const globalRoutingHabits = allHabits.filter(h => h && h.kind === 'routing' && !h.bot_id);
 
   const renderLessonsSectionHtml = (lessonsList) => {
-    const activeCnt = lessonsList.filter(l => l.lesson_enabled).length;
+    const phases = {
+      trial: '试用中', stable: '用户已验证', conflict: '冲突暂停',
+      expired: '过期暂停', paused: '已停用', manual: '手动调整',
+    };
+    const phaseOf = ls => {
+      const phase = ls.target_kind === 'intent' && ls.learning?.phase;
+      return typeof phase === 'string' && Object.hasOwn(phases, phase) ? phase : '';
+    };
+    const feedbackHtml = (learning, scope) => {
+      const count = key => Number.isSafeInteger(learning[key]) && learning[key] > 0 ? learning[key] : 0;
+      const observed = count('observations'), applied = count('applied');
+      const accepted = count('accepted'), rejected = count('rejected');
+      const stats = [
+        observed && `纠正 ${observed} 次`,
+        applied ? `Bot 参考 ${applied} 次` : 'Bot 尚未参考',
+        accepted && `明确采纳 ${accepted} 次`,
+        rejected && `明确未采纳 ${rejected} 次`,
+        !accepted && !rejected && '暂无用户反馈',
+      ].filter(Boolean);
+      return `<div class="bot-lesson-meta">${scope}${stats.map(stat => `<span>${stat}</span>`).join(' ')}</div>`;
+    };
+    const activeCnt = lessonsList.filter(l => l.lesson_enabled && !['conflict', 'expired', 'paused'].includes(phaseOf(l))).length;
+    const activeLabel = lessonsList.some(phaseOf) ? '已启用' : '生效中';
     const expanded = lessonsList.length > 0 && botState.lessonsSectionOpen;
     const bodyHtml = expanded
       ? `<div class="bot-lessons-body">
           <div class="bot-lessons-list">${lessonsList.map(ls => {
-              const opLbl = _BOT_REV_OP_LABELS[ls.op] || ls.op || '修正';
+              const phase = phaseOf(ls);
+              // The rules view shows all projects, independently of the task rail's filter.
+              const scope = ls.target_kind === 'intent'
+                ? `<span class="bot-rules-project bot-lesson-scope">${_botEsc(ls.line ? _botLineLabel(ls.line) : '未指定项目')}</span>`
+                : '';
+              const scopeClass = scope ? ' has-scope' : '';
+              const opLbl = phases[phase] || _BOT_REV_OP_LABELS[ls.op] || ls.op || '修正';
               const isEditLs = botState.editingLessonId === ls.id;
               const canRestore = ls.op === 'revoke' && ls.target_kind === 'habit' && Boolean(ls.before?.title || ls.before?.instruction_text);
-              const preventBadge = (ls.prevent_pattern && ls.lesson_enabled)
+              const preventBadge = (!phase && ls.prevent_pattern && ls.lesson_enabled)
                 ? '<span class="bot-prevent-badge">防复发</span>'
                 : '';
               const metaParts = [];
@@ -7232,7 +7292,8 @@ function _renderRulesRightHtml() {
               const relTs = _botFmtRelTs(ls.created_at);
               if (relTs) metaParts.push(relTs);
               if (isEditLs) {
-                return `<div class="bot-lesson-row is-editing">
+                return `<div class="bot-lesson-row is-editing${scopeClass}">
+                  ${scope}
                   <input id="botLessonEditInput" class="bot-habit-input" type="text" value="${_botEsc(botState.editingLessonText)}" aria-label="编辑经验文本">
                   <div class="bot-habit-acts">
                     <button type="button" class="bot-mini-btn is-solid" data-cmd="botlessonsave" data-id="${_botEsc(ls.id)}">保存</button>
@@ -7240,13 +7301,14 @@ function _renderRulesRightHtml() {
                   </div>
                 </div>`;
               }
-              return `<div class="bot-lesson-row${ls.lesson_enabled ? '' : ' is-disabled'}">
+              return `<div class="bot-lesson-row${ls.lesson_enabled ? '' : ' is-disabled'}${scopeClass}">
                 <div class="bot-lesson-copy">
                   <div class="bot-lesson-head">
-                    <span class="bot-rev-op">${_botEsc(opLbl)}</span>
+                    <span class="bot-rev-op"${phase ? ` data-phase="${phase}"` : ''}>${_botEsc(opLbl)}</span>
                     ${preventBadge}
                     <span class="bot-lesson-text" title="${_botEsc([ls.lesson_text || ls.before?.title, ...metaParts].filter(Boolean).join(' · '))}">${_botEsc(ls.lesson_text || ls.before?.title || '已记录防复发模式')}</span>
                   </div>
+                  ${phase ? feedbackHtml(ls.learning, scope) : scope}
                 </div>
                 <div class="bot-habit-acts">
                   <button type="button" class="bot-mini-btn" data-cmd="botlessontoggle" data-id="${_botEsc(ls.id)}" data-enabled="${ls.lesson_enabled ? '1' : '0'}">${ls.lesson_enabled ? '停用' : '启用'}</button>
@@ -7264,7 +7326,7 @@ function _renderRulesRightHtml() {
         <span class="bot-rules-sec-head-left">
           <span>修正与经验</span>
           <span class="bot-sec-cnt">${lessonsList.length}</span>
-          ${activeCnt > 0 ? `<span class="bot-sec-sub-pill">${activeCnt} 条生效中</span>` : ''}
+          ${activeCnt > 0 ? `<span class="bot-sec-sub-pill">${activeCnt} 条${activeLabel}</span>` : ''}
         </span>
         <span class="bot-lessons-caret${botState.lessonsSectionOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronDownSvg('bot-chev-ico is-sm')}</span>
       </button>
@@ -7807,17 +7869,15 @@ function _renderPillComposerDockHtml(ctx = {}) {
     placeholder = '围绕整条任务发全局调度指令，例如调整分支、追加子任务或汇总整体进度…';
   } else if (mode === 'matter' && mat) {
     aboveFocusChipHtml = `<span class="bot-above-focus-chip">↳ 聚焦：${_botEsc(_botMatterDisplayTitle(mat))}<button type="button" class="bot-chip-x" data-cmd="botclearmatterfocus" aria-label="取消聚焦并回到自由对话">×</button></span>`;
-    placeholder = '围绕当前任务发消息，发截图或提问题会自动建任务…';
+    placeholder = '围绕当前任务提问或补充要求…';
   } else if (mode === 'global' && pinnedFollowupTask) {
     const fTitle = _botMatterDisplayTitle(pinnedFollowupTask, String(pinnedFollowupTask.title || pinnedFollowupTask.id || '').trim());
     const fLineName = _botLineNameById(pinnedFollowupTask.line);
     const fBusy = pinnedFollowupTask.status === 'running' || pinnedFollowupTask.status === 'publishing' || pinnedFollowupTask.status === 'queued';
-    const fModeTag = fBusy ? '<span class="bot-followup-target-badge">执行中 · 排入下轮</span>' : '';
+    const fModeTag = fBusy ? '<span class="bot-followup-target-badge">执行中</span>' : '';
     const fLineTag = fLineName ? `<span class="bot-followup-target-line">${_botEsc(fLineName)}</span>` : '';
-    aboveFocusChipHtml = `<span class="bot-followup-target-chip" data-followup-task-id="${_botEsc(pinnedFollowupTask.id)}" title="定向追问该任务（跳过智能调度），点 × 或按 Esc 取消">${_botReplyIcoSvg('bot-followup-target-ico')}<span class="bot-followup-target-lbl">追问任务</span><span class="bot-followup-target-title">${_botEsc(fTitle)}</span>${fLineTag}${fModeTag}<button type="button" class="bot-chip-x" data-cmd="botclearfollowuptarget" aria-label="取消定向追问">×</button></span>`;
-    placeholder = fBusy
-      ? `直接排入「${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}」下一轮队列（可贴图/文件，按 Esc 取消）…`
-      : `直接追问「${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}」（跳过智能调度，按 Esc 取消）…`;
+    aboveFocusChipHtml = `<span class="bot-followup-target-chip" data-followup-task-id="${_botEsc(pinnedFollowupTask.id)}" title="围绕此任务提问，点 × 或按 Esc 取消">${_botReplyIcoSvg('bot-followup-target-ico')}<span class="bot-followup-target-lbl">追问任务</span><span class="bot-followup-target-title">${_botEsc(fTitle)}</span>${fLineTag}${fModeTag}<button type="button" class="bot-chip-x" data-cmd="botclearfollowuptarget" aria-label="取消定向追问">×</button></span>`;
+    placeholder = `追问「${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}」或补充要求（Esc 取消）…`;
   } else if (mode === 'global' && botState.line && !botState.softLinePrefDismissed && (!activeBot || activeBot.is_master || !activeBot.line)) {
     const softLineName = _botLineNameById(botState.line);
     if (softLineName) {
@@ -11412,14 +11472,15 @@ async function handleBotCommand(cmd, key, el) {
   }
   if (cmd === 'botquickpulse') {
     const pulseTxt = String(el?.dataset?.pulse || key || '').trim();
-    if (!pulseTxt || typeof sendAgentMessage !== 'function') return;
-    await sendAgentMessage(pulseTxt, { isBot: true, instantPulse: true });
+    const workspaceAction = el?.dataset?.workspaceAction;
+    if (!pulseTxt || !workspaceAction || typeof sendAgentMessage !== 'function') return;
+    await sendAgentMessage(pulseTxt, { isBot: true, instantPulse: true, workspaceAction });
     return;
   }
   if (cmd === 'botpulseescalate') {
     const escPrompt = String(el?.dataset?.prompt || '').trim();
-    if (!escPrompt || typeof dispatchNewSessionTask !== 'function') return;
-    await dispatchNewSessionTask(escPrompt, { isBot: true });
+    if (!escPrompt || typeof sendAgentMessage !== 'function') return;
+    await sendAgentMessage('请把以下问题起草为待确认的项目任务：\n' + escPrompt, { isBot: true, fromButton: true });
     return;
   }
   if (cmd === 'botpulseline') {

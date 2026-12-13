@@ -175,6 +175,28 @@ def main():
                 assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()
                 assert page.locator("#mobileTabbarHost .mc-tab-btn").count() == 3
                 assert page.locator("#mobileTabbarHost .mc-tab-badge").inner_text().strip() == "4"
+                board_tab = page.locator("#mobileTabbarHost .mc-tab-btn").nth(0)
+                bot_tab = page.locator("#mobileTabbarHost .mc-tab-btn").nth(1)
+                wb_tab = page.locator("#mobileTabbarHost .mc-tab-btn").nth(2)
+                assert bot_tab.inner_text().strip() == "Bot"
+                for tab_el, icon_key in [
+                    (board_tab, "mobileBoardTabActive"),
+                    (bot_tab, "mobileBotTab"),
+                    (wb_tab, "mobileWorkbenchTab"),
+                ]:
+                    tab_svg = tab_el.locator('.mc-tab-ico svg[aria-hidden="true"]')
+                    assert tab_svg.evaluate(
+                        """(svg, key) => {
+                            const template = document.createElement('template');
+                            template.innerHTML = ICONS[key];
+                            return svg.isEqualNode(template.content.firstElementChild);
+                        }""",
+                        icon_key,
+                    )
+                    tbox = tab_svg.bounding_box()
+                    assert tbox and tbox["width"] == tbox["height"] == 20
+                icon_box = bot_tab.locator('.mc-tab-ico svg[aria-hidden="true"]').bounding_box()
+                assert abs(icon_box["x"] + icon_box["width"] / 2 - page.viewport_size["width"] / 2) <= 1.5
 
                 # Verify 4-segment Board (待拍板 / 推进中 / 新交付 / 目标树) & Action Deck
                 assert page.locator(".mc-board-segs .mc-filter-pill").count() == 4

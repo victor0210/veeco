@@ -22,6 +22,8 @@ def run() -> None:
     with tempfile.TemporaryDirectory(prefix="veeco-unified-rail-") as tmp, patch.dict(
         os.environ,
         {
+            "APLIOT_AGENT_MODE": "auto",
+            "CODEX_HOME": tmp,
             "APLIOT_DISABLE_LARK_PROBE": "1",
             "APLIOT_DISABLE_REMOTE_ACCESS": "1",
             "APLIOT_DISABLE_UPDATE_CHECK": "1",
@@ -87,7 +89,10 @@ def run() -> None:
             try:
                 with patch("workbench.server.desktop.owner_browser", return_value=True), patch(
                     "workbench.server.wake_workers", return_value=None
-                ), sync_playwright() as p:
+                ), patch(
+                    "workbench.secretary_pulse.run_cli_light_qa_turn",
+                    return_value=('{"intent":"workspace","slots":["schedule_list"]}', "cli-light:codex", "demo"),
+                ) as model, sync_playwright() as p:
                     browser = p.chromium.launch()
 
                     # 1. Desktop 1440x900 Light & Dark + 2-level Settings Menu + Cross-page Persistence
@@ -304,6 +309,7 @@ def run() -> None:
                     page.fill("#agentInput", "看看我的定时任务")
                     page.keyboard.press("Enter")
                     page.locator(".bot-chat-msg", has_text="每日晨间研发简报").wait_for(state="visible", timeout=10000)
+                    model.assert_called_once()
 
                     ctx.close()
 

@@ -70,14 +70,64 @@ struct HostProfile: Codable, Equatable, Sendable {
     var remoteChannelKind: ActiveChannel {
         let comps = URLComponents(string: tailscaleURL)
         let host = comps?.host?.lowercased() ?? ""
-        let path = comps?.path ?? ""
         if host.hasSuffix(".ts.net") {
             return .tailscale
         }
-        if path.hasPrefix("/t/") || host == "m.veeco.dev" {
+        if RelayEndpoint.isRelay(tailscaleURL) {
             return .relay
         }
         return .cloudflare
+    }
+}
+
+enum RelayEndpoint {
+    static let addressHelp = "云中继地址缺少有效节点。请在 Mac「连接手机端」选择「Veeco App」，复制完整链接后重新绑定。"
+
+    private static func isBuiltIn(_ parts: URLComponents) -> Bool {
+        let host = parts.host?.lowercased()
+        return host == "m.veeco.dev" || host == "m.veeco.dev."
+    }
+
+    static func isRelay(_ base: String) -> Bool {
+        guard let parts = URLComponents(string: base) else { return false }
+        return isBuiltIn(parts) || parts.percentEncodedPath.contains("/t/")
+    }
+
+    // Only the built-in relay has a fixed public origin. A self-hosted proxy may add a prefix.
+    static func isInvalid(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parts = URLComponents(string: trimmed), isBuiltIn(parts) else { return false }
+        return parts.scheme?.lowercased() != "https"
+            || parts.user != nil || parts.password != nil || parts.query != nil || parts.fragment != nil
+            || parts.percentEncodedPath.range(of: #"^/t/[a-zA-Z0-9_-]{16,64}/?$"#, options: .regularExpression) == nil
+    }
+}
+
+enum EndpointHealth: Sendable, Equatable {
+    case ready, invalidRelay, offline, timedOut, unavailable
+
+    var failurePriority: Int {
+        switch self {
+        case .invalidRelay: return 3
+        case .offline: return 2
+        case .timedOut: return 1
+        case .unavailable: return 0
+        case .ready: return -1
+        }
+    }
+
+    private struct Reply: Decodable {
+        let ok: Bool?
+        let service: String?
+        let offline: Bool?
+    }
+
+    static func classify(status: Int, data: Data) -> Self {
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return .unavailable }
+        if status == 503 && reply.offline == true { return .offline }
+        guard (200...299).contains(status) else { return .unavailable }
+        if reply.service == "veeco-relay" { return .invalidRelay }
+        return reply.ok == true ? .ready : .unavailable
     }
 }
 
@@ -116,14 +166,12 @@ struct PairPayload: Equatable, Sendable {
            let scheme = comps.scheme?.lowercased(),
            scheme == "https" || scheme == "http",
            let host = comps.host, !host.isEmpty {
-            var baseComps = URLComponents()
-            baseComps.scheme = scheme
-            baseComps.host = host
-            baseComps.port = comps.port
-            var cleanPath = comps.path
-            while cleanPath.hasSuffix("/") { cleanPath.removeLast() }
-            if !cleanPath.isEmpty {
-                baseComps.path = cleanPath
+            var baseComps = comps
+            baseComps.fragment = nil
+            if !RelayEndpoint.isInvalid(baseComps.string ?? "") {
+                baseComps.query = nil
+                baseComps.user = nil
+                baseComps.password = nil
             }
             let base = normalizeBaseURL(baseComps.string ?? "")
             var code = ""

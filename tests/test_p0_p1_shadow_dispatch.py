@@ -1,9 +1,11 @@
 """Tests for P0 shadow steps + single-task live view and P1 L0-L3 adaptive dispatch & project attribution."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from workbench import (
     line_context,
@@ -336,14 +338,13 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
             confirm(db, [{"id": cid, "version": 1}])
             self.assertEqual(task_phases(db, cid, "research"), ["调研", "独立验收"])
             db.execute("UPDATE tasks SET status='blocked', reason='等待确认' WHERE id=?", (cid,))
+            thread = agent_core.ensure_thread(db, line="personal", store_root=self.store.root)
 
-        reply, _traces, _cards = agent_core.run_local_deterministic_turn(
-            self.store,
-            "personal",
-            "那就设计并且实现一下？",
-            [],
-            page_context="bot",
-            thread_id="bot_test_thread",
+        message = "那就设计并且实现一下？"
+        runner = Mock(return_value=json.dumps({"intent": "node_interject", "request": message}))
+        response = agent_core.chat_turn(
+            self.store, thread["id"], message, page_context="bot", line_override="personal",
+            cli_agent="codex", cli_qa_runner_fn=runner, include_state=False,
             focused_context={
                 "focus_kind": "node",
                 "node_slug": "01 调研",
@@ -352,6 +353,9 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
                 "node_id": "",
             },
         )
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["阶段"], "独立复核")
+        reply = response["assistant_message"]["content"]
         self.assertIn("研发与实现", reply)
         with self.store.tx() as db:
             crow = db.execute("SELECT flow FROM candidates WHERE id=?", (cid,)).fetchone()
@@ -527,12 +531,11 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
             db.execute("UPDATE tasks SET status='blocked', reason='等待拍板' WHERE id=?", (cid_bot,))
             th = agent_core.ensure_thread(db, line="personal", store_root=self.store.root)
 
+        message = "那就设计并且实现一下？"
+        runner = Mock(return_value=json.dumps({"intent": "node_interject", "request": message}))
         res_chat = agent_core.chat_turn(
-            self.store,
-            th["id"],
-            "那就设计并且实现一下？",
-            line_override="",
-            provider_id="openai",
+            self.store, th["id"], message, line_override="personal",
+            provider_id="openai", cli_qa_runner_fn=runner, include_state=False,
             page_context="bot",
             focused_context={
                 "focus_kind": "node",
@@ -542,6 +545,8 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
                 "node_id": "",
             },
         )
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["阶段"], "独立复核")
         self.assertIn("已将指令直接注入节点", res_chat["assistant_message"]["content"])
         self.assertIn("研发与实现", res_chat["assistant_message"]["content"])
         with self.store.read() as db:

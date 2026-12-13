@@ -1,6 +1,7 @@
 """Pluggable AI provider hub (OpenAI / Anthropic / Gemini / DeepSeek / Custom + local CLIs) and first-run onboarding state."""
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -18,6 +20,96 @@ except ImportError:  # Python < 3.11 fallback
 import urllib.error
 import urllib.parse
 import urllib.request
+
+_ORIG_URLOPEN = urllib.request.urlopen
+_HTTP_POOL_LOCK = threading.Lock()
+_HTTP_POOL: dict[tuple[str, str, int], list[tuple[http.client.HTTPConnection, float]]] = {}
+_HTTP_POOL_TTL = 45.0
+_HTTP_POOL_MAX_PER_HOST = 4
+
+
+def _keepalive_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> bytes:
+    """Reuse persistent HTTP/HTTPS connections for provider API calls (saves 200-500ms TCP+TLS)."""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = (parsed.scheme or "https").lower()
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    key = (scheme, host, port)
+    req_hdrs = {**headers, "Connection": "keep-alive"}
+
+    def _borrow() -> http.client.HTTPConnection | None:
+        now_m = time.monotonic()
+        with _HTTP_POOL_LOCK:
+            bucket = _HTTP_POOL.get(key)
+            while bucket:
+                conn, ts = bucket.pop()
+                if now_m - ts <= _HTTP_POOL_TTL and conn.sock is not None:
+                    return conn
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return None
+
+    def _release(conn: http.client.HTTPConnection) -> None:
+        with _HTTP_POOL_LOCK:
+            bucket = _HTTP_POOL.setdefault(key, [])
+            if len(bucket) < _HTTP_POOL_MAX_PER_HOST and conn.sock is not None:
+                bucket.append((conn, time.monotonic()))
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def _new_conn(t: float) -> http.client.HTTPConnection:
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=t, context=ssl.create_default_context())
+        return http.client.HTTPConnection(host, port, timeout=t)
+
+    for attempt in range(2):
+        reused = _borrow() if attempt == 0 else None
+        conn = reused or _new_conn(timeout)
+        try:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            conn.request("POST", path, body=body, headers=req_hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+            if status >= 400:
+                if status in (408, 429) or status >= 500:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                else:
+                    _release(conn)
+                import io
+                raise urllib.error.HTTPError(url, status, resp.reason, resp.headers, io.BytesIO(raw))
+            _release(conn)
+            return raw
+        except urllib.error.HTTPError:
+            raise
+        except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError):
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if reused is not None and attempt == 0:
+                continue
+            raise
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+    raise TimeoutError("HTTP Keep-Alive 重试失败")
 
 from .store import Problem, create_candidate, now, rows
 
@@ -644,7 +736,7 @@ _CODEX_APP_BUNDLE_BINS: tuple[Path, ...] = (
     Path("/Applications/Codex.app/Contents/Resources/codex"),
 )
 _CLI_BIN_CACHE: dict[tuple[str, str, str, str], tuple[float, str | None]] = {}
-_CLI_BIN_CACHE_TTL = 120.0
+_CLI_BIN_CACHE_TTL = 600.0
 _CODEX_DEFAULTS_CACHE: dict[tuple[str, bool, bool], tuple[float, tuple[int, int] | None, dict[str, str]]] = {}
 _ORIG_SHUTIL_WHICH = shutil.which
 _ORIG_CLI_FALLBACK_DIRS = _cli_fallback_dirs
@@ -4380,13 +4472,22 @@ def call_provider_chat(
             req_payload[bk] = bv
 
     def _post_once(body_obj: dict) -> bytes:
+        body_bytes = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+        # Optional per-call host deadline is never forwarded in the wire body.
+        # In particular, an HTTP 400 parameter fallback cannot reset this budget.
+        deadline = provider_cfg.get("_request_deadline")
+        remaining = req_timeout if deadline is None else min(req_timeout, deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("模型请求已超时")
+        if urllib.request.urlopen is _ORIG_URLOPEN:
+            return _keepalive_post(endpoint, body_bytes, headers, remaining)
         req = urllib.request.Request(
             endpoint,
-            data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
+            data=body_bytes,
             method="POST",
             headers=headers,
         )
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+        with urllib.request.urlopen(req, timeout=remaining) as resp:
             return resp.read()
 
     try:
@@ -4399,7 +4500,7 @@ def call_provider_chat(
         elif protocol == "gemini":
             optional_keys = ()
         else:
-            optional_keys = ("reasoning_effort", "service_tier", "temperature", "top_p")
+            optional_keys = ("reasoning_effort", "service_tier", "response_format", "temperature", "top_p")
         if protocol == "gemini" and exc.code == 400 and isinstance(req_payload.get("generationConfig"), dict) and "thinkingConfig" in req_payload["generationConfig"]:
             tc_cur = req_payload["generationConfig"].get("thinkingConfig")
             # Models like gemini-2.5-pro reject thinkingBudget=0 (min 128); try 128 before dropping thinkingConfig
@@ -4430,6 +4531,24 @@ def call_provider_chat(
                     raise Problem(f"{label} 网络请求失败：{type(exc2).__name__}", 502) from None
                 else:
                     exc = None
+        elif protocol == "openai" and exc.code == 400 and req_payload.get("reasoning_effort") == "minimal":
+            low_chat_payload = {**req_payload, "reasoning_effort": "low"}
+            try:
+                raw = _post_once(low_chat_payload)
+                exc = None
+            except urllib.error.HTTPError as exc_low:
+                exc = exc_low
+            except (urllib.error.URLError, TimeoutError, OSError) as exc_low:
+                raise Problem(f"{label} 网络请求失败：{type(exc_low).__name__}", 502) from None
+            if exc is not None and exc.code == 400:
+                fallback_payload = {k: v for k, v in req_payload.items() if k not in optional_keys}
+                try:
+                    raw = _post_once(fallback_payload)
+                    exc = None
+                except urllib.error.HTTPError as exc2:
+                    exc = exc2
+                except (urllib.error.URLError, TimeoutError, OSError) as exc2:
+                    raise Problem(f"{label} 网络请求失败：{type(exc2).__name__}", 502) from None
         elif protocol == "openai_responses" and exc.code == 400 and isinstance(req_payload.get("reasoning"), dict) and req_payload["reasoning"].get("effort") == "minimal":
             # Models like o3/o4-mini reject reasoning.effort="minimal"; step up to "low" before stripping reasoning
             low_resp_payload = {**req_payload, "reasoning": {"effort": "low"}}

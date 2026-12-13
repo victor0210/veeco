@@ -38980,6 +38980,67 @@ html[data-theme="dark"] .bot-node-health-pill.is-slow {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bot-rules-inner .bot-lesson-row.has-scope:not(.is-editing) {
+  height: auto;
+  min-height: 54px;
+  padding-block: 7px;
+}
+.bot-lesson-row.has-scope .bot-lesson-head {
+  align-items: baseline;
+  flex-wrap: nowrap;
+}
+.bot-lesson-row.has-scope .bot-rev-op,
+.bot-lesson-row.has-scope .bot-prevent-badge {
+  flex: none;
+}
+.bot-lesson-row .bot-rev-op[data-phase] {
+  background: var(--bot-surface-2);
+  border: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.bot-lesson-row .bot-rev-op[data-phase="stable"] {
+  background: color-mix(in srgb, var(--bot-ok) 12%, transparent);
+  color: color-mix(in srgb, var(--bot-sig-ok) 60%, var(--bot-ink));
+}
+.bot-lesson-row .bot-rev-op[data-phase="conflict"] {
+  background: var(--bot-sig-amber-bg);
+  color: var(--bot-sig-amber);
+}
+.bot-lesson-row.has-scope .bot-lesson-text {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bot-lesson-row .bot-rev-op[data-phase] ~ .bot-lesson-text {
+  text-decoration: none;
+}
+.bot-lesson-row.has-scope .bot-lesson-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  color: var(--bot-muted);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.bot-lesson-row.has-scope .bot-lesson-meta > span:not(.bot-lesson-scope) {
+  white-space: nowrap;
+}
+.bot-lesson-row .bot-lesson-scope {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bot-lesson-row.is-editing.has-scope .bot-lesson-scope {
+  max-width: 35%;
+  flex: none;
+}
+.bot-lesson-row.is-editing.has-scope .bot-habit-input {
+  min-width: 0;
+}
 .bot-rules-inner .bot-weak-mem-body {
   padding: 0 11px;
 }
@@ -39055,6 +39116,27 @@ html[data-theme="dark"] .bot-node-health-pill.is-slow {
     min-width: 24px;
     min-height: 28px;
     padding: 0 4px;
+  }
+  .bot-lessons-list .bot-lesson-row:not(.is-editing, .has-scope) {
+    height: auto;
+    min-height: 36px;
+    padding-block: 6px;
+  }
+  .bot-rules-inner .bot-lesson-row.has-scope {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bot-lesson-row.has-scope .bot-lesson-copy {
+    display: contents;
+  }
+  .bot-lesson-row.has-scope .bot-lesson-head,
+  .bot-lesson-row.is-editing.has-scope .bot-lesson-scope {
+    grid-column: 1 / -1;
+    max-width: 100%;
+  }
+  .bot-lesson-row.has-scope .bot-mini-btn {
+    min-height: 30px;
+    padding-inline: 6px;
   }
   .bot-rules-inner .bot-rev-btn .bot-chev-ico {
     display: none;
@@ -46618,10 +46700,6 @@ button.a2ui-pv-escalate:hover {
   background: transparent;
   color: var(--ink);
 }
-.bot-reply-model {
-  display: inline-block;
-  margin: 2px 0 0 28px;
-}
 .bot-lqa-escalate-row {
   display: flex;
   align-items: center;
@@ -46634,7 +46712,6 @@ button.a2ui-pv-escalate:hover {
 
 @media (max-width: 760px) {
   .bot-welcome-pulses,
-  .bot-reply-model,
   .bot-lqa-escalate-row {
     margin-left: 0;
   }
@@ -47823,7 +47900,7 @@ html[data-theme="dark"] .ap-settings-quick-menu .ap-sqm-switch.ap-switch.is-on .
     text-underline-offset: 3px;
     font-weight: 600;
   }
-  .bot-grok-card-surface .bot-reply-model,
+  .bot-grok-card-surface .bot-task-followup,
   .bot-grok-card-surface .bot-lqa-escalate-row,
   .bot-grok-card-surface .bot-welcome-pulses,
   .bot-grok-card-surface .bot-cross-card {

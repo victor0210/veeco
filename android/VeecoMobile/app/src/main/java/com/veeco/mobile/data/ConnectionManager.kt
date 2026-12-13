@@ -15,11 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 data class ConnectionUiState(
@@ -33,6 +31,8 @@ data class ConnectionUiState(
     val pendingPairCode: String? = null,
     val sessionToken: String? = null,
     val requiresPairing: Boolean = false,
+    val isPairing: Boolean = false,
+    val needsRelayAddress: Boolean = false,
     val appearance: AppAppearance = AppAppearance.SYSTEM
 ) {
     val isCertPinned: Boolean get() = (profile?.normalizedFingerprint?.length ?: 0) == 64
@@ -63,6 +63,7 @@ class ConnectionManager(
 
     var onReadyForSync: (suspend () -> Unit)? = null
 
+    private var probeRevision = 0
     private var isOnCellularOnly = false
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
@@ -122,21 +123,38 @@ class ConnectionManager(
             _state.update { it.copy(statusMessage = "无法识别配对二维码或链接") }
             return false
         }
-        val current = _state.value.profile
+        // A new link describes its own target. Do not race a previous Mac for this code.
         val next = HostProfile(
-            hostname = parsed.hostname.ifBlank { current?.hostname ?: "Veeco Mac" },
-            lanURL = parsed.lanURL.ifBlank { current?.lanURL.orEmpty() },
-            tailscaleURL = parsed.tailscaleURL.ifBlank { current?.tailscaleURL.orEmpty() },
-            certSHA256 = if (parsed.certSHA256.length == 64) parsed.certSHA256 else current?.certSHA256.orEmpty(),
-            preference = current?.preference ?: EndpointPreference.AUTO
+            hostname = parsed.hostname.ifBlank { "Veeco Mac" },
+            lanURL = parsed.lanURL,
+            tailscaleURL = parsed.tailscaleURL,
+            certSHA256 = parsed.certSHA256,
+            preference = _state.value.profile?.preference ?: EndpointPreference.AUTO
         )
+        return configure(next, parsed.code)
+    }
+
+    private fun configure(next: HostProfile, code: String): Boolean {
+        if (RelayEndpoint.isInvalid(next.lanURL) || RelayEndpoint.isInvalid(next.tailscaleURL)) {
+            _state.update { it.copy(statusMessage = RelayEndpoint.ADDRESS_HELP) }
+            return false
+        }
+        if (_state.value.isPairing) {
+            _state.update { it.copy(statusMessage = "正在配对，请稍候") }
+            return false
+        }
+        probeRevision += 1
         store.saveProfile(next)
+        val clean = code.trim()
         _state.update {
             it.copy(
                 profile = next,
-                pendingPairCode = parsed.code.ifBlank { it.pendingPairCode },
-                requiresPairing = false,
-                statusMessage = "已绑定 ${next.hostname}，正在建立连接…"
+                activeURL = null,
+                activeChannel = ActiveChannel.OFFLINE,
+                needsRelayAddress = false,
+                pendingPairCode = clean.ifEmpty { null },
+                requiresPairing = clean.isNotEmpty(),
+                statusMessage = "正在连接 ${next.hostname}…"
             )
         }
         scope.launch { resolveEndpoint(forceReconnect = true) }
@@ -165,17 +183,7 @@ class ConnectionManager(
             certSHA256 = cleanFP,
             preference = _state.value.profile?.preference ?: EndpointPreference.AUTO
         )
-        store.saveProfile(next)
-        val code = pairCode.trim()
-        _state.update {
-            it.copy(
-                profile = next,
-                pendingPairCode = if (code.isNotEmpty()) code else it.pendingPairCode,
-                requiresPairing = false
-            )
-        }
-        scope.launch { resolveEndpoint(forceReconnect = true) }
-        return true
+        return configure(next, pairCode)
     }
 
     suspend fun submitPairCode(code: String): Boolean {
@@ -184,19 +192,32 @@ class ConnectionManager(
             _state.update { it.copy(statusMessage = "请输入 15 分钟内有效的配对码") }
             return false
         }
-        if (_state.value.activeURL.isNullOrBlank()) {
-            _state.update { it.copy(pendingPairCode = clean) }
-            resolveEndpoint(forceReconnect = true)
-            return _state.value.isConnectedAndPaired
+        if (_state.value.isPairing) return false
+        val base = _state.value.activeURL
+        if (!base.isNullOrBlank()) {
+            return pairWithEndpoint(clean, base)
         }
+        _state.update { it.copy(pendingPairCode = clean) }
+        resolveEndpoint(forceReconnect = true)
+        return _state.value.isConnectedAndPaired
+    }
+
+    private suspend fun pairWithEndpoint(code: String, base: String): Boolean {
+        if (_state.value.isPairing) return false
+        val revision = probeRevision
+        _state.update { it.copy(isPairing = true, pendingPairCode = null) }
         return try {
-            makeAPIClient().pair(clean)
-            _state.update { it.copy(pendingPairCode = null, requiresPairing = false, statusMessage = "") }
+            makeAPIClient().pair(code, baseOverride = base)
+            if (probeRevision != revision) return false
+            _state.update { it.copy(requiresPairing = false, statusMessage = "") }
             onReadyForSync?.invoke()
             true
         } catch (e: Exception) {
-            _state.update { it.copy(statusMessage = e.message ?: "配对失败") }
+            if (probeRevision != revision) return false
+            _state.update { it.copy(requiresPairing = true, statusMessage = e.message ?: "配对码校验失败") }
             false
+        } finally {
+            _state.update { it.copy(isPairing = false) }
         }
     }
 
@@ -209,6 +230,7 @@ class ConnectionManager(
     }
 
     fun unbindProfile() {
+        probeRevision += 1
         store.clearProfile()
         _state.update {
             ConnectionUiState(
@@ -231,41 +253,30 @@ class ConnectionManager(
             }
             return
         }
-        if (_state.value.isProbing && !forceReconnect) return
+        if (_state.value.isPairing || (_state.value.isProbing && !forceReconnect)) return
+        probeRevision += 1
+        val revision = probeRevision
         _state.update { it.copy(isProbing = true) }
         try {
             val candidates = buildCandidates(current)
-            val pin = current.normalizedFingerprint
-            val winner: Pair<ActiveChannel, String>? =
-                if (current.preference == EndpointPreference.AUTO && candidates.size > 1) {
-                    raceCandidates(candidates, pin)
-                } else {
-                    probeSequentially(candidates, pin)
-                }
+            val result = selectEndpoint(candidates, current)
+            if (revision != probeRevision) return
 
-            if (winner != null) {
+            if (result.health == EndpointHealth.READY && result.base.isNotEmpty()) {
                 _state.update {
                     it.copy(
-                        activeChannel = winner.first,
-                        activeURL = winner.second,
+                        needsRelayAddress = false,
+                        activeChannel = result.channel,
+                        activeURL = result.base,
                         statusMessage = ""
                     )
                 }
                 val code = _state.value.pendingPairCode
                 if (!code.isNullOrBlank()) {
-                    _state.update { it.copy(pendingPairCode = null) }
-                    try {
-                        makeAPIClient().pair(code)
-                        _state.update { it.copy(requiresPairing = false) }
-                    } catch (e: Exception) {
-                        if (_state.value.sessionToken.isNullOrBlank()) {
-                            _state.update {
-                                it.copy(requiresPairing = true, statusMessage = e.message ?: "配对码校验失败")
-                            }
-                            return
-                        }
-                    }
-                } else if (_state.value.sessionToken.isNullOrBlank()) {
+                    pairWithEndpoint(code, result.base)
+                    return
+                }
+                if (_state.value.sessionToken.isNullOrBlank()) {
                     _state.update {
                         it.copy(
                             requiresPairing = true,
@@ -278,15 +289,27 @@ class ConnectionManager(
                 return
             }
 
+            val isInvalidRelay = result.health == EndpointHealth.INVALID_RELAY
+            val msg = when (result.health) {
+                EndpointHealth.INVALID_RELAY -> RelayEndpoint.ADDRESS_HELP
+                EndpointHealth.OFFLINE -> "目标 Mac 当前离线，请检查电脑网络和云中继连接。"
+                EndpointHealth.TIMED_OUT -> "连接超时，请重试或切换到局域网。"
+                else -> "无法连回 ${current.hostname}。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+            }
             _state.update {
                 it.copy(
                     activeURL = null,
                     activeChannel = ActiveChannel.OFFLINE,
-                    statusMessage = "无法连回 ${current.hostname}。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+                    needsRelayAddress = isInvalidRelay,
+                    requiresPairing = if (isInvalidRelay) true else it.requiresPairing,
+                    pendingPairCode = if (isInvalidRelay) null else it.pendingPairCode,
+                    statusMessage = msg
                 )
             }
         } finally {
-            _state.update { it.copy(isProbing = false, hasCompletedInitialProbe = true) }
+            if (revision == probeRevision) {
+                _state.update { it.copy(isProbing = false, hasCompletedInitialProbe = true) }
+            }
         }
     }
 
@@ -296,37 +319,65 @@ class ConnectionManager(
         resolveEndpoint(forceReconnect = false)
     }
 
-    private suspend fun probeSequentially(
-        candidates: List<Pair<ActiveChannel, String>>,
-        pin: String
-    ): Pair<ActiveChannel, String>? {
-        for ((ch, base) in candidates) {
-            if (probeHealth(base, pin)) return ch to base
-        }
-        return null
-    }
+    private data class ProbeResult(
+        val channel: ActiveChannel,
+        val base: String,
+        val health: EndpointHealth
+    )
 
-    /** Happy-Eyeballs race: 220ms head start for primary candidate, then parallel fallback. */
-    private suspend fun raceCandidates(
+    private suspend fun selectEndpoint(
         candidates: List<Pair<ActiveChannel, String>>,
-        pin: String
-    ): Pair<ActiveChannel, String>? = coroutineScope {
-        val result = CompletableDeferred<Pair<ActiveChannel, String>?>()
-        val jobs = candidates.mapIndexed { idx, (ch, base) ->
-            launch(Dispatchers.IO) {
-                if (idx > 0) delay(idx * 220L)
-                if (probeHealth(base, pin)) {
-                    result.complete(ch to base)
+        profile: HostProfile
+    ): ProbeResult {
+        val pin = profile.normalizedFingerprint
+        val valid = candidates.filterNot { RelayEndpoint.isInvalid(it.second) }
+        var failure = ProbeResult(
+            ActiveChannel.OFFLINE,
+            "",
+            if (valid.size < candidates.size) EndpointHealth.INVALID_RELAY else EndpointHealth.UNAVAILABLE
+        )
+        if (valid.isEmpty()) return failure
+        if (profile.preference != EndpointPreference.AUTO || valid.size == 1) {
+            for ((ch, base) in valid) {
+                val health = probeHealth(base, pin)
+                if (health == EndpointHealth.READY) return ProbeResult(ch, base, health)
+                if (health.failurePriority > failure.health.failurePriority) {
+                    failure = ProbeResult(ch, base, health)
                 }
             }
+            return failure
         }
-        launch {
-            jobs.forEach { it.join() }
-            if (!result.isCompleted) result.complete(null)
+        return coroutineScope {
+            val winner = CompletableDeferred<ProbeResult?>()
+            val results = java.util.Collections.synchronizedList(mutableListOf<ProbeResult>())
+            val jobs = valid.mapIndexed { idx, (ch, base) ->
+                launch(Dispatchers.IO) {
+                    if (idx > 0) delay(idx * 220L)
+                    val health = probeHealth(base, pin)
+                    val probe = ProbeResult(ch, base, health)
+                    if (health == EndpointHealth.READY) {
+                        winner.complete(probe)
+                    } else {
+                        results.add(probe)
+                    }
+                }
+            }
+            launch {
+                jobs.forEach { it.join() }
+                if (!winner.isCompleted) winner.complete(null)
+            }
+            val ready = winner.await()
+            jobs.forEach { it.cancel() }
+            if (ready != null) return@coroutineScope ready
+            synchronized(results) {
+                for (r in results) {
+                    if (r.health.failurePriority > failure.health.failurePriority) {
+                        failure = r
+                    }
+                }
+            }
+            failure
         }
-        val winner = result.await()
-        jobs.forEach { it.cancel() }
-        winner
     }
 
     private fun buildCandidates(profile: HostProfile): List<Pair<ActiveChannel, String>> {
@@ -373,25 +424,39 @@ class ConnectionManager(
         return list
     }
 
-    private suspend fun probeHealth(baseURL: String, pinnedSHA256: String): Boolean = withContext(Dispatchers.IO) {
-        val clean = baseURL.trimEnd('/')
+    private suspend fun probeHealth(baseURL: String, pinnedSHA256: String): EndpointHealth = withContext(Dispatchers.IO) {
+        if (RelayEndpoint.isInvalid(baseURL)) return@withContext EndpointHealth.INVALID_RELAY
+        val clean = baseURL.trim().trimEnd('/')
+        if (clean.isEmpty()) return@withContext EndpointHealth.UNAVAILABLE
+        val relay = RelayEndpoint.isRelay(clean)
+        val connectMs = if (relay) 5000L else 1800L
+        val readMs = if (relay) 5000L else 2200L
         val client = CertificatePinning.configurePinning(
             OkHttpClient.Builder()
-                .connectTimeout(1800, TimeUnit.MILLISECONDS)
-                .readTimeout(2200, TimeUnit.MILLISECONDS),
+                .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+                .readTimeout(readMs, TimeUnit.MILLISECONDS),
             pinProvider = { pinnedSHA256 }
         ).build()
-        runCatching {
-            val req = Request.Builder().url("$clean/health").header("Cache-Control", "no-cache").build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.code !in 200..299) return@use false
-                val text = resp.body?.string().orEmpty()
-                val ok = runCatching {
-                    VeecoJson.parseToJsonElement(text).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull
-                }.getOrNull()
-                ok ?: true
+        val maxAttempts = if (relay) 2 else 1
+        for (attempt in 0 until maxAttempts) {
+            if (!currentCoroutineContext().isActive) return@withContext EndpointHealth.UNAVAILABLE
+            try {
+                val req = Request.Builder()
+                    .url("$clean/health")
+                    .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    return@withContext EndpointHealth.classify(resp.code, text)
+                }
+            } catch (_: SocketTimeoutException) {
+                if (!relay || attempt == maxAttempts - 1) return@withContext EndpointHealth.TIMED_OUT
+            } catch (_: Exception) {
+                return@withContext EndpointHealth.UNAVAILABLE
             }
-        }.getOrDefault(false)
+        }
+        EndpointHealth.TIMED_OUT
     }
 
     private fun startNetworkMonitor() {

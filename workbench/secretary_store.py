@@ -442,12 +442,50 @@ def link_source_to_matter(
     )
 
 
-def list_matter_links(db, matter_id: str) -> list[dict[str, Any]]:
+def list_matter_links(
+    db,
+    matter_id: str,
+    *,
+    exclude_kinds: tuple[str, ...] | None = None,
+    limit_feishu: int | None = None,
+) -> list[dict[str, Any]]:
+    mid = str(matter_id or "").strip()
+    if exclude_kinds:
+        placeholders = ",".join("?" for _ in exclude_kinds)
+        return rows(
+            db,
+            f"SELECT * FROM bot_matter_links WHERE matter_id=? AND source_kind NOT IN ({placeholders}) ORDER BY created_at ASC",
+            (mid, *exclude_kinds),
+        )
+    if limit_feishu is not None and limit_feishu >= 0:
+        non_feishu = rows(
+            db,
+            "SELECT * FROM bot_matter_links WHERE matter_id=? AND source_kind != 'feishu_item' ORDER BY created_at ASC",
+            (mid,),
+        )
+        if limit_feishu == 0:
+            return non_feishu
+        feishu_tail = rows(
+            db,
+            "SELECT * FROM bot_matter_links WHERE matter_id=? AND source_kind = 'feishu_item' ORDER BY created_at DESC, id DESC LIMIT ?",
+            (mid, int(limit_feishu)),
+        )
+        feishu_tail.reverse()
+        return non_feishu + feishu_tail
     return rows(
         db,
         "SELECT * FROM bot_matter_links WHERE matter_id=? ORDER BY created_at ASC",
+        (mid,),
+    )
+
+
+def count_matter_links(db, matter_id: str) -> int:
+    row = maybe_one(
+        db,
+        "SELECT count(*) AS cnt FROM bot_matter_links WHERE matter_id=?",
         (str(matter_id or "").strip(),),
     )
+    return int(row["cnt"] or 0) if row else 0
 
 
 def bump_matter_state(
@@ -706,7 +744,9 @@ def list_habit_lessons(
     include_global_bot: bool = True,
     enabled_only: bool = False,
     limit: int = 60,
+    include_intent_scopes: bool = False,
 ) -> list[dict[str, Any]]:
+    from . import intent_feedback
     where: list[str] = ["(lesson_text != '' OR prevent_pattern != '')"]
     params: list[Any] = []
     if line:
@@ -719,11 +759,22 @@ def list_habit_lessons(
         else:
             where.append("bot_id=?")
         params.append(clean_bot_id)
+    stamp = now()
     if enabled_only:
-        where.append("lesson_enabled=1")
-    sql = "SELECT * FROM bot_habit_revisions WHERE " + " AND ".join(where) + " ORDER BY lesson_enabled DESC, created_at DESC LIMIT ?"
-    params.append(max(1, min(int(limit or 60), 200)))
-    return [hydrate_habit_revision(r) for r in rows(db, sql, tuple(params))]  # type: ignore[misc]
+        where.append(intent_feedback.EFFECTIVE)
+        params.append(stamp)
+    base = "SELECT h.* FROM bot_habit_revisions h WHERE " + " AND ".join(where)
+    order = " ORDER BY " + intent_feedback.EFFECTIVE + " DESC, created_at DESC, h.rowid DESC"
+    params.append(stamp)
+    page = max(1, min(int(limit or 60), 200))
+    records = rows(db, base + order + " LIMIT ?", (*params, page))
+    if include_intent_scopes and len(records) == page:
+        # The workspace changes Bots without reloading its whole payload.
+        # A busy Bot's recent rows must not hide another scope's controls.
+        seen = {r["id"] for r in records}
+        more = base + " AND h.target_kind='intent'" + order
+        records.extend(r for r in rows(db, more, tuple(params)) if r["id"] not in seen)
+    return intent_feedback.present(db, [hydrate_habit_revision(r) for r in records])
 
 
 def is_prevent_pattern_active(db, pattern: str, *, line: str = "") -> bool:
@@ -777,7 +828,9 @@ def update_habit_lesson(db, rev_id: str, patch: dict[str, Any]) -> dict[str, Any
     cur = maybe_one(db, "SELECT * FROM bot_habit_revisions WHERE id=?", (rid,))
     if not cur:
         raise Problem("未找到对应修正与经验记录", 404)
-    next_enabled = int(bool(patch["lesson_enabled"])) if "lesson_enabled" in patch else int(cur["lesson_enabled"])
+    from . import intent_feedback
+    current = intent_feedback.present(db, [dict(cur)])[0]
+    next_enabled = int(bool(patch.get("lesson_enabled", current["lesson_enabled"])))
     next_lesson = (
         " ".join(str(patch["lesson_text"] or "").split()).strip()[:220]
         if "lesson_text" in patch
@@ -794,7 +847,8 @@ def update_habit_lesson(db, rev_id: str, patch: dict[str, Any]) -> dict[str, Any
            WHERE id=?""",
         (next_enabled, next_lesson, next_reason, rid),
     )
-    return hydrate_habit_revision(maybe_one(db, "SELECT * FROM bot_habit_revisions WHERE id=?", (rid,)))  # type: ignore[return-value]
+    updated = hydrate_habit_revision(maybe_one(db, "SELECT * FROM bot_habit_revisions WHERE id=?", (rid,)))
+    return intent_feedback.present(db, [updated])[0]
 
 
 def delete_habit_lesson(db, rev_id: str) -> dict[str, Any]:

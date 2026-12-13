@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from workbench import providers
+from workbench import bot_group, providers
 from workbench.server import handler
-from workbench.store import Store, digest, line_last_exec_map, now, task_params_map
+from workbench.store import Store, confirm, digest, line_last_exec_map, now, task_params_map
 
 
 def verify(page, url, store, calls):
@@ -74,8 +74,15 @@ def verify(page, url, store, calls):
     page.keyboard.press('Escape')
     sent = submit("你好", "/api/agent/chat")
     assert sent.request.post_data_json["model_params"] == {"model": "o3-mini", "effort": "high"}
-    assert calls[-1]["model"] == "o3-mini" and calls[-1]["_effort"] == "high", calls[-1]
-    expect(page.locator(".bot-reply-model").last).to_have_text("o3-mini")
+    # The secretary routes at the provider's lowest effort, independently of the composer setting.
+    assert calls[-1]["model"] == "o3-mini" and calls[-1]["_effort"] == "minimal"
+    reply = page.locator(".bot-chat-msg.is-sec").last
+    expect(reply.locator(".bot-msg-body")).to_have_text("测试回复")
+    expect(reply.locator(".bot-msg-mascot")).to_be_visible()
+    expect(reply.locator(".bot-sec-name")).to_have_text("Vixi")
+    expect(reply.locator(".bot-msg-ts")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
+    expect(reply).not_to_contain_text("o3-mini")
+    expect(reply.locator(".bot-msg-body:last-child")).to_be_visible()
     expect(trigger).to_have_attribute("title", re.compile("当前对话"))
     submit("谢谢", "/api/agent/chat")
     assert calls[-1]["model"] == "o3-mini"
@@ -130,15 +137,21 @@ def verify(page, url, store, calls):
     assert calls[-1]["model"] == "o3-mini"
     page.reload()
     expect(trigger).to_have_attribute("title", re.compile("Bot 快答"))
+    expect(reply.locator(".bot-msg-body:last-child")).to_have_text("测试回复")
+    expect(reply).not_to_contain_text("o3-mini")
     submit("你好", "/api/agent/chat")
     assert calls[-1]["model"] == "o3-mini"
 
     pick_model("o3")
     page.keyboard.press("Escape")
-    task = submit("创建一个任务，整理测试材料", "/api/candidate/run")
-    assert task.request.post_data_json["agent"] == "model:conn_secretary_test"
-    task_id = task.json()["id"]
-    with store.read() as db:
+    task = submit("创建一个任务，整理测试材料", "/api/agent/chat")
+    assert task.request.post_data_json["provider_id"] == "conn_secretary_test"
+    assert task.request.post_data_json["model_params"]["model"] == "o3"
+    card = task.json()["assistant_message"]["cards"][0]
+    assert card["kind"] == "candidate"
+    task_id = card["id"]
+    with store.tx() as db:
+        confirm(db, [{"id": task_id, "version": 1}])
         assert task_params_map(db)[task_id]["model"] == "o3"
         assert not line_last_exec_map(db)
     expect(trigger).to_have_attribute("title", re.compile("当前对话"))
@@ -246,7 +259,11 @@ def main():
 
     def reply(_provider, payload):
         calls.append(payload)
-        return {"choices": [{"message": {"content": "测试回复"}}]}
+        decision = {"intent": "chat", "answer": "测试回复"}
+        request = "创建一个任务，整理测试材料"
+        if request in payload["messages"][-1]["content"]:
+            decision = {"intent": "execute", "request": request, "summary": "整理测试材料", "flow": "brief"}
+        return {"choices": [{"message": {"content": json.dumps(decision)}}]}
 
     with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
         "APLIOT_AGENT_MODE": "auto", "APLIOT_DISABLE_REMOTE_ACCESS": "1",
@@ -259,6 +276,7 @@ def main():
         store = Store(folder)
         with store.tx() as db:
             db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("secretary-model-ui"), now() + 900))
+            bot_group.update_member(db, "master", {"name": "Vixi", "shape": "closeup-calico"}, store_root=store.root)
             providers.save_provider(db, store.root, {
                 "id": "conn_secretary_test", "create_custom": True, "label": "测试模型",
                 "base_url": "http://127.0.0.1:1/v1", "model": "o3", "pinned_models": ["o3", "o3-mini"],

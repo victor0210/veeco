@@ -4389,10 +4389,27 @@ async function sendAgentMessage(text,opts={}){
   const isBotMode=Boolean(opts?.isBot||page==='bot'||page==='today');
   const agentScopeKey=String(opts?.scopeKey||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope({isBot:isBotMode}):'')).trim();
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
-  const prevCtxItems=typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent',agentScopeKey)]:[];
+  // A quick action is independent of the draft and its pending references.
+  const workspaceAction=isBotMode&&!atts.length?opts.workspaceAction:'';
+  const fromButton=Boolean(workspaceAction||opts.fromButton);
+  const prevCtxItems=!fromButton&&typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent',agentScopeKey)]:[];
   const rawMsg=String(text||'').trim();
-  const mergedMsg=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent',agentScopeKey):rawMsg;
+  const mergedMsg=!fromButton&&typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent',agentScopeKey):rawMsg;
   if((!mergedMsg&&!atts.length)||isChatSending)return;
+  const pinnedId=isBotMode&&!fromButton&&botState.rightMode==='chat'?botState.followupTaskId:'';
+  const pinnedTask=pinnedId?_botResolveFollowupTargetTask(pinnedId):null;
+  const sendingBotId=isBotMode?botState.activeBotId:'';
+  if(pinnedId){
+    if(!pinnedTask?.line||!Number.isInteger(pinnedTask.revision)){
+      toast('任务已变更，请刷新后重新选择');
+      return;
+    }
+    const member=_getActiveBotMember();
+    if(member&&!member.is_master&&member.line&&member.line!==pinnedTask.line){
+      toast('请选择当前 Bot 所属项目的任务');
+      return;
+    }
+  }
   const msg=mergedMsg||(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(atts,'chat'):'请分析附带文件与图片');
   if(data?.onboarding&&(!data.onboarding.completed||!data.onboarding.inline_ready_dismissed)&&data?.providers?.any_ai_ready){
     data.onboarding.completed=true;
@@ -4407,6 +4424,7 @@ async function sendAgentMessage(text,opts={}){
     }else{
       if(!botState.thread?.id&&typeof ensureBotThread==='function'){
         await ensureBotThread(false);
+        if(pinnedTask&&(!botState.thread?.id||botState.activeBotId!==sendingBotId||botState.followupTaskId!==pinnedId))return;
       }
       if(botState.thread)activeThread=botState.thread;
     }
@@ -4421,7 +4439,7 @@ async function sendAgentMessage(text,opts={}){
     activeThread={id:'',isBotThread:isBotMode,isDraft:false,line:'',title:'Veeco Bot',model:data?.agent_core?.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
   }
   const prevThread=activeThread;
-  const targetLine=isBotMode?(botState?.dispatchLine||''):(activeThread.line||'');
+  const targetLine=pinnedTask?.line||(isBotMode?(botState?.dispatchLine||''):(activeThread.line||''));
   const threadId=creatingNew?'':(activeThread.id||'');
   const ac=data?.agent_core||{};
   const botExec=isBotMode?(opts.botExec||resolveBotComposerExec(document.getElementById('agentForm')?.dataset.botExecKey)) : null;
@@ -4466,17 +4484,20 @@ async function sendAgentMessage(text,opts={}){
       botState.threadLoaded=true;
       if(botState.memberThreads)botState.memberThreads[curBotId]=activeThread;
     }
-    botState.draftInput='';
+    if(!fromButton)botState.draftInput='';
     if(botState.viewMode!=='chat')botState.chatSheetOpen=true;
   }
-  const focusedCtx=(isBotMode&&typeof buildBotFocusedContextPayload==='function')?buildBotFocusedContextPayload():null;
-  const input=document.getElementById('agentInput');
-  if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
+  const focusedCtx=pinnedTask?_botTaskFocus(pinnedTask,botExec,prevThread)
+    :(isBotMode&&typeof buildBotFocusedContextPayload==='function'?buildBotFocusedContextPayload():null);
   const prevAgentAtts=[...atts];
-  if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent',agentScopeKey);
-  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent',agentScopeKey);
-  if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:')))clearAgentScopeDraft(agentScopeKey);
-  else if(creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
+  if(!fromButton){
+    const input=document.getElementById('agentInput');
+    if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
+    if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent',agentScopeKey);
+    if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent',agentScopeKey);
+    if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:')))clearAgentScopeDraft(agentScopeKey);
+    else if(creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
+  }
   isChatSending=true;
   let _botThinkDelayTimer=null;
   const _startBotChatThinking=()=>{
@@ -4504,16 +4525,37 @@ async function sendAgentMessage(text,opts={}){
   try{
     const compactP=typeof compactClientModelParams==='function'?compactClientModelParams(curExecParams):{};
     const sendParams=Object.keys(compactP).length>0||Boolean(prevThread?.execParams);
-    const attIds=atts.map(a=>a.id).filter(Boolean);
+    const attIds=pinnedTask?await _botTaskAttachmentIds(atts,targetLine,agentChatAbort?.signal)
+      :atts.map(a=>a.id).filter(Boolean);
     const payload={
-      thread_id:threadId,message:msg,model,line:targetLine,
+      thread_id:threadId,message:isBotMode?mergedMsg:msg,model,line:targetLine,
       ...(creatingNew?{create_new:true}:{}),
-      ...(isBotMode?{page_context:'bot',remember_selection:false}:{}),
+      ...(workspaceAction?{workspace_action:workspaceAction}:{}),
+      ...(pinnedTask?{bot_member_id:sendingBotId}:{}),
+      ...(isBotMode?{page_context:'bot',remember_selection:false,inherit_project_exec:!botExec?.turn}:{}),
       ...(focusedCtx?{focused_context:focusedCtx}:{}),...(providerId?{provider_id:providerId}:{}),...(cliAgentForChat?{cli_agent:cliAgentForChat}:{}),
       ...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{}),
       ...(refTaskIds.length?{referenced_task_ids:refTaskIds}:{}),
     };
     const res=await api('/api/agent/chat',payload,agentChatAbort?{signal:agentChatAbort.signal}:{});
+    if(pinnedTask){
+      const follow=res.followup;
+      if(follow?.task_id!==pinnedId||!['queued','followup','chat'].includes(follow.mode)){
+        throw new Error(res.assistant_message?.content||'追问未送达，已保留输入');
+      }
+      if(botState.activeBotId!==sendingBotId||botState.thread?.id!==threadId)return;
+      if(botState.followupTaskId===pinnedId){
+        botState.followupTaskId='';
+        _botSaveMemberViewPref(sendingBotId);
+      }
+      if(follow.mode==='followup'){
+        liveTaskStreams.delete(pinnedId);
+        if(_taskStreamTid===pinnedId)closeTaskEventStream();
+        autoAckRecent.delete(pinnedId);
+        clearWorkStreamOpen(pinnedId);
+        notifyNativeNotchRefresh();
+      }
+    }
     if(creatingNew){
       const liveAfterSend=String(document.getElementById('agentInput')?.value||'');
       if(!isBotMode)recordLastExecSelection(targetLine,curExecAgent,compactP);
@@ -4550,6 +4592,10 @@ async function sendAgentMessage(text,opts={}){
     if(isBotMode&&typeof loadBotWorkspace==='function')loadBotWorkspace(true);
     else if(isBotMode&&typeof loadBotOverview==='function')loadBotOverview(true);
   }catch(err){
+    if(pinnedTask&&(botState.activeBotId!==sendingBotId||botState.thread?.id!==threadId)){
+      if(err?.name!=='AbortError')toast(err.message);
+      return;
+    }
     failed=true;
     const liveInp=document.getElementById('agentInput');
     const hasNewLiveDraft=Boolean(String(liveInp?.value||'').trim());
@@ -4563,9 +4609,9 @@ async function sendAgentMessage(text,opts={}){
         botState.thread=prevThread;
         if(botState.memberThreads)botState.memberThreads[curBotId]=prevThread;
       }
-      if(!hasNewLiveDraft)botState.draftInput=rawMsg;
+      if(!fromButton&&!hasNewLiveDraft)botState.draftInput=rawMsg;
     }
-    if(!hasNewLiveDraft){
+    if(!fromButton&&!hasNewLiveDraft){
       if(liveInp&&rawMsg){liveInp.value=rawMsg;syncComposerTextareaHeight(liveInp,{keepScrollPinned:false});}
       if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:'))&&rawMsg)saveAgentScopeDraft(agentScopeKey,rawMsg);
       if(prevAgentAtts.length&&typeof getComposerAttBucket==='function'){
@@ -4588,216 +4634,11 @@ async function sendAgentMessage(text,opts={}){
     isChatSending=false;
     if(typeof clearBotThinkingState==='function')clearBotThinkingState();
     render();
-    if(failed){
+    if(failed&&!fromButton){
       const restoreEl=document.getElementById('agentInput');
       if(restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;syncComposerTextareaHeight(restoreEl,{keepScrollPinned:false});}
     }
     if(!_chatUserScrolledUp)scrollChatBottom();
-  }
-}
-async function dispatchBotQuickFollowup(rawText,opts={}){
-  const tid=String(opts?.taskId||botState?.followupTaskId||'').trim();
-  if(!tid||isChatSending)return;
-  const agentScopeKey=String(opts?.scopeKey||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope({isBot:true}):'')).trim();
-  const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
-  const prevCtxItems=Array.isArray(opts?._ctxItems)
-    ?[...opts._ctxItems]
-    :(typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent',agentScopeKey)]:[]);
-  const rawMsg=String(rawText||'').trim();
-  const refTaskIds=prevCtxItems.filter(x=>x&&x.kind==='task_ref'&&x.taskId).map(x=>String(x.taskId));
-  const mergedMsg=Array.isArray(opts?._ctxItems)
-    ?(()=>{const blk=typeof formatComposerCtxBlock==='function'?formatComposerCtxBlock(prevCtxItems):'';return blk?(rawMsg?`${rawMsg}\n\n${blk}`:blk):rawMsg;})()
-    :(typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent',agentScopeKey):rawMsg);
-  if(!mergedMsg&&!atts.length)return;
-  const displayUserMsg=prevCtxItems.length?mergedMsg:rawMsg;
-  const targetTask=(Array.isArray(data?.tasks)?data.tasks:[]).find(x=>x&&x.id===tid);
-  if(!targetTask){
-    if(typeof clearBotQuickFollowupTarget==='function')clearBotQuickFollowupTarget({focusInput:true});
-    toast('未找到目标任务，可能已被删除');
-    return;
-  }
-  const msg=mergedMsg||(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(atts,'followup'):'结合附带文件与图片继续处理');
-  const curBotId=String(botState?.activeBotId||'master').trim()||'master';
-  const prevBotThread=botState?.memberThreads?.[curBotId]||botState?.thread||activeThread||null;
-  const botExec=opts.botExec||resolveBotComposerExec(document.getElementById('agentForm')?.dataset?.botExecKey);
-  const hasExplicitExec=Boolean(botExec?.turn||(botExec?.saved&&!botExec.quickRule));
-  const chosenAgent=hasExplicitExec?(botExec?.agent||''):'';
-  const chosenParams=hasExplicitExec?(botExec?.params||null):null;
-  const compactParams=hasExplicitExec&&typeof compactClientModelParams==='function'?compactClientModelParams(chosenParams):undefined;
-  const isDirectOnlyModel=chosenAgent.startsWith('model:')&&(typeof resolveModelAgentCoreEnabled==='function'?!resolveModelAgentCoreEnabled(chosenAgent,chosenParams):true);
-  const mode=isDirectOnlyModel?'turbo':(activeThread?.execMode||'turbo');
-  const env=isDirectOnlyModel?'local':(activeThread?.execEnv||'local');
-  const isPlan=!isDirectOnlyModel&&mode==='plan'&&chosenAgent!=='local';
-  const execMode=isDirectOnlyModel?'full':(mode==='sandbox'?'sandbox':((env==='computer_use'&&!isPlan)?'computer_use':'full'));
-  const targetLine=String(targetTask.line||botState?.line||defaultFallbackLine()).trim();
-  const preferQueue=targetTask.status==='running'||targetTask.status==='publishing'||targetTask.status==='queued';
-  if(!preferQueue&&targetTask.flow!=='archive'&&typeof ensureAgentReadyForAction==='function'){
-    if(!ensureAgentReadyForAction('继续追问并派发执行前，请先开启至少 1 个本机 Agent',()=>{$('#agentForm')?.requestSubmit();}))return;
-  }
-  const prevFollowupTaskId=String(botState?.followupTaskId||'');
-  const optimistic={id:'pending-'+Date.now(),role:'user',content:displayUserMsg||msg,attachments:atts,runtime:'',model:'',tools:[],cards:[],created:Math.floor(Date.now()/1000)};
-  const baseThread=prevBotThread||{id:'',isBotThread:true,_botMemberId:curBotId,isDraft:false,line:targetLine,title:'Veeco Bot',messages:[]};
-  const nextOptimisticThread={...baseThread,isBotThread:true,_botMemberId:curBotId,messages:[...(baseThread.messages||[]),optimistic]};
-  if(typeof botState!=='undefined'){
-    botState.draftInput='';
-    botState.followupTaskId='';
-    if(typeof _botSaveMemberViewPref==='function')_botSaveMemberViewPref(curBotId);
-    botState.thread=nextOptimisticThread;
-    botState.threadLoaded=true;
-    if(botState.memberThreads)botState.memberThreads[curBotId]=nextOptimisticThread;
-  }
-  activeThread=nextOptimisticThread;
-  const input=document.getElementById('agentInput');
-  if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
-  const prevAgentAtts=[...atts];
-  if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent',agentScopeKey);
-  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent',agentScopeKey);
-  if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:')))clearAgentScopeDraft(agentScopeKey);
-  isChatSending=true;
-  if(typeof setBotThinkingPhase==='function'){
-    setBotThinkingPhase('followup',{
-      hasImages:atts.length>0,
-      targetBotId:curBotId,
-      targetMatterId:'',
-      targetThreadId:activeThread?.id||'',
-    });
-  }
-  render();
-  scrollChatBottom();
-  try{
-    const scopedAttIds=[];
-    for(const a of atts){
-      if(!a||!a.id)continue;
-      if(a.line&&targetLine&&a.line!==targetLine&&a.url&&typeof uploadOfficeBinaryFile==='function'){
-        const fetched=await fetch(a.url);
-        if(!fetched.ok)throw new Error(`附件同步至目标项目失败 (HTTP ${fetched.status})`);
-        const blob=await fetched.blob();
-        const clonedFile=new File([blob],a.filename||'attachment',{type:a.mime||blob.type||'application/octet-stream'});
-        const reup=await uploadOfficeBinaryFile(clonedFile,targetLine,a.kind||'image');
-        if(reup?.id)scopedAttIds.push(reup.id);
-      }else{
-        scopedAttIds.push(a.id);
-      }
-    }
-    const attIds=scopedAttIds.filter(Boolean);
-    const sendQueue=async()=>{
-      const qRes=await api('/api/task/queue/add',{
-        id:tid,text:msg,
-        ...(attIds.length?{attachment_ids:attIds}:{}),
-      });
-      const qList=Array.isArray(qRes?.queued_messages)?qRes.queued_messages:[];
-      return {mode:'queued',queue_size:qList.length||1,round:0};
-    };
-    const sendFollowup=async()=>{
-      const fRes=await api('/api/task/followup',{
-        id:tid,prompt:msg,exec_mode:execMode,plan_mode:isPlan,
-        ...(chosenAgent&&chosenAgent!=='local'?{agent:chosenAgent}:{}),
-        ...(compactParams!==undefined?{model_params:compactParams}:{}),
-        ...(attIds.length?{attachment_ids:attIds}:{}),
-        ...(refTaskIds.length?{referenced_task_ids:refTaskIds}:{}),
-      });
-      return {mode:'followup',queue_size:0,round:Number(fRes?.round||2)};
-    };
-    let dispatchRes=null;
-    try{
-      dispatchRes=preferQueue?await sendQueue():await sendFollowup();
-    }catch(firstErr){
-      const errMsg=String(firstErr?.message||'');
-      const isStatusConflict=firstErr?.status===409||/推进中|直接追问|队列追加/.test(errMsg);
-      if(!isStatusConflict)throw firstErr;
-      dispatchRes=preferQueue?await sendFollowup():await sendQueue();
-    }
-    if(dispatchRes.mode==='followup'){
-      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
-      if(_taskStreamTid===tid&&typeof closeTaskEventStream==='function')closeTaskEventStream();
-      if(typeof autoAckRecent!=='undefined')autoAckRecent.delete(tid);
-      if(typeof clearWorkStreamOpen==='function')clearWorkStreamOpen(tid);
-      notifyNativeNotchRefresh();
-    }
-    if(typeof _stateEtag!=='undefined')_stateEtag='';
-    if(typeof setBotThinkingPhase==='function')setBotThinkingPhase('record',{hasImages:atts.length>0});
-    const rec=await api('/api/bot/thread/record-task',{
-      thread_id:prevBotThread?.id||botState?.thread?.id||'',
-      user_text:displayUserMsg||msg,
-      line:targetLine,
-      task_id:tid,
-      confirmed:true,
-      attachment_ids:attIds,
-      preserve_active_thread:curBotId!=='master',
-      followup_info:{
-        explicit:true,
-        mode:dispatchRes.mode,
-        round:dispatchRes.round||0,
-        queue_size:dispatchRes.queue_size||0,
-      },
-    });
-    if(rec?.thread){
-      activeThread={
-        ...rec.thread,
-        isBotThread:true,
-        _botMemberId:curBotId,
-        execMode:mode,
-        execEnv:env,
-        _modelTouched:Boolean(activeThread?._modelTouched),
-      };
-      if(typeof botState!=='undefined'){
-        botState.thread=activeThread;
-        botState.threadLoaded=true;
-        if(botState.memberThreads)botState.memberThreads[curBotId]=activeThread;
-      }
-    }
-    if(rec?.overview&&typeof botState!=='undefined')botState.overview=rec.overview;
-    if(rec?.state)data=rec.state;
-    else data=await fetchAppState({lite:true});
-    if(rec?.bot_group&&typeof _applyBotGroupUpdate==='function')_applyBotGroupUpdate(rec.bot_group);
-    _lastRenderedStateEtag=_stateEtag;
-    isChatSending=false;
-    if(typeof clearBotThinkingState==='function')clearBotThinkingState();
-    const stayedInBot=page==='bot'||page==='today';
-    if(stayedInBot)page='bot';
-    render();
-    if(stayedInBot&&!_chatUserScrolledUp)scrollChatBottom();
-    if(typeof loadBotWorkspace==='function')loadBotWorkspace(true,{quiet:true,fresh:true});
-    const tName=targetTask.title||tid;
-    toast(dispatchRes.mode==='queued'
-      ?`好哒，已排进「${tName}」下一轮队列啦`
-      :`好哒，已接着「${tName}」发起第 ${dispatchRes.round||2} 轮追问啦`);
-    scheduleNextRefresh();
-  }catch(err){
-    isChatSending=false;
-    if(typeof clearBotThinkingState==='function')clearBotThinkingState();
-    const liveInp=document.getElementById('agentInput');
-    const hasNewLiveDraft=Boolean(String(liveInp?.value||'').trim());
-    if(typeof botState!=='undefined'){
-      if(prevBotThread){
-        botState.thread=prevBotThread;
-        if(botState.memberThreads)botState.memberThreads[curBotId]=prevBotThread;
-      }
-      botState.followupTaskId=prevFollowupTaskId;
-      if(typeof _botSaveMemberViewPref==='function')_botSaveMemberViewPref(curBotId);
-      if(!hasNewLiveDraft)botState.draftInput=rawMsg;
-    }
-    if(prevBotThread)activeThread=prevBotThread;
-    if(!hasNewLiveDraft){
-      if(liveInp&&rawMsg){liveInp.value=rawMsg;syncComposerTextareaHeight(liveInp,{keepScrollPinned:false});}
-      if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:'))&&rawMsg)saveAgentScopeDraft(agentScopeKey,rawMsg);
-      if(prevAgentAtts.length&&typeof getComposerAttBucket==='function'){
-        const b=getComposerAttBucket('agent',agentScopeKey);
-        b.items=prevAgentAtts;
-        b.updatedAt=Date.now();
-        if(typeof persistComposerAttBuckets==='function')persistComposerAttBuckets();
-      }
-      if(prevCtxItems.length&&typeof getComposerCtxBucket==='function'){
-        const cb=getComposerCtxBucket('agent',agentScopeKey);
-        cb.items=prevCtxItems;
-        cb.updatedAt=Date.now();
-        if(typeof persistComposerCtxBuckets==='function')persistComposerCtxBuckets();
-      }
-    }
-    render();
-    const restoreEl=document.getElementById('agentInput');
-    if(!hasNewLiveDraft&&restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;syncComposerTextareaHeight(restoreEl,{keepScrollPinned:false});}
-    toast(err?.message||'定向追问发送失败');
   }
 }
 async function dispatchNewSessionTask(rawText,opts={}){
@@ -5044,7 +4885,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
       ...(run?{collab_strategy:'auto'}:{}),
       ...(isBotMode?{
         remember_selection:false,
-        inherit_project_exec:!taskExec?.turn&&!taskExec?.saved,
+        inherit_project_exec:!taskExec?.turn,
         auto_line:!isLineLocked,
         focused_line:String(focusedCtx?.line||''),
         thread_id:botThreadIdForRoute,
@@ -8039,7 +7880,7 @@ function _composerScopeMeta(scope){
     return {scope:'briefing',inputId:'officeBriefingReplyInput',fileId:'officeBriefingFile',taskId:tid,line:f?.dataset?.taskLine||task?.line||line||defaultFallbackLine()};
   }
   const explicit=(page==='bot'||page==='today')
-    ?String(botState?.dispatchLine||'')
+    ?_botComposerUploadLine()
     :((activeThread?.line!==undefined&&activeThread?.line!==null)?String(activeThread.line):String(line||''));
   const scopeKey=String(document.getElementById('agentInput')?.dataset?.draftScope||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope():'')).trim();
   return {scope:'agent',inputId:'agentInput',fileId:'agentImageFile',taskId:'',scopeKey,line:explicit||defaultFallbackLine()};
@@ -13839,102 +13680,18 @@ document.addEventListener('submit',async e=>{
     if(isBotForm&&typeof botState!=='undefined'&&botState.rightMode==='chat'&&(!hasEnabledCliAgent()||botState.ob?.simMode==='empty')&&typeof focusBotInlineOnboardingForDraft==='function'){
       if(focusBotInlineOnboardingForDraft(rawMsg,{scopeKey:agentScopeKey}))return;
     }
-    if(isBotForm&&typeof botState!=='undefined'&&botState.rightMode==='chat'&&botState.followupTaskId){
-      const botExecForFollowup=resolveBotComposerExec(f.dataset.botExecKey);
-      await dispatchBotQuickFollowup(f.elements.message?.value,{
-        taskId:botState.followupTaskId,
-        attachments:agentAtts,
-        botExec:botExecForFollowup,
-        scopeKey:agentScopeKey,
+    if(isBotForm){
+      await sendAgentMessage(f.elements.message?.value,{
+        attachments:agentAtts,isBot:true,botExec:resolveBotComposerExec(f.dataset.botExecKey),scopeKey:agentScopeKey,
       });
       return;
     }
-    const isBotMatterChat=isBotForm&&typeof botState!=='undefined'&&botState.rightMode!=='chat'&&botState.rightMode!=='rules'&&botState.rightMode!=='overview'&&Boolean(botState.activeDetail?.thread?.id);
-    const targetThread=isBotForm&&typeof botState!=='undefined'
-      ?(isBotMatterChat?botState.activeDetail.thread:(botState.thread||activeThread))
-      :activeThread;
-    const isDraft=!isBotForm&&(!targetThread||targetThread.isDraft||!targetThread.id);
-    const ac=data?.agent_core||{};
-    const botExec=isBotForm?resolveBotComposerExec(f.dataset.botExecKey):null;
-    const curExecState=botExec||resolveThreadExecState(targetThread,ac,isDraft);
-    const curExecAgent=curExecState.agent;
-    const botFocusedCtx=isBotForm
-      ?(typeof buildBotFocusedContextPayload==='function'
-        ?buildBotFocusedContextPayload()
-        :(typeof getBotFocusedItem==='function'?getBotFocusedItem():null))
-      :null;
-    const isBotNodeInterject=Boolean(botFocusedCtx&&botFocusedCtx.focus_kind==='node');
-    const hasBotFocusedCard=Boolean(botFocusedCtx&&botFocusedCtx.focus_kind!=='bot_member');
-    const isBotFreeChat=isBotForm&&!hasBotFocusedCard&&(typeof botState==='undefined'||botState.rightMode==='chat');
-    const isBotScheduleCmd=isBotForm&&!agentAtts.length&&!agentCtx.length&&(
-      /(?:设置|创建|新建|加一个?|安排).{0,8}(?:定时|定期|周期|循环|提醒)|(?:每天|每日|每周|每星期|每月|每(?:隔)?\s*\d+\s*小时|工作日|周一到周五).{1,36}(?:执行|汇总|发|查|巡检|生成|提醒|同步|跑|报告|复盘)/i.test(rawMsg)
-      ||/(?:(?:查看|看看|列出|有哪些|管理|当前|现有|查一下).{0,8}(?:定时任务|定时计划|周期任务))|^(?:定时任务|我的定时任务)[？?]*$/i.test(rawMsg)
-    );
-    const hasExplicitTaskCreate=!isBotScheduleCmd&&/(?:新建|创建|建个|起草|交办|派工|拆成|分发|派发).{0,8}任务|\bcreate\s+task\b/i.test(rawMsg);
-    const hasExplicitGoalOrSchedCreate=isBotScheduleCmd||/(?:设定|设置|新建|创建|立项|新增|制定|发起|定一个?).{0,10}(?:(?:长期)?目标|专项)|(?:目标|专项)立项|拆解里程碑|\bcreate\s+goal\b|\bset\s+goal\b/i.test(rawMsg);
-    const isBotPolicyCmd=isBotForm&&!agentAtts.length&&!agentCtx.length&&/(?:切换|改成|换成|设为|调成).{0,8}(?:策略|模式|预设)|(?:把|将).{1,28}(?:通知|提醒|消息|告警|推送).{0,8}(?:静默|屏蔽|忽略|过滤|折叠|摘要|升格|待拍板)|^(?:以后|今后|每次|下次|不要再|别再).{1,36}(?:静默|屏蔽|忽略|折叠|摘要|提醒|打扰|回复|先给|直接给)/i.test(rawMsg);
-    const isBotPulseSlash=isBotForm&&!agentAtts.length&&!agentCtx.length&&!hasBotFocusedCard&&/^\/(?:goals|risks?|today|agenda|projects|pulse)$/i.test(rawMsg);
-    const isBotWorkspacePulseQuery=isBotForm&&!agentAtts.length&&!agentCtx.length&&!hasBotFocusedCard&&!hasExplicitTaskCreate&&!hasExplicitGoalOrSchedCreate&&(
-      isBotPulseSlash
-      ||/(?:(?:我(?:现在|目前|当前|手头)?的?|当前|目前|现在|所有|全部|整体|各个?)?.{0,8}(?:目标|专项).{0,16}(?:什么情况|进展|进度(?!条)|状态|怎么样|如何|风险|滞后|延期|卡点|未开始|进行中|完成|达成|盘点|汇总|情况)|(?:哪些|有没有|查看|看看|查一下|汇报|说说).{0,10}(?:目标|专项)|(?:目标|专项)(?:情况|进展|进度(?!条)|状态|风险|总览|概览|清单|列表)|里程碑.{0,12}(?:进展|进度(?!条)|状态|情况|风险|未开始|进行中|卡住)|(?:未开始|还没开始|待启动|延期|滞后).{0,10}(?:的)?(?:目标|专项|里程碑)|(?:各个?|所有|全部|目前|现在|手头|整体).{0,6}(?:项目|工作线).{0,16}(?:什么情况|进展|进度(?!条)|状态|怎么样|如何|风险|未开始|进行中|概况|盘点|汇总|负载)|(?:哪些|哪个|有没有).{0,6}(?:项目|工作线).{0,14}(?:未开始|还没动|没开始|进行中|在跑|有风险|卡住|积压|空闲)|(?:未开始|进行中).{0,8}(?:和|与|及)?.{0,6}(?:进行中|未开始)?.{0,6}的?(?:项目|工作线)|项目(?:整体|全局)?(?:进展|进度(?!条)|情况|风险|总览|概览|盘点)|(?:今天|今日|现在|接下来|眼下|目前).{0,10}(?:需要做什么|要做什么|做什么|该做什么|干什么|干啥|干嘛|做啥|先做什么|先干哪个|先做哪个|安排|待办|急件|重点|优先级|先处理哪)|(?:有什么|有哪些|看看|查一下|还有多少).{0,8}(?:待验收|没验收|未验收|待拍板|待处理|卡住|阻塞|急件|急事|待办)|(?:现在|目前|手头|后台)?.{0,8}(?:在跑什么|有什么在跑|有哪些.{0,8}(?:进行中|推进中|在跑|正在跑|运行中)的?(?:任务|事项|事情|事|活|工作)?)|(?:进行中|推进中|正在跑|在跑|运行中)的?(?:任务|事项|事情|事|活|工作).{0,10}(?:有哪些|有什么|是哪些|有多少|什么情况|进展|进度(?!条)|怎么样)|(?:现在|目前|当前|手头|整体|全局|最近|近期)?.{0,8}(?:有什么|有哪些|存在什么|有啥|有没有|哪里有).{0,10}(?:风险|卡点|延期|滞后|隐患|阻塞)|(?:风险|卡点|延期|滞后).{0,10}(?:有哪些|有什么|需要关注|多不多|情况)|(?:汇报|同步|盘点|看看|查一下|说说).{0,10}(?:整体|全局|当前|目前|手头|最近)?.{0,6}(?:进度(?!条)|进展|风险)|(?:最近|近期|目前|现在|当前|手头|整体|全局).{0,8}(?:有什么|有哪些|有啥).{0,6}(?:新)?(?:进展|进度(?!条))|^(?:目前|现在|当前|手头|整体|最近|近期)(?:的)?(?:工作|事情|事项|任务)?(?:整体)?(?:进展|进度(?!条)|什么情况|情况如何|怎么样)[？?！!吧呢呀~\s]*$|(?:哪些|有什么|有哪些|还有哪些|多少).{0,12}(?:还没开始|未开始|没开始|还没动|待启动)|(?:还没开始|未开始|没开始|还没动|待启动)的?(?:目标|专项|项目|工作|任务|事项|事情|事|里程碑)?.{0,10}(?:有哪些|有什么|是哪些|有多少|多不多|情况)|(?:未开始|还没开始).{0,10}(?:和|与|及)?.{0,8}(?:进行中|推进中|在跑)|(?:现在|目前|当前|手头|今天|今日)?.{0,10}(?:还有多少|还有哪些|有什么|有哪些|剩多少|还剩多少).{0,10}(?:没做完|还没做完|未完成|没完成|还没完成|待完成|没搞定|没收尾)|(?:没做完|还没做完|未完成|没完成|待完成)的?(?:任务|事项|事情|事|工作|目标|专项)?.{0,8}(?:有哪些|有什么|还有多少|剩多少)|(?:刚|刚刚|最近|最新|上一个).{0,10}(?:跑完|完成|交付|结束).{0,12}(?:任务|报告|结果|结论|产物|改了啥|是什么|在哪))/i.test(rawMsg)
-    );
-    const isBotBriefingQuery=isBotForm&&!agentAtts.length&&!agentCtx.length&&(
-      isBotWorkspacePulseQuery
-      ||/(?:@全组进度|全组(?:进度|状态|记忆)|其他\s*bot|大家(?:各自)?的?进度|帮我判断|先处理哪|梳理.{0,8}(?:拍板|待办|今天)|待拍板|汇总|总结|状态简报|(?:今日|今天的?)(?:工作)?简报|有什么消息|收到什么|飞书.{0,12}(?:消息|未读|回复|通知)|今天.{0,8}(?:安排|待办|急件)|推进中.{0,8}(?:进度(?!条)|卡点)|状态如何|\bbriefing\b|\bstatus\b)/i.test(rawMsg)
-    );
-    const isBotGreeting=isBotForm&&!agentAtts.length&&!agentCtx.length&&/^(?:你好|您好|嗨|哈喽|在吗|早安|晚上好|谢谢|多谢|辛苦了|好的|收到|明白|ok|hi|hello|hey|thanks?)[!！。？?~\s]*$/i.test(rawMsg);
-    const hasDefectReportIntent=!isBotPolicyCmd&&!isBotScheduleCmd&&!isBotPulseSlash&&/(?:有问题|出问题|异常|报错|错误|崩溃|卡住|卡死|闪退|失效|不生效|没反应|点不动|打不开|加载不出|空白|看不清|看不见|太暗|太亮|对比度|黑底|白底|样式|错位|重叠|遮挡|截断|丢失|漏了|重复了|不对|不正常|不太一样|不一致|怎么回事|咋回事|什么原因|\bbug\b|\berror\b|\bissue\b|\bbroken\b)/i.test(rawMsg)&&!(isBotWorkspacePulseQuery&&!/(?:报错|崩溃|闪退|失效|不生效|没反应|点不动|打不开|加载不出|看不清|看不见|太暗|太亮|对比度|黑底|白底|样式|错位|重叠|遮挡|截断|\bbug\b|\berror\b|\bbroken\b)/i.test(rawMsg));
-    const isPureTextPolishOrTranslate=isBotFreeChat&&!agentAtts.length&&!agentCtx.length&&/(?:润色|改写得更|缩写成|扩写|翻译成?|怎么翻译|英文怎么说|中文怎么说|\btranslate\b|\bpolish\b)/i.test(rawMsg)&&!/(?:[/\\][\w.-]+|\b[\w-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|css|html|json|yaml|yml|toml|md|sql|sh|swift|go|rs|java)\b|代码仓|仓库|worktree|修改文件|改代码|提交|commit|\bPR\b)/i.test(rawMsg);
-    const hasConcreteFixIntent=!isBotScheduleCmd&&!isPureTextPolishOrTranslate&&(hasExplicitTaskCreate||hasDefectReportIntent||(!isBotPolicyCmd&&!isBotPulseSlash&&/(?:开发|实现|修复|修掉|修一下|修好|修个|重构|排查|调试|写一个|改一下|改成|改为|换成|替换成?|美化|调整|调大|调小|优化|完善|补齐|补上|补充|新增|添加|加一个|加上|去掉|删掉|删除|移除|隐藏|挪到|移到|对齐|统一|拆分|合并|接入|升级|适配|\bfix\b|\bimplement\b|\brefactor\b|\breplace\b)|(?:可以|能否|能不能|麻烦|帮我|请).{0,14}(?:换|改|修|调|加|删|去|美化|排查|优化|分发|派发)/i.test(rawMsg)));
-    const hasHeavyTaskIntent=!isBotScheduleCmd&&!isPureTextPolishOrTranslate&&(hasConcreteFixIntent||(!isBotPolicyCmd&&/(?:帮我|请|麻烦)?(?:支持|做个|处理一下|解决)|(?:可以|能否|能不能|麻烦|帮我|请).{0,14}(?:做|写|查|处理)/i.test(rawMsg)));
-    const hasMentionedProjectLine=isBotForm&&(()=>{
-      const low=rawMsg.toLowerCase();
-      return (Array.isArray(data?.lines)?data.lines:[]).some(l=>{
-        const lid=String(l?.id||'').trim().toLowerCase();
-        const lname=String(l?.name||'').trim().toLowerCase();
-        if(!lid||lid==='personal')return false;
-        return (lid.length>=2&&low.includes(lid))||(lname.length>=2&&low.includes(lname));
-      });
-    })();
-    const hasProjectWorkCue=!isPureTextPolishOrTranslate&&(hasMentionedProjectLine||/(?:[/\\][\w.-]+|\b[\w-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|css|html|json|yaml|yml|toml|md|sql|sh|swift|go|rs|java)\b|代码仓|仓库|worktree|分支|commit|提交|\bPR\b|单测|单元测试|\bE2E\b|playwright|接口|端点|数据库表|workbench\.sqlite3|迁移脚本|组件|页面|弹窗|按钮|图标|样式|配色|布局|状态栏|侧边栏|顶栏|日志|堆栈|部署|发版|打包|竞品|市场调研|调研报告|排查|定位|抓取|爬虫|脚本|生成.{0,8}(?:报告|表格|文件|方案)|整理一份)/i.test(rawMsg));
-    const isBotLightQaQuery=Boolean(
-      isBotFreeChat&&!agentAtts.length&&!agentCtx.length&&rawMsg.length>=2&&rawMsg.length<=220&&!rawMsg.startsWith('/')
-      &&!isBotPolicyCmd&&!isBotScheduleCmd&&!isBotBriefingQuery&&!isBotGreeting
-      &&!hasExplicitTaskCreate&&!hasExplicitGoalOrSchedCreate&&!hasConcreteFixIntent&&!hasHeavyTaskIntent&&!hasProjectWorkCue
-      &&(isPureTextPolishOrTranslate||/(?:什么是|啥是|是什么|指什么|有什么区别|区别是什么|怎么理解|解释一下|科普一下|介绍一下|为什么叫|原理是什么|缩写成|扩写|总结一下这段|怎么表达|怎么回比较|怎么算|等于多少|几月几号|星期几|推荐几个|\bwhat\s+is\b|\bdifference\s+between\b|\bexplain\b|\brewrite\b|[?？]\s*$)/i.test(rawMsg))
-    );
-    const isBotFocusedCardTriage=hasBotFocusedCard&&!isBotNodeInterject&&!agentAtts.length&&!agentCtx.length&&!hasConcreteFixIntent&&/^(?:这(?:条|个|件|项|张卡片?)|当前(?:这条|这个|事项|卡片))?(?:怎么处理|如何处理|该怎么回|怎么回|要回复什么|建议怎么处理|帮我看看这条)(?:比较合适|比较好|合适|好|呢)?[?？!！。\s]*$/i.test(rawMsg);
-    const hasProblemOrQuestionIntent=!isBotPolicyCmd&&!isBotScheduleCmd&&!isBotGreeting&&!isBotFocusedCardTriage&&(!isBotBriefingQuery||hasConcreteFixIntent)&&(
-      hasDefectReportIntent
-      ||(rawMsg.length>=4&&/(?:[?？]|为什么|为啥|为何|怎么|如何|是不是|会不会|有没有|能不能|可不可以|哪里|哪儿|哪个|哪边|查一下|看一下|帮看|帮查|分析|评估|核对|对比|确认一下)/i.test(rawMsg))
-    );
-    const dispatchExec=botExec?.quickRule&&!botExec.turn?resolveBotComposerExec(botExec.scope,{task:true}):curExecState;
-    const hasExecutableAgent=dispatchExec.agent!=='chat'&&(
-      !dispatchExec.agent.startsWith('model:')
-      ||(typeof resolveModelAgentCoreEnabled==='function'&&resolveModelAgentCoreEnabled(dispatchExec.agent,dispatchExec.params))
-    );
-    const isBotFallbackToTask=(isBotFreeChat||(hasBotFocusedCard&&!isBotNodeInterject))&&!isBotPolicyCmd&&!isBotScheduleCmd&&!isBotBriefingQuery&&!isBotLightQaQuery&&!isBotGreeting&&!isBotFocusedCardTriage&&rawMsg.length>=4&&(ac.preferred_runtime==='local-deterministic'||!ac.preferred_runtime);
-    const willDispatchTask=isBotForm
-      ?(hasExecutableAgent&&(
-        isBotNodeInterject
-          ?hasExplicitTaskCreate
-          :(!isBotPolicyCmd&&!isBotScheduleCmd&&(!isBotBriefingQuery||hasConcreteFixIntent)&&(
-            hasHeavyTaskIntent
-            ||agentAtts.length>0
-            ||agentCtx.length>0
-            ||isBotFallbackToTask
-            ||(hasBotFocusedCard&&hasProblemOrQuestionIntent)
-          ))
-      ))
-      :(curExecAgent!=='chat'&&(isDraft||!curExecAgent.startsWith('model:')));
-    const selectedAgentNeedsTask=Boolean((botExec?.turn||(botExec?.saved&&!botExec.quickRule))&&
-      curExecAgent!=='chat'&&!curExecAgent.startsWith('model:'));
-    const isDirectSecretaryTurn=Boolean(isBotForm&&(isBotPolicyCmd||isBotScheduleCmd||isBotBriefingQuery||isBotLightQaQuery||isBotGreeting||isBotFocusedCardTriage)&&!hasConcreteFixIntent);
-    const requiresBotTaskDraft=selectedAgentNeedsTask&&!willDispatchTask&&!isDirectSecretaryTurn;
-    if(!isBotPulseSlash&&rawMsg&&!agentAtts.length&&typeof dispatchSlashCommand==='function'){
-      const tLine=isBotForm
-        ?(botState?.dispatchLine||defaultFallbackLine())
-        :((activeThread?.line!==undefined&&activeThread?.line!==null&&activeThread?.line!=='')?String(activeThread.line):(line||defaultFallbackLine()));
+    const targetThread=activeThread;
+    const isDraft=!targetThread||targetThread.isDraft||!targetThread.id;
+    const curExecAgent=resolveThreadExecState(targetThread,data?.agent_core||{},isDraft).agent;
+    const willDispatchTask=curExecAgent!=='chat'&&(isDraft||!curExecAgent.startsWith('model:'));
+    if(rawMsg&&!agentAtts.length&&typeof dispatchSlashCommand==='function'){
+      const tLine=activeThread?.line?String(activeThread.line):(line||defaultFallbackLine());
       if(await dispatchSlashCommand(rawMsg,{
         source:'agent',inputId:'agentInput',line:tLine,
         threadId:(!willDispatchTask&&targetThread?.id)?targetThread.id:'',
@@ -13942,16 +13699,16 @@ document.addEventListener('submit',async e=>{
         sessionTitle:targetThread?.title||'',
       }))return;
     }
-    if(willDispatchTask||requiresBotTaskDraft){
-      let refOpts={attachments:agentAtts,isBot:isBotForm,requireConfirmation:requiresBotTaskDraft,botExec,scopeKey:agentScopeKey};
-      if(!isDraft&&targetThread&&!isBotForm){
+    if(willDispatchTask){
+      let refOpts={attachments:agentAtts,isBot:false,scopeKey:agentScopeKey};
+      if(!isDraft&&targetThread){
         const msgs=targetThread.messages||[];
         const lastAsst=[...msgs].reverse().find(m=>m.role==='assistant'&&m.content);
         refOpts={attachments:agentAtts,scopeKey:agentScopeKey,refTitle:targetThread.title||'原会话',refSummary:lastAsst?String(lastAsst.content).slice(0,260):''};
       }
       await dispatchNewSessionTask(f.elements.message?.value,refOpts);
     }else{
-      await sendAgentMessage(f.elements.message?.value,{attachments:agentAtts,isBot:isBotForm,botExec,scopeKey:agentScopeKey,instantPulse:Boolean(isBotWorkspacePulseQuery||isBotBriefingQuery||isBotGreeting)});
+      await sendAgentMessage(f.elements.message?.value,{attachments:agentAtts,scopeKey:agentScopeKey});
     }
     return;
   }
@@ -16035,7 +15792,7 @@ document.addEventListener('keyup',e=>{
     if(form){
       if(form.id==='agentForm'){
         const explicit=(page==='bot'||page==='today')
-          ?String(botState?.dispatchLine||'')
+          ?_botComposerUploadLine()
           :((activeThread?.line!==undefined&&activeThread?.line!==null)?String(activeThread.line):String(line||''));
         const scopeKey=String(form.querySelector('#agentInput')?.dataset?.draftScope||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope():'')).trim();
         return {scope:'agent',line:explicit||defaultFallbackLine(),taskId:'',scopeKey,focusId:'agentInput',form};

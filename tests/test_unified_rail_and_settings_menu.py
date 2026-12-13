@@ -1,10 +1,11 @@
 """Unit & contract tests for unified single left rail, 2-level Codex-style settings menu, and Bot schedule chat."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from workbench import agent_core, bot_group, providers, schedules
 from workbench.store import Store
@@ -69,12 +70,18 @@ class UnifiedRailAndSettingsMenuTests(unittest.TestCase):
                     store_root=store.root,
                 )
 
+            request = "每天早上 9 点帮我巡检构建状态"
+            runner = Mock(side_effect=[
+                json.dumps({"intent": "workspace", "slots": ["schedule_list"]}),
+                json.dumps({"intent": "workspace", "slots": ["schedule_proposal"], "request": request,
+                            "schedule": {"repeat_kind": "daily", "time_of_day": "09:00"}}),
+            ])
             res_list = agent_core.chat_turn(
                 store,
                 thread_id=tid,
                 line_override="personal",
                 user_text="看看我的定时任务",
-                page_context="bot",
+                page_context="bot", cli_agent="codex", cli_qa_runner_fn=runner, include_state=False,
             )
             reply_msg = res_list["assistant_message"]["content"]
             self.assertIn("每周五产品周报汇总", reply_msg)
@@ -84,9 +91,13 @@ class UnifiedRailAndSettingsMenuTests(unittest.TestCase):
                 store,
                 thread_id=tid,
                 line_override="personal",
-                user_text="每天早上 9 点帮我巡检构建状态",
-                page_context="bot",
+                user_text=request,
+                page_context="bot", cli_agent="codex", cli_qa_runner_fn=runner, include_state=False,
             )
+            self.assertEqual([json.loads(call.kwargs["user_text"])["当前消息"] for call in runner.call_args_list],
+                             ["看看我的定时任务", request])
+            with store.read() as db:
+                self.assertEqual(len(schedules.listing(db)), 1)
             cards = res_create["assistant_message"]["cards"]
             self.assertTrue(any(c.get("type") == "schedule_proposal" or c.get("kind") == "schedule_proposal" for c in cards), cards)
 

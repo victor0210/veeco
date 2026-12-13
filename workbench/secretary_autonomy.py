@@ -596,6 +596,9 @@ def get_active_lesson_instructions(
 
     scored: list[tuple[int, int, int, str]] = []
     for idx, item in enumerate(lessons):
+        # Secretary routing feedback is read only through intent_memory's exact scope.
+        if item.get("target_kind") == "intent":
+            continue
         txt = str(item.get("lesson_text") or "").strip()
         if not txt:
             continue

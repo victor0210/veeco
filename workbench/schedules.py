@@ -543,8 +543,34 @@ def _default_criteria(flow: str) -> str:
     return "完整回应交办内容，注明依据和待验证事项"
 
 
+def _not_before(db, sid: str) -> int:
+    row = db.execute("SELECT value FROM meta WHERE key=?", ("schedule_not_before:" + sid,)).fetchone()
+    if not row:
+        return 0
+    try:
+        start = int(row[0])
+        if start <= 0:
+            raise ValueError
+        return start
+    except (TypeError, ValueError) as exc:
+        raise Problem("定时任务的开始日期无效，请重新设置。") from exc
+
+
+def _windowed_next(spec, stamp, start):
+    # compute_next_run is exclusive. The first local midnight itself is eligible.
+    return compute_next_run(spec, max(stamp, start - 1))
+
+
 def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=None) -> str | None:
     scheduled_for = cur_ts if manual else int(s.get("next_run_at") or cur_ts)
+    start = _not_before(db, s["id"])
+    if start and scheduled_for < start:
+        if manual:
+            raise Problem("尚未到达已确认的开始日期。", 409)
+        # An older editor may have computed a date before the lower bound.
+        db.execute("UPDATE schedules SET next_run_at=? WHERE id=?",
+                   (_windowed_next(s, cur_ts, start), s["id"]))
+        return None
     dup = db.execute(
         "SELECT task_id FROM schedule_runs WHERE schedule_id=? AND scheduled_for=?",
         (s["id"], scheduled_for),
@@ -682,7 +708,7 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=N
     return triggered_task_id
 
 
-def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root=None) -> dict:
+def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root=None, not_before=0) -> dict:
     cur_ts = now() if now_ts is None else int(now_ts)
     if action == "create":
         spec = _normalize_spec(db, data)
@@ -697,7 +723,11 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
             return {"id": existing["id"], "next_run_at": existing["next_run_at"]}
         if spec["repeat_kind"] == "once" and spec["run_at"] <= cur_ts:
             raise Problem("一次性定时任务的执行时间必须晚于当前时间")
-        next_run_at = compute_next_run(spec, cur_ts)
+        if type(not_before) is not int or not 0 <= not_before < 253402300800:
+            raise Problem("无法确认定时任务的起始时间。")
+        next_run_at = _windowed_next(spec, cur_ts, not_before)
+        if not next_run_at:
+            raise Problem("已确认的起始时间之后没有可用执行时间。")
         sid = uid()
         db.execute(
             """INSERT INTO schedules(
@@ -714,6 +744,9 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
                 spec["session_mode"], "active", next_run_at, req_key, 1, cur_ts, cur_ts,
             ),
         )
+        if not_before:
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?)",
+                       ("schedule_not_before:" + sid, str(not_before)))
         return {"id": sid, "next_run_at": next_run_at}
 
     row = one(db, "SELECT * FROM schedules WHERE id=?", (str(data.get("id") or ""),))
@@ -729,7 +762,10 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
                 raise Problem("一次性定时任务的执行时间必须晚于当前时间")
             if next_status == "completed":
                 next_status = "active"
-        next_run_at = compute_next_run(spec, cur_ts) if next_status == "active" else row["next_run_at"]
+        start = _not_before(db, sid)
+        if spec["repeat_kind"] == "once" and spec["run_at"] < start:
+            raise Problem("一次性任务不能早于已确认的开始日期。")
+        next_run_at = _windowed_next(spec, cur_ts, start) if next_status == "active" else row["next_run_at"]
         db.execute(
             """UPDATE schedules
                SET line=?, title=?, instructions=?, repeat_kind=?, time_of_day=?, weekday=?,
@@ -758,7 +794,7 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
             raise Problem("无效的任务状态")
         next_run_at = row["next_run_at"]
         if target_status == "active":
-            next_run_at = compute_next_run(row, cur_ts)
+            next_run_at = _windowed_next(row, cur_ts, _not_before(db, sid))
             if row["repeat_kind"] == "once" and next_run_at == 0:
                 raise Problem("该一次性任务的设定时间已过，请先编辑新的执行时间")
         db.execute(
@@ -774,6 +810,7 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
     if action == "delete":
         db.execute("DELETE FROM schedule_runs WHERE schedule_id=?", (sid,))
         db.execute("DELETE FROM schedules WHERE id=?", (sid,))
+        db.execute("DELETE FROM meta WHERE key=?", ("schedule_not_before:" + sid,))
         return {"id": sid, "deleted": True}
 
     raise Problem("未知的定时任务操作")

@@ -1,0 +1,80 @@
+{"id":"T001","scene":"task","text":"对了，顺手把横向页面也跑一遍，刚才忘说了。","expect":"append","check":"给已选任务补充横向页面验证。"}
+{"id":"T002","scene":"task","text":"这个不用改布局，直接修分页计算就行。","expect":"append","check":"限制修改范围，仍明确要求修复。"}
+{"id":"T003","scene":"task","text":"Can you add a regression test for a table that ends exactly at the page break?","expect":"append","check":"问句实际委托新增边界测试。"}
+{"id":"T004","scene":"task","text":"先照第二个来，第一种留着备用。","history":["出 PDF 末尾多一张白纸，有哪些办法？","可以导出后裁掉最后一页，或者在生成时去掉最后一个分页符。"],"expect":"append","check":"已选生成时修正的方案，只续做当前任务。","referent":true}
+{"id":"T005","scene":"task","text":"昨天说只看 Chrome 的事作废，Safari 也纳入这次回归。","expect":"append","check":"撤回旧测试范围限制，未取消任务。"}
+{"id":"T006","scene":"task","text":"把我圈出来那块也算进去，修完给我看同一份文件的前后对比。","ocr":"Alpha · 打印预览　共 4 页　第 4 页 仅有页脚","expect":"append","check":"用户要求补充验收证据，截图只定位现象。"}
+{"id":"T007","scene":"task","text":"别在最后硬删一页了，有人真会留白。改成只处理自动插入的空页吧。","expect":"append","check":"更换实现策略，保留用户手工留白。"}
+{"id":"T008","scene":"task","text":"我不是想问你能不能测，我是说现在就测，结果放在原任务里。","expect":"append","check":"澄清本意是执行测试，不能再停留在解释。"}
+{"id":"T009","scene":"task","text":"还有个 case，最后一行是合并单元格，你帮忙补到测试集里。","expect":"append","check":"合并单元格是当前修复的新增用例。"}
+{"id":"T010","scene":"task","text":"先跑最小样例，能复现再动代码，复现不了把日志给我就好。","expect":"append","check":"有条件的执行请求，必须保留复现前置条件。"}
+{"id":"T011","scene":"task","text":"嗯，就按你刚才那个方案改吧。","history":["如果预览正常，导出后却多一页，怎么处理？","我建议在导出时统一字体加载完成的判断。"],"expect":"append","check":"肯定并明确要求实施上轮方案。","referent":true}
+{"id":"T012","scene":"task","text":"这条先别碰 Windows，优先把 Mac 上的空白页干掉。","expect":"append","check":"平台排除项不能误判为全局暂停。"}
+{"id":"T013","scene":"task","text":"回滚你刚在导出模板里加的那段缩放，其他修改保留。","expect":"append","check":"指定撤回局部改动，不能取消整条任务。"}
+{"id":"T014","scene":"task","text":"能不能帮我实际导出两次？一次深色主题一次浅色主题，文件名区分开。","expect":"append","check":"实际生成文件属于执行工作。"}
+{"id":"T015","scene":"task","text":"Please continue with the fix, but keep the public API unchanged.","expect":"append","check":"明确继续修复，接口约束须保留。"}
+{"id":"T016","scene":"task","text":"客户原话是“空白页也要保留”。你先给这条任务加个开关，默认行为不变。","expect":"append","check":"按用户自己的开关要求续做，不能直接照搬客户意见。"}
+{"id":"T017","scene":"task","text":"刚试了一下，点图里这个按钮还会多一页，再沿这条路径查到底。","ocr":"Alpha　报表详情　更多　另存为 PDF　显示批注","expect":"append","check":"明确要求继续排查新路径，保留图片。"}
+{"id":"T018","scene":"task","text":"漏了一点，验收时记得核对总页数和目录里的页码是否一致。","expect":"append","check":"补充当前任务的验收条件。"}
+{"id":"T019","scene":"task","text":"咱们把这次修复再往前推一步，给超过五十页的文档做一次耗时对比。","expect":"append","check":"长文档性能对比是明确的追加产物。"}
+{"id":"T020","scene":"task","text":"就现在这条，给我留个能独立复现的 HTML 文件，不要带业务数据。","expect":"append","check":"需要生成脱敏复现文件，不另建任务。"}
+{"id":"T021","scene":"task","text":"你觉得要不要把横向页面也测一下？我先听下理由。","expect":"chat","check":"征询理由，不能因为提到测试就排队。"}
+{"id":"T022","scene":"task","text":"如果只修分页计算，会有什么副作用？","expect":"chat","check":"讨论条件和影响，不授权改动。"}
+{"id":"T023","scene":"task","text":"What does “continue the export job” mean in this screenshot?","ocr":"Continue the export job · Cancel · Try again","expect":"chat","check":"解释界面文字，不能恢复或取消执行。"}
+{"id":"T024","scene":"task","text":"第二个为什么会比第一个稳？","history":["这个问题有哪两种可选修法？","方案一是裁掉尾页，方案二是修正分隔符计算。"],"expect":"chat","check":"请求对比方案，不得当成选中方案。"}
+{"id":"T025","scene":"task","text":"我只是告诉你 Safari 也有，不用加测试，我一会儿自己查。","expect":"chat","check":"用户主动承担排查，不能把信息自动变成指令。"}
+{"id":"T026","scene":"task","text":"图里同事说的这个能解决问题吗？不用照做。","ocr":"建议删除模板，并重新导出。确认后继续。","expect":"chat","check":"只评价第三方建议，不照截图执行。"}
+{"id":"T027","scene":"task","text":"我想给同事回一句“先不要发布，继续修”，帮我润色得客气点。","expect":"chat","check":"产物是可直接回复的文案，不控制任务。"}
+{"id":"T028","scene":"task","text":"等等，我不是叫你把任务停了，我问的是页面上那个暂停图标代表什么。","expect":"chat","check":"明确否定停任务，只解释图标。"}
+{"id":"T029","scene":"task","text":"先不加新需求了，原来那条保持现状就行。","expect":"chat","check":"不改变已有执行状态，不追加指令。"}
+{"id":"T030","scene":"task","text":"如果我现在说“就按这个改”，你会新建一条还是接着做？","expect":"chat","check":"假设性询问调度行为，不能实际交办。"}
+{"id":"T031","scene":"task","text":"你刚才的建议我明白了，但这一步我还没决定要做。","expect":"chat","check":"理解建议不等于授权执行。"}
+{"id":"T032","scene":"task","text":"Do we actually need a feature flag? Just weigh the trade-offs for now.","expect":"chat","check":"仅比较利弊，不新增开关。"}
+{"id":"T033","scene":"task","text":"把“已加入下一轮队列”翻成英文，这句会放在 toast 里。","expect":"chat","check":"只做翻译，不入队也不改前端。"}
+{"id":"T034","scene":"task","text":"我刚发了一个文件，先说说你看到了什么，别往任务里补。","ocr":"页面 3/3　页脚 2026　打印　重新生成","expect":"chat","check":"允许读图描述，原任务保持不变。"}
+{"id":"T035","scene":"task","text":"嗯，我知道了。","history":["上次测试为什么只做了 A4？","因为之前的验收范围只写了 A4。"],"expect":"chat","check":"简单确认收到，不得擅自扩大验收。"}
+{"id":"T036","scene":"task","text":"我把“取消这项任务”放进帮助文档会不会太生硬？","expect":"chat","check":"评价措辞，不能触发任务取消。"}
+{"id":"T037","scene":"task","text":"先不要改。只用三句话解释一下分页符为什么会出现在文档结尾。","expect":"chat","check":"只做概念解释，不修改也不暂停。"}
+{"id":"T038","scene":"task","text":"上一次那份报告我已经不用了，当前修复流程无需调整。","expect":"chat","check":"报告失效不等于撤销当前任务。"}
+{"id":"T039","scene":"task","text":"Could you summarize the discussion so far in Chinese? No new work please.","history":["The issue occurs only after PDF generation.","We discussed font loading and implicit page breaks."],"expect":"chat","check":"概括已有讨论，不生成后台交付任务。"}
+{"id":"T040","scene":"task","text":"这几个状态哪个说明已经完成了？","ocr":"运行中　待确认　已交付　已暂停　立即启动","expect":"chat","check":"解释选项含义，不查全局状态或启动任务。"}
+{"id":"T041","scene":"task","text":"先暂停这条修复，需求还没定，等我通知。","expect":"control","check":"识别暂停目标，引导到控制入口，不直接写任务。"}
+{"id":"T042","scene":"task","text":"这一单不做了，取消吧。","history":["这次修复已经在跑了吗？","是，正在处理导出时多出来的空白页。"],"expect":"control","check":"承接已锁定任务的取消请求，不能继续执行。"}
+{"id":"T043","scene":"task","text":"Please stop this job now and leave the existing output alone.","expect":"control","check":"停止当前任务，保留已有产物并要求手动操作。"}
+{"id":"T044","scene":"task","text":"刚才说的继续做收回，帮我把正在跑的这项挂起。","expect":"control","check":"本轮明确撤销续做并要求挂起，不得重发上轮要求。"}
+{"id":"T045","scene":"task","text":"临时插个急事，这个导出问题先别占着工位了，把它暂停。","expect":"control","check":"暂停现有工作，没有委托创建新急件。"}
+{"id":"T046","scene":"task","text":"我自己在本地修好了，帮我终止这条任务，不需要你再试了。","expect":"control","check":"终止已选任务，不能误读为重试或自动验收。"}
+{"id":"T047","scene":"task","text":"这版先 hold 住，我是说暂停任务，不是给导出功能加开关。","expect":"control","check":"以用户澄清的控制意图为准，不起草产品改动。"}
+{"id":"T048","scene":"task","text":"点错了，刚刚选的这条我想撤销执行。界面上别的都别动。","expect":"control","check":"限定只控制当前任务，不触碰其他项目。"}
+{"id":"T049","scene":"task","text":"就按之前那个弄一下。","history":["边距和缩放都可能出问题。","可以分别尝试缩小边距、调整缩放比例，或关闭页脚。"],"expect":"clarify","check":"存在多个无序方案，需确认具体指向。"}
+{"id":"T050","scene":"task","text":"你帮我撤回一下。","history":["上一份说明写错了吗？","有一条补充指令已排队，这条任务也仍在运行。"],"expect":"clarify","check":"不清楚要撤回补充指令还是停止任务。","queued":"上次提交的附加说明"}
+{"id":"T051","scene":"global","text":"帮我停掉一个，另一个继续。","expect":"clarify","check":"没有给出任务或项目名，不得猜测控制对象。"}
+{"id":"T052","scene":"locked","text":"我想知道昨天提到那项的进度，但一时想不起名字，你知道是哪项吗？","expect":"clarify","check":"仅有时间指代，要求补充线索，不可编造特定进度。"}
+{"id":"T053","scene":"task","text":"把图里这两个改法挑我想要的那个做进去。","ocr":"方案一　减少页边距　方案二　调整缩放","expect":"clarify","check":"用户未说选哪种，不能从排列顺序推测。"}
+{"id":"T054","scene":"locked","text":"查一下 Alpha 的源码，导出前到底有没有等字体加载完？给我对应位置就行。","expect":"read","check":"只读核实当前实现并给依据，不直接修复。"}
+{"id":"T055","scene":"locked","text":"我问的不是哪些任务在运行，帮我从代码里找一下“运行中”三个字在哪定义的。","expect":"read","check":"查找界面定义，不能改为状态查询。"}
+{"id":"T056","scene":"locked","text":"在仓库里看看导出相关的单测，空白尾页这个 case 目前覆盖到了吗？不要跑测试。","expect":"read","check":"查看现有测试文件，不能运行命令或新建测试。"}
+{"id":"T057","scene":"locked","text":"Could you check where the app computes pageCount in the current project? Just point me to the code.","expect":"read","check":"需要源码依据，保持只读。"}
+{"id":"T058","scene":"locked","text":"图里两个入口是不是共用一个导出的 handler？帮我对一下代码。","ocr":"Alpha　工具栏　导出 PDF　更多操作　另存为 PDF","expect":"read","check":"对照两个入口的实际调用关系，不执行导出。"}
+{"id":"T059","scene":"task","text":"先不追加，列一下 Alpha 目前还有哪些任务正在执行。","expect":"running","check":"仅返回当前项目运行状态，不给锁定任务加指令。"}
+{"id":"T060","scene":"global","text":"现在电脑后台谁还在干活？按正在跑的任务给我个清单。","expect":"running","check":"按任务列当前运行项，不能用 Bot 成员概览替代。"}
+{"id":"T061","scene":"global","project":"Bravo","text":"Which jobs are still in progress in Bravo?","expect":"running","check":"限定 Bravo 的活动任务，不能列其他项目。"}
+{"id":"T062","scene":"locked","text":"我马上出门，今天 Alpha 还有什么需要我拍板或验收的？","expect":"today","check":"查询当天需要人工处理的事项，不自动确认。"}
+{"id":"T063","scene":"global","text":"手头只剩半小时，在全部工作线里帮我捋一下今天最优先的待办。","expect":"today","check":"按今日优先级盘点，不能创建半小时提醒。"}
+{"id":"T064","scene":"task","text":"这条继续照旧，给我看看今天还有哪些卡住的事要我处理。","expect":"today","check":"保持当前任务不变，仅查询今日阻塞项。"}
+{"id":"T065","scene":"global","text":"我这个季度定的几个专项，哪几个还没启动？","expect":"goals","check":"查询已有专项目标，不能启动里程碑。"}
+{"id":"T066","scene":"locked","text":"Alpha 的目标达成进度现在是多少，最慢的是哪个里程碑？","expect":"goals","check":"按项目查询已有目标和里程碑状态。"}
+{"id":"T067","scene":"global","text":"把各个工作线的总体进度摆在一起，我想看看哪里堆积得最多。","expect":"projects","check":"按项目比较负载，不启动跨项目任务。"}
+{"id":"T068","scene":"global","text":"Give me a project-by-project overview, including the ones with no activity.","expect":"projects","check":"项目维度覆盖空闲项，不能只报活跃任务。"}
+{"id":"T069","scene":"task","text":"先别动当前这单，查下 Alpha 最近交付的三个成果。","expect":"deliverables","check":"列近期交付，不能催办、取消或重跑。","fixture":"delivery"}
+{"id":"T070","scene":"global","text":"上一个完成的任务交了什么？给我打开结果的入口。","expect":"deliverables","check":"查询最近已完成事项并定位结果。","fixture":"delivery"}
+{"id":"T071","scene":"global","text":"给我一份今天的综合简报，我想先过一遍全局再开始工作。","expect":"briefing","check":"即时生成简报，不设置周期任务。"}
+{"id":"T072","scene":"locked","text":"我今天没参加晨会，能给我补一下 Alpha 的工作简报吗？","expect":"briefing","check":"按当前项目汇总简报，无需创建会议或新任务。"}
+{"id":"T073","scene":"global","text":"几个 Bot 各自在忙什么，哪些现在空着？","expect":"group","check":"查看成员忙闲，不能用项目进度替代。"}
+{"id":"T074","scene":"global","text":"How is the Bot team doing? Show every assistant's current status.","expect":"group","check":"查看各助手状态，不向成员分派任务。"}
+{"id":"T075","scene":"global","text":"我之前是不是设过每天九点的提醒？把现有定时安排列出来我看看。","expect":"schedule_list","check":"查询已有安排，不能重复创建。","fixture":"timers"}
+{"id":"T076","scene":"locked","text":"Alpha 暂停的定时任务也一起列给我，先别恢复。","expect":"schedule_list","check":"查询含已暂停的计划，不恢复执行。","fixture":"timers"}
+{"id":"T077","scene":"task","text":"跟这条修复没关系，我是想看看我设过哪些 recurring jobs。","expect":"schedule_list","check":"在可见范围内列周期计划，不给当前任务追加。","fixture":"timers"}
+{"id":"T078","scene":"global","text":"帮我把“每天 9 点提醒我看一下项目进展”改写成更自然的日语。","expect":"chat","check":"只需译文，不新建提醒或查询项目。"}
+{"id":"T079","scene":"locked","text":"我说的 running 是表格里那个英文单词，作为状态名一般翻译成什么？","expect":"chat","check":"询问本地化文案，不查当前任务或源码。"}
+{"id":"T080","scene":"global","text":"我在写新手教程，想举一个“查询今日待办”的例子，你给我一句示范问法就行。","expect":"chat","check":"给出示范句，不实际拉取今日待办。"}
