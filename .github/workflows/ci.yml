@@ -29,6 +29,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install image test dependencies
+        run: "python3 -m pip install --only-binary=:all: -r tests/requirements.txt"
+
       - name: Activate & verify contributor hooks
         run: |
           bash scripts/setup-dev.sh --quiet

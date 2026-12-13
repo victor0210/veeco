@@ -100,6 +100,9 @@ jobs:
           echo "Merge your PR into master first, or trigger workflow_dispatch with allow_hotfix=true for emergency patch releases." >&2
           exit 1
 
+      - name: Install image test dependencies
+        run: "python3 -m pip install --only-binary=:all: -r tests/requirements.txt"
+
       - name: Run full CI verification
         env:
           APLIOT_DISABLE_REMOTE_ACCESS: "1"
