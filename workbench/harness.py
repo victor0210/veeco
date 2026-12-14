@@ -849,23 +849,33 @@ class ModelSession:
     MAX_CALLS = 4
     TURN_SECONDS = 55
     CALL_SECONDS = 28
+    MULTIMODAL_TURN_SECONDS = 85
+    MULTIMODAL_CALL_SECONDS = 50
 
-    def __init__(self, store, engine, params, runner, audit):
+    def __init__(self, store, engine, params, runner, audit, *, has_media: bool = False):
         self.store, self.engine, self.params, self.runner = store, engine, params, runner
         self.audit = audit
+        self.has_media = bool(has_media)
         self.start = monotonic()
         self.calls = 0
 
-    def ask(self, prompt, payload, history=(), images=(), *, cap=CALL_SECONDS):
-        remaining = self.TURN_SECONDS - (monotonic() - self.start)
+    def ask(self, prompt, payload, history=(), images=(), *, cap=None):
+        if images:
+            self.has_media = True
+        turn_limit = self.MULTIMODAL_TURN_SECONDS if self.has_media else self.TURN_SECONDS
+        remaining = turn_limit - (monotonic() - self.start)
         if remaining < 1 or self.calls >= self.MAX_CALLS:
             self.audit.update(result="timeout" if remaining < 1 else "limit",
                               elapsed_ms=int((monotonic() - self.start) * 1000))
             return None
         self.calls += 1
         self.audit["calls"] = self.calls
-        timeout = min(self.CALL_SECONDS, remaining, cap)
+        use_mm_call = bool(images) or (self.has_media and self.calls == 1)
+        call_limit = self.MULTIMODAL_CALL_SECONDS if use_mm_call else self.CALL_SECONDS
+        eff_cap = call_limit if cap is None else cap
+        timeout = min(call_limit, remaining, eff_cap)
         before = monotonic()
+        secretary_pulse.clear_last_call_status()
         try:
             result = secretary_pulse.run_cli_light_qa_turn(
                 self.store, user_text=json.dumps(payload, ensure_ascii=False),
@@ -873,11 +883,14 @@ class ModelSession:
                 cli_runner_fn=self.runner, image_paths=list(images),
                 system_prompt=prompt, timeout_sec=timeout,
             )
-        except (OSError, Problem, ValueError):
+        except (OSError, Problem, ValueError) as exc:
+            if getattr(exc, "status", None) in (408, 504) or "超时" in str(exc):
+                secretary_pulse._mark_last_call_timeout()
             result = None
+        call_status = secretary_pulse.consume_last_call_status()
         end = monotonic()
         self.audit["elapsed_ms"] = int((end - self.start) * 1000)
-        if end - self.start >= self.TURN_SECONDS or end - before >= timeout:
+        if end - self.start >= turn_limit or end - before >= timeout or (result is None and call_status == "timeout"):
             self.audit["result"] = "timeout"
             return None
         return result
@@ -891,7 +904,8 @@ def turn(
     if audit is None:
         audit = {}
     from . import intent_memory
-    session = ModelSession(store, engine, params, runner, audit)
+    has_media = bool(attachments) or bool(burst and getattr(burst, "prior_attachments", None))
+    session = ModelSession(store, engine, params, runner, audit, has_media=has_media)
     result = _decide(store, session, text, history, line, engine, params, attachments, executor,
                      focus, references, reference_ids, inherit_project_exec, inspection,
                      user_authored, audit, workspace_action, burst=burst)

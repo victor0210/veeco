@@ -244,15 +244,25 @@ _COLD_SESSION_BOOT_LOCK = threading.Lock()
 class _AcpWorker:
     """Single long-lived `agy acp` stdio process with threaded JSON-RPC reader."""
 
-    def __init__(self, agy_bin: str, mode_key: str, *, full_local: bool, env: dict[str, str]):
+    def __init__(
+        self,
+        agy_bin: str,
+        mode_key: str,
+        *,
+        full_local: bool,
+        env: dict[str, str],
+        include_default_customizations: bool = True,
+    ):
         self.agy_bin = agy_bin
         self.mode_key = mode_key
         self.full_local = full_local
+        self.include_default_customizations = bool(include_default_customizations)
         self.env = dict(env)
         self.lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self._msg_q: queue.Queue = queue.Queue()
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=40)
+        self._stderr_thread: threading.Thread | None = None
         self._req_id = 0
         self._initialized = False
         self._mcp_booted = False
@@ -386,7 +396,9 @@ class _AcpWorker:
                 pass
 
         threading.Thread(target=_read_stdout, daemon=True, name=f"veeco-acp-out-{self.mode_key}").start()
-        threading.Thread(target=_read_stderr, daemon=True, name=f"veeco-acp-err-{self.mode_key}").start()
+        err_thread = threading.Thread(target=_read_stderr, daemon=True, name=f"veeco-acp-err-{self.mode_key}")
+        self._stderr_thread = err_thread
+        err_thread.start()
 
     def ensure_started(
         self,
@@ -400,12 +412,15 @@ class _AcpWorker:
         self.close()
         self._msg_q = queue.Queue()
         self._stderr_tail.clear()
+        self._stderr_thread = None
         self._req_id = 0
         args = [self.agy_bin, "acp", "--disable-telemetry"]
         if self.full_local:
             args.append("--dangerously-skip-permissions")
         else:
             args.append("--sandbox")
+        if not self.include_default_customizations:
+            args.append("--include-default-customizations=false")
         t0 = time.monotonic()
         try:
             proc = subprocess.Popen(
@@ -446,8 +461,18 @@ class _AcpWorker:
             self._last_used = time.monotonic()
             return False, int((time.monotonic() - t0) * 1000)
         except Exception as exc:
-            detail = self._stderr_summary()
+            err_thread = self._stderr_thread
             self.close()
+            if err_thread is not None:
+                err_thread.join(timeout=0.3)
+            self._stderr_thread = None
+            detail = self._stderr_summary()
+            if (
+                not self.include_default_customizations
+                and "include-default-customizations" in f"{exc} {detail}".lower()
+            ):
+                self.include_default_customizations = True
+                return self.ensure_started(init_timeout=init_timeout, still_owned=still_owned)
             if isinstance(exc, (AcpUnavailableError, Problem)):
                 raise
             raise AcpUnavailableError(f"ACP 初始化异常：{exc}" + (f" ({detail})" if detail else "")) from exc
@@ -480,7 +505,7 @@ class _AcpWorker:
         idle_timeout: float = 0.0,
         still_owned: Callable[[], bool] | None = None,
         on_notification: Callable[[dict], None] | None = None,
-        allow_tools: bool = True,
+        allow_tools: bool = False,
         allow_abort: bool = True,
         session_id: str = "",
     ) -> dict:
@@ -518,7 +543,9 @@ class _AcpWorker:
             if "id" in msg and msg["id"] == req_id and ("result" in msg or "error" in msg):
                 return msg
             if "id" in msg and "method" in msg:
-                self._handle_server_request(msg, allow_tools=allow_tools)
+                req_sid = str(((msg.get("params") or {}).get("sessionId")) or "")
+                eff_allow_tools = allow_tools and not (session_id and req_sid and req_sid != session_id)
+                self._handle_server_request(msg, allow_tools=eff_allow_tools)
                 continue
             if on_notification is not None:
                 on_notification(msg)
@@ -535,12 +562,14 @@ class _AcpWorker:
         except Exception:
             pass
 
-    def close_session_best_effort(self, session_id: str) -> None:
+    def close_session_best_effort(self, session_id: str, *, timeout: float = 5.0) -> bool:
         if session_id and session_id == self._open_session_id:
             self._open_session_id = ""
             self._last_session_meta = {}
-        if not session_id or not self.is_alive():
-            return
+        if not session_id:
+            return True
+        if not self.is_alive():
+            return False
         try:
             rid = self._next_id()
             self._send({
@@ -549,9 +578,10 @@ class _AcpWorker:
                 "method": "session/close",
                 "params": {"sessionId": session_id},
             })
-            self._wait_response(rid, timeout=5.0, allow_abort=False)
+            resp = self._wait_response(rid, timeout=max(0.5, float(timeout or 5.0)), allow_abort=False, allow_tools=False)
+            return isinstance(resp, dict)
         except Exception:
-            pass
+            return False
 
     def run_turn(
         self,
@@ -635,7 +665,7 @@ class _AcpWorker:
                                 "mcpServers": list(mcp_servers or []),
                             },
                         })
-                        r_resp = self._wait_response(rid_res, timeout=_wall_timeout(25.0), still_owned=still_owned)
+                        r_resp = self._wait_response(rid_res, timeout=_wall_timeout(25.0), still_owned=still_owned, allow_tools=False, session_id=clean_resume_sid)
                     if "error" not in r_resp:
                         s_res = r_resp.get("result") or {}
                         session_id = str(s_res.get("sessionId") or clean_resume_sid)
@@ -665,7 +695,7 @@ class _AcpWorker:
                         "method": "session/new",
                         "params": {"cwd": str(work_dir), "mcpServers": list(mcp_servers or [])},
                     })
-                    s_resp = self._wait_response(rid_new, timeout=_wall_timeout(30.0), still_owned=still_owned)
+                    s_resp = self._wait_response(rid_new, timeout=_wall_timeout(30.0), still_owned=still_owned, allow_tools=False)
                 if "error" in s_resp:
                     err_msg = str((s_resp.get("error") or {}).get("message") or s_resp.get("error"))
                     raise Problem(f"antigravity (ACP) 创建会话失败：{err_msg}")
@@ -698,7 +728,7 @@ class _AcpWorker:
                         "jsonrpc": "2.0", "id": rid_mode, "method": "session/set_config_option",
                         "params": {"sessionId": session_id, "configId": "mode", "value": "plan"},
                     })
-                    self._wait_response(rid_mode, timeout=_wall_timeout(10.0), allow_abort=False)
+                    self._wait_response(rid_mode, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
 
                 target_model_id = ""
                 if clean_model:
@@ -742,7 +772,7 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_m, "method": "session/set_model",
                             "params": {"sessionId": session_id, "modelId": target_model_id},
                         })
-                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False)
+                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
                         if "error" not in m_resp:
                             effective_model = target_model_id
                             if isinstance(self._last_session_meta.get("models"), dict):
@@ -762,7 +792,7 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_e, "method": "session/set_config_option",
                             "params": {"sessionId": session_id, "configId": "thought_level", "value": clean_effort},
                         })
-                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False)
+                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
                 else:
                     fallback_m = clean_model or ("gemini-4-neon-high" if (not avail_models and not cur_model) else "")
                     set_ok = False
@@ -772,7 +802,7 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_sm, "method": "session/set_model",
                             "params": {"sessionId": session_id, "modelId": fallback_m},
                         })
-                        sm_resp = self._wait_response(rid_sm, timeout=_wall_timeout(10.0), allow_abort=False)
+                        sm_resp = self._wait_response(rid_sm, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
                         if "error" not in sm_resp:
                             effective_model = fallback_m
                             set_ok = True
@@ -782,7 +812,7 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_m, "method": "session/set_config_option",
                             "params": {"sessionId": session_id, "configId": "model", "value": clean_model},
                         })
-                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False)
+                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
                         if "error" not in m_resp:
                             effective_model = clean_model
                     if (
@@ -794,7 +824,7 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_e, "method": "session/set_config_option",
                             "params": {"sessionId": session_id, "configId": "thought_level", "value": clean_effort},
                         })
-                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False)
+                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
             except Exception:
                 # Config option failure is non-fatal; proceed with server default model
                 pass
@@ -837,7 +867,11 @@ class _AcpWorker:
                 nonlocal first_output_mono, last_ctx_used, last_ctx_size, saw_tool_call
                 if msg.get("method") != "session/update":
                     return
-                upd = (msg.get("params") or {}).get("update") or {}
+                params_n = msg.get("params") or {}
+                notif_sid = str(params_n.get("sessionId") or "")
+                if notif_sid and notif_sid != session_id:
+                    return
+                upd = params_n.get("update") or {}
                 if not isinstance(upd, dict):
                     return
                 kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
@@ -937,6 +971,28 @@ class _AcpWorker:
                     _ACTIVE_SESSIONS[tid] = (self, session_id)
             recycle_worker = False
             turn_ok = False
+            prompt_sent = False
+            rid_p = 0
+
+            def _settle_cancelled_prompt(*, already_cancelled: bool) -> bool:
+                if not self.is_alive():
+                    return True
+                if not prompt_sent:
+                    return False
+                if not already_cancelled:
+                    self.send_cancel(session_id)
+                try:
+                    self._wait_response(
+                        rid_p,
+                        timeout=2.0,
+                        allow_abort=False,
+                        allow_tools=False,
+                        session_id=session_id,
+                    )
+                    return not self.is_alive()
+                except Exception:
+                    return True
+
             try:
                 rid_p = self._next_id()
                 prompt_blocks: list[dict[str, Any]] = [{"type": "text", "text": eff_prompt}]
@@ -947,8 +1003,7 @@ class _AcpWorker:
                             "data": str(ib["data"]),
                             "mimeType": str(ib["mimeType"]),
                         })
-                if request_deadline is not None:
-                    _wall_timeout(1.0)  # Do not submit after a delayed handshake.
+                wait_cap = _wall_timeout(max_wall if max_wall > 0 else 14400.0)
                 self._send({
                     "jsonrpc": "2.0",
                     "id": rid_p,
@@ -958,9 +1013,10 @@ class _AcpWorker:
                         "prompt": prompt_blocks,
                     },
                 })
+                prompt_sent = True
                 p_resp = self._wait_response(
                     rid_p,
-                    timeout=_wall_timeout(max_wall if max_wall > 0 else 14400.0),
+                    timeout=wait_cap,
                     idle_timeout=idle_timeout,
                     still_owned=still_owned,
                     on_notification=_on_notif,
@@ -969,17 +1025,21 @@ class _AcpWorker:
                 )
                 turn_ok = isinstance(p_resp, dict) and ("error" not in p_resp)
             except Problem as exc:
-                # On graceful task pause/interrupt (409), settle the cancelled turn so we keep
-                # the warm ACP worker alive instead of paying a 6-7s cold session/new next turn.
-                if exc.status == 409 and self.is_alive():
-                    try:
-                        self._wait_response(rid_p, timeout=2.5, allow_abort=False, allow_tools=False)
-                        recycle_worker = False
-                    except Exception:
-                        recycle_worker = True
+                # On graceful task pause/interrupt (409) or pre-tool timeout (504), settle the
+                # cancelled turn so the warm ACP worker stays reusable across retries.
+                if exc.status == 409:
+                    recycle_worker = _settle_cancelled_prompt(already_cancelled=True)
+                elif exc.status == 504 and not saw_tool_call:
+                    recycle_worker = _settle_cancelled_prompt(already_cancelled=False)
                 else:
                     recycle_worker = True
                 raise
+            except TimeoutError as exc:
+                if not saw_tool_call:
+                    recycle_worker = _settle_cancelled_prompt(already_cancelled=True)
+                else:
+                    recycle_worker = True
+                raise Problem(f"antigravity (ACP) 执行超时：{exc}", 504) from exc
             except Exception as exc:
                 recycle_worker = True
                 raise Problem(f"antigravity (ACP) 执行异常：{exc}") from exc
@@ -995,8 +1055,11 @@ class _AcpWorker:
                     self._open_session_id = session_id
                     self._last_used = time.monotonic()
                 else:
-                    self.close_session_best_effort(session_id)
-                    self._last_used = time.monotonic()
+                    closed_ok = self.close_session_best_effort(session_id, timeout=5.0 if turn_ok else 1.5)
+                    if not turn_ok and not closed_ok:
+                        self.close()
+                    else:
+                        self._last_used = time.monotonic()
 
             if "error" in p_resp:
                 err_obj = p_resp.get("error") or {}
@@ -1167,6 +1230,7 @@ def _try_claim_worker_locked(
 ) -> _AcpWorker | None:
     global _WORKER_SEQ
     bucket = _POOL.setdefault(key, [])
+    want_customizations = bool(full_local or clean_lane != "quick")
     # Prefer the warm idle worker that already holds this task's open session in memory (0ms resume + warm MCPs),
     # including across sibling lanes (`main` <-> `quick`) sharing the same `(agy_bin, mode_key)`.
     if preferred_session_id:
@@ -1176,7 +1240,13 @@ def _try_claim_worker_locked(
         for (b_bin, b_mode, _), sib_bucket in _POOL.items():
             if b_bin == str(agy_bin) and b_mode == mode_key and sib_bucket is not bucket:
                 for w in sib_bucket:
-                    if w._open_session_id == preferred_session_id and w.is_alive() and not w.is_expired() and w.lock.acquire(blocking=False):
+                    if (
+                        w.include_default_customizations == want_customizations
+                        and w._open_session_id == preferred_session_id
+                        and w.is_alive()
+                        and not w.is_expired()
+                        and w.lock.acquire(blocking=False)
+                    ):
                         return w
     # Next prefer a warm idle worker not holding another task's open session (avoids evicting hot sessions).
     for w in bucket:
@@ -1192,7 +1262,13 @@ def _try_claim_worker_locked(
     cap = _max_pool_workers()
     if cap is None or len(bucket) < cap:
         _WORKER_SEQ += 1
-        w = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}-{_WORKER_SEQ}", full_local=full_local, env=env)
+        w = _AcpWorker(
+            str(agy_bin),
+            f"{mode_key}-{clean_lane}-{_WORKER_SEQ}",
+            full_local=full_local,
+            env=env,
+            include_default_customizations=want_customizations,
+        )
         bucket.append(w)
         w.lock.acquire()
         _ensure_reaper_started_locked()

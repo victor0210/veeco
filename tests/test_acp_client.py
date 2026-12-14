@@ -17,17 +17,27 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
     if len(sys.argv) < 2 or sys.argv[1] != "acp":
         sys.stderr.write("unsupported mode\\n")
         sys.exit(2)
+    if os.getenv("FAKE_ACP_REJECT_CUSTOMIZATIONS_FLAG") == "1" and "--include-default-customizations=false" in sys.argv[1:]:
+        for i in range(40):
+            sys.stderr.write(f"usage line {{i}}\\n")
+        sys.stderr.write("Error: flags provided but not defined: -include-default-customizations\\n")
+        sys.stderr.flush()
+        sys.exit(2)
 
     pid = os.getpid()
     sess_counter = 0
     selected_model = "gemini-4-neon-high"
     bad_thought_calls = 0
+    late_perm_outcome = ""
 
     def send(obj):
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
         sys.stdout.flush()
 
-    for raw in sys.stdin:
+    while True:
+        raw = sys.stdin.readline()
+        if not raw:
+            break
         line = raw.strip()
         if not line:
             continue
@@ -45,6 +55,20 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
             }})
         elif method == "session/new":
             sess_counter += 1
+            if str(params.get("cwd") or "").endswith("perm_during_new"):
+                send({{
+                    "jsonrpc": "2.0",
+                    "id": 999,
+                    "method": "session/request_permission",
+                    "params": {{
+                        "sessionId": "stale-s1",
+                        "options": [{{"optionId": "allow_once", "kind": "allow_once"}}],
+                    }},
+                }})
+                perm_raw = sys.stdin.readline()
+                if perm_raw:
+                    perm_reply = json.loads(perm_raw.strip())
+                    late_perm_outcome = str((((perm_reply.get("result") or {{}}).get("outcome") or {{}}).get("outcome")) or "")
             send({{
                 "jsonrpc": "2.0", "id": mid,
                 "result": {{
@@ -77,6 +101,32 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
         elif method == "session/prompt":
             sid = params.get("sessionId", "")
             prompt_txt = ((params.get("prompt") or [{{}}])[0]).get("text", "")
+            if "CHECK_ARGS" in prompt_txt:
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"PID={{pid}} LATE_PERM={{late_perm_outcome}} ARGS={{' '.join(sys.argv[1:])}}"}}}}}},
+                }})
+                send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+                continue
+            if "TIMEOUT_SETTLE" in prompt_txt:
+                if "WITH_TOOL" in prompt_txt:
+                    send({{
+                        "jsonrpc": "2.0", "method": "session/update",
+                        "params": {{"sessionId": sid, "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc1", "title": "run_cmd", "status": "in_progress"}}}},
+                    }})
+                while True:
+                    cancel_raw = sys.stdin.readline()
+                    if not cancel_raw:
+                        break
+                    cancel_msg = json.loads(cancel_raw.strip())
+                    if cancel_msg.get("method") == "session/cancel":
+                        send({{
+                            "jsonrpc": "2.0", "method": "session/update",
+                            "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "STRAY_CANCELLED_LEAK"}}}}}},
+                        }})
+                        send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
+                        break
+                continue
             if "CHECK_ORCH" in prompt_txt:
                 send({{
                     "jsonrpc": "2.0", "method": "session/update",
@@ -694,6 +744,140 @@ class AcpClientTests(unittest.TestCase):
                 env=dict(os.environ),
             )
         self.assertIn("连接中断", str(ctx.exception))
+
+    def test_quick_sandbox_lane_disables_default_customizations_while_full_quick_keeps_them(self):
+        r_sb_quick = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="sb_q",
+            prompt="CHECK_ARGS",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+            lane="quick",
+        )
+        self.assertIn("--sandbox", r_sb_quick["text"])
+        self.assertIn("--include-default-customizations=false", r_sb_quick["text"])
+
+        r_full_quick = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="full_q",
+            prompt="CHECK_ARGS",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            lane="quick",
+        )
+        self.assertIn("--dangerously-skip-permissions", r_full_quick["text"])
+        self.assertNotIn("--include-default-customizations=false", r_full_quick["text"])
+
+        r_sb_main = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="sb_m",
+            prompt="CHECK_ARGS",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+            lane="main",
+        )
+        self.assertIn("--sandbox", r_sb_main["text"])
+        self.assertNotIn("--include-default-customizations=false", r_sb_main["text"])
+
+        # Older agy CLI that rejects --include-default-customizations=false transparently falls back cleanly.
+        acp_client.shutdown_all()
+        fallback_env = {**os.environ, "FAKE_ACP_REJECT_CUSTOMIZATIONS_FLAG": "1"}
+        r_fb = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="sb_fb",
+            prompt="CHECK_ARGS",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=fallback_env,
+            lane="quick",
+        )
+        self.assertNotIn("--include-default-customizations=false", r_fb["text"])
+
+    def test_timeout_settles_and_preserves_warm_worker_without_cross_session_leak(self):
+        r_warm = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="",
+            prompt="hello warm quick",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+            lane="quick",
+            no_tools=True,
+        )
+        pid_warm = r_warm["text"].split()[0]
+
+        with self.assertRaises(Problem) as ctx:
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path),
+                tid="",
+                prompt="TIMEOUT_SETTLE",
+                work_dir=self.tmp.name,
+                full_local=False,
+                env=dict(os.environ),
+                lane="quick",
+                no_tools=True,
+                max_wall=1.1,
+            )
+        self.assertEqual(ctx.exception.status, 504)
+
+        # Next quick turn reuses the exact same warm worker without leaking the cancelled session chunk.
+        r_next = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="",
+            prompt="after timeout",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+            lane="quick",
+            no_tools=True,
+        )
+        self.assertTrue(r_next["acp_warm"])
+        self.assertEqual(r_next["text"].split()[0], pid_warm)
+        self.assertNotIn("STRAY_CANCELLED_LEAK", r_next["text"])
+
+        # Pre-existing safety guarantee: once saw_tool_call=True, timeout MUST recycle the worker process.
+        with self.assertRaises(Problem) as ctx2:
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path),
+                tid="",
+                prompt="TIMEOUT_SETTLE WITH_TOOL",
+                work_dir=self.tmp.name,
+                full_local=False,
+                env=dict(os.environ),
+                lane="quick",
+                no_tools=False,
+                max_wall=1.1,
+            )
+        self.assertEqual(ctx2.exception.status, 504)
+        r_after_tool = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="",
+            prompt="fresh process expected",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+            lane="quick",
+            no_tools=True,
+        )
+        self.assertFalse(r_after_tool["acp_warm"])
+        self.assertNotEqual(r_after_tool["text"].split()[0], pid_warm)
+
+    def test_p1_1_stale_permission_request_during_session_new_is_cancelled(self):
+        perm_wd = Path(self.tmp.name) / "perm_during_new"
+        perm_wd.mkdir(parents=True, exist_ok=True)
+        res = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="p1_1",
+            prompt="CHECK_ARGS",
+            work_dir=str(perm_wd),
+            full_local=True,
+            env=dict(os.environ),
+            lane="main",
+        )
+        self.assertIn("LATE_PERM=cancelled", res["text"])
 
 
 if __name__ == "__main__":

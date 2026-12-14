@@ -4,6 +4,22 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.2] - 2026-12-14
+
+### Highlights (English)
+
+- Vixi gives requests with screenshots or attachments more time to finish. Text-only requests keep the same time limits.
+- After a timeout, Veeco can reuse a warmed-up ACP process once the previous request has stopped and its session has closed. Late events and permission requests from another session are rejected.
+- Vixi now distinguishes a response timeout from a connection failure or a missing model selection.
+
+### 更新摘要（简体中文）
+
+- 给 Vixi 发送截图或附件时，模型有更长的处理时间，减少多图请求超时。纯文本请求的时限保持不变。
+- 请求超时后，Veeco 在确认上一次请求已停止、会话已关闭后，可复用已启动的 ACP 进程，减少重试等待。来自其他会话的迟到事件和权限请求会被拦截。
+- Vixi 现在会分别提示模型响应超时、连接失败或尚未选择模型。
+
+---
+
 ## [v0.5.1] - 2026-12-14
 
 ### Highlights (English)
