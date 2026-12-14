@@ -941,9 +941,12 @@ class LineRoutingEngineTest(unittest.TestCase):
         img_path = self.root / "ui_bug.png"
         img_path.write_bytes(png_bytes)
 
-        # 1. Antigravity model rebasing maps -high / -xhigh / -max to -low
+        # 1. Antigravity model rebasing maps -high / -xhigh / -max and heavy orchestrator variants to -low
         self.assertEqual(line_routing._rebase_cli_low_model("antigravity", "gemini-4-neon-high"), "gemini-4-neon-low")
         self.assertEqual(line_routing._rebase_cli_low_model("antigravity", "gemini-4-neon-max"), "gemini-4-neon-low")
+        self.assertEqual(line_routing._rebase_cli_low_model("antigravity", "gemini-pro-orchestrator"), "gemini-4-carbon-low")
+        self.assertEqual(line_routing._rebase_cli_low_model("antigravity", "gemini-pro-orchestrator-neon"), "gemini-4-neon-low")
+        self.assertEqual(line_routing._rebase_cli_low_model("antigravity", "gemini-pro-orchestrator-argon"), "gemini-4-carbon-low")
         self.assertEqual(line_routing._rebase_cli_low_model("codex", "gpt-5.4"), "gpt-5.4")
 
         # 2. Strict same-engine CLI resolution + no_tools=True + effort=low + native image passthrough
@@ -959,6 +962,7 @@ class LineRoutingEngineTest(unittest.TestCase):
                         "line": "line_gamma",
                         "confidence": 0.90,
                         "reason": "截图为多语种字幕界面",
+                        "title": "修复字幕语言切换",
                         "flow": "build",
                         "tier": "L2",
                         "flow_reason": "需修复并独立验收",
@@ -1007,6 +1011,7 @@ class LineRoutingEngineTest(unittest.TestCase):
         self.assertFalse(r_cli["ocr_used"])  # Native vision skips redundant local OCR!
         self.assertEqual(r_cli["router_engine"], "antigravity")
         self.assertEqual(r_cli["router_model"], "gemini-4-neon-low")
+        self.assertEqual(r_cli["suggested_title"], "修复字幕语言切换")
         self.assertEqual(r_cli["suggested_flow"], "build")
         self.assertEqual(r_cli["suggested_tier"], "L2")
 

@@ -97,6 +97,8 @@ def collect_goal_evidence_snapshot(db, store_root: Path | str | None, gid: str) 
         goals_plans.ensure_default_goal_spec(db, clean_gid, g_row["title"], g_row["metric"])
         spec_row = one(db, "SELECT * FROM goal_specs WHERE goal=?", (clean_gid,))
     spec = dict(spec_row)
+    if str(spec.get("status") or "").strip().lower() == "planning":
+        raise Problem("专项尚在方案共创阶段，请先确认定稿启动后再执行验收评估", 400)
     criteria = goals_plans._normalize_criteria_list(
         goals_plans._safe_json_loads(spec.get("criteria_json"), []),
         fallback_text=g_row.get("metric") or "",
@@ -641,9 +643,11 @@ def apply_evaluation_and_replan(db, gid: str, eval_result: dict[str, Any]) -> di
     if not spec_row:
         return {"action": "noop", "dispatched_task_id": ""}
     spec = dict(spec_row)
+    if str(spec.get("status") or "").strip().lower() == "planning":
+        raise Problem("专项尚在方案共创阶段，请先确认定稿启动后再执行验收评估", 400)
     if eval_result.get("source_revision") != spec["revision"]:
         raise Problem("专项已更新，请重新评估", 409)
-    if spec.get("weekly_target") or spec.get("status") in ("paused", "done", "archived"):
+    if spec.get("weekly_target") or spec.get("status") in ("planning", "paused", "done", "archived"):
         return {"action": "noop", "dispatched_task_id": ""}
 
     stamp = now()
@@ -808,6 +812,8 @@ def update_criterion_verdict(
     spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (clean_gid,)))
     if spec.get("weekly_target"):
         raise Problem("此目标按本人打卡记录跟踪，不支持单条标准验收")
+    if spec.get("status") == "planning":
+        raise Problem("请先确认定稿启动专项后再核验验收标准", 400)
     if revision is not None and int(revision) != int(spec["revision"]):
         raise Problem("目标已在其他终端更新，请刷新后重试", 409)
 

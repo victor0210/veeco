@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import os
 from pathlib import Path
 import secrets
 import threading
@@ -11,6 +12,8 @@ import uuid
 
 _LOCK = threading.RLock()
 _PAIR_TOKENS: dict[str, dict] = {}
+_TOKENS_FILE: Path | None = None
+_TOKENS_LOADED = False
 _CLIENTS: dict[str, dict] = {}
 _PENDING: dict[str, dict] = {}
 _RECENT_ACTIONS: deque[dict] = deque(maxlen=40)
@@ -26,8 +29,47 @@ ALLOWED_ACTIONS = {
     "read_dom",
     "click_selector",
     "fill_selector",
+    "wait_for_selector",
+    "scroll_page",
+    "press_key",
     "capture_tab",
 }
+
+
+def configure_store_root(store_root: Path | str | None) -> None:
+    """Bind persistent `0o600` extension pair-token store so restarts keep WS auth alive."""
+    global _TOKENS_FILE, _TOKENS_LOADED
+    if not store_root:
+        return
+    target = Path(store_root) / "ext_pair_tokens.json"
+    with _LOCK:
+        if _TOKENS_FILE == target and _TOKENS_LOADED and _PAIR_TOKENS:
+            return
+        _TOKENS_FILE = target
+        _TOKENS_LOADED = True
+        if target.is_file():
+            try:
+                raw = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if isinstance(k, str) and isinstance(v, dict):
+                            _PAIR_TOKENS[k] = v
+            except (OSError, ValueError, TypeError):
+                pass
+
+
+def _persist_tokens_locked() -> None:
+    if _TOKENS_FILE is None:
+        return
+    try:
+        _TOKENS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _TOKENS_FILE.parent / f".ext_pair_tokens.{os.getpid()}.tmp"
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(_PAIR_TOKENS, fp, ensure_ascii=False)
+        os.replace(str(tmp), str(_TOKENS_FILE))
+    except OSError:
+        pass
 
 
 def extension_dir() -> str:
@@ -50,6 +92,7 @@ def issue_pair_token(client_id: str = "", browser: str = "Chrome") -> dict:
             for k, _ in oldest:
                 _PAIR_TOKENS.pop(k, None)
         _PAIR_TOKENS[tok] = rec
+        _persist_tokens_locked()
     return rec
 
 
@@ -246,8 +289,11 @@ def status_snapshot() -> dict:
 
 
 def reset_for_tests() -> None:
+    global _TOKENS_FILE, _TOKENS_LOADED
     with _LOCK:
         _PAIR_TOKENS.clear()
+        _TOKENS_FILE = None
+        _TOKENS_LOADED = False
         _CLIENTS.clear()
         _PENDING.clear()
         _RECENT_ACTIONS.clear()

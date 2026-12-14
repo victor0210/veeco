@@ -24,7 +24,7 @@ Then open `http://127.0.0.1:8765` in your browser. All collaboration rules, risk
 ### 2. Multi-Person Branch & Worktree Workflow
 
 - **`master` is always releasable & protected**: never develop or commit directly on `master` (enforced locally by `.githooks/pre-commit` and `.githooks/pre-push`, and remotely by branch protection).
-- **Default isolated `git worktree` per new change**: for every new feature, fix, UI tweak, or docs change—whether solo or parallel—create a dedicated persistent worktree & short-lived branch (`1–3` days):
+- Use the branch the user explicitly names. Otherwise run `bash scripts/wt.sh default-base` and target the highest numeric `feat/veeco-vX.Y.Z` per `VEECO-COLLAB-005`. Reuse its worktree for solo work and isolate parallel tasks from that base.
   ```sh
   make wt-new BRANCH=feat/<scope>-<slug>
   # Creates ../veeco-worktrees/feat-<scope>-<slug> and prints an isolated port/data/CDP launch command
@@ -82,7 +82,7 @@ python3 app.py serve
 ### 2. 多人协作分支与 Worktree 隔离约定
 
 - **`master` 始终受保护且可发布**：严禁直接在 `master` 上开发、提交或直推（本地由 `.githooks/pre-commit` 与 `.githooks/pre-push` 拦截，远端由分支保护守卫）。
-- **默认每次新改动单独开独立 `git worktree`**：无论单人、多人还是多 Agent 并行，每一次新需求、修 Bug 或改文档都默认使用脚手架在主仓同级持久化目录创建独立 Worktree 与短生命周期分支（1–3 天）：
+- **开发分支**：用户明确指定优先，未指定时执行 `bash scripts/wt.sh default-base` 选择当前最高版本开发分支。单线复用目标 Worktree，以下命令用于并行隔离。
   ```sh
   make wt-new BRANCH=feat/<scope>-<slug>
   # 在 ../veeco-worktrees/feat-<scope>-<slug> 创建隔离目录并输出独立端口/数据/CDP 启动命令

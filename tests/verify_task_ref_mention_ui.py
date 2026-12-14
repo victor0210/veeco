@@ -4,7 +4,7 @@
 3. Completed single-round tasks (hasDelivery=true) in BOTH standard session view and Bot embedded core view
    preserve .cf-task-ref-tag, .cf-task-ref-inline, and hover preview even when t.title omits [附带上下文],
    and strip system footers (当前聚焦上下文：) cleanly without spurious <details> fallback.
-4. Regular completed single-round tasks without rich context keep collapsed .session-prompt-more intact.
+4. Regular requests show the full body. Only metadata and exceptionally long requests fold.
 5. Verified across Desktop Dark (Codex), Desktop Light, Bot Embedded, and Mobile (390x844) with zero CSP errors.
 """
 from __future__ import annotations
@@ -88,16 +88,31 @@ def main() -> None:
             j_only = claim(db, {"codex"})
             finish(db, j_only, {"output": "已基于引用任务继续推进并整理交付结果。"})
 
-            plain_done_tid = create_candidate(db, {
-                "line": "personal",
-                "title": "普通已完成任务短标题",
-                "body": "普通已完成任务短标题\n补充的多行详细正文，不含附带上下文块，用于验证原文折叠框未回归。",
-                "flow": "quick",
-                "agent": "codex",
-            })
-            confirm(db, [{"id": plain_done_tid, "version": 1}])
-            j_plain = claim(db, {"codex"})
-            finish(db, j_plain, {"output": "普通任务交付完成。"})
+            def delivered(title, body, criteria="", flow="quick"):
+                tid = create_candidate(db, dict(line="personal", title=title, body=body,
+                                                criteria=criteria, flow=flow, agent="codex", reviewer="codex"))
+                confirm(db, [{"id": tid, "version": 1}])
+                job = claim(db, {"codex"})
+                assert job["id"] == tid
+                finish(db, job, {"output": "已整理优先事项，并更新原有文档。"})
+                if flow == "brief":
+                    review = claim(db, {"codex"})
+                    assert review["id"] == tid
+                    finish(db, review, {"pass": True, "output": "验收通过。"})
+                return tid
+
+            prompt = (
+                "结合项目最新进展和现有文档，梳理当前应优先跟进的事项，标明优先原因和下一步行动，"
+                "并将新增或有变化的内容直接补入原有文档。\n"
+                "保留原有章节和链接，按优先级列出变更摘要。\n最后注明仍需确认的事项。"
+            )
+            plain_done_tid = delivered(prompt[:prompt.index("原有") + 1], prompt)
+            criteria = "保留链接并列出变更摘要"
+            criteria_tid = delivered("整理项目进展", prompt, criteria, flow="brief")
+            boundary_prompt = "核对记录" * 999 + "完成了👍"
+            boundary_tid = delivered("完整显示", boundary_prompt)
+            long_prompt = boundary_prompt + "。"
+            long_tid = delivered("核对记录", long_prompt)
 
             db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-tref"), now() + 900))
             db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mob-tref"), now() + 900))
@@ -169,10 +184,35 @@ def main() -> None:
             only_tag = page.locator(".session-workspace .cf-task-ref-tag").first.inner_text().strip()
             assert only_tag == "#task1", f"Only-ref done task tag mismatch: {only_tag}"
 
-            # Verify regular completed single-round task without rich context keeps collapsed .session-prompt-more
-            page.evaluate("async (tid) => { await openSession('task', tid); }", plain_done_tid)
-            page.locator(".session-workspace .session-prompt-more").wait_for(timeout=10000)
-            assert page.locator(".session-workspace .session-prompt-more").get_attribute("open") is None
+            def check_prompt(tab, tid, screenshot, *, metadata=False):
+                tab.evaluate("tid => openSession('task', tid)", tid)
+                turn = tab.locator('.session-workspace [data-cf-latest="1"]')
+                pill = turn.locator(".cf-user-pill")
+                pill.wait_for(timeout=10000)
+                assert pill.inner_text() == prompt, pill.inner_text()
+                assert pill.evaluate("""el => el.scrollHeight <= el.clientHeight + 1 &&
+                    el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth""")
+                more = turn.locator(".session-prompt-more")
+                assert more.count() == int(metadata)
+                if metadata:
+                    assert more.get_attribute("open") is None
+                    more.locator("summary").click()
+                    assert criteria in more.inner_text() and prompt not in more.inner_text()
+                tab.screenshot(path=str(out_dir / screenshot), scale="css")
+
+            check_prompt(page, plain_done_tid, "prompt-dark.png")
+            check_prompt(page, criteria_tid, "prompt-criteria.png", metadata=True)
+            page.evaluate("tid => openSession('task', tid)", boundary_tid)
+            assert page.locator('.session-workspace [data-cf-latest="1"] .cf-user-pill').inner_text() == boundary_prompt
+            page.evaluate("tid => openSession('task', tid)", long_tid)
+            folded = page.locator(".session-workspace .session-long-prompt")
+            folded.wait_for(timeout=10000)
+            assert folded.get_attribute("open") is None and "完成了👍" not in folded.inner_text()
+            folded.screenshot(path=str(out_dir / "prompt-folded.png"), scale="css")
+            folded.locator("summary").click()
+            assert folded.inner_text().endswith(long_prompt)
+            folded.locator("summary").click()
+            assert folded.get_attribute("open") is None
 
             # Verify Bot embedded core view renders #task1 tag, inline ref, and hover card on completed single-round task
             page.evaluate("""() => { command('page', 'bot'); }""")
@@ -206,6 +246,16 @@ def main() -> None:
             page.wait_for_timeout(180)
             page.screenshot(path=str(out_dir / "02-bot-embedded-done-hover.png"))
 
+            # Use the same task list entry as the desktop detail view.
+            page.mouse.move(10, 10)
+            page.locator('#botTaskPanel [data-cmd="botselectmatter"]', has_text="结合项目最新进展").first.click()
+            bot_turn = page.locator('.bot-v4-main.is-embedded-core [data-cf-latest="1"]')
+            bot_turn.locator(".cf-user-pill", has_text="最后注明").wait_for(timeout=10000)
+            assert bot_turn.locator(".cf-user-pill").inner_text() == prompt
+            assert bot_turn.locator(".session-prompt-more").count() == 0
+            page.mouse.move(10, 10)
+            page.screenshot(path=str(out_dir / "prompt-bot.png"), scale="css")
+
             # Desktop Light check
             page.evaluate("""async (tid) => {
                 if (typeof hideTaskRefHoverCard === 'function') hideTaskRefHoverCard(true);
@@ -220,6 +270,10 @@ def main() -> None:
             page.locator("#apTaskRefHoverCard.is-open.is-light").wait_for(timeout=5000)
             page.wait_for_timeout(180)
             page.screenshot(path=str(out_dir / "03-done-session-light-hover.png"))
+
+            page.mouse.move(10, 10)
+            page.locator("#apTaskRefHoverCard").wait_for(state="hidden")
+            check_prompt(page, plain_done_tid, "prompt-light.png")
 
             # 2. Mobile (390x844)
             mctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True)
@@ -242,6 +296,7 @@ def main() -> None:
             assert mob_check["overflow"] <= 2 and mob_check["hasTag"] and mob_check["hasInline"], f"Mobile check failed: {mob_check}"
             mpage.screenshot(path=str(out_dir / "04-mobile-done-task-ref.png"))
 
+            check_prompt(mpage, plain_done_tid, "prompt-mobile.png")
             browser.close()
         finally:
             srv.shutdown()

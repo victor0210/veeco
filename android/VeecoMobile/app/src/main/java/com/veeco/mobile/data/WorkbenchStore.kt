@@ -22,6 +22,7 @@ data class ToastNotice(
 
 data class WorkbenchUiState(
     val state: WorkbenchState = WorkbenchState.EMPTY,
+    val crossHostAttention: List<CrossHostAttentionItem> = emptyList(),
     val selectedLineID: String = "",
     val isRefreshing: Boolean = false,
     val hasLoadedOnce: Boolean = false,
@@ -195,13 +196,14 @@ object RemoteBitmapCache {
 
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bmp: Bitmap) { cache.put(key, bmp) }
+    fun clear() { cache.evictAll() }
 }
 
 class WorkbenchStore(
     val connection: ConnectionManager,
     private val scope: CoroutineScope
 ) {
-    val api: VeecoAPIClient = connection.makeAPIClient()
+    val api: VeecoAPIClient get() = connection.activeAPIClient()
 
     private val _ui = MutableStateFlow(WorkbenchUiState())
     val ui: StateFlow<WorkbenchUiState> = _ui.asStateFlow()
@@ -214,6 +216,17 @@ class WorkbenchStore(
 
     init {
         connection.onReadyForSync = { refresh(force = true) }
+        connection.onHostSwitched = {
+            lastETag = null
+            consecutiveRefreshFailures = 0
+            RemoteBitmapCache.clear()
+            _ui.update {
+                WorkbenchUiState(
+                    crossHostAttention = it.crossHostAttention,
+                    toast = it.toast
+                )
+            }
+        }
     }
 
     fun startPolling() {
@@ -299,11 +312,25 @@ class WorkbenchStore(
                 } else {
                     refreshBotGroupNonFatal()
                 }
+                if (connection.state.value.savedHosts.size > 1) {
+                    scope.launch {
+                        val cross = runCatching { connection.pollOtherHostsAttention() }.getOrDefault(emptyList())
+                        _ui.update { it.copy(crossHostAttention = cross) }
+                    }
+                } else if (_ui.value.crossHostAttention.isNotEmpty()) {
+                    _ui.update { it.copy(crossHostAttention = emptyList()) }
+                }
             } else if (res.notModified) {
                 consecutiveRefreshFailures = 0
                 _ui.update { it.copy(hasLoadedOnce = true, lastError = "") }
                 if (force || _ui.value.botMembers.size <= 1) {
                     refreshBotGroupNonFatal()
+                }
+                if (connection.state.value.savedHosts.size > 1) {
+                    scope.launch {
+                        val cross = runCatching { connection.pollOtherHostsAttention() }.getOrDefault(emptyList())
+                        _ui.update { it.copy(crossHostAttention = cross) }
+                    }
                 }
             }
         } catch (_: VeecoAPIException.Unauthorized) {
@@ -335,12 +362,14 @@ class WorkbenchStore(
     }
 
     suspend fun loadRemoteBitmap(path: String): Bitmap? {
-        RemoteBitmapCache.get(path)?.let { return it }
+        val hostPrefix = connection.state.value.activeHostId.ifBlank { "default" }
+        val cacheKey = "$hostPrefix:$path"
+        RemoteBitmapCache.get(cacheKey)?.let { return it }
         return withContext(Dispatchers.IO) {
             runCatching {
                 val data = api.fetchAuthenticatedData(path)
                 val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
-                if (bmp != null) RemoteBitmapCache.put(path, bmp)
+                if (bmp != null) RemoteBitmapCache.put(cacheKey, bmp)
                 bmp
             }.getOrNull()
         }

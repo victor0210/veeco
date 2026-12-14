@@ -148,7 +148,8 @@ def fixture_response(case, context, phase):
     if action in ("chat","clarify","control"):
         vote = {"intent":action,"answer":"合成回复"}
     elif action in ("draft","offer_draft"):
-        vote = {"intent":"execute","request":text,"summary":text,"constraints":[], "project":name}
+        vote = {"intent":"execute","request":text,"summary":text,"constraints":[], "project":name,
+                "title":f"合成任务 {case['id']}"}
     elif action in ("read","offer_read"):
         rel = "same" if case["scene"] == "verified" and name == "Alpha" and action == "read" else "new"
         vote = {"intent":"inspect","project":name,"relation":rel,"path":"messages.js"}
@@ -235,9 +236,9 @@ def inspect_result(chat, case, focus, before, decisions, source_names, reply, *,
         target = case.get("project","Alpha")
         if pending:
             cid,destination,body,title = pending[0]
-            if not live and (title != case["text"][:100] or body != case["text"]):
+            if not live and (title != f"合成任务 {case['id']}" or body != case["text"]):
                 errors.append("changed_fixture_requirements")
-            if live and not any(d.get("intent")=="execute" and d.get("summary","").strip()[:100]==title
+            if live and not any(d.get("intent")=="execute" and d["summary"].strip() and d["summary"].strip() in body
                                 for d in decisions if isinstance(d.get("summary"),str)):
                 errors.append("summary_not_preserved")
             if destination != PROJECTS[target] or case["text"] not in body:

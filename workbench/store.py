@@ -103,6 +103,34 @@ CREATE TABLE IF NOT EXISTS triage(candidate TEXT PRIMARY KEY REFERENCES candidat
 CREATE TABLE IF NOT EXISTS incoming(source TEXT REFERENCES sources,key TEXT,result TEXT,PRIMARY KEY(source,key));
 CREATE TABLE IF NOT EXISTS callbacks(token TEXT PRIMARY KEY,task TEXT UNIQUE REFERENCES tasks,lease TEXT,expires INTEGER);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,until INTEGER,id TEXT UNIQUE,name TEXT);
+CREATE TABLE IF NOT EXISTS session_meta(
+ token TEXT PRIMARY KEY,
+ peer_device_id TEXT NOT NULL DEFAULT '',
+ client_kind TEXT NOT NULL DEFAULT 'web',
+ platform TEXT NOT NULL DEFAULT '',
+ access_scope TEXT NOT NULL DEFAULT 'full',
+ allowed_lines_json TEXT NOT NULL DEFAULT '[]',
+ allow_host_exec INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ last_seen_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS peer_hosts(
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ platform TEXT NOT NULL DEFAULT '',
+ lan_url TEXT NOT NULL DEFAULT '',
+ remote_url TEXT NOT NULL DEFAULT '',
+ relay_url TEXT NOT NULL DEFAULT '',
+ cert_sha256 TEXT NOT NULL DEFAULT '',
+ access_scope TEXT NOT NULL DEFAULT 'full',
+ allowed_lines_json TEXT NOT NULL DEFAULT '[]',
+ paired_direction TEXT NOT NULL DEFAULT 'outbound',
+ status TEXT NOT NULL DEFAULT 'unknown',
+ last_seen_at INTEGER NOT NULL DEFAULT 0,
+ last_latency_ms INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT 0,
+ updated_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS usage_records(id TEXT PRIMARY KEY,task TEXT,line TEXT,stage INTEGER,engine TEXT,model TEXT,
  input_tokens INTEGER DEFAULT 0,output_tokens INTEGER DEFAULT 0,cache_read_tokens INTEGER DEFAULT 0,
  cache_write_tokens INTEGER DEFAULT 0,cache_reported INTEGER DEFAULT 0,estimated_cost REAL DEFAULT 0.0,
@@ -1474,7 +1502,11 @@ def create_candidate(db, data, source="手动", external=None):
         one(db,"SELECT id FROM goals WHERE id=? AND line=?", (goal,line))
     from . import providers
     agent = providers.normalize_agent_spec(data.get("agent", "auto"))
-    reviewer = providers.normalize_agent_spec(data.get("reviewer", agent))
+    raw_reviewer = str(data.get("reviewer") or "").strip()
+    explicit_reviewer = bool(raw_reviewer and providers.normalize_agent_spec(raw_reviewer) != "auto")
+    reviewer = providers.normalize_agent_spec(agent if not raw_reviewer else raw_reviewer)
+    if not _is_routing_agent(agent) and agent != "local" and reviewer == "auto":
+        reviewer = agent
     if not is_valid_agent_spec(agent) or not is_valid_agent_spec(reviewer):
         raise Problem("未知流程或执行者")
     title = field(data,"title",180)
@@ -1522,10 +1554,23 @@ def create_candidate(db, data, source="手动", external=None):
         from . import composer_models
         if data.get("inherit_project_exec") is True:
             db.execute("INSERT INTO meta VALUES(?, '1')", ("candidate:inherit_exec:" + cid,))
+        inherit_review = (not explicit_reviewer) and (data.get("inherit_project_exec") is not False)
         composer_models.inherit(db, cid, line, execution=agent == "auto",
-                                review=not data.get("reviewer") or reviewer == "auto")
+                                review=inherit_review)
     if raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred")):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + cid, "1"))
+    raw_owner_bot = str(data.get("owner_bot_id") or "").strip()
+    if raw_owner_bot or goal:
+        from . import bot_group as _bg_owner
+        if raw_owner_bot:
+            _bg_owner.stamp_task_owner_bot(db, cid, raw_owner_bot)
+        elif goal:
+            g_owner_row = db.execute(
+                "SELECT value FROM meta WHERE key=?",
+                (_bg_owner.BOT_GOAL_OWNER_META_PREFIX + str(goal),),
+            ).fetchone()
+            if g_owner_row and g_owner_row["value"]:
+                _bg_owner.stamp_task_owner_bot(db, cid, str(g_owner_row["value"]))
     from . import collab, knowledge
     knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
     ref_items = collab.extract_task_ref_items(
@@ -1566,6 +1611,13 @@ def set_archived(db, kind, item_id, archived=True):
         one(db, "SELECT id,line FROM agent_threads WHERE id=?", (clean_id,))
     key = f"archive:{clean_kind}:{clean_id}"
     if archived:
+        if clean_kind == "task":
+            try:
+                from . import browser_auth, tab_bridge
+                tab_bridge.revoke_task_grants(db, clean_id)
+                browser_auth.revoke_task_grant(db, clean_id)
+            except Exception:
+                pass
         db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, str(now())))
         stored = int(one(db, "SELECT value FROM meta WHERE key=?", (key,))["value"])
     else:
@@ -1722,8 +1774,8 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
             db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
             db.execute(
-                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?)",
-                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}", _manual_title_key("task", clean_id)),
+                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?)",
+                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}", f"bot:task_owner:{clean_id}", _manual_title_key("task", clean_id)),
             )
             db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
             from . import work_tracks
@@ -1777,6 +1829,8 @@ def delete_item(db, kind: str, item_id: str) -> dict:
         f"task_session:{clean_id}",
         f"followup_hint:{clean_id}",
         f"takeover:{clean_id}",
+        f"task_browser_grant:{clean_id}",
+        f"browser_auth_req:{clean_id}",
         f"ack:task:{clean_id}",
         f"ack:done:{clean_id}",
         f"verify:source:{clean_id}",
@@ -1785,6 +1839,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
         f"archive:candidate:{clean_id}",
         f"pin:task:{clean_id}",
         f"pin:candidate:{clean_id}",
+        f"bot:task_owner:{clean_id}",
         _manual_title_key("task", clean_id),
     )
     db.execute(
@@ -2119,6 +2174,13 @@ def task_action(db, tid, action, data):
         db.execute("""UPDATE tasks SET status=?,reason=?,wake=?,lease='',expires=0,tries=0,updated=? WHERE id=?""",
                    (state,reason,wake,now(),tid))
         event(db,tid,action,reason)
+        if action == "stop":
+            try:
+                from . import browser_auth, tab_bridge
+                tab_bridge.revoke_task_grants(db, tid)
+                browser_auth.revoke_task_grant(db, tid)
+            except Exception:
+                pass
         if action in ("pause", "stop", "wait"):
             try:
                 from . import perf_trace
@@ -2154,6 +2216,12 @@ def stop_line_tasks(db, line_id: str) -> dict:
             (stamp, tid),
         )
         event(db, tid, "stop", "已手动停止")
+        try:
+            from . import browser_auth, tab_bridge
+            tab_bridge.revoke_task_grants(db, tid)
+            browser_auth.revoke_task_grant(db, tid)
+        except Exception:
+            pass
         try:
             from . import stream_bus
             stream_bus.publish(tid, "done", {"tid": tid, "status": "paused"})
@@ -2686,8 +2754,10 @@ def continue_task(db, tid, data):
     elif mode == "computer_use":
         from .agents import computer_use_capabilities
         cu_supported = computer_use_capabilities()["supported"]
-        if next_reviewer not in ("auto", *cu_supported) and not _is_routing_agent(next_reviewer):
+        if _is_routing_agent(next_reviewer) or next_reviewer not in cu_supported:
             next_reviewer = agent if agent in cu_supported else "auto"
+    elif agent != "local" and _is_routing_agent(next_reviewer):
+        next_reviewer = agent
     elif agent != c["agent"] and next_reviewer == c["agent"]:
         next_reviewer = agent
     stamp = now()
@@ -2841,6 +2911,10 @@ def fork_task(db, tid: str, up_to_round: int, *, title: str = "") -> dict:
 
     stamp = now()
     new_tid = uid()
+    fork_agent = c["agent"] or "auto"
+    fork_reviewer = c["reviewer"] or "auto"
+    if not _is_routing_agent(fork_agent) and fork_agent != "local" and fork_reviewer == "auto":
+        fork_reviewer = fork_agent
     db.execute(
         """INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,status,version,created)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -2852,8 +2926,8 @@ def fork_task(db, tid: str, up_to_round: int, *, title: str = "") -> dict:
             str(last_u.get("text") or c["body"] or ""),
             c["criteria"] or "",
             c["flow"] or "brief",
-            c["agent"] or "auto",
-            c["reviewer"] or "auto",
+            fork_agent,
+            fork_reviewer,
             None,
             "fork",
             f"fork:{tid}:{target_round}:{new_tid}",
@@ -2871,6 +2945,17 @@ def fork_task(db, tid: str, up_to_round: int, *, title: str = "") -> dict:
     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_manual_title_key("task", new_tid), str(stamp)))
     if params_row and params_row["value"]:
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("task_params:" + new_tid, params_row["value"]))
+    owner_row = db.execute("SELECT value FROM meta WHERE key=?", ("bot:task_owner:" + tid,)).fetchone()
+    inherited_owner = str(owner_row["value"]).strip() if (owner_row and owner_row["value"]) else ""
+    if not inherited_owner:
+        try:
+            from . import bot_group as _bg_fk
+            own_fk = _bg_fk.collect_bot_source_ownership(db)
+            inherited_owner = str((own_fk.get("raw_task_owners") or {}).get(tid) or "").strip()
+        except Exception:
+            inherited_owner = ""
+    if inherited_owner:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("bot:task_owner:" + new_tid, inherited_owner))
     fork_origin = {
         "parent_task": tid,
         "parent_title": parent_title,
@@ -3193,6 +3278,20 @@ def claim(db, available, line=None, *, remote=False):
             agent = "auto"
         route_agent = str(dispatch_eval.get("selected_agent") or "").strip()
         route_meta: dict = {}
+        spec_agent = str((stage_spec or {}).get("agent") or "").strip().lower()
+        has_explicit_stage_agent = bool(spec_agent and not _is_routing_agent(spec_agent))
+        if (
+            is_review
+            and agent == "auto"
+            and not scene_config
+            and not indep_guard
+            and not route_agent
+            and not has_explicit_stage_agent
+            and c["agent"]
+            and not _is_routing_agent(c["agent"])
+            and c["agent"] != "local"
+        ):
+            agent = c["agent"]
         if task_mode == "computer_use":
             from .agents import computer_use_capabilities
             cu_supported = computer_use_capabilities()["supported"]
@@ -3241,7 +3340,9 @@ def claim(db, available, line=None, *, remote=False):
         _task_row_ts = db.execute("SELECT updated FROM tasks WHERE id=?", (c["id"],)).fetchone()
         _queue_wait_ms = max(0, (stamp - int(_task_row_ts["updated"] or stamp)) * 1000) if _task_row_ts else 0
         lease = uid()
-        params_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + c["id"],)).fetchone()
+        primary_concrete = bool(c["agent"] and not _is_routing_agent(c["agent"]) and c["agent"] != "local")
+        switched_from_primary = bool(primary_concrete and agent != c["agent"])
+        params_row = None if switched_from_primary else db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + c["id"],)).fetchone()
         raw_task_params = {}
         if params_row and params_row["value"]:
             try:
@@ -3345,6 +3446,7 @@ def claim(db, available, line=None, *, remote=False):
         if scene_config:
             raw_task_params = scene_config["params"]
         from . import providers as _prov_mod
+        raw_task_params = _prov_mod.sanitize_cli_model_params(agent, raw_task_params)
         is_direct_model_claim = _prov_mod.is_direct_model_agent(db, agent, raw_task_params)
         if c["flow"] == "quick" or is_direct_model_claim:
             notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
@@ -3715,7 +3817,12 @@ def claim(db, available, line=None, *, remote=False):
             troubleshooting_policy = str(_bot_hub_mod.get_config(db).get("troubleshooting_policy") or "auto_fix_or_confirm")
         except Exception:
             troubleshooting_policy = "auto_fix_or_confirm"
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
+        try:
+            from . import browser_auth as _b_auth_mod
+            authorized_local_browser = _b_auth_mod.effective_local_browser_domains(db, c["id"], c["line"])
+        except Exception:
+            authorized_local_browser = {"line": c["line"], "default_mode": "ask_on_auth_wall", "domains": [], "has_task_grant": False}
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -3917,7 +4024,49 @@ def finish(db, job, result=None, error=None):
         except Exception:
             pass
     if not is_review:
-        from . import task_queue, team, turn_distill
+        from . import browser_auth, task_queue, team, turn_distill
+        pending_b_req = browser_auth.get_pending_auth_request(db, tid)
+        if pending_b_req is not None:
+            raw_b_q = browser_auth.build_browser_auth_question(
+                db,
+                task_id=tid,
+                line=c["line"],
+                url=str(pending_b_req.get("url") or pending_b_req.get("domain") or ""),
+                reason=str(pending_b_req.get("reason") or ""),
+                stage=stage,
+                phase=phases[stage] if 0 <= stage < len(phases) else "",
+            )
+            clean_out_b = turn_distill.strip_protocol_blocks(output).strip()
+            fb_ctx_b = ""
+            fb_bul_b: list[str] = []
+            if clean_out_b:
+                dist_b = turn_distill.distill_turn_output(clean_out_b)
+                fb_ctx_b = str(dist_b.get("headline") or "")
+                fb_bul_b = list(dist_b.get("bullets") or [])[:3]
+            q_b_norm = task_queue._normalize_question_obj(
+                raw_b_q,
+                asked_by=str(job.get("runner") or ""),
+                stage=stage,
+                fallback_context=fb_ctx_b,
+                fallback_bullets=fb_bul_b,
+                fallback_detail=clean_out_b,
+                source="browser_auth",
+            )
+            db.execute("DELETE FROM meta WHERE key=?", (browser_auth.AUTH_REQ_PREFIX + tid,))
+            if q_b_norm is not None:
+                task_queue.set_pending_question(db, tid, q_b_norm)
+                event(db, tid, "agent_question", pack(q_b_norm))
+                db.execute(
+                    "UPDATE tasks SET status='waiting',lease='',tries=0,reason=?,updated=? WHERE id=?",
+                    ("agent_question", now(), tid),
+                )
+                task_todolist.on_stage_finished(
+                    db, tid, stage=stage, phases=phases, status="blocked",
+                    runner=str(job.get("runner") or ""),
+                )
+                _auto_sync_track(db, "task", tid)
+                emit_stream_signal(tid, "done", {"tid": tid, "stage": stage, "status": "waiting", "reason": "agent_question"})
+                return
         peer_req = team.detect_peer_inquiry(output)
         if peer_req is not None:
             try:
@@ -4041,6 +4190,8 @@ def finish(db, job, result=None, error=None):
                 blocked_url = browser_pool.get_slot_active_url(takeover["slot"])
             except Exception:
                 blocked_url = ""
+            blocked_dom = browser_auth.extract_url_domain(blocked_url)
+            b_probe = browser_auth.probe_local_browsers() if blocked_dom else {}
             observe(db, job, False, "浏览器触发验证/登录，等待人工接管")
             event(db, tid, "takeover", output[:2000])
             db.execute(
@@ -4053,6 +4204,7 @@ def finish(db, job, result=None, error=None):
                             "blocked_url": blocked_url,
                             "blocked_at": now(),
                             "reason": takeover["reason"],
+                            **({"local_browser_domain": blocked_dom, "local_browser_name": b_probe.get("primary_browser") or "本地浏览器"} if blocked_dom else {}),
                         },
                         ensure_ascii=False,
                     ),
@@ -4245,8 +4397,9 @@ def finish(db, job, result=None, error=None):
                         skipped_final_review = True
     if last:
         try:
-            from . import tab_bridge
+            from . import browser_auth, tab_bridge
             tab_bridge.revoke_task_grants(db, tid)
+            browser_auth.revoke_task_grant(db, tid)
         except Exception:
             pass
         if is_review and stage > 0:
@@ -4524,6 +4677,12 @@ def finalize_preserved_draft(db, tid: str, *, accept_note: str = "") -> dict:
             (tid,),
         ).fetchone()
     if not draft_row or not str(draft_row["output"] or "").strip():
+        try:
+            from . import browser_auth, tab_bridge
+            tab_bridge.revoke_task_grants(db, tid)
+            browser_auth.revoke_task_grant(db, tid)
+        except Exception:
+            pass
         note_txt = str(accept_note or "").strip()[:200]
         reason = f"已按用户确认保留当前状态，暂不继续修改（{note_txt}）" if note_txt else "已按用户确认保留当前状态，暂不继续修改"
         db.execute(
@@ -4535,8 +4694,9 @@ def finalize_preserved_draft(db, tid: str, *, accept_note: str = "") -> dict:
 
     from . import collab, task_todolist, turn_distill
     try:
-        from . import tab_bridge
+        from . import browser_auth, tab_bridge
         tab_bridge.revoke_task_grants(db, tid)
+        browser_auth.revoke_task_grant(db, tid)
     except Exception:
         pass
 

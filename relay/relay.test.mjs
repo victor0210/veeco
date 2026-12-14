@@ -113,6 +113,11 @@ test('classifySubpath enforces mobile API allowlist and blocks streaming/desktop
 
   assert.equal(classifySubpath('/api/browser/stream/slot1').status, 403);
   assert.equal(classifySubpath('/api/browser/ws/slot1').status, 403);
+  assert.equal(classifySubpath('/api/peers/overview').allowed, true);
+  assert.equal(classifySubpath('/api/peers/peerB/proxy/api/state').allowed, true);
+  assert.equal(classifySubpath('/api/peers/pair').status, 403);
+  assert.equal(classifySubpath('/api/peers/peerB/proxy/api/peers/peerC/proxy/api/state').status, 403);
+  assert.equal(classifySubpath('/api/peers/peerB/proxy/api/desktop/session').status, 403);
   assert.equal(classifySubpath('/api/browser/frame/slot1').status, 403);
   assert.equal(classifySubpath('/api/remote-screen/stream').status, 403);
   assert.equal(classifySubpath('/api/internal/mcp-hub').status, 403);

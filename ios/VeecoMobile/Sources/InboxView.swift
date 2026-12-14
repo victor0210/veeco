@@ -301,6 +301,21 @@ struct InboxView: View {
                     }
                 }
             }
+
+            if store.connection.savedHosts.count > 1 {
+                Divider()
+                Section("切换已连接电脑") {
+                    ForEach(store.connection.savedHosts) { host in
+                        let isCur = store.connection.profile?.stableID == host.stableID
+                        Button {
+                            Haptics.selection()
+                            store.connection.switchHost(host.stableID)
+                        } label: {
+                            Label(host.hostname, systemImage: isCur ? "checkmark.circle.fill" : "laptopcomputer")
+                        }
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 6) {
                 Text(store.lineName(for: store.selectedLineID))
@@ -360,6 +375,10 @@ struct InboxView: View {
         }
         let hasActive = !runningTasks.isEmpty || !pausedTasks.isEmpty
         let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        if !store.crossHostAttention.isEmpty && !searching {
+            crossHostAttentionSection
+        }
 
         if !recent.isEmpty {
             VStack(spacing: 8) {
@@ -428,13 +447,69 @@ struct InboxView: View {
         }
     }
 
+    private var crossHostAttentionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader(title: "其他电脑待拍板", count: store.crossHostAttention.count, dotColor: VeecoPalette.warn)
+            VeecoCard {
+                VStack(spacing: 0) {
+                    ForEach(Array(store.crossHostAttention.prefix(6).enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 { Divider() }
+                        Button {
+                            Haptics.selection()
+                            store.connection.switchHost(item.hostID)
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.hostName)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                        Text(item.badge)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(VeecoPalette.warn)
+                                    }
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !item.subtitle.isEmpty {
+                                        Text(item.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Text("切换处理")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
     // MARK: - 1. Pending (待拍板: Action Deck — candidates, questions, plan/blocked, workflow gates)
 
     @ViewBuilder
     private var pendingContent: some View {
+        if !store.crossHostAttention.isEmpty {
+            crossHostAttentionSection
+        }
         if hasAnyDecision {
             decisionDeckSection
-        } else {
+        } else if store.crossHostAttention.isEmpty {
             ContentUnavailableView {
                 Label("暂无待确认任务", systemImage: "checkmark.circle")
             } description: {

@@ -85,10 +85,20 @@ def _identity(db, thread):
     if not bot and not row[7]:
         from . import bot_hub
         archived = db.execute("SELECT 1 FROM bot_group_members WHERE thread_id=?", (thread,)).fetchone()
-        if not archived and not bot_hub.is_bot_thread(db, thread):
-            # A legacy node view can reference its existing ordinary project
-            # thread. It may never upgrade to a master or change projects.
-            bot = "legacy"
+        if not archived:
+            matter = db.execute(
+                "SELECT id, line FROM bot_matters WHERE thread_id=? ORDER BY updated_at DESC LIMIT 1",
+                (thread,),
+            ).fetchone()
+            if matter:
+                # A Bot matter detail thread is strictly scoped to its matter's line.
+                # It may never upgrade to master or switch across projects.
+                bot = "matter"
+                return bot, _fingerprint(thread, row[0], bot, matter[1] or "", row[4] or 0, row[5] or 0, matter[0])
+            if not bot_hub.is_bot_thread(db, thread):
+                # A legacy node view can reference its existing ordinary project
+                # thread. It may never upgrade to a master or change projects.
+                bot = "legacy"
     if not bot or (row[7] and row[7] != bot):
         raise Problem("这次对话已归档或切换，请重新打开当前 Bot。", 409)
     return bot, _fingerprint(thread, row[0], bot, row[2] or "", row[4] or 0, row[5] or 0, row[6])
@@ -130,6 +140,18 @@ class TurnScope:
             "SELECT 1 FROM agent_threads WHERE id=? AND line=?", (thread, line)
         ).fetchone():
             raise Problem("普通对话不能切换 Bot 工作线。", 409)
+        if bot == "matter":
+            m_row = db.execute(
+                "SELECT line FROM bot_matters WHERE thread_id=? ORDER BY updated_at DESC LIMIT 1",
+                (thread,),
+            ).fetchone()
+            m_line = str((m_row[0] if m_row else "") or "")
+            if m_line and line != m_line:
+                raise Problem("事项对话不能切换到其他项目工作线。", 409)
+            if not m_line and line and not db.execute(
+                "SELECT 1 FROM agent_threads WHERE id=? AND line IN ('', ?)", (thread, line)
+            ).fetchone():
+                raise Problem("事项对话不能切换到其他项目工作线。", 409)
         projects = _projects(db, line)
         if line in projects:
             from . import intent_feedback
@@ -197,9 +219,134 @@ class TurnScope:
         if ids:
             variables = ",".join("?" for _ in ids)
             receipt = {r[0]: r[1:] for r in db.execute(
-                f"SELECT reply,question,line,binding,result FROM secretary_turns WHERE owner=? AND reply IN ({variables})",
-                (self.owner, *ids))}
+                f"SELECT reply,question,bot,owner,line,binding,result FROM secretary_turns WHERE reply IN ({variables})",
+                tuple(ids))}
+        import json
         from .collab import split_composer_text
+        cand_lines: dict[str, str] = {}
+        unrec_cids = sorted({
+            str(c.get("id") or "")
+            for m in history
+            if m.get("role") == "assistant" and m.get("id") not in receipt
+            for c in (m.get("cards") or ())
+            if isinstance(c, dict) and c.get("kind") in ("task", "bot_task", "candidate") and c.get("id")
+        })
+        if unrec_cids:
+            c_vars = ",".join("?" for _ in unrec_cids)
+            cand_lines = {
+                str(r[0]): str(r[1] or "")
+                for r in db.execute(f"SELECT id, line FROM candidates WHERE id IN ({c_vars})", tuple(unrec_cids))
+            }
+
+        def _epoch_unrebound(lid: str) -> bool:
+            if not lid or lid not in self.projects:
+                return False
+            _, r_path, l_gen = self.projects[lid]
+            return bool(self.binding(lid)) and int(l_gen or 0) <= (1 if str(r_path or "").strip() else 0)
+
+        def _locked_choice_card_ok(user_msg: dict, answer_msg: dict, rec_result: str) -> bool:
+            if not self.locked or self.locked not in self.projects or rec_result != "ok":
+                return False
+            _, ref_block = split_composer_text(user_msg.get("content") or "")
+            if ref_block:
+                return False
+            uid_msg = str(user_msg.get("id") or "")
+            msg_aids: set[str] = set()
+            if uid_msg:
+                try:
+                    from . import uploads as _up_sc
+                    for a_item in (_up_sc.message_attachments_map(db, "agent_msg_attachments", [uid_msg]).get(uid_msg) or ()):
+                        if isinstance(a_item, dict) and a_item.get("id"):
+                            msg_aids.add(str(a_item["id"]))
+                except Exception:
+                    pass
+            cur_bind = self.binding(self.locked)
+            for c in (answer_msg.get("cards") or ()):
+                if not isinstance(c, dict) or c.get("kind") not in ("draft_project", "inspect_project"):
+                    continue
+                c_ids = {str(p.get("id") or "") for p in (c.get("choices") or ()) if isinstance(p, dict)}
+                if self.locked not in c_ids:
+                    continue
+                draft_obj = c.get("draft") if isinstance(c.get("draft"), dict) else {}
+                ref_tids = sorted({
+                    str(x.get("id") or x.get("task_id") or x.get("taskId") or "").strip()
+                    if isinstance(x, dict)
+                    else str(x or "").strip()
+                    for x in (draft_obj.get("referenced_task_ids") or ())
+                    if (isinstance(x, dict) and (x.get("id") or x.get("task_id") or x.get("taskId"))) or (isinstance(x, str) and x.strip())
+                } - {""})
+                if ref_tids:
+                    r_vars = ",".join("?" for _ in ref_tids)
+                    matched_cnt = db.execute(
+                        f"SELECT count(*) FROM candidates WHERE id IN ({r_vars}) AND line=?",
+                        (*ref_tids, self.locked),
+                    ).fetchone()[0]
+                    if matched_cnt != len(ref_tids):
+                        continue
+                all_aids = msg_aids | {str(x) for x in (draft_obj.get("attachments") or ()) if x}
+                foreign_att = False
+                for aid in all_aids:
+                    m_row = db.execute("SELECT value FROM meta WHERE key=?", ("upload:" + aid,)).fetchone()
+                    if m_row:
+                        try:
+                            up_ln = str(json.loads(m_row[0]).get("line") or "")
+                        except ValueError:
+                            up_ln = "invalid"
+                        if up_ln not in ("", "personal", self.locked):
+                            foreign_att = True
+                            break
+                if foreign_att:
+                    continue
+                b_map = c.get("bindings")
+                if isinstance(b_map, dict):
+                    if b_map.get(self.locked) == cur_bind:
+                        return True
+                elif _epoch_unrebound(self.locked):
+                    return True
+            return False
+
+        def _unreceipted_pair_ok(answer_msg: dict) -> bool:
+            task_cards = [
+                c for c in (answer_msg.get("cards") or ())
+                if isinstance(c, dict) and c.get("kind") in ("task", "bot_task", "candidate")
+            ]
+            if self.locked:
+                if self.locked not in self.projects or not task_cards:
+                    return False
+                cur_bind = self.binding(self.locked)
+                for c in task_cards:
+                    if c.get("kind") not in ("bot_task", "candidate") or not c.get("id"):
+                        return False
+                    cid = str(c["id"])
+                    if cand_lines.get(cid) != self.locked:
+                        return False
+                    if c.get("line") and str(c.get("line")) != self.locked:
+                        return False
+                    if c.get("binding"):
+                        if str(c.get("binding")) != cur_bind:
+                            return False
+                    elif not _epoch_unrebound(self.locked):
+                        return False
+                return True
+            if not task_cards:
+                return True
+            for c in task_cards:
+                cid = str(c.get("id") or "")
+                if not cid:
+                    return False
+                cline = cand_lines.get(cid) or str(c.get("line") or "")
+                if not cline or cline not in self.projects:
+                    return False
+                if c.get("line") and str(c.get("line")) != cline:
+                    return False
+                if cline != "personal":
+                    if c.get("binding"):
+                        if str(c.get("binding")) != self.binding(cline):
+                            return False
+                    elif not _epoch_unrebound(cline):
+                        return False
+            return True
+
         kept = []
         idx = len(history)
         while idx >= 2 and len(kept) < 8:
@@ -210,22 +357,30 @@ class TurnScope:
             idx -= 2
             item = receipt.get(answer["id"])
             if item:
-                q_id, rec_line, rec_binding, rec_result = item
+                q_id, rec_bot, rec_owner, rec_line, rec_binding, rec_result = item
                 if q_id != user["id"] or rec_result == "private":
                     continue
+                if not self.locked or self.bot in ("", "legacy", "matter"):
+                    if rec_owner != self.owner:
+                        continue
+                elif rec_bot != self.bot:
+                    continue
                 if self.locked:
-                    if rec_line and (rec_line != self.locked or rec_binding != self.binding(self.locked)):
+                    if rec_line:
+                        if rec_line != self.locked or rec_binding != self.binding(self.locked):
+                            continue
+                    elif rec_owner != self.owner and not _locked_choice_card_ok(user, answer, rec_result):
                         continue
                 else:
-                    if rec_line and rec_line in self.projects and rec_binding != self.binding(rec_line):
+                    if rec_line and (rec_line not in self.projects or rec_binding != self.binding(rec_line)):
                         continue
                 if rec_result == "offer" or idx < len(history) - 2:
                     authored, _ = split_composer_text(user.get("content") or "")
                     if authored:
                         user = {**user, "content": authored}
                 kept.append((user, answer))
-            elif not self.locked and (answer.get("runtime") or "") != "briefing":
-                # Keep recent pre-receipt pairs in unlocked master thread so history never snaps blank.
+            elif (answer.get("runtime") or "") != "briefing" and _unreceipted_pair_ok(answer):
+                # Keep recent pre-receipt pairs in unlocked threads, or verified same-line task cards in locked threads.
                 authored, _ = split_composer_text(user.get("content") or "")
                 if authored:
                     user = {**user, "content": authored}
@@ -233,8 +388,8 @@ class TurnScope:
         if not kept and history[-1].get("role") == "assistant":
             last = history[-1]
             item = receipt.get(last["id"])
-            if (not self.locked and item and item[3] != "private" and item[1] in self.projects
-                    and item[2] == self.binding(item[1])):
+            if (not self.locked and item and item[2] == self.owner and item[5] != "private" and item[3] in self.projects
+                    and item[4] == self.binding(item[3])):
                 return [dict(id=last["id"], role="assistant", created=last["created"], content="", cards=[])]
         kept.reverse()
         out = []

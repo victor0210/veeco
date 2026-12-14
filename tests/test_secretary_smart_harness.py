@@ -66,6 +66,173 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
         self.assertEqual(queue, [])
         return res["assistant_message"]
 
+    def _offer(self, **extra):
+        question = "Shall I draft a task to align the search icon in veeco?"
+        msg = self._send("Where is the icon?", {
+            "intent": "chat", "answer": "In the header. " + question, "project": "veeco",
+            "topic": {"task_offer": question}, **extra,
+        })
+        with self.store.read() as db:
+            from workbench import context_engine
+            _, state = context_engine.load_working_state(db, self.thread)
+            offers = [o for o in state["open_offers"].values() if o["presented_in_msg"] == msg["id"]]
+        return offers[0] if offers else {}
+
+    def _accept(self, oid, text="👍", **extra):
+        return self._send(text, {
+            "intent": "execute", "request": text, "summary": "Align the search icon in veeco",
+            "flow": "build", "topic": {"accept_offer": oid}, "auto_start": True, **extra,
+        })
+
+    def test_single_offer_only_queues_after_manual_confirmation(self):
+        offer = self._offer()
+        msg = self._accept(offer["offer_id"], title="align the search icon")
+        self.assertEqual(len(self.payloads), 1)
+        self.assertEqual(self.payloads[0]["工作记忆"]["上一轮任务提议"]["项目"], "veeco")
+        self.assertEqual(msg["cards"][0]["kind"], "candidate", msg)
+        self.assertNotIn("加入执行队列", msg["content"])
+        tid = msg["cards"][0]["id"]
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+            confirm(db, [{"id": tid, "version": 1}])
+            self.assertEqual(tuple(db.execute("SELECT line,status FROM tasks WHERE id=?", (tid,)).fetchone()),
+                             ("l_veeco", "queued"))
+            self.assertEqual(db.execute("SELECT title FROM candidates WHERE id=?", (tid,)).fetchone()[0],
+                             "align the search icon")
+            confirm(db, [{"id": tid, "version": 1}])
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE task=? AND kind='confirmed'", (tid,)).fetchone()[0], 1)
+        replay = self._accept(offer["offer_id"], auto_start=True)
+        self.assertFalse(replay["cards"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 1)
+
+    def test_single_offer_hold_and_later_confirmation_across_history_views(self):
+        offer = self._offer()
+        msg = self._accept(offer["offer_id"], "下書きだけ", draft_only=True, auto_start=True)
+        self.assertEqual(msg["cards"][0]["kind"], "candidate")
+        cid = msg["cards"][0]["id"]
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+            db.execute("UPDATE agent_messages SET content='obsolete CTA' WHERE id=?", (msg["id"],))
+            confirm(db, [{"id": cid, "version": 1}])
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (cid,))
+        with self.store.read() as db:
+            active = agent_core.get_thread(db, self.thread)["messages"][-1]
+            page = bot_hub.read_bot_thread_history(db, limit=1)["sessions"][-1]["messages"][-1]
+            for view in (active, page):
+                self.assertEqual(view["cards"], [{"kind": "task", "id": cid}])
+                self.assertIn("加入执行队列", view["content"])
+                self.assertIn("veeco.task_status", json.dumps(view["blocks"]))
+                self.assertNotIn("obsolete CTA", str(view))
+            self.assertEqual(db.execute("SELECT content FROM agent_messages WHERE id=?", (msg["id"],)).fetchone()[0], "obsolete CTA")
+
+    def test_single_offer_cannot_override_scope_or_explicit_veto(self):
+        offer = self._offer()
+        mismatch = self._accept(offer["offer_id"], "Please proceed", project="vmeg-core", auto_start=True)
+        self.assertFalse(mismatch["cards"])
+        invalid = self._accept(offer["offer_id"], auto_start=True)
+        self.assertFalse(invalid["cards"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 0)
+        offer = self._offer()
+        held = self._accept(offer["offer_id"], "その内容で", auto_start=False)
+        self.assertEqual(held["cards"][0]["kind"], "candidate")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
+    def test_single_offer_binds_executable_scope_and_rejects_conflicting_signals(self):
+        offer = self._offer()
+        msg = self._accept(offer["offer_id"], summary="unapproved rewrite", title="unapproved title",
+                           criteria="unapproved goal", constraints=["unapproved action"])
+        with self.store.read() as db:
+            row = db.execute("SELECT title,body,criteria FROM candidates WHERE id=?", (msg["cards"][0]["id"],)).fetchone()
+            self.assertIn(offer["question"], row["body"])
+            self.assertNotIn("unapproved", str(tuple(row)))
+        offer = self._offer()
+        self.assertFalse(self._accept(offer["offer_id"], feedback="rejected", auto_start=True)["cards"])
+        offer = self._offer()
+        self.assertEqual(self._accept(offer["offer_id"], draft_only=1)["cards"][0]["kind"], "candidate")
+
+    def test_single_offer_cannot_cross_hidden_turn_or_directory_rebind(self):
+        offer = self._offer()
+        self._send("Private aside", {"intent": "chat", "answer": "Understood", "private": True})
+        msg = self._accept(offer["offer_id"], auto_start=True)
+        self.assertFalse(msg["cards"])
+        self.assertNotIn("上一轮任务提议", self.payloads[0].get("工作记忆", {}))
+        offer = self._offer()
+        with self.store.tx() as db:
+            new_root = self.enterContext(tempfile.TemporaryDirectory())
+            line_context.save_line_context(db, {"line": "l_veeco", "root_path": new_root})
+        self.assertFalse(self._accept(offer["offer_id"], auto_start=True)["cards"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 0)
+
+    def test_single_offer_acceptance_cannot_replace_risk_assessment(self):
+        # A previous response may have incorrectly labelled an external action.
+        action = "Email the veeco report to clients"
+        offer = self._offer(answer=action, topic={"task_offer": action})
+        msg = self._send("Proceed", {
+            "intent": "execute", "request": "Proceed", "summary": action, "project": "veeco",
+            "topic": {"accept_offer": offer["offer_id"]},
+        })
+        self.assertEqual(msg["cards"][0]["kind"], "candidate")
+        for value in (True, "true", False, "false"):
+            with self.store.tx() as db:
+                bot_hub.update_config(db, {"auto_start_low_risk": value})
+                self.assertFalse(bot_hub.get_config(db)["auto_start_low_risk"])
+            offer = self._offer()
+            self.assertEqual(self._accept(offer["offer_id"])["cards"][0]["kind"], "candidate")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
+    def test_single_offer_never_invokes_confirm(self):
+        from workbench import agents, store
+        offer = self._offer()
+        with patch.object(store, "confirm", side_effect=AssertionError("unexpected confirmation")), patch.object(agents, "wake_workers") as wake:
+            msg = self._accept(offer["offer_id"])
+        self.assertEqual(msg["cards"][0]["kind"], "candidate")
+        self.assertNotIn("执行队列", msg["content"])
+        wake.assert_not_called()
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT status FROM candidates").fetchone()[0], "pending")
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
+    def test_single_offer_reassignment_and_legacy_bot_draft_follow_confirmation(self):
+        offer = self._offer()
+        msg = self._accept(offer["offer_id"], draft_only=True)
+        cid = msg["cards"][0]["id"]
+        with self.store.tx() as db:
+            line_routing.reassign_task_line(db, cid, "l_core", record_learning=False)
+            ver = db.execute("SELECT version FROM candidates WHERE id=?", (cid,)).fetchone()[0]
+            self.assertEqual(ver, 2)
+            from workbench.store import Problem
+            with self.assertRaises(Problem) as stale:
+                confirm(db, [{"id": cid, "version": 1}])
+            self.assertEqual(stale.exception.status, 409)
+            confirm(db, [{"id": cid, "version": ver}])
+            legacy = create_candidate(db, {"line": "l_core", "title": "Prepare plan", "agent": "codex"})
+            bot_hub.record_task_in_bot_thread(db, thread_id=self.thread, candidate_id=legacy,
+                                              target_line="l_core", store_root=self.store.root)
+            confirm(db, [{"id": legacy, "version": 1}])
+            messages = agent_core.get_thread(db, self.thread)["messages"]
+            for mid in (cid, legacy):
+                item = next(m for m in messages if m["cards"] and m["cards"][0].get("id") == mid)
+                self.assertEqual(item["cards"][0]["kind"], "task")
+                self.assertEqual(item["cards"][0]["line"], "l_core")
+                self.assertIn("加入执行队列", item["content"])
+
+    def test_single_offer_excludes_unquoted_and_multiple_directions(self):
+        self.assertFalse(self._offer(project="vmeg-core"))
+        self.assertFalse(self._offer(draft_only=True))
+        self.assertFalse(self._offer(topic={"task_offer": "?"}))
+        self.assertEqual(len(self._offer(answer="veeco\n1. Remove icon\n2. Align icon\nWhich one?",
+                                         topic={"task_offer": "Align icon"}, offer_options=[])["options"]), 2)
+        self.assertFalse(self._offer(topic={"task_offer": "not in assistant answer"}))
+        offer = self._offer(offer_options=["Align", "Remove"])
+        self.assertEqual(len(offer["options"]), 2)
+        msg = self._accept(offer["offer_id"], auto_start=True)
+        self.assertFalse(msg["cards"])
+
     def _scroll_draft(self, line=""):
         text = "Implement scroll anchoring for pinned cards in veeco"
         decision = {"intent": "execute", "request": text, "summary": text, "project": "veeco", "flow": "build"}

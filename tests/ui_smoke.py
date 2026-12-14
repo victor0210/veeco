@@ -899,7 +899,8 @@ def main():
             assert not b.locator(".mc-ses-pill").is_visible()
             assert b.locator(".skin-dots").count() == 0
             assert "个人工作" in b.locator("#appTitlebar .tb-crumb").inner_text()
-            assert b.locator(".session-prompt-more").get_attribute("open") is None
+            assert b.locator('.session-stream [data-cf-latest="1"] .cf-user-pill').inner_text() == "看看今天成都天气如何"
+            assert b.locator(".session-prompt-more").count() == 0
             assert "核心结论" in b.locator(".theater-conclusion").inner_text()
             assert b.locator(".session-subbar").count() == 0
             assert b.locator(".session-tabs").count() == 0

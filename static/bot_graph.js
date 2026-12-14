@@ -12,8 +12,10 @@
  * - Strict CSP: zero inline `style="..."` in HTML templates; all geometry via CSSOM after mount
  */
 
+const _BG_MODE_KEY = 'veeco.botGraphMode.v1:';
 const BOT_GRAPH_STATE = {
-  modeByMatter: {},       // matterId -> 'compact' | 'panoramic' | 'collapsed'
+  modeByMatter: Object.create(null), // matterId -> 'compact' | 'collapsed' | null (viewport default)
+  panoramicMatterId: '',
   filterByMatter: {},     // matterId -> 'focus' | 'all' | 'running' | 'blocked' | 'done' | 'waiting'
   expandedStages: {},     // `${matterId}:${stageIdx}` -> true
   panZoom: {},            // matterId -> { scale, tx, ty }
@@ -27,15 +29,33 @@ function _bgEsc(v) {
 }
 
 function getBotGraphMode(matterId, isNarrowViewport = false) {
-  const saved = BOT_GRAPH_STATE.modeByMatter[matterId];
-  if (saved) return saved;
-  return isNarrowViewport ? 'collapsed' : 'compact';
+  if (matterId && BOT_GRAPH_STATE.panoramicMatterId === matterId) return 'panoramic';
+  const modes = BOT_GRAPH_STATE.modeByMatter;
+  if (matterId && modes[matterId] === undefined) {
+    let saved;
+    try { saved = localStorage.getItem(_BG_MODE_KEY + matterId); } catch {}
+    modes[matterId] = saved === 'collapsed' || saved === 'compact' ? saved : null;
+  }
+  return modes[matterId] || (isNarrowViewport ? 'collapsed' : 'compact');
 }
 
 function setBotGraphMode(matterId, mode) {
   if (!matterId) return;
-  if (!['compact', 'panoramic', 'collapsed'].includes(mode)) return;
-  BOT_GRAPH_STATE.modeByMatter[matterId] = mode;
+  if (mode === 'restore') {
+    BOT_GRAPH_STATE.panoramicMatterId = '';
+    return;
+  }
+  if (mode === 'panoramic') {
+    BOT_GRAPH_STATE.panoramicMatterId = matterId;
+  } else if (mode === 'collapsed' || mode === 'compact') {
+    // Exit, live output and direct input all send compact to dismiss the temporary panorama.
+    const leavingPanorama = BOT_GRAPH_STATE.panoramicMatterId === matterId;
+    if (leavingPanorama) BOT_GRAPH_STATE.panoramicMatterId = '';
+    if (!leavingPanorama || mode === 'collapsed') {
+      BOT_GRAPH_STATE.modeByMatter[matterId] = mode;
+      try { localStorage.setItem(_BG_MODE_KEY + matterId, mode); } catch {}
+    }
+  }
   if (typeof hideApTooltip === 'function') hideApTooltip();
 }
 

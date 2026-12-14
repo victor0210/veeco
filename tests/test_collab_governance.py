@@ -343,6 +343,47 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             self.assertIn("removed worktree", applied.stdout)
             self.assertFalse(wt_dir.exists())
 
+    def test_default_base_uses_highest_version_and_respects_explicit_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _create_mini_repo(root)
+            shutil.copy2(REPO_ROOT / "scripts/wt.sh", repo / "scripts/wt.sh")
+            env = {"VEECO_WT_ROOT": str(root / "worktrees")}
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            def default_base():
+                return subprocess.check_output(["bash", "scripts/wt.sh", "default-base"], cwd=repo, text=True).strip()
+
+            self.assertEqual(default_base(), "master")
+            git("update-ref", "refs/remotes/origin/master", "HEAD")
+            self.assertEqual(default_base(), "origin/master")
+            for branch in ("dev/pc", "release/v99.0.0", "feat/veeco-v8.0.0-rc.1", "feat/veeco-v9.0.0-fix"):
+                git("branch", branch)
+            self.assertEqual(default_base(), "dev/pc")
+            git("branch", "feat/veeco-v0.9.8")
+            git("update-ref", "refs/remotes/origin/feat/veeco-v0.10.0", "HEAD")
+            self.assertEqual(default_base(), "origin/feat/veeco-v0.10.0")
+            git("switch", "-c", "feat/veeco-v0.10.0")
+            git("commit", "--allow-empty", "-m", "test(wt): distinguish local version tip")
+            self.assertEqual(default_base(), "feat/veeco-v0.10.0")
+            git("switch", "dev/pc")
+            for name, args, expected in (("auto", [], "feat/veeco-v0.10.0"), ("explicit", ["dev/pc"], "dev/pc")):
+                result = _run(["bash", "scripts/wt.sh", "new", f"fix/{name}", *args, "--no-fetch"], cwd=repo, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(git("rev-parse", f"fix/{name}"), git("rev-parse", expected))
+
+            existing = _run(["bash", "scripts/wt.sh", "new", "feat/veeco-v0.9.8", "--no-fetch"], cwd=repo, env=env)
+            self.assertEqual(existing.returncode, 0, existing.stderr)
+            self.assertIn("existing branch", existing.stdout)
+            self.assertEqual(git("-C", str(root / "worktrees/feat-veeco-v0.9.8"), "rev-parse", "HEAD"), git("rev-parse", "dev/pc"))
+            git("branch", "feat/veeco-v0.10.10")
+            git("branch", "feat/veeco-v0.10.9")
+            self.assertEqual(default_base(), "feat/veeco-v0.10.10")
+            git("branch", "feat/veeco-v1.0.0")
+            self.assertEqual(default_base(), "feat/veeco-v1.0.0")
+
     def test_dev_pc_branch_land_preserves_worktree_and_allows_direct_commits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

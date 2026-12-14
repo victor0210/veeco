@@ -26,7 +26,8 @@ usage() {
 Usage: bash scripts/wt.sh <command> [args]
 
 Commands:
-  new <branch> [base] [--no-fetch]   Create isolated worktree under ../veeco-worktrees/<slug> (defaults to dev/pc if present, else origin/master)
+  default-base                       Show highest feat/veeco-vX.Y.Z, falling back to dev/pc, origin/master, master
+  new <branch> [base] [--no-fetch]   Create isolated worktree under ../veeco-worktrees/<slug> (see default-base)
   list                               List all active worktrees with clean/dirty and merge status
   env [branch-or-slug]               Print isolated runtime env vars & python3 app.py serve command
   land <branch>                      Merge a branch into local 'dev/pc' in main repo without deleting its worktree
@@ -68,6 +69,30 @@ APLIOT_DISABLE_LAN=1 APLIOT_DISABLE_RELAY=1 APLIOT_DISABLE_REMOTE_ACCESS=1 APLIO
 APLIOT_BROWSER_PORT_OFFSET=$cdp_offset \\
   python3 app.py serve --port $http_port --data "$data_dir"
 EOF
+}
+
+# VEECO-COLLAB-005. Inspect known refs only. "new" optionally fetches before this call.
+default_base() {
+  git -C "$MAIN_ROOT" for-each-ref --format='%(refname)' refs/heads refs/remotes/origin |
+    python3 -c '
+import re, sys
+refs = set(sys.stdin.read().splitlines())
+versions = []
+for ref in refs:
+    match = re.fullmatch(r"refs/(heads|remotes/origin)/(feat/veeco-v([0-9]+)\.([0-9]+)\.([0-9]+))", ref)
+    if match:
+        local = match[1] == "heads"
+        version = tuple(map(int, match.groups()[2:]))
+        versions.append((version, local, match[2] if local else "origin/" + match[2]))
+if versions:
+    print(max(versions)[2])
+elif "refs/heads/dev/pc" in refs:
+    print("dev/pc")
+elif "refs/remotes/origin/master" in refs:
+    print("origin/master")
+else:
+    print("master")
+'
 }
 
 cmd_new() {
@@ -115,17 +140,7 @@ cmd_new() {
     fi
   fi
 
-  if [ -z "$base" ]; then
-    if git -C "$MAIN_ROOT" show-ref --verify --quiet refs/heads/dev/pc; then
-      base="dev/pc"
-    elif git -C "$MAIN_ROOT" rev-parse --verify --quiet origin/master >/dev/null 2>&1; then
-      base="origin/master"
-    else
-      base="master"
-    fi
-  fi
-
-  local slug wt_dir
+  local slug wt_dir origin_desc
   slug="$(slug_for_branch "$branch")"
   wt_dir="$WT_ROOT/$slug"
   mkdir -p "$WT_ROOT"
@@ -137,8 +152,13 @@ cmd_new() {
 
   if git -C "$MAIN_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
     git -C "$MAIN_ROOT" worktree add "$wt_dir" "$branch"
+    origin_desc="existing branch"
   else
+    if [ -z "$base" ]; then
+      base="$(default_base)"
+    fi
     git -C "$MAIN_ROOT" worktree add -b "$branch" "$wt_dir" "$base"
+    origin_desc="base: $base"
   fi
 
   if [ -f "$wt_dir/scripts/setup-dev.sh" ]; then
@@ -147,7 +167,7 @@ cmd_new() {
 
   echo "[veeco-wt] Created isolated worktree:"
   echo "  Path  : $wt_dir"
-  echo "  Branch: $branch (base: $base)"
+  echo "  Branch: $branch ($origin_desc)"
   echo ""
   print_env_for_slug "$slug"
   if [ -f "$wt_dir/desktop/electron/package.json" ] && [ ! -d "$wt_dir/desktop/electron/node_modules" ]; then
@@ -367,6 +387,7 @@ PY
 CMD="${1:-help}"
 shift || true
 case "$CMD" in
+  default-base) default_base ;;
   new) cmd_new "$@" ;;
   list) cmd_list "$@" ;;
   env) cmd_env "$@" ;;

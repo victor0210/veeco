@@ -693,7 +693,10 @@ function resolveTaskEngine(t, avail) {
   const isFinalReview = stageSpec
     ? stageSpec.role === 'review'
     : (steps.length > 1 && t.stage >= steps.length - 1 && reviewPhaseRe.test(phaseName));
-  const explicit = isFinalReview ? t.reviewer : t.agent;
+  const savedAgent = String(t.agent || '').trim().toLowerCase();
+  const isConcreteAgent = Boolean(savedAgent && savedAgent !== 'auto' && savedAgent !== 'local' && !savedAgent.startsWith('route:'));
+  const rawRev = String(t.reviewer || '').trim().toLowerCase();
+  const explicit = isFinalReview ? ((rawRev && !(rawRev === 'auto' && isConcreteAgent)) ? rawRev : savedAgent) : t.agent;
   if (['codex', 'claude', 'deepseek', 'antigravity', 'grokbot'].includes(explicit) || String(explicit || '').startsWith('model:') || String(explicit || '').startsWith('cli:')) return explicit;
   const baseRouting = data?.providers?.routing;
   const routing = String(explicit || '').startsWith('route:')
@@ -7106,14 +7109,18 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     actionHint = '达到设定条件或收到新材料后自动继续，也可留空直接点右下角发送按钮提前唤醒。';
   }
   const takeover = detectBrowserTakeover(t, guide.issueText || guide.collapsedErr, eng);
+  const toLocalDom = String(t?.takeover?.local_browser_domain || '').trim();
+  const toLocalBName = String(t?.takeover?.local_browser_name || '本机已登录浏览器').trim();
+  const showLocalGrantBtn = Boolean(toLocalDom && !(typeof activePeerId !== 'undefined' && activePeerId));
   const takeoverHtml = takeover
     ? `<div class="cf-takeover-bar">
         <div class="cf-takeover-head">
-          <span class="cf-takeover-title">需要人工在专属浏览器中完成验证或登录</span>
+          <span class="cf-takeover-title">需要人工在浏览器中完成验证或登录</span>
           <span class="cf-takeover-slot">${esc(takeover.label)}</span>
         </div>
         <div class="cf-takeover-acts">
-          <button type="button" class="btn-sm primary" data-cmd="takeoverlive" data-key="${esc(takeover.slot)}:${esc(t.id)}">${ICONS.laptop}<span>立即实时接管</span></button>
+          ${showLocalGrantBtn ? `<button type="button" class="btn-sm primary" data-cmd="grantlocalbrowser" data-key="${esc(t.id)}:${esc(toLocalDom)}">${ICONS.globe || ICONS.laptop}<span>使用${esc(toLocalBName)}继续（${esc(toLocalDom)}）</span></button>` : ''}
+          <button type="button" class="btn-sm${showLocalGrantBtn ? '' : ' primary'}" data-cmd="takeoverlive" data-key="${esc(takeover.slot)}:${esc(t.id)}">${ICONS.laptop}<span>立即实时接管</span></button>
           <button type="button" class="btn-sm" data-cmd="takeovervisible" data-key="${esc(takeover.slot)}:${esc(t.id)}">${ICONS.external}<span>弹出桌面窗口</span></button>
           <button type="button" class="btn-sm" data-cmd="takeoverresume" data-key="${esc(t.id)}">${ICONS.play}<span>我已完成，继续执行</span></button>
         </div>

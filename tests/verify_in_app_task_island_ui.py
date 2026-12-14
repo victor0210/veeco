@@ -465,7 +465,11 @@ def run_verify(out_dir: Path | None = None) -> None:
                 #     must clear stale bot-center vars, keep >=10px clearance from #apTaskIslandTrigger across
                 #     live re-renders / widths / zoom, preserve full title tooltip, and omit noisy top-meta.
                 page.set_viewport_size({"width": 1600, "height": 900})
-                page.locator('.bot-matter-row', has_text="关于veeco 0.3.0").first.click()
+                matter_id = page.evaluate(
+                    "tid => botState.workspace.matters.find(m => m.source_fingerprint === 'task:' + tid).id",
+                    ids["run1"],
+                )
+                page.locator(f'.bot-matter-row[data-matter="{matter_id}"] .bot-matter-main').click()
                 expect(page.locator("#tbIslandCenter #apTaskIslandTrigger.tb-island-pill")).to_be_visible(timeout=8000)
                 expect(page.locator("#appTitlebar .bot-v4-top-node")).to_be_visible(timeout=8000)
                 page.mouse.move(10, 10)
@@ -600,7 +604,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 # The breadcrumb must keep its reserved width even when the geometry is unchanged.
                 title = "复核长会话标题和顶部任务动态在桌面端并排显示时的省略与对齐" * 3
                 page.evaluate("""([id, title]) => {
-                  data.tasks.find(task => task.id === id).title = title;
+                  data.tasks.find(task => task.id === id).display_title = title;
                   renderAppTitlebar();
                 }""", [ids["done1"], title])
                 expect(page.locator("#appTitlebar .tb-crumb-cur")).to_have_attribute("data-tip", title)

@@ -353,11 +353,15 @@ def _normalize_question_options(raw_opts: Any) -> list[dict]:
                 lbl = str(opt.get("label") or opt.get("title") or "").strip()[:120]
                 if lbl:
                     det = str(opt.get("detail") or opt.get("desc") or opt.get("description") or "").strip()[:160]
-                    options.append({
+                    ent = {
                         "label": lbl,
                         "detail": det,
                         "recommended": bool(opt.get("recommended")),
-                    })
+                    }
+                    oid = str(opt.get("option_id") or "").strip()[:48]
+                    if oid:
+                        ent["option_id"] = oid
+                    options.append(ent)
     return options
 
 
@@ -431,6 +435,12 @@ def _normalize_question_obj(
         val = str(obj.get(key) or "").strip().lower()[:24]
         if val:
             out[key] = val
+    for b_key in ("domain", "url", "local_browser_name"):
+        b_val = str(obj.get(b_key) or "").strip()[:500]
+        if b_val:
+            out[b_key] = b_val
+    if "local_browser_ready" in obj:
+        out["local_browser_ready"] = bool(obj.get("local_browser_ready"))
     if "reversible" in obj and isinstance(obj.get("reversible"), bool):
         out["reversible"] = obj["reversible"]
     from . import turn_distill
@@ -699,6 +709,7 @@ def answer_pending_question(
     answer_text: str,
     *,
     option_index: int | None = None,
+    option_id: str = "",
     revision: int | None = None,
     answers: list[dict] | None = None,
     dismissed: bool = False,
@@ -743,6 +754,87 @@ def answer_pending_question(
         **({"pairs": [{"question": ql, "answer": av} for ql, av in formatted_pairs]} if formatted_pairs else {}),
         **({"dismissed": True} if dismissed else {}),
     }))
+    if str(q.get("kind") or "") == "browser_auth":
+        from . import browser_auth
+        opts = [o for o in (q.get("options") or []) if isinstance(o, dict)]
+        sel_oid = str(option_id or "").strip()
+        if not sel_oid and option_index is not None and 0 <= int(option_index) < len(opts):
+            sel_oid = str(opts[int(option_index)].get("option_id") or "").strip()
+        if not sel_oid and not dismissed and chosen:
+            for o in opts:
+                if str(o.get("label") or "").strip() == chosen:
+                    sel_oid = str(o.get("option_id") or "").strip()
+                    break
+        q_dom = str(q.get("domain") or "").strip()
+        q_url = str(q.get("url") or (f"https://{q_dom}" if q_dom else "")).strip()
+        if not dismissed and sel_oid in ("opt_local_once", "opt_local_remember") and q_dom:
+            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+            if mode_row and str(mode_row[0] or "").strip() == "sandbox":
+                raise Problem("受限沙盒任务不支持授权访问本机个人浏览器", 403)
+            remember = sel_oid == "opt_local_remember"
+            browser_auth.grant_task_local_browser(
+                db,
+                task_id=tid,
+                line=str(t["line"] or "personal"),
+                domains=[q_dom],
+                remember_in_line=remember,
+                granted_by="question_card",
+            )
+            event(
+                db,
+                tid,
+                "browser_grant",
+                f"已授权使用本机浏览器访问 {q_dom}" + ("（已在当前工作线记住）" if remember else "（仅限本任务）"),
+            )
+            mat_grant = (
+                f"用户已授权本任务通过受控本机浏览器标签组桥接（`apliot-browser ext-*` / `veeco_local_browser_*`）访问 `{q_dom}`"
+                + ("（并已在当前工作线记住该域名）" if remember else "（仅限本任务）")
+                + "。请直接使用已登录会话继续完成后续操作。"
+            )
+            event(db, tid, "material", mat_grant)
+            db.execute(
+                "UPDATE tasks SET status='queued', lease='', reason='', wake=0, updated=? WHERE id=?",
+                (now(), tid),
+            )
+            _sync_work_track(db, tid)
+            return one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+        if not dismissed and sel_oid == "opt_builtin_login":
+            browser_auth.revoke_task_grant(db, tid)
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                (
+                    "takeover:" + tid,
+                    json.dumps(
+                        {
+                            "slot": "shared",
+                            "blocked_url": q_url,
+                            "blocked_at": now(),
+                            "reason": f"请在 Veeco 右栏内置隔离浏览器登录 {q_dom or '目标网站'} 后点击完成接管继续",
+                            "local_browser_domain": q_dom,
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            event(db, tid, "takeover", f"已切换至右栏内置隔离浏览器手动登录 {q_dom or q_url}")
+            db.execute(
+                "UPDATE tasks SET status='blocked', lease='', reason=?, wake=0, updated=? WHERE id=?",
+                (f"等待在 Veeco 右栏内置隔离浏览器完成 {q_dom or '网站'} 登录", now(), tid),
+            )
+            _sync_work_track(db, tid)
+            return one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+        if dismissed or sel_oid == "opt_skip":
+            browser_auth.revoke_task_grant(db, tid)
+            mat_skip = f"用户选择暂不授权使用本机日常浏览器访问 {q_dom or '该网站'}。请不要尝试连接个人浏览器，直接在不访问该登录态页面的前提下按当前已完成范围收口。"
+            event(db, tid, "material", mat_skip)
+            db.execute(
+                "UPDATE tasks SET status='queued', lease='', reason='', wake=0, updated=? WHERE id=?",
+                (now(), tid),
+            )
+            _sync_work_track(db, tid)
+            return one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+        # Custom freeform note without structured option click: NEVER auto-grant personal browser (`P1-3`)
+        db.execute("DELETE FROM meta WHERE key=?", (browser_auth.AUTH_REQ_PREFIX + tid,))
     if str(q.get("kind") or "") == "guard_block":
         rejected = dismissed or (option_index == 1) or bool(re.search(r"暂不放行|拒绝|取消|暂停", chosen))
         if rejected:

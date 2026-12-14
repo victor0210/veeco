@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from workbench import providers
@@ -36,33 +38,32 @@ def _inspect_composer_highlights(page, textarea_sel: str) -> dict:
           const marks = Array.from(bd.querySelectorAll('.kb-mention-hl')).map(m => {
             const mr = m.getBoundingClientRect();
             const mcs = getComputedStyle(m);
-            const acs = getComputedStyle(m, '::after');
-            const extL = parseFloat(acs.left) || 0;
-            const extR = parseFloat(acs.right) || 0;
-            const chipLeft = mr.left + extL;
-            const chipRight = mr.right - extR;
             return {
               text: m.textContent,
               className: m.className,
-              left: mr.left,
-              right: mr.right,
-              chipLeft,
-              chipRight,
+              chipLeft: mr.left,
+              chipRight: mr.right,
+              fontMatch: mcs.font === csTa.font && mcs.letterSpacing === csTa.letterSpacing,
+              after: getComputedStyle(m, '::after').content,
               top: mr.top,
               bottom: mr.bottom,
               width: mr.width,
               height: mr.height,
-              bg: acs.backgroundColor,
-              ink: acs.color,
-              borderW: acs.borderTopWidth,
-              radius: acs.borderRadius,
-              clippedLeft: chipLeft < rBd.left - 0.5,
+              bg: mcs.backgroundColor,
+              ink: mcs.color,
+              borderW: mcs.borderTopWidth,
+              radius: mcs.borderRadius,
+              clippedLeft: mr.left < rBd.left - 0.5,
               clippedTop: mr.top < rBd.top - 0.5,
             };
           });
           return {
             hasKwHl: wrap.classList.contains('has-kw-hl'),
             taFill: csTa.webkitTextFillColor,
+            taColor: csTa.color,
+            spellcheck: ta.spellcheck,
+            caret: csTa.caretColor,
+            textMatch: bd.textContent === ta.value,
             bdColor: csBd.color,
             fontMatch: csTa.fontSize === csBd.fontSize
               && csTa.lineHeight === csBd.lineHeight
@@ -74,6 +75,53 @@ def _inspect_composer_highlights(page, textarea_sel: str) -> dict:
         }""",
         textarea_sel,
     )
+
+
+def _check_skill(page, skill: str) -> None:
+    state = _inspect_composer_highlights(page, ".bot-pill-box #agentInput")
+    assert state["hasKwHl"] and state["textMatch"] and not state["spellcheck"], state
+    assert state["fontMatch"] and state["rectDrift"] == 0, state
+    assert state["taFill"] == state["taColor"] == "rgba(0, 0, 0, 0)", state
+    assert state["caret"] != state["taColor"], state
+    mark, = state["marks"]
+    assert mark["text"] == skill and "is-slash-skill" in mark["className"], mark
+    assert mark["fontMatch"] and mark["after"] == "none", mark
+    assert mark["bg"] == "rgb(5, 150, 105)" and mark["ink"] == "rgb(255, 255, 255)", mark
+
+
+def _check_glyph_pixels(page) -> None:
+    """Compare the actual glyphs with native input on the same neutral surface."""
+    wrap = page.locator(".bot-pill-box .kb-mention-wrap")
+    neutral = """
+        .bot-pill-box .kb-mention-backdrop, .bot-pill-box .kb-mention-hl {
+            color: white !important; background: transparent !important; box-shadow: none !important;
+        }
+    """
+    hide = ".bot-pill-box .kb-mention-backdrop { visibility: hidden; }"
+    native = """ .bot-pill-box .kb-mention-wrap #agentInput {
+        color: white !important; -webkit-text-fill-color: white !important;
+    }"""
+
+    def capture(css):
+        wrap.evaluate("""(_, css) => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(css);
+          document.adoptedStyleSheets.push(sheet);
+        }""", neutral + css)
+        try:
+            return Image.open(BytesIO(wrap.screenshot(animations="disabled"))).convert("RGB")
+        finally:
+            wrap.evaluate("() => { document.adoptedStyleSheets.pop(); }")
+
+    mirror = capture("")
+    empty = capture(hide)
+    reference = capture(hide + native)
+    blank = capture(hide + " #agentInput { opacity: 0 !important; }")
+    assert ImageChops.difference(empty, blank).getbbox() is None, "Native input still paints through the mirror"
+    bounds = ImageChops.difference(reference, blank).getbbox()
+    assert bounds and bounds == ImageChops.difference(mirror, blank).getbbox()
+    # Allow one level of channel rounding from layer compositing, no pixel shift.
+    assert max(hi for _, hi in ImageChops.difference(mirror, reference).getextrema()) <= 1
 
 
 def run() -> None:
@@ -90,13 +138,14 @@ def run() -> None:
             "APLIOT_SKILLS_HOME": os.path.join(tmp, "skills-home"),
         },
     ):
-        # Seed a global skill in isolated skills-home
-        skill_dir = Path(tmp) / "skills-home" / ".agents" / "skills" / "veeco-dev-skill"
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: veeco-dev-skill\ndescription: Veeco engineering workflow skill\n---\n# veeco-dev-skill\n",
-            encoding="utf-8",
-        )
+        skill = "/vmeg-outreach-skill"
+        for slug in ("veeco-dev-skill", skill[1:]):
+            skill_dir = Path(tmp) / "skills-home" / ".agents" / "skills" / slug
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {slug}\ndescription: Test composer highlighting\n---\n# {slug}\n",
+                encoding="utf-8",
+            )
 
         store = Store(Path(tmp))
         with patch("workbench.providers._find_cli_binary", return_value=None):
@@ -178,7 +227,45 @@ def run() -> None:
                     page.wait_for_selector(".bot-pill-box #agentInput", timeout=10000)
                     page.wait_for_timeout(120)
 
-                    # Type "/goal" (standalone, exact screenshot reproduction) and close slash popover via Escape to view block clearly
+                    ta = page.locator("#agentInput")
+                    original = ta.evaluate("el => el.getAttribute('spellcheck')")
+                    ta.press_sequentially(skill[:6])
+                    assert not ta.evaluate("el => el.spellcheck")
+                    ta.press_sequentially(skill[6:])
+                    menu = page.locator("#apSlashPopover")
+                    menu.wait_for(state="visible")
+                    _check_skill(page, skill)
+                    top = menu.bounding_box()
+                    box = page.locator(".bot-pill-box").bounding_box()
+                    page.screenshot(path=str(out_dir / "skill-menu.png"), clip={
+                        "x": box["x"] - 6, "y": top["y"] - 6, "width": box["width"] + 12,
+                        "height": box["y"] + box["height"] - top["y"] + 12,
+                    })
+                    ta.press("Enter")
+                    menu.wait_for(state="hidden")
+                    assert ta.input_value() == skill + " "
+                    _check_skill(page, skill)
+                    page.locator(".bot-pill-box").screenshot(path=str(out_dir / "skill-selected.png"))
+                    _check_glyph_pixels(page)
+                    ta.fill("请用 " + skill[:7])
+                    menu.locator(f'[data-slash-cmd="{skill[1:]}"]').click()
+                    assert ta.input_value() == "请用 " + skill + " "
+                    _check_skill(page, skill)
+                    ta.fill("前文\n" * 18 + skill + " ")
+                    ta.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+                    page.wait_for_function("""() => {
+                      const ta = document.querySelector('.bot-pill-box #agentInput');
+                      const bd = ta.closest('.kb-mention-wrap').querySelector('.kb-mention-backdrop');
+                      return ta.scrollTop > 0 && ta.scrollTop === bd.scrollTop;
+                    }""", timeout=3000)
+                    _check_skill(page, skill)
+                    _check_glyph_pixels(page)
+                    ta.fill("kb-mention-hl")
+                    plain = _inspect_composer_highlights(page, "#agentInput")
+                    assert not plain["hasKwHl"] and plain["taFill"] != "rgba(0, 0, 0, 0)", plain
+                    assert ta.evaluate("el => el.getAttribute('spellcheck')") == original
+
+                    # Also check a standalone built-in command with the popup dismissed.
                     page.locator("#agentInput").click()
                     page.fill("#agentInput", "/goal")
                     page.keyboard.press("Escape")
@@ -279,6 +366,10 @@ def run() -> None:
                         }"""
                     )
                     mob.wait_for_selector(".bot-pill-box #agentInput", timeout=10000)
+                    mob.fill("#agentInput", "请用 " + skill + " 检查换行和光标位置" * 3)
+                    mob.keyboard.press("Escape")
+                    _check_skill(mob, skill)
+                    mob.locator(".bot-pill-box").screenshot(path=str(out_dir / "skill-mobile.png"))
                     mob.fill("#agentInput", "/goal 移动端关键词高亮块适配")
                     mob.wait_for_timeout(80)
                     m_mob = _inspect_composer_highlights(mob, ".bot-pill-box #agentInput")

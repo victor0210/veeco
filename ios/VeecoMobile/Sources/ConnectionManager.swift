@@ -7,6 +7,8 @@ import SwiftUI
 @Observable
 final class ConnectionManager {
     var profile: HostProfile?
+    var savedHosts: [HostProfile] = []
+    var activeHostID: String = ""
     var activeURL: URL?
     var activeChannel: ActiveChannel = .offline
     var isProbing: Bool = false
@@ -27,7 +29,16 @@ final class ConnectionManager {
 
     var onReadyForSync: (@MainActor () async -> Void)?
     var onProfileUnbound: (@MainActor () -> Void)?
-    @ObservationIgnored lazy var api = makeAPIClient()
+    var onHostSwitched: (@MainActor () -> Void)?
+    @ObservationIgnored private var clientsByHostID: [String: VeecoAPIClient] = [:]
+    @ObservationIgnored private lazy var fallbackClient: VeecoAPIClient = makeScopedAPIClient(for: "__fallback__")
+    var api: VeecoAPIClient {
+        guard let hid = profile?.stableID, !hid.isEmpty else { return fallbackClient }
+        if let existing = clientsByHostID[hid] { return existing }
+        let created = makeScopedAPIClient(for: hid)
+        clientsByHostID[hid] = created
+        return created
+    }
     private var probeRevision = 0
     private(set) var isPairing = false
     private(set) var needsRelayAddress = false
@@ -53,8 +64,16 @@ final class ConnectionManager {
     }
 
     init() {
-        self.profile = KeychainStore.loadProfile()
-        self.sessionToken = KeychainStore.loadSessionToken()
+        let roster = KeychainStore.loadHostsRoster()
+        self.savedHosts = roster.hosts
+        let activeProf = roster.hosts.first(where: { $0.stableID == roster.activeID }) ?? roster.hosts.first
+        self.profile = activeProf
+        self.activeHostID = activeProf?.stableID ?? ""
+        if let hid = activeProf?.stableID {
+            self.sessionToken = KeychainStore.loadSessionToken(for: hid) ?? KeychainStore.loadSessionToken()
+        } else {
+            self.sessionToken = KeychainStore.loadSessionToken()
+        }
         #if targetEnvironment(simulator)
         applySimulatorLaunchOverridesIfPresent()
         #endif
@@ -85,34 +104,174 @@ final class ConnectionManager {
         profile != nil && !activeChannel.isOnline && !isProbing && hasCompletedInitialProbe
     }
 
-    private func makeAPIClient() -> VeecoAPIClient {
+    private func hostProfile(for hostID: String) -> HostProfile? {
+        if profile?.stableID == hostID { return profile }
+        return savedHosts.first(where: { $0.stableID == hostID })
+    }
+
+    private func makeScopedAPIClient(for fixedHostID: String, fixedBaseURL: URL? = nil) -> VeecoAPIClient {
         VeecoAPIClient(
             baseURLProvider: { [weak self] in
-                self?.activeURL
+                if let fixedBaseURL { return fixedBaseURL }
+                guard let self, self.profile?.stableID == fixedHostID else { return nil }
+                return self.activeURL
             },
             pinProvider: { [weak self] in
-                self?.profile?.normalizedFingerprint ?? ""
+                self?.hostProfile(for: fixedHostID)?.normalizedFingerprint ?? ""
             },
             tokenProvider: { [weak self] in
-                self?.sessionToken
+                guard let self else { return nil }
+                if self.profile?.stableID == fixedHostID {
+                    return self.sessionToken
+                }
+                return KeychainStore.loadSessionToken(for: fixedHostID)
             },
             onTokenCaptured: { [weak self] token in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.sessionToken = token
-                    self.requiresPairing = false
-                    KeychainStore.saveSessionToken(token)
+                    KeychainStore.saveSessionToken(token, for: fixedHostID)
+                    if self.profile?.stableID == fixedHostID {
+                        self.sessionToken = token
+                        self.requiresPairing = false
+                        KeychainStore.saveSessionToken(token)
+                    }
                 }
             },
             onUnauthorized: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.sessionToken = nil
-                    self.requiresPairing = true
-                    KeychainStore.clearSessionToken()
+                    KeychainStore.clearSessionToken(for: fixedHostID)
+                    if self.profile?.stableID == fixedHostID {
+                        self.sessionToken = nil
+                        self.requiresPairing = true
+                        KeychainStore.clearSessionToken()
+                    }
                 }
             }
         )
+    }
+
+    private func upsertHostInRoster(_ host: HostProfile) -> HostProfile {
+        var resolved = host
+        if let idx = savedHosts.firstIndex(where: { existing in
+            if existing.stableID == host.stableID { return true }
+            if !existing.normalizedFingerprint.isEmpty && !host.normalizedFingerprint.isEmpty {
+                return existing.normalizedFingerprint == host.normalizedFingerprint
+            }
+            if !existing.lanURL.isEmpty && existing.lanURL.caseInsensitiveCompare(host.lanURL) == .orderedSame {
+                return true
+            }
+            if !existing.tailscaleURL.isEmpty && existing.tailscaleURL.caseInsensitiveCompare(host.tailscaleURL) == .orderedSame {
+                return true
+            }
+            return false
+        }) {
+            resolved.hostID = savedHosts[idx].stableID
+            savedHosts[idx] = resolved
+        } else {
+            savedHosts.append(resolved)
+        }
+        activeHostID = resolved.stableID
+        KeychainStore.saveHosts(savedHosts)
+        KeychainStore.saveActiveHostID(resolved.stableID)
+        KeychainStore.saveProfile(resolved)
+        return resolved
+    }
+
+    func switchHost(_ hostID: String) {
+        guard let target = savedHosts.first(where: { $0.stableID == hostID }) else { return }
+        guard profile?.stableID != target.stableID else { return }
+        probeRevision += 1
+        isProbing = true
+        needsRelayAddress = false
+        activeURL = nil
+        activeChannel = .offline
+        pendingPairCode = nil
+        profile = target
+        activeHostID = target.stableID
+        let savedTok = KeychainStore.loadSessionToken(for: target.stableID)
+        sessionToken = savedTok
+        requiresPairing = (savedTok ?? "").isEmpty
+        KeychainStore.saveActiveHostID(target.stableID)
+        KeychainStore.saveProfile(target)
+        if let savedTok, !savedTok.isEmpty {
+            KeychainStore.saveSessionToken(savedTok)
+        } else {
+            KeychainStore.clearSessionToken()
+        }
+        statusMessage = "正在切换至 \(target.hostname)…"
+        onHostSwitched?()
+        Task { await resolveEndpoint(forceReconnect: true) }
+    }
+
+    func removeHost(_ hostID: String) {
+        savedHosts.removeAll { $0.stableID == hostID }
+        clientsByHostID.removeValue(forKey: hostID)
+        KeychainStore.clearSessionToken(for: hostID)
+        KeychainStore.saveHosts(savedHosts)
+        if profile?.stableID == hostID {
+            if let next = savedHosts.first {
+                switchHost(next.stableID)
+            } else {
+                unbindProfile()
+            }
+        }
+    }
+
+    func pollOtherHostsAttention() async -> [CrossHostAttentionItem] {
+        let currentID = profile?.stableID ?? ""
+        let others = savedHosts.filter { $0.stableID != currentID && $0.hasAnyEndpoint }
+        guard !others.isEmpty else { return [] }
+        return await withTaskGroup(of: [CrossHostAttentionItem].self) { group in
+            for host in others {
+                let hid = host.stableID
+                guard let tok = KeychainStore.loadSessionToken(for: hid), !tok.isEmpty else { continue }
+                let candidates = buildCandidates(for: host)
+                group.addTask { [weak self] in
+                    guard let self else { return [] }
+                    let probe = await self.selectEndpoint(candidates, profile: host)
+                    guard probe.health == .ready, let baseURL = URL(string: probe.base) else { return [] }
+                    let tempClient = await MainActor.run {
+                        self.makeScopedAPIClient(for: hid, fixedBaseURL: baseURL)
+                    }
+                    guard let res = try? await tempClient.fetchState(etag: nil, timeout: 5),
+                          let st = res.state else { return [] }
+                    var items: [CrossHostAttentionItem] = []
+                    for t in st.tasks where !t.isArchived && t.needsDecision {
+                        let badge = t.reason == "plan_confirm" ? "方案待批" : (t.status == "blocked" ? "需接管" : "待回答")
+                        let sub = t.pendingQuestion?.prompt ?? t.bodyExcerpt
+                        items.append(CrossHostAttentionItem(
+                            hostID: hid,
+                            hostName: st.terminal?.hostname ?? host.hostname,
+                            kind: "task",
+                            itemID: t.id,
+                            title: t.title,
+                            subtitle: sub,
+                            badge: badge,
+                            updatedAt: t.sortTimestamp
+                        ))
+                    }
+                    for c in st.candidates where c.archivedAt == 0 {
+                        items.append(CrossHostAttentionItem(
+                            hostID: hid,
+                            hostName: st.terminal?.hostname ?? host.hostname,
+                            kind: "candidate",
+                            itemID: c.id,
+                            title: c.title,
+                            subtitle: c.body,
+                            badge: "待拍板",
+                            updatedAt: c.created
+                        ))
+                    }
+                    return items
+                }
+            }
+            var merged: [CrossHostAttentionItem] = []
+            for await chunk in group {
+                merged.append(contentsOf: chunk)
+            }
+            return merged.sorted { $0.updatedAt > $1.updatedAt }
+        }
     }
 
     #if targetEnvironment(simulator)
@@ -171,12 +330,24 @@ final class ConnectionManager {
         activeURL = nil
         activeChannel = .offline
         needsRelayAddress = false
-        profile = next
-        KeychainStore.saveProfile(next)
+        let previousHostID = profile?.stableID
+        let saved = upsertHostInRoster(next)
+        profile = saved
         let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        pendingPairCode = clean.isEmpty ? nil : clean
-        requiresPairing = !clean.isEmpty
-        statusMessage = "正在连接 \(next.hostname)…"
+        if !clean.isEmpty {
+            sessionToken = nil
+            pendingPairCode = clean
+            requiresPairing = true
+        } else {
+            let existingTok = KeychainStore.loadSessionToken(for: saved.stableID)
+            sessionToken = existingTok
+            pendingPairCode = nil
+            requiresPairing = (existingTok ?? "").isEmpty
+        }
+        if previousHostID != nil && previousHostID != saved.stableID {
+            onHostSwitched?()
+        }
+        statusMessage = "正在连接 \(saved.hostname)…"
         Task { await resolveEndpoint(forceReconnect: true) }
         return true
     }
@@ -232,6 +403,7 @@ final class ConnectionManager {
             let token = try await api.pair(code: code, at: base, pinnedSHA256: target.normalizedFingerprint)
             guard probeRevision == revision else { return false }
             sessionToken = token
+            KeychainStore.saveSessionToken(token, for: target.stableID)
             KeychainStore.saveSessionToken(token)
             requiresPairing = false
             statusMessage = ""
@@ -248,16 +420,29 @@ final class ConnectionManager {
     func switchPreference(_ pref: EndpointPreference) {
         guard var current = profile else { return }
         current.preference = pref
-        profile = current
-        KeychainStore.saveProfile(current)
+        let saved = upsertHostInRoster(current)
+        profile = saved
         Task { await resolveEndpoint(forceReconnect: true) }
     }
 
     func unbindProfile() {
+        let curID = profile?.stableID ?? ""
+        if !curID.isEmpty && savedHosts.count > 1 {
+            removeHost(curID)
+            return
+        }
         probeRevision += 1
         isProbing = false
         needsRelayAddress = false
         lastWorkingBaseURL = nil
+        if !curID.isEmpty {
+            KeychainStore.clearSessionToken(for: curID)
+            clientsByHostID.removeValue(forKey: curID)
+        }
+        savedHosts.removeAll()
+        activeHostID = ""
+        KeychainStore.saveHosts([])
+        KeychainStore.saveActiveHostID("")
         KeychainStore.clearProfile()
         profile = nil
         activeURL = nil

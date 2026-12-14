@@ -15,6 +15,9 @@ from workbench.server import handler
 from workbench.store import Store, confirm, create_candidate, digest, now, task_params_map
 
 
+ORIGINAL_TITLE = "修复跨设备的工作区与右侧浏览器面板联动问题"
+
+
 def verify(page, store, url, running, delivered, draft, single, single_matter, model):
     screenshots = os.environ.get("VEECO_BOT_UI_SHOTS")
     if screenshots:
@@ -31,10 +34,25 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     single_main = single_bar.locator(".bot-task-followup-main")
     expect(single_bar.locator(".bot-task-followup-jump")).to_have_count(0)
     assert page.evaluate("() => botState.tab") == "all"
+    expect(single_bar.locator(".bot-task-followup-title")).to_have_text(ORIGINAL_TITLE)
+    restored = page.locator("#botTaskPanel .bot-row-title").filter(has_text=ORIGINAL_TITLE)
+    expect(restored).to_be_visible()
+    page.evaluate("""() => {
+        localStorage.setItem(PANE_RESIZE_CONFIG.botTask.key, '570');
+        applySavedPaneWidths();
+    }""")
+    panel = page.locator("#botTaskPanel")
+    expect(panel).to_have_css("width", "570px")
+    assert restored.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if screenshots:
+        panel.screenshot(path=Path(screenshots) / "task-title-wide.png", animations="disabled")
+    page.evaluate("() => resetPaneWidth('botTask')")
+    expect(panel).to_have_css("width", "304px")
     single_main.click()
     page.wait_for_function("() => Boolean(botState.activeDetail?.matter)", timeout=5000)
     assert page.evaluate("() => page === 'bot'")
     assert page.evaluate("() => botState.activeDetail.matter.id") == single_matter
+    expect(page.locator("#appTitlebar .bot-v4-top-node")).to_contain_text(ORIGINAL_TITLE)
     expect(page.locator('#appTitlebar [data-cmd="botbacktochat"]')).to_be_visible()
     if screenshots:
         page.screenshot(path=Path(screenshots) / "task-card-navigation.png")
@@ -60,7 +78,8 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     expect(draft_bar.locator(".bot-task-followup-main")).to_be_visible()
     expect(draft_bar.locator(".bot-task-followup-line")).to_be_visible()
     expect(draft_bar.locator(".bot-task-followup-reply")).to_have_count(0)
-    expect(draft_bar.get_by_role("button")).to_have_count(2)
+    # Main action and project picker stay visible alongside any inline confirmation.
+    expect(draft_bar.locator("button:not(.bot-task-followup-confirm)")).to_have_count(2)
     expect(bar.locator(".bot-task-followup-reply")).to_be_visible()
     expect(delivered_bar.locator(".bot-task-followup-reply")).to_be_visible()
     # Project switcher shows folder icon + label + switch chevron, and opens/closes #apPopover cleanly
@@ -81,8 +100,32 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     assert reply_btn.inner_text().strip() == ""
     assert reply_btn.get_attribute("aria-label")
     assert reply_btn.get_attribute("title")
-    # Truncated legacy 36-char title expands from body_excerpt so summary fills full bar width
-    expect(delivered_bar.locator(".bot-task-followup-title")).to_contain_text("管理员也都打开")
+    # Old clipped titles must not re-expand into instructions on the chat card.
+    expect(delivered_bar.locator(".bot-task-followup-title")).to_have_text("整理桌面端截图")
+    label = "优化附件预览与复制"
+    expect(bar.locator(".bot-task-followup-title")).to_have_text(label)
+    rail = page.locator("#botTaskPanel .bot-row-title").filter(has_text=label)
+    expect(rail).to_be_visible()
+    expect(rail).to_have_text(label)
+    english = "Fix duplicate invoice charges on retry"
+    long_label = page.locator("#botTaskPanel .bot-row-title").filter(has_text=english)
+    expect(long_label).to_be_visible()
+    expect(draft_bar.locator(".bot-task-followup-title")).to_have_text(english)
+    # The rail clips long titles visually while the preview retains the full text.
+    expect(long_label).to_have_css("white-space", "nowrap")
+    expect(long_label).to_have_css("text-overflow", "ellipsis")
+    expect(long_label).to_have_css("overflow", "hidden")
+    assert long_label.evaluate("""el => {
+        const row = el.closest('.bot-matter-row');
+        const title = el.getBoundingClientRect();
+        const project = row.querySelector('.bot-row-proj').getBoundingClientRect();
+        return el.scrollWidth > el.clientWidth && el.clientWidth > 0
+            && title.height <= parseFloat(getComputedStyle(el).lineHeight) + 1
+            && title.right <= project.left && project.right <= row.getBoundingClientRect().right;
+    }""")
+    long_label.hover()
+    expect(page.locator("#apPreviewCard.is-open .ap-tip-card-title")).to_have_text(english)
+    page.mouse.move(0, 0)
 
     for width, height, theme, skin, shot in (
         (1440, 900, "dark", "codex", "task-status-dark"),
@@ -114,7 +157,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
             height: box.height,
             inBounds: box.left >= 0 && box.right <= innerWidth && a.right <= box.right + 1 && (!l || l.right <= box.right + 1) && (!r || r.right <= box.right + 1),
             align: Math.abs(box.left - body.getBoundingClientRect().left - parseFloat(getComputedStyle(body).paddingLeft)),
-            clippedTitle: title.scrollWidth > title.clientWidth,
+            clippedTitle: title.scrollWidth > title.clientWidth || title.scrollHeight > title.clientHeight + 1,
             replyWidth: r ? r.width : 0,
             lineBorderWidth: lStyle ? parseFloat(lStyle.borderTopWidth) : 0,
             titleWidth: title.getBoundingClientRect().width,
@@ -127,8 +170,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
         if width >= 760:
             assert 26 <= layout["replyWidth"] <= 36, layout
             assert layout["titleWidth"] >= layout["barWidth"] * 0.52, layout
-        if width < 760:
-            assert layout["clippedTitle"], layout
+        assert not layout["clippedTitle"], layout
         if screenshots:
             bar.scroll_into_view_if_needed()
             page.screenshot(path=Path(screenshots) / f"{shot}.png")
@@ -260,6 +302,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
 
     main.click()
     page.wait_for_function("(id) => botState.activeDetail?.matter?.source_fingerprint === 'task:' + id && page === 'bot'", arg=running)
+    expect(page.locator("#appTitlebar .bot-v4-top-crumb")).to_have_text(label)
     page.evaluate("() => handleBotCommand('botbacktochat')")
     expect(main).to_be_visible()
     main.press("Enter")
@@ -280,7 +323,7 @@ def main():
             providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
             providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-tkp', 'vmeg-tkp')")
-            title = "会话页附件预览与复制体验优化，覆盖桌面端、窄屏、长标题截断及键盘访问"
+            title = "优化附件预览与复制：覆盖桌面端、窄屏、长标题截断及键盘访问，确保两种主题下都可用"
             running = create_candidate(db, {"line": "vmeg-tkp", "title": title, "body": "验证聊天中的任务状态栏", "agent": "codex"})
             confirm(db, [{"id": running, "version": 1}])
             db.execute("UPDATE tasks SET status='running' WHERE id=?", (running,))
@@ -294,20 +337,21 @@ def main():
             confirm(db, [{"id": delivered, "version": 1}])
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (delivered,))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (delivered, "截图已整理", now()))
-            draft = create_candidate(db, {"line": "personal", "title": "整理交付说明", "body": "汇总验证记录", "agent": "codex"})
+            draft = create_candidate(db, {"line": "personal", "title": "Fix duplicate invoice charges on retry", "body": "On retry, only charge the invoice once.", "agent": "codex"})
             bot_hub.record_task_in_bot_thread(db, task_id=running, target_line="vmeg-tkp", confirmed=True, user_text="优化会话里的附件预览和复制体验。", store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, task_id=delivered, target_line="vmeg-tkp", confirmed=True, user_text=delivered_full_body, store_root=store.root)
-            bot_hub.record_task_in_bot_thread(db, candidate_id=draft, target_line="personal", user_text="准备一份交付说明草案。", store_root=store.root)
+            bot_hub.record_task_in_bot_thread(db, candidate_id=draft, target_line="personal", user_text="After going offline and retrying, the same invoice gets charged twice. Please fix it.", store_root=store.root)
             secretary_prep.sync_matters_from_sources(db, store_root=store.root)
             matter = secretary_store.find_matter_by_link(db, "task", running)
             secretary_graph.upsert_matter_graph(db, matter["id"], nodes=[
                 {"slug": "预览", "status": "done"},
                 {"slug": "复制", "status": "waiting"},
             ], replace=True)
-            single = create_candidate(db, {"line": "personal", "title": "修正侧栏入口", "body": "单任务", "agent": "codex"})
+            single = create_candidate(db, {"line": "personal", "title": "修复跨设…工作区与右侧浏览器面板联动问题",
+                                             "body": "原始输入\n\n结合上文：" + ORIGINAL_TITLE, "agent": "codex"})
             confirm(db, [{"id": single, "version": 1}])
             db.execute("UPDATE tasks SET status='running' WHERE id=?", (single,))
-            bot_hub.record_task_in_bot_thread(db, task_id=single, target_line="personal", confirmed=True, user_text="修正侧栏入口。", store_root=store.root)
+            bot_hub.record_task_in_bot_thread(db, task_id=single, target_line="personal", confirmed=True, user_text="修复跨设备的工作区联动。", store_root=store.root)
             secretary_prep.sync_matters_from_sources(db, store_root=store.root)
             single_matter = secretary_store.find_matter_by_link(db, "task", single)["id"]
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-followup-ui"), now() + 1800))

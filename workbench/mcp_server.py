@@ -416,15 +416,17 @@ class ScopedToolbox:
         "workflows", "knowledge", "knowledge_proposal", "goal_proposal", "schedule_proposal",
     )
 
-    def __init__(self, store: Store, line: str = "", thread_id: str = ""):
+    def __init__(self, store: Store, line: str = "", thread_id: str = "", *, task_id: str = "", exec_mode: str = "full"):
         self.store = store
         self.line = line or ""
         self.thread_id = thread_id or ""
+        self.task_id = str(task_id or "").strip()
+        self.exec_mode = str(exec_mode or "full").strip().lower()
         self.emitted_cards = []
 
     def schemas(self) -> list[dict]:
         """Return strictly read-only and draft-only tool schemas for LLM function calling & MCP."""
-        return [
+        base_tools = [
             {
                 "type": "function",
                 "function": {
@@ -652,6 +654,73 @@ class ScopedToolbox:
                 },
             },
         ]
+        if self.task_id and self.exec_mode != "sandbox":
+            base_tools.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_local_browser_status",
+                        "description": "查看本机日常浏览器受控标签组桥接就绪状态、当前任务已获授权的域名及所属工作线标签页。",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_local_browser_open",
+                        "description": "在已获授权的本机日常浏览器后台『Veeco · 工作线』标签组中打开指定网址（不抢焦点、不读磁盘 Cookie，仅限当前任务已授权域名）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "url": {"type": "string", "description": "要打开的 http/https 网址（须在已授权域名内）"},
+                            },
+                            "required": ["url"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_local_browser_act",
+                        "description": "对已授权本机浏览器『Veeco · 工作线』标签页执行结构化 DOM 读取或交互操作（每次调用均实时校验当前页面域名）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["navigate", "read_dom", "click_selector", "fill_selector", "wait_for_selector", "scroll_page", "press_key", "close_tab"],
+                                    "description": "要执行的页面操作",
+                                },
+                                "tab_id": {"type": "integer", "description": "目标标签页 ID（由 veeco_local_browser_open 返回）"},
+                                "url": {"type": "string", "description": "navigate 时的目标网址"},
+                                "selector": {"type": "string", "description": "click_selector / fill_selector / wait_for_selector / press_key 时的 CSS 选择器"},
+                                "value": {"type": "string", "description": "fill_selector 时填入的文本"},
+                                "submit": {"type": "boolean", "description": "fill_selector 后是否提交表单"},
+                                "key": {"type": "string", "description": "press_key 时的按键名（如 Enter、Escape、Tab）"},
+                                "dy": {"type": "integer", "description": "scroll_page 时的纵向滚动像素"},
+                                "timeout_ms": {"type": "integer", "description": "wait_for_selector 超时毫秒数（默认 5000）"},
+                            },
+                            "required": ["action", "tab_id"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_request_browser_auth",
+                        "description": "当内置隔离浏览器或 CLI 遇到 401/未登录墙时，登记结构化授权请求并向用户弹出一键授权卡片（使用本机已登录浏览器继续 / 在本工作线记住该域名 / 在右栏内置浏览器登录）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "url": {"type": "string", "description": "需要登录态访问的目标网址或域名（如 https://github.com/org/repo）"},
+                                "reason": {"type": "string", "description": "简短原因说明（如：GitHub API 返回 401 Bad credentials）"},
+                            },
+                            "required": ["url"],
+                        },
+                    },
+                },
+            ])
+        return base_tools
 
     def _add_card(self, kind: str, item_id: str = "", note: str = ""):
         entry = {"kind": kind, "id": item_id or "", "note": note or ""}
@@ -701,7 +770,79 @@ class ScopedToolbox:
             return self._veeco_org_directory(str(args.get("query") or ""))
         if name == "veeco_ask_peer":
             return self._veeco_ask_peer(args)
+        if self.task_id and self.exec_mode != "sandbox":
+            if name == "veeco_local_browser_status":
+                return self._veeco_local_browser_act("list_state", {})
+            if name == "veeco_local_browser_open":
+                return self._veeco_local_browser_act("open_tab", {"url": str(args.get("url") or "")})
+            if name == "veeco_local_browser_act":
+                act = str(args.get("action") or "").strip().lower()
+                params = {k: v for k, v in args.items() if k != "action" and v is not None}
+                return self._veeco_local_browser_act(act, params)
+            if name == "veeco_request_browser_auth":
+                return self._veeco_request_browser_auth(args)
         raise Problem(f"未授权的工具调用：{name}", 403)
+
+    def _veeco_local_browser_act(self, action: str, params: dict) -> dict:
+        if not self.task_id or self.exec_mode == "sandbox":
+            raise Problem("当前上下文不支持调用本地浏览器桥接", 403)
+        proxied = _hub_rpc_proxy(
+            "local_browser_action",
+            {
+                "task_id": self.task_id,
+                "line": self.line or "personal",
+                "browser_action": action,
+                "params": params,
+            },
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import browser_auth
+        with self.store.read() as db:
+            t_row = one(db, "SELECT id, line, status FROM tasks WHERE id=?", (self.task_id,))
+            if str(t_row["status"] or "") not in ("running", "remote"):
+                raise Problem("仅运行中任务可调用本地浏览器桥接", 403)
+            return browser_auth.execute_authorized_local_browser_action(
+                db,
+                task_id=self.task_id,
+                line=str(t_row["line"] or self.line or "personal"),
+                action=action,
+                params=params,
+            )
+
+    def _veeco_request_browser_auth(self, args: dict) -> dict:
+        if not self.task_id or self.exec_mode == "sandbox":
+            raise Problem("当前上下文不支持申请本地浏览器授权", 403)
+        url = str(args.get("url") or "").strip()
+        reason = str(args.get("reason") or "").strip()
+        proxied = _hub_rpc_proxy(
+            "request_browser_auth",
+            {
+                "task_id": self.task_id,
+                "line": self.line or "personal",
+                "url": url,
+                "reason": reason,
+            },
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import browser_auth
+        with self.store.tx() as db:
+            t_row = one(db, "SELECT id, line FROM tasks WHERE id=?", (self.task_id,))
+            rec = browser_auth.record_task_auth_request(
+                db,
+                task_id=self.task_id,
+                line=str(t_row["line"] or self.line or "personal"),
+                url=url,
+                reason=reason,
+            )
+        return {
+            "ok": True,
+            "queued_auth_card": True,
+            "domain": rec["domain"],
+            "url": rec["url"],
+            "note": "已登记本地浏览器一键授权请求。请直接简明说明当前阻塞点并结束本轮，工作台将自动向用户弹出『一键授权本机已登录浏览器继续』卡片。",
+        }
 
     def _veeco_org_directory(self, query: str = "") -> dict:
         line_id = self.line or "personal"
@@ -1127,6 +1268,10 @@ class ScopedToolbox:
             payload["criteria"] = criteria
         with self.store.tx() as db:
             cid = create_candidate(db, payload, source="Agent 起草", external="agent-" + uid())
+            tb_tid = str(getattr(self, "thread_id", "") or "").strip()
+            if tb_tid:
+                from . import bot_group as _bg_mcp
+                _bg_mcp.stamp_task_owner_from_thread(db, cid, tb_tid)
             if exec_mode in ("sandbox", "computer_use"):
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + cid, exec_mode))
             c = one(db, "SELECT id,line,title,flow,criteria,agent,reviewer,status,version FROM candidates WHERE id=?", (cid,))
@@ -1372,7 +1517,7 @@ def serve_stdio(
     task_id: str = "",
 ):
     """Run MCP stdio server loop until EOF."""
-    toolbox = ScopedToolbox(store, line=line)
+    toolbox = ScopedToolbox(store, line=line, task_id=task_id, exec_mode=exec_mode)
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
     while True:

@@ -275,7 +275,7 @@ class BotGroupCoreTests(unittest.TestCase):
                 {"name": "A线值班", "line": "line_a", "role": "负责 A 线稳定性与告警"},
                 store_root=self.store.root,
             )
-            ss.upsert_matter(
+            m_unowned_a = ss.upsert_matter(
                 db,
                 line="line_a",
                 bucket="todo",
@@ -283,6 +283,15 @@ class BotGroupCoreTests(unittest.TestCase):
                 title="A线支付回调异常飙升",
                 digest_md="需要确认是否回滚网关。",
             )
+            m_owned_sub_a = ss.upsert_matter(
+                db,
+                line="line_a",
+                bucket="todo",
+                sub_bucket="decision",
+                title="A线连接池上限扩容审批",
+                digest_md="由 A线值班 Bot 发起跟进。",
+            )
+            bot_group.stamp_matter_owner_bot(db, m_owned_sub_a["id"], sub_a["id"])
             ss.upsert_matter(
                 db,
                 line="line_b",
@@ -296,24 +305,28 @@ class BotGroupCoreTests(unittest.TestCase):
 
             members = {m["id"]: m for m in bot_group.list_members(db, store_root=self.store.root)}
             master = members["master"]
+            # Unowned external/master matters stay on master single-track; sub_a's owned matter stays on sub_a!
             self.assertEqual(master["matter_stats"]["todo"], 1)
             self.assertEqual(master["matter_stats"]["urgent"], 1)
             self.assertEqual(master["matter_stats"]["tracking"], 1)
+            self.assertIn(m_unowned_a["id"], master["owned_matter_ids"])
             sp_m = master["summary_panel"]
             self.assertNotIn("汇总各工作线与子 Bot 最新进度", sp_m["headline"])
             self.assertIn("A线支付回调异常飙升", sp_m["headline"])
             self.assertIn("待处理 1", sp_m["headline"])
             self.assertIn("推进中 1", sp_m["headline"])
             self.assertTrue(any("A线支付回调异常飙升" in h["text"] for h in sp_m["highlights"]))
+            self.assertFalse(any("A线连接池上限扩容审批" in h["text"] for h in sp_m["highlights"]))
 
             ma = members[sub_a["id"]]
             self.assertEqual(ma["matter_stats"]["todo"], 1)
             self.assertEqual(ma["matter_stats"]["tracking"], 0)
             sp_a = ma["summary_panel"]
             self.assertIn("连接池", sp_a["headline"])
-            # Must NOT leak line_b matter into line_a sub-bot highlights
+            # Must NOT leak master's line_a or line_b matters into sub_a highlights
             self.assertFalse(any("B线月度对账" in h["text"] for h in sp_a["highlights"]))
-            self.assertTrue(any("A线支付回调异常飙升" in h["text"] for h in sp_a["highlights"]))
+            self.assertFalse(any("A线支付回调异常飙升" in h["text"] for h in sp_a["highlights"]))
+            self.assertTrue(any("A线连接池上限扩容审批" in h["text"] for h in sp_a["highlights"]))
 
     def test_unbound_subbot_isolated_from_master_and_tracks_own_dispatched_matters(self):
         from workbench import secretary_store as ss
@@ -553,7 +566,7 @@ class BotGroupHttpApiTests(unittest.TestCase):
         self.assertEqual(master_idle["status"], "done")
 
         # 2. Unbound sub-bot dispatches a running task via /api/bot/thread/record-task:
-        #    response immediately includes bot_group with BOTH master and sub-bot in 'running'
+        #    single-track ownership lights up sub-bot in 'running' while keeping idle master in 'done'!
         st, created, _ = self._req(
             "POST",
             "/api/bot/group/members",
@@ -577,6 +590,7 @@ class BotGroupHttpApiTests(unittest.TestCase):
             "/api/bot/thread/record-task",
             {
                 "thread_id": sub_tid,
+                "bot_id": sub_id,
                 "user_text": "帮我把新寄样白名单都开开吧",
                 "line": "line_a",
                 "candidate_id": cid,
@@ -588,7 +602,7 @@ class BotGroupHttpApiTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("bot_group", rec)
         members_by_id = {m["id"]: m for m in rec["bot_group"]["members"]}
-        self.assertEqual(members_by_id["master"]["status"], "running")
+        self.assertEqual(members_by_id["master"]["status"], "done")
         self.assertEqual(members_by_id[sub_id]["status"], "running")
 
         # 3. JS _renderBotGroupRailButtonHtml: focusing master bot MUST keep .bot-status-pip.is-running,

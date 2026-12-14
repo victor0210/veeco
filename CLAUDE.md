@@ -10,10 +10,10 @@ Before reading or editing any code in this repository, **load and follow [.agent
    ```
 2. **Protected `master`, local `dev/pc` PC integration branch & Worktree isolation**: Never edit, commit, or push directly on `master` (blocked by `.githooks/pre-commit` & `pre-push`).
    - **Local PC unified dev/test branch (`dev/pc`)**: The main repo may stay checked out on local-only `dev/pc` for unified real-data testing on `127.0.0.1:8765` & `Veeco.app` (never auto-pushed; manually merged into `master` only at release time). When the user explicitly specifies developing directly on `dev/pc`, commit small atomic Conventional Commits on `dev/pc`; otherwise use isolated worktrees and merge verified branches into `dev/pc` via `make wt-land BRANCH=<branch>` (preserves existing worktrees).
-   - **Parallel / multi-agent isolated `git worktree`**: For parallel tasks or default isolated work, create a persistent sibling worktree & short-lived branch via:
+   - Use the branch the user explicitly names. Otherwise run `bash scripts/wt.sh default-base` and target the highest numeric `feat/veeco-vX.Y.Z` per `VEECO-COLLAB-005`. Reuse its worktree for solo work and isolate parallel tasks from that base.
      ```bash
      make wt-new BRANCH=<type>/<scope>-<slug>
-     # Creates ../veeco-worktrees/<type>-<scope>-<slug> (bases off dev/pc when present, else origin/master)
+     # Creates ../veeco-worktrees/<type>-<scope>-<slug> (explicit BASE takes precedence)
      ```
      Optionally clean merged worktrees only when desired via `make wt-clean` (preview) / `make wt-clean APPLY=1`.
 3. **Follow Veeco invariants**:

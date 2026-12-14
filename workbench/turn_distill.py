@@ -1344,7 +1344,7 @@ def evaluate_question_preflight(
         if i != rec_idx and str(o.get("label") or "").strip()
     ]
 
-    # 1. Explicit workflow guardrail block -> always ask user
+    # 1. Explicit workflow guardrail block or personal browser auth grant -> always ask user
     if kind == "guard_block":
         return {
             "action": "ask_user",
@@ -1354,6 +1354,18 @@ def evaluate_question_preflight(
             "reversible": False,
             "badge": "安全护栏确认",
             "reason": "触发工作流安全护栏，须经人工明确放行",
+            "chosen": "",
+            "alternatives": alternatives,
+        }
+    if kind == "browser_auth":
+        return {
+            "action": "ask_user",
+            "category": "missing_info",
+            "risk": "medium",
+            "cost": "low",
+            "reversible": True,
+            "badge": "浏览器登录态授权",
+            "reason": "访问个人已登录浏览器会话须经本人手动授权",
             "chosen": "",
             "alternatives": alternatives,
         }

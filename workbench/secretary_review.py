@@ -58,7 +58,7 @@ def compare(text, expected, second, project=None, choice=None):
     if action != "inspect" and second.get("request") != text:
         return Opinion(False)
     if action == "node_interject":
-        return Opinion(set(second) - {"use_previous"} == {"intent","request"}
+        return Opinion(set(second) - {"use_previous", "excluded_projects"} == {"intent", "request"}
                        and type(second.get("use_previous", False)) is bool)
     if action == "workspace" and second.get("slots") != ["schedule_proposal"]:
         return Opinion(False)
@@ -74,9 +74,9 @@ def compare(text, expected, second, project=None, choice=None):
     elif target.strip():
         return Opinion(False)
     allowed = {
-        "execute": {"intent", "request", "project", "summary", "flow", "constraints"},
+        "execute": {"intent", "request", "project", "excluded_projects", "summary", "title", "flow", "constraints", "auto_start", "draft_only"},
         "workspace": {"intent", "request", "project", "slots", "schedule"},
-        "select": {"intent", "request", "project", "choice", "basis"},
+        "select": {"intent", "request", "project", "choice", "basis", "draft_only", "auto_start", "answer", "reason", "note", "confidence"},
         "inspect": {"intent", "project", "relation", "terms", "grep", "path", "search", "line", "scope"},
     }
     return Opinion(action in allowed and set(second) <= allowed[action])

@@ -39,6 +39,10 @@ const BLOCKED_PREFIXES = [
   '/api/browser/ext/',
   '/api/desktop/',
   '/api/notch/',
+  '/api/peers/pair',
+  '/api/peers/remove',
+  '/api/peers/update',
+  '/api/peers/discover',
 ];
 
 const BLOCKED_EXACT = new Set([
@@ -77,6 +81,13 @@ export function classifySubpath(pathname) {
   const clean = String(pathname || '/');
   if (BLOCKED_EXACT.has(clean) || BLOCKED_PREFIXES.some((p) => clean.startsWith(p))) {
     return { allowed: false, status: 403, error: '该实时推流或桌面专享接口已在中继层禁用' };
+  }
+  if (clean.startsWith('/api/peers/') && clean.includes('/proxy/')) {
+    const subIdx = clean.indexOf('/proxy/');
+    const subPath = '/' + clean.slice(subIdx + '/proxy/'.length).replace(/^\/+/, '');
+    if (subPath.startsWith('/api/peers/') || BLOCKED_EXACT.has(subPath) || BLOCKED_PREFIXES.some((p) => subPath.startsWith(p))) {
+      return { allowed: false, status: 403, error: '禁止多跳跨机代理或受限桌面接口' };
+    }
   }
   if (clean === '/health' || clean.startsWith('/api/')) {
     return { allowed: true, status: 200, error: '' };

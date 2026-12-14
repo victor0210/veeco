@@ -33,6 +33,7 @@ bash scripts/verify.sh --ci
 - **三端静态白名单一致性**：核对 `static/index.html` 引入的顶层 `.js` / `.css` 在 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 三处均存在。
 - **版本单源一致性**：核对 `VERSION`、`desktop/electron/package.json`、`macos/ApliotApp/Info.plist` 版本号一致。
 - **Skill 自检**：校验 `.agents/skills/veeco-dev-skill/SKILL.md` YAML frontmatter、内部相对链接零断链，以及 `.claude`/`.codex`/`.gemini` 软链指向正确。
+- **开发分支选择（`VEECO-COLLAB-005`）**：`bash scripts/wt.sh default-base` 输出当前默认目标。`tests/test_collab_governance.py` 使用临时仓库校验数字版本排序、同版本本地优先、无匹配回退和显式 `BASE` 生成的实际提交。
 - **diff 级 CSP 与裸 `<select>` 门禁**：在 `--staged` 与 `--ci`（基于 `VEECO_DIFF_BASE` / `origin/master`）拦截新增的内联 `style=`、`data:`/`blob:` URL 与非受控 `<select>`。
 - **语法与测试**：全仓递归 `py_compile` + 前端/Electron/扩展/云中继 `node --check` + `node --test tests/weekly_preview.test.cjs` + `node --test relay/relay.test.mjs` + `python3 -m unittest discover -s tests`。
 

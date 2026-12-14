@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Veeco Tab Group Bridge",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "BaoCode-style local Chrome Tab Group bridge for Veeco: agents only access dedicated Veeco tab groups or tabs you explicitly share.",
   "permissions": [
     "activeTab",
@@ -13,7 +13,9 @@
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*",
-    "http://localhost:8765/*"
+    "http://localhost:8765/*",
+    "https://*/*",
+    "http://*/*"
   ],
   "background": {
     "service_worker": "background.js"

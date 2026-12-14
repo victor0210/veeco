@@ -1441,7 +1441,10 @@ function resolveSessionFollowupExecState(task,overrideAgent=''){
   const savedTaskAgent=(t.flow==='archive'||t.agent==='local')?'local':(String(t.agent||'auto').trim().toLowerCase()||'auto');
   const scene=taskComposerScene(t);
   const inherited=t.composer_models?.[scene];
-  const stageAgent=scene==='review'&&t.reviewer?t.reviewer:savedTaskAgent;
+  const isConcreteSaved=Boolean(savedTaskAgent&&savedTaskAgent!=='auto'&&savedTaskAgent!=='local'&&!savedTaskAgent.startsWith('route:'));
+  const rawRev=String(t.reviewer||'').trim().toLowerCase();
+  const effReviewer=(rawRev&&!(rawRev==='auto'&&isConcreteSaved))?rawRev:savedTaskAgent;
+  const stageAgent=scene==='review'?effReviewer:savedTaskAgent;
   const fallbackAgent=inherited?.agent||(stageAgent==='local'?'auto':stageAgent);
   const sameTask=Boolean(tid&&sessionFollowupTaskId===tid);
   const explicitOverride=String(overrideAgent||'').trim().toLowerCase();
@@ -1456,7 +1459,8 @@ function resolveSessionFollowupExecState(task,overrideAgent=''){
   if(agent!==fallbackAgent){
     return {agent,params:emptyModelParams()};
   }
-  return {agent,params:normalizeClientModelParams(inherited?.params||t.model_params)};
+  const baseParams=inherited?.params||(agent===savedTaskAgent?t.model_params:emptyModelParams());
+  return {agent,params:normalizeClientModelParams(baseParams)};
 }
 let _apMparamsTrigger=null;
 let _apMparamsScope='';
@@ -4706,8 +4710,14 @@ function _sbDisplayGoalTaskTitle(item, fallback=''){
   if(typeof resolveMatterDisplayTitle==='function')return resolveMatterDisplayTitle(item,raw);
   return raw;
 }
-function collectRecentSessionItems({scopeLine='',botLine=''}={}){
+function collectRecentSessionItems({scopeLine='',botLine='',ownerBotId=''}={}){
+  const cleanOwnerBot=String(ownerBotId||'').trim();
   const lineMatch=orgId=>(!scopeLine||orgId===scopeLine)&&(!botLine||orgId===botLine);
+  const ownerMatch=it=>{
+    if(!cleanOwnerBot)return true;
+    const eff=String(it?.effective_owner_bot_id||it?.owner_bot_id||'master').trim()||'master';
+    return eff===cleanOwnerBot;
+  };
   const priorityRows=[];
   const normalRows=[];
   const pushItem=it=>{
@@ -4715,7 +4725,7 @@ function collectRecentSessionItems({scopeLine='',botLine=''}={}){
     else normalRows.push(it);
   };
   for(const t of (data?.tasks||[])){
-    if(!t||!lineMatch(t.line||''))continue;
+    if(!t||!lineMatch(t.line||'')||!ownerMatch(t))continue;
     const tone=_taskRowTone(t);
     const archived=Boolean(t.archived_at);
     const pinnedAt=Number(t.pinned_at||0);
@@ -4727,6 +4737,7 @@ function collectRecentSessionItems({scopeLine='',botLine=''}={}){
       title:_sbDisplayGoalTaskTitle(t,t.title||t.current_title||'未命名任务'),
       currentTitle:_sbDisplayGoalTaskTitle(t,t.current_title||''),
       excerpt:sbTaskExcerpt(t),
+      background:t.background_activity,
       tone,
       archived,
       pinned_at:pinnedAt,
@@ -4736,7 +4747,7 @@ function collectRecentSessionItems({scopeLine='',botLine=''}={}){
     });
   }
   for(const c of (data?.candidates||[])){
-    if(!c||c.archived_at||!lineMatch(c.line||''))continue;
+    if(!c||c.archived_at||!lineMatch(c.line||'')||!ownerMatch(c))continue;
     pushItem({
       kind:'candidate',
       id:c.id,
@@ -4753,6 +4764,7 @@ function collectRecentSessionItems({scopeLine='',botLine=''}={}){
     });
   }
   for(const th of (data?.agent_threads||[])){
+    if(cleanOwnerBot&&cleanOwnerBot!=='master')continue;
     if(!th||th.archived_at||!lineMatch(th.line||''))continue;
     const pinnedAt=Number(th.pinned_at||0);
     pushItem({
@@ -4779,8 +4791,8 @@ function collectRecentSessionItems({scopeLine='',botLine=''}={}){
   normalRows.sort((a,b)=>(b.ts-a.ts)||(b.seq-a.seq));
   return {all:[...priorityRows,...normalRows],priorityCount:priorityRows.length};
 }
-function renderTaskHistory({scopeLine='',botLine='',selectedId='',selectedCandidateId='',selectedThreadId=''}={}){
-  const {all}=collectRecentSessionItems({scopeLine,botLine});
+function renderTaskHistory({scopeLine='',botLine='',ownerBotId='',selectedId='',selectedCandidateId='',selectedThreadId=''}={}){
+  const {all}=collectRecentSessionItems({scopeLine,botLine,ownerBotId});
   const visible=all.slice(0,taskHistoryLimit);
   const hideProject=Boolean(scopeLine||botLine);
   const visPriority=[];
@@ -4804,8 +4816,9 @@ function renderTaskHistory({scopeLine='',botLine='',selectedId='',selectedCandid
     const isCand=it.kind==='candidate';
     const isSel=isThread?(Boolean(selectedThreadId)&&it.id===selectedThreadId):(isCand?(Boolean(selectedCandidateId)&&it.id===selectedCandidateId):(Boolean(selectedId)&&it.id===selectedId));
     const project=it.orgId?lineName(it.orgId):'';
-    const fullStatus=[fullStatusMap[it.tone]||'任务',it.archived?tr('sidebar.archived',{},'已归档'):''].filter(Boolean).join(' · ');
-    const tagText=it.archived?tr('sidebar.archived',{},'已归档'):(tagLabelMap[it.tone]||'');
+    const activeLabel=it.background?backgroundLabel(it.background):'';
+    const fullStatus=[activeLabel||fullStatusMap[it.tone]||'任务',it.archived?tr('sidebar.archived',{},'已归档'):''].filter(Boolean).join(' · ');
+    const tagText=activeLabel||(it.archived?tr('sidebar.archived',{},'已归档'):(tagLabelMap[it.tone]||''));
     const tagCls=it.archived?' is-archived':(it.tone==='warn'?' is-danger':(isThread?' is-chat':''));
     const glyphHtml=isThread
       ?`<span class="bot-recent-glyph is-chat" aria-hidden="true">${ICONS.chat}</span>`
@@ -5148,10 +5161,22 @@ let _desktopTitlebarSlot=null;
 let _botTitlebarResizeObserver;
 let _botTitlebarBoundsRaf=0;
 let _taskIslandCacheVersion=0;
-let _taskIslandSnapCache=null;
+let _taskIslandSnapCache=new Map();
 function bumpTaskIslandSnapshotCache(){
   _taskIslandCacheVersion++;
-  _taskIslandSnapCache=null;
+  _taskIslandSnapCache.clear();
+}
+function getActiveTitlebarClusterBotId(){
+  if(typeof page==='undefined'||(page!=='bot'&&page!=='today'))return '';
+  if(typeof botState==='undefined'||!botState||botState.rightMode!=='chat')return '';
+  const members=Array.isArray(botState.workspace?.bot_group?.members)
+    ?botState.workspace.bot_group.members
+    :(Array.isArray(data?.bot?.members)?data.bot.members:(Array.isArray(data?.bot_group?.members)?data.bot_group.members:[]));
+  if(!members.some(m=>m&&!m.is_master&&m.id!=='master'))return '';
+  return String(botState.activeBotId||'master').trim()||'master';
+}
+if(typeof window!=='undefined'){
+  window.getActiveTitlebarClusterBotId=getActiveTitlebarClusterBotId;
 }
 function _syncTaskIslandSurfaceTone(barEl){
   if(typeof document==='undefined')return false;
@@ -5193,9 +5218,24 @@ function _islandIsAttentionSeen(stateObj,kind,id,obj){
   if(typeof notchSeenRecent!=='undefined'&&notchSeenRecent&&notchSeenRecent.get(key)===sig)return true;
   return false;
 }
-function getInAppTaskIslandSnapshot(stateObj){
+function getInAppTaskIslandSnapshot(stateObj,opts={}){
   const st=stateObj||(typeof data!=='undefined'?data:null);
-  const flash=(typeof _taskIslandFlash!=='undefined'&&_taskIslandFlash&&_taskIslandFlash.text)?_taskIslandFlash:null;
+  const filterBotId=String(opts?.botId||'').trim();
+  const scopeKey=filterBotId||'__all__';
+  const rawFlash=(typeof _taskIslandFlash!=='undefined'&&_taskIslandFlash&&_taskIslandFlash.text)?_taskIslandFlash:null;
+  let flash=rawFlash;
+  if(flash&&filterBotId){
+    let fOwner=String(flash.ownerBotId||'').trim();
+    if(!fOwner&&flash.taskId&&st){
+      const fTask=(Array.isArray(st.tasks)?st.tasks:[]).find(x=>x&&String(x.id)===String(flash.taskId));
+      const fCand=!fTask?(Array.isArray(st.candidates)?st.candidates:[]).find(x=>x&&String(x.id)===String(flash.taskId)):null;
+      if(fTask||fCand){
+        fOwner=String((fTask||fCand).effective_owner_bot_id||(fTask||fCand).owner_bot_id||'master').trim()||'master';
+      }
+    }
+    if(fOwner&&fOwner!==filterBotId)flash=null;
+    else if(!fOwner&&filterBotId!=='master')flash=null;
+  }
   const physicalNotchEnabled=st?.notch_pet?st.notch_pet.enabled!==false:true;
   if(!st){
     return {
@@ -5205,18 +5245,23 @@ function getInAppTaskIslandSnapshot(stateObj){
     };
   }
   const seenSize=typeof notchSeenRecent!=='undefined'&&notchSeenRecent?notchSeenRecent.size:0;
-  const c=_taskIslandSnapCache;
+  const c=_taskIslandSnapCache.get(scopeKey);
   if(c&&c.st===st&&c.flash===flash&&c.ver===_taskIslandCacheVersion&&c.seenSize===seenSize&&c.notchSeen===st.notch_seen&&c.physicalNotchEnabled===physicalNotchEnabled){
     return c.snap;
   }
+  const matchOwner=item=>{
+    if(!filterBotId)return true;
+    const eff=String(item?.effective_owner_bot_id||item?.owner_bot_id||'master').trim()||'master';
+    return eff===filterBotId;
+  };
   const tasks=Array.isArray(st.tasks)?st.tasks:[];
   const cands=Array.isArray(st.candidates)?st.candidates:[];
-  const gates=Array.isArray(st.pending_workflow_gates)?st.pending_workflow_gates:[];
+  const gates=(filterBotId&&filterBotId!=='master')?[]:(Array.isArray(st.pending_workflow_gates)?st.pending_workflow_gates:[]);
   const attention=[];
   const review=[];
   const running=[];
   for(const t of tasks){
-    if(!t||t.archived_at)continue;
+    if(!t||t.archived_at||!matchOwner(t))continue;
     const status=String(t.status||'');
     const rsn=String(t.reason||'').trim();
     const isWaitApproval=status==='waiting'&&(rsn==='plan_confirm'||rsn==='agent_question');
@@ -5253,7 +5298,7 @@ function getInAppTaskIslandSnapshot(stateObj){
     }
   }
   for(const c of cands){
-    if(!c||c.archived_at||(c.status&&c.status!=='pending'))continue;
+    if(!c||c.archived_at||(c.status&&c.status!=='pending')||!matchOwner(c))continue;
     if(_islandIsAttentionSeen(st,'candidate',c.id,c))continue;
     attention.push({
       id:String(c.id),kind:'candidate',bucket:'attention',status:'pending',
@@ -5288,7 +5333,7 @@ function getInAppTaskIslandSnapshot(stateObj){
     flash,physicalNotchEnabled,
     hasActivity:totalCount>0||Boolean(flash),
   };
-  _taskIslandSnapCache={st,flash,ver:_taskIslandCacheVersion,seenSize,notchSeen:st.notch_seen,physicalNotchEnabled,snap};
+  _taskIslandSnapCache.set(scopeKey,{st,flash,ver:_taskIslandCacheVersion,seenSize,notchSeen:st.notch_seen,physicalNotchEnabled,snap});
   return snap;
 }
 function _renderTaskIslandTriggerHtml(snap,{inCluster=false,islandOpen=false}={}){
@@ -5498,7 +5543,8 @@ function renderAppTitlebar(){
   const ctxInTitlebar=ctxPanelOpen&&!browserInTitlebar;
   const ctxMaximized=Boolean(ws&&ws.classList.contains('ctx-maximized'));
   const hasBotPill=Boolean(slot?.customCrumbHtml&&slot.customCrumbHtml.includes('bot-tb-pill'));
-  const islandSnap=!mob&&!ctxMaximized?getInAppTaskIslandSnapshot(data):null;
+  const clusterBotId=hasBotPill&&typeof getActiveTitlebarClusterBotId==='function'?getActiveTitlebarClusterBotId():'';
+  const islandSnap=!mob&&!ctxMaximized?getInAppTaskIslandSnapshot(data,clusterBotId?{botId:clusterBotId}:undefined):null;
   const showIsland=Boolean(islandSnap&&islandSnap.hasActivity);
   const showBotCluster=Boolean(hasBotPill&&showIsland);
   const isTaskDetail=page==='session'||(slot?.isBotUnified&&['matter','task','tracking'].includes(botState.rightMode));
@@ -5547,6 +5593,21 @@ function renderAppTitlebar(){
     <div class="tb-right-wrap">
       ${pageActionsHtml}
       <div class="tb-right">
+        ${(()=>{
+          const peerActive=typeof activePeerId!=='undefined'&&Boolean(activePeerId);
+          const peerList=typeof localPeersRoster!=='undefined'&&Array.isArray(localPeersRoster)?localPeersRoster:[];
+          const ovPeers=typeof peersOverviewState!=='undefined'&&Array.isArray(peersOverviewState.peers)?peersOverviewState.peers:[];
+          const hasPeers=peerActive||peerList.length>0||ovPeers.length>0;
+          if(!hasPeers||mob)return '';
+          const hostOpen=Boolean(document.getElementById('apHostSwitcherPopover'));
+          const curPeer=peerActive?(typeof getActivePeerRecord==='function'?getActivePeerRecord():null):null;
+          const selfLbl=(typeof peersOverviewState!=='undefined'&&peersOverviewState.self?.display_name)||localHostTerminal?.device_name||localHostTerminal?.hostname||'本机';
+          const pillLbl=peerActive?(curPeer?.name||'远端电脑'):selfLbl;
+          const totalAttn=typeof peersOverviewState!=='undefined'?Number(peersOverviewState.total_attention||0):0;
+          const attnChip=totalAttn>0?`<span class="tb-host-attn">${totalAttn>99?'99+':totalAttn}</span>`:'';
+          const backBtn=peerActive?`<button type="button" class="tb-host-back-btn" data-cmd="switchpeer" data-key="" data-tip="一键切回本机工作台" data-tip-pos="bottom">切回本机</button>`:'';
+          return `<div class="tb-host-cluster">${backBtn}<button type="button" class="tb-host-pill ${peerActive?'is-remote':''} ${hostOpen?'is-active':''}" data-cmd="hostswitcher" data-tip="切换多端电脑工作台与跨机待拍板" data-tip-pos="bottom" aria-haspopup="dialog" aria-expanded="${hostOpen}"><i class="tb-host-dot ${peerActive?'is-remote':'is-local'}" aria-hidden="true"></i><span class="tb-host-lbl truncate">${esc(pillLbl)}</span>${attnChip}${ICONS.chevronDown}</button></div>`;
+        })()}
         ${(page==='session'||page==='agent')?`<button type="button" class="tb-btn ${sessionMenuOpen?'is-active':''}" data-cmd="sessionmenu" data-tip="当前会话更多操作" data-tip-pos="bottom" aria-label="当前会话更多操作" aria-expanded="${sessionMenuOpen}">${ICONS.moreDots}</button>`:''}
         <button type="button" class="tb-btn ${overviewOpen?'is-active':''}" data-cmd="artifacts" data-tip="项目总览与文件产物" data-tip-pos="bottom" aria-label="项目总览与文件产物" aria-expanded="${overviewOpen}">${ICONS.overview}</button>
         ${(page==='office'||page==='skins')?`<button type="button" class="tb-btn ${omniOpen?'is-active':''}" data-cmd="tbofficeomni" data-tip="展开/收起底部指令栏" data-tip-pos="bottom" aria-label="展开或收起底部指令栏" aria-pressed="${omniOpen}">${ICONS.panelBottom}</button>`:''}
@@ -6093,7 +6154,12 @@ function todoBlockedCard(t){
   const isReleaseVerify=/回执|核实|核对|发布/.test(reasonRaw);
   let acts='';
   if(takeover){
-    acts=`<button type="button" class="btn-sm primary" data-cmd="takeoverlive" data-key="${esc(takeover.slot)}:${esc(t.id)}">${ICONS.laptop}<span>立即实时接管</span></button>`+
+    const lbDom=String(t.takeover?.local_browser_domain||'').trim();
+    const lbBtn=(lbDom&&!(typeof activePeerId!=='undefined'&&activePeerId))
+      ?`<button type="button" class="btn-sm primary" data-cmd="grantlocalbrowser" data-key="${esc(t.id)}:${esc(lbDom)}">使用本机已登录浏览器 (${esc(lbDom)})</button>`
+      :'';
+    acts=lbBtn+
+      `<button type="button" class="btn-sm ${lbBtn?'btn-ghost':'primary'}" data-cmd="takeoverlive" data-key="${esc(takeover.slot)}:${esc(t.id)}">${ICONS.laptop}<span>立即实时接管</span></button>`+
       `<button type="button" class="btn-sm btn-ghost" data-cmd="takeovervisible" data-key="${esc(takeover.slot)}:${esc(t.id)}">弹出窗口</button>`+
       `<button type="button" class="btn-sm btn-ghost" data-cmd="takeoverresume" data-key="${esc(t.id)}">继续执行</button>`;
   }else if(isReleaseVerify){
@@ -6377,7 +6443,7 @@ function cleanMdUrlSpec(rawSpec){
   return spec.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/,'').trim();
 }
 function isSafeLocalImageUrl(url){
-  return /^\/api\/office\/upload\/[0-9a-f]{24}$/.test(url)||/^\/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i.test(url);
+  return /^\/api\/(?:peers\/[^/?#]+\/proxy\/api\/)?office\/upload\/[0-9a-f]{24}(?:\?[^#]*)?$/.test(url)||/^\/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i.test(url);
 }
 function withImageCopy(preview,variant=''){
   return `<span class="image-copy-wrap${variant?' '+variant:''}">${preview}<button type="button" class="image-copy-btn" data-image-copy aria-label="复制图片" data-tip="复制图片"><span aria-hidden="true">${ICONS.copy}</span></button></span>`;
@@ -7140,7 +7206,10 @@ function markdown(text,opts={}){
     s=s.replace(/<br\s*\/?>/gi,()=>stash('<br>',' '));
     s=s.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g,(full,alt,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
-      if(isSafeLocalImageUrl(url))return stash(withImageCopy(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(url)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img-inline" src="${esc(url)}" alt="${esc(alt)}" loading="lazy"></button>`,'is-inline'),alt);
+      if(isSafeLocalImageUrl(url)){
+        const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
+        return stash(withImageCopy(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img-inline" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`,'is-inline'),alt);
+      }
       if(/^https?:\/\//i.test(url))return stash(`<a class="md-ext-img" href="${esc(url)}" target="_blank" rel="noopener noreferrer">🖼 ${esc(alt||'查看图片')} ↗</a>`,alt);
       return stash(esc(full),alt);
     });
@@ -7229,7 +7298,8 @@ function markdown(text,opts={}){
       const renderStandaloneImg=(altRaw,specRaw)=>{
         const alt=altRaw.trim(),url=cleanMdUrlSpec(specRaw);
         if(isSafeLocalImageUrl(url)){
-          const preview=withImageCopy(`<button type="button" class="md-img-trigger" data-cmd="imgpreview" data-key="${esc(url)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img" src="${esc(url)}" alt="${esc(alt)}" loading="lazy"></button>`);
+          const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
+          const preview=withImageCopy(`<button type="button" class="md-img-trigger" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`);
           return `<figure class="md-figure">${preview}${alt?`<figcaption title="${esc(alt)}">${esc(alt)}</figcaption>`:''}</figure>`;
         }
         return null;
@@ -7377,7 +7447,7 @@ function readerView(t){
   const readerDoneLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';
   const readerTitle=_sbDisplayGoalTaskTitle(t);
   return topbar(readerDoneLbl==='已交付'?'交付阅读':'结果阅读',topActs,readerTitle)+
-    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="reader-paper"><div class="reader-meta-line">${org(t.line)}<span class="reader-meta-sep">·</span>${pill(readerDoneLbl,'ok')}<span class="reader-meta-sep">·</span><span>${esc(target)}</span><span class="reader-meta-sep">·</span><span>${time(d.created)}</span></div><h2 class="reader-title">${esc(readerTitle)}</h2><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div></article></section>
+    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="reader-paper"><div class="reader-meta-line">${org(t.line)}<span class="reader-meta-sep">·</span>${backgroundButton(data.tasks.find(x=>x.id===t.id))||pill(readerDoneLbl,'ok')}<span class="reader-meta-sep">·</span><span>${esc(target)}</span><span class="reader-meta-sep">·</span><span>${time(d.created)}</span></div><h2 class="reader-title">${esc(readerTitle)}</h2><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div></article></section>
     <aside class="audit"><h2>交付凭证</h2>${contract('交付时间',time(d.created))}${contract('交付目的地',target)}${t.release?contract('外部回执',t.release.receipt||'待核对'):''}<details data-disclosure="hash"><summary>内容校验 · SHA-256</summary><code class="hash">${esc(d.hash)}</code></details><h2>执行与验收轨迹</h2>${t.steps.map(s=>`<div class="tl-item"><span class="tl-dot">✓</span><div><strong>${esc(phases[s.stage]||('阶段 '+(s.stage+1)))}</strong>${hint((names[s.agent]||s.agent)+' · '+time(s.created))}</div></div>`).join('')}
     ${t.comparison.expected?hint('预判 · '+t.comparison.expected+'　实际 · '+t.comparison.actual):''}${auditDetails(t)}</aside></div>`;
 }
@@ -8274,11 +8344,171 @@ function settingsView(opts={}){
       title:'交付目标',desc:'验收通过的成果默认留在本工作台，也可按组织线授权外部发送/归档位置',
       sections:[['',[{icon:ICONS.fileText,name:'本工作台',tag:'默认',desc:'默认交付位置，支持在线阅读、对比与下载产物',tone:'ok',label:'默认'},
         ...targets.map(t=>({icon:ICONS.sendOut,name:t.name,tag:t.kind,desc:lineName(t.line)+' · 授权回写目标',tone:'ok',label:'已授权'}))]]]},
-    {id:'set-sec-devices',navLabel:'设备与安全',navIcon:ICONS.shield,navCount:(data.devices||[]).length?String((data.devices||[]).length):'',
-      title:'设备与安全',desc:'管理当前配对的手机伴侣、远程 SSH 执行节点、按需页面/桌面授权与运行环境',
+    {id:'set-sec-devices',navLabel:'设备与安全',navIcon:ICONS.shield,navCount:((data.devices||[]).length+(typeof localPeersRoster!=='undefined'?localPeersRoster.length:0))?String((data.devices||[]).length+(typeof localPeersRoster!=='undefined'?localPeersRoster.length:0)):'',
+      title:'设备与安全',desc:'管理多台电脑双向互联、手机多机切换、本机浏览器登录态复用与运行环境',
       actions:button('连接手机与配对','connectmobile','','btn-sm')+button('添加 SSH 节点','sshnew','','btn-sm')+(staleDesktopCount?button(`清理旧桌面会话 (${staleDesktopCount})`,'cleanupdevices','','btn-sm subtle'):''),
+      customBody:(()=>{
+        if(normalizeSettingsSection(settingsSection)==='set-sec-devices'&&typeof loadDevicesSecurityState==='function'&&typeof browserAuthPolicyState!=='undefined'&&!browserAuthPolicyState.loaded&&!browserAuthPolicyState.loading){
+          setTimeout(()=>loadDevicesSecurityState(false),0);
+        }
+        const isPeerRemote=typeof activePeerId!=='undefined'&&Boolean(activePeerId);
+        const selfDisp=esc((typeof peersOverviewState!=='undefined'&&peersOverviewState.self?.display_name)||localHostTerminal?.device_name||data?.terminal?.device_name||data?.terminal?.hostname||'本机 Mac');
+        const peersList=(typeof peersOverviewState!=='undefined'&&Array.isArray(peersOverviewState.peers)&&peersOverviewState.peers.length)?peersOverviewState.peers:(typeof localPeersRoster!=='undefined'?localPeersRoster:[]);
+        const discovered=(typeof lanDiscoveredPeers!=='undefined'&&Array.isArray(lanDiscoveredPeers))?lanDiscoveredPeers:[];
+        const peerRowsHtml=peersList.length
+          ?peersList.map(p=>{
+            const isAct=typeof activePeerId!=='undefined'&&activePeerId===p.id;
+            const isOn=p.status==='online';
+            const chLbl=p.active_channel==='lan'?'局域网直连':(p.active_channel==='relay'?'云中继':(p.active_channel==='remote'?'Tailscale':'离线'));
+            const scopeLbl=p.access_scope==='lines'?`同事协作线 (${(p.allowed_lines||[]).join(', ')||'受限'})`:'本人设备 · 全部工作线';
+            const latLbl=isOn&&p.last_latency_ms?` · ${p.last_latency_ms}ms`:'';
+            const statLbl=isOn?`运行 ${Number(p.running_count||0)} · 待拍板 ${Number(p.attention_count||0)}`:(p.status==='unauthorized'?'凭证已失效，需重新配对':'当前不可达');
+            return `<div class="set-mesh-peer-row ${isAct?'is-active':''}">
+              <div class="set-mesh-peer-main">
+                <div class="set-mesh-peer-head">
+                  <span class="host-pop-dot ${isOn?'is-ok':(p.status==='unauthorized'?'is-warn':'is-off')}" aria-hidden="true"></span>
+                  <strong>${esc(p.name)}</strong>
+                  <span class="set-mesh-chip">${esc(chLbl)}${esc(latLbl)}</span>
+                  <span class="set-mesh-chip is-muted">${esc(scopeLbl)}</span>
+                </div>
+                <small>${esc(statLbl)}${p.lan_url?` · ${esc(p.lan_url)}`:''}</small>
+              </div>
+              <div class="set-mesh-peer-acts">
+                <button type="button" class="btn-sm ${isAct?'btn-ghost':'primary'}" data-cmd="switchpeer" data-key="${esc(isAct?'':p.id)}">${isAct?'切回本机':'进入工作台'}</button>
+                <button type="button" class="btn-sm subtle" data-cmd="removepeer" data-key="${esc(p.id)}">解除互联</button>
+              </div>
+            </div>`;
+          }).join('')
+          :`<div class="set-mesh-empty">尚未互联其他电脑。可点击「连接其他电脑」输入对方配对码（勾选双向互配后一步互通），或点击「生成配对码」授权本人设备与同事协作工作线。</div>`;
+        const discHtml=discovered.length
+          ?`<div class="set-mesh-disc">
+              <span class="set-mesh-disc-lbl">局域网发现 (${discovered.length})：</span>
+              ${discovered.map(d=>`<button type="button" class="btn-sm btn-ghost" data-cmd="connectpeer" title="${esc(d.lan_url||d.host||'')}">${ICONS.laptop}<span>${esc(d.name||d.host||'Veeco Mac')} · 去配对</span></button>`).join('')}
+            </div>`
+          :'';
+        const meshPanel=`<div class="set-mesh-panel">
+          <div class="set-mesh-top">
+            <div class="set-mesh-self">
+              <strong>多端电脑互联</strong>
+              <small>本机名称：<span class="mono">${selfDisp}</span> <button type="button" class="set-inline-act" data-cmd="setdevicename">改名</button> · 切换查看其他电脑时，本机后台任务与桌宠保持独立运行</small>
+            </div>
+            <div class="set-mesh-top-acts">
+              ${!isPeerRemote
+                ?`<button type="button" class="btn-sm primary" data-cmd="scopedpairmodal">生成配对码</button>
+                  <button type="button" class="btn-sm" data-cmd="connectpeer">连接其他电脑</button>
+                  <button type="button" class="btn-sm btn-ghost" data-cmd="discoverlanpeers">扫描局域网</button>`
+                :`<button type="button" class="btn-sm primary" data-cmd="switchpeer" data-key="">切回本机 (${selfDisp})</button>`}
+            </div>
+          </div>
+          <div class="set-mesh-list">${peerRowsHtml}</div>
+          ${discHtml}
+        </div>`;
+        if(isPeerRemote)return meshPanel;
+        const bState=(typeof browserAuthPolicyState!=='undefined'&&browserAuthPolicyState)||{};
+        const probe=bState.probe||{};
+        const curMode=String(bState.global_default_mode||'ask_on_auth_wall');
+        const extReady=Boolean(probe.ext_connected||probe.extension_connected);
+        const browsers=Array.isArray(probe.installed_browsers)?probe.installed_browsers:[];
+        const browserList=browsers.map(b=>b.browser||b.label||b.id).filter(Boolean);
+        const fullBrowserNames=browserList.join(' / ')||'未检测到 Chromium 浏览器';
+        const shortBrowserNames=browserList.length>2
+          ?`${browserList.slice(0,2).join(' / ')} 等 ${browserList.length} 款浏览器`
+          :fullBrowserNames;
+        const connNames=Array.isArray(probe.connected_browsers)&&probe.connected_browsers.length
+          ?probe.connected_browsers.join(' / ')
+          :'';
+        const extDir=String(probe.extension_dir||'extensions/veeco-tab-bridge');
+        const guideOpen=Boolean(bState.guideOpen);
+        const modePickerHtml=richPicker({
+          id:'browserAuthDefaultModePicker',
+          name:'global_default_mode',
+          title:'复用本机浏览器登录态默认策略',
+          ariaLabel:'复用本机浏览器登录态默认策略',
+          layout:'detailed',
+          align:'right',
+          options:[
+            {value:'ask_on_auth_wall',label:'遇未登录时询问（推荐）',shortLabel:'遇未登录时询问',desc:'默认走右栏内置隔离浏览器；遇 401/未登录自动探测本机浏览器并弹出 1 键授权卡',selected:curMode==='ask_on_auth_wall'},
+            {value:'auto_allowlist',label:'白名单域名自动借用',shortLabel:'白名单域名自动借用',desc:'当前工作线白名单内的域名直接复用本机浏览器后台 Tab Group，其余域名遇登录墙询问',selected:curMode==='auto_allowlist'},
+            {value:'isolated_only',label:'仅用内置隔离浏览器',shortLabel:'仅内置隔离浏览器',desc:'从不探测或连接本机日常浏览器，所有网页均在右栏隔离环境手动登录',selected:curMode==='isolated_only'},
+          ],
+        });
+        const allLines=Array.isArray(data?.lines)?data.lines:[];
+        const fallbackLineId=allLines.some(l=>l.id==='personal')?'personal':(allLines[0]?.id||'personal');
+        const activeBauthLine=(bState.selectedLine&&allLines.some(l=>l.id===bState.selectedLine))
+          ?bState.selectedLine
+          :((typeof line==='string'&&line&&line!=='all'&&allLines.some(l=>l.id===line))?line:fallbackLineId);
+        const lOpts=allLines.map(l=>({value:l.id,label:l.name,shortLabel:l.name,dot:orgDotClass(l.id),selected:l.id===activeBauthLine}));
+        const linePickerHtml=lOpts.length?richPicker({
+          id:'browserAuthLinePicker',
+          name:'bauth_line',
+          title:'选择生效工作线',
+          ariaLabel:'选择生效工作线',
+          layout:'compact',
+          extraClass:'set-bauth-line-picker',
+          btnClass:'set-bauth-line-btn',
+          options:lOpts,
+        }):'';
+        const ruleRows=Array.isArray(bState.rules)?bState.rules:[];
+        const rulesHtml=ruleRows.length
+          ?`<div class="set-bauth-rules">${ruleRows.map(r=>`<div class="set-bauth-rule">
+              <span class="set-bauth-rule-main">${org(r.line)}<strong class="mono">${esc(r.domain)}</strong><span class="set-mesh-chip">${r.channel==='isolated'?'强制隔离浏览器':'自动复用本机已登录会话'}</span></span>
+              <button type="button" class="btn-sm subtle" data-cmd="browserauthdel" data-key="${esc(r.line)}:${esc(r.id||r.domain)}">移除</button>
+            </div>`).join('')}</div>`
+          :`<div class="set-bauth-empty">暂无预设域名。任务遇到未登录网页时可在对话卡片一键「记住该域名」，也可在此提前添加（如 <code class="md-inline-code">github.com</code>）。</div>`;
+        const extBarHtml=`<div class="set-bauth-ext-bar ${extReady?'is-ok':''}">
+          <div class="set-bauth-ext-info">
+            <span class="host-pop-dot ${extReady?'is-ok':'is-warn'}" aria-hidden="true"></span>
+            <div class="set-bauth-ext-copy">
+              ${extReady
+                ?`<strong>扩展桥已连接${connNames?`（${esc(connNames)}）`:''}</strong><span>后台 Veeco 标签组就绪，需要时可安静借用已登录会话</span>`
+                :`<strong>浏览器扩展未连接</strong><span title="${esc(fullBrowserNames)}">已检测到 ${esc(shortBrowserNames)} · 首次使用需加载扩展（约 30 秒）</span>`}
+            </div>
+          </div>
+          <div class="set-bauth-ext-acts">
+            ${!extReady
+              ?`<button type="button" class="btn-sm" data-cmd="browserextreveal">打开扩展目录</button>
+                <button type="button" class="btn-sm btn-ghost" data-cmd="browserextguide" aria-expanded="${guideOpen}">${guideOpen?'收起步骤':'安装步骤'}</button>
+                <button type="button" class="btn-sm btn-ghost" data-cmd="browserauthprobe">重新检测</button>`
+              :`<button type="button" class="btn-sm btn-ghost" data-cmd="browserauthprobe">重新检测</button>`}
+          </div>
+        </div>
+        ${(guideOpen&&!extReady)?`<div class="set-bauth-guide">
+          <div class="set-bauth-step"><span>1. 在日常浏览器地址栏打开 <code class="md-inline-code">chrome://extensions</code> 并开启右上角「开发者模式」</span><button type="button" class="btn-sm btn-ghost" data-copy-val="chrome://extensions">复制地址</button></div>
+          <div class="set-bauth-step"><span>2. 点击「加载已解压的扩展程序」，选择 Veeco 扩展目录</span><div class="set-bauth-step-acts"><button type="button" class="btn-sm btn-ghost" data-cmd="browserextreveal">打开目录</button><button type="button" class="btn-sm btn-ghost" data-copy-val="${esc(extDir)}">复制路径</button></div></div>
+          <div class="set-bauth-step"><span>3. 加载完成后扩展会自动连接本机 Veeco，点击右上角「重新检测」确认连接</span></div>
+        </div>`:''}`;
+        const bauthPanel=`<div class="set-bauth-panel">
+          <div class="set-bauth-head">
+            <div>
+              <strong>复用本机浏览器登录态</strong>
+              <small>当内置隔离浏览器遇到未登录网页时，按域名借用日常浏览器的已登录会话（后台专属标签组运行，不读钥匙串、不复制 Cookie）</small>
+            </div>
+            <div class="set-bauth-mode">${modePickerHtml}</div>
+          </div>
+          ${extBarHtml}
+          <div class="set-bauth-allow-sec">
+            <div class="set-bauth-subhead">
+              <strong>免询问域名白名单</strong>
+              <small>加入后，对应工作线访问该网站将自动借用本机已登录会话，无需每次确认</small>
+            </div>
+            <div class="set-bauth-add-bar">
+              ${linePickerHtml}
+              <input id="browserAuthDomainInput" type="text" class="set-bauth-input" placeholder="输入免询问域名，如 github.com 或 feishu.cn">
+              <button type="button" class="btn-sm set-bauth-add-btn" data-cmd="browserauthadd">添加域名</button>
+            </div>
+            ${rulesHtml}
+          </div>
+        </div>`;
+        return meshPanel+bauthPanel;
+      })(),
       sections:[
-        ['已配对终端',(data.devices||[]).map(d=>({icon:deviceRowIcon(d.name),name:d.name,desc:d.current?'正在使用的这台设备':'配对到期 '+time(d.until),tone:d.current?'ok':'info',label:d.current?'当前设备':'已配对',action:d.current?'':button('断开设备','revoke',d.id,'btn-sm subtle')}))],
+        ['已配对终端',(data.devices||[]).map(d=>{
+          const scopeDesc=d.access_scope==='lines'
+            ?`协作受限（仅工作线：${(d.allowed_lines||[]).map(lineName).join('、')||'无'}）`
+            :'全部工作线权限';
+          const baseDesc=d.current?'正在使用的这台设备':`配对到期 ${time(d.until)}`;
+          return {icon:deviceRowIcon(d.name),name:d.name,tag:d.access_scope==='lines'?'协作受限':'全量权限',desc:`${baseDesc} · ${scopeDesc}`,tone:d.current?'ok':(d.access_scope==='lines'?'warn':'info'),label:d.current?'当前设备':'已配对',action:d.current?'':button('断开设备','revoke',d.id,'btn-sm subtle')};
+        })],
         ['运行环境与移动推送',[platRow,relayRow]],
         ['远程 SSH 执行节点（Linux / macOS）',sshRows],
         ['按需单页授权与桌面接管',[browserScopeRow,...tabRows,...rScreenRows]],
@@ -8396,7 +8626,7 @@ function renderSettingsModal(){
   const diagOpen=Boolean(sm.querySelector('.set-diag-fold')?.open);
   const advOpen=Boolean(sm.querySelector('.lw-model-adv')?.open);
   const prevProvId=sm.querySelector('#standaloneProviderPicker')?.value||'';
-  const draftIds=['standaloneModelInput','standaloneBaseUrl','standaloneApiKey','standaloneConnLabel','standaloneContextCustom','standalonePinInput','standaloneMaxTokens','standaloneTemperature','standaloneTopP','standaloneThinkingBudget','standaloneTimeoutSec','standaloneAuthHeader','standaloneExtraHeaders','standaloneExtraBody','standalonePriceIn','standalonePriceOut','standalonePriceCache'];
+  const draftIds=['standaloneModelInput','standaloneBaseUrl','standaloneApiKey','standaloneConnLabel','standaloneContextCustom','standalonePinInput','standaloneMaxTokens','standaloneTemperature','standaloneTopP','standaloneThinkingBudget','standaloneTimeoutSec','standaloneAuthHeader','standaloneExtraHeaders','standaloneExtraBody','standalonePriceIn','standalonePriceOut','standalonePriceCache','browserAuthDomainInput'];
   const drafts={};
   for(const id of draftIds){
     const el=document.getElementById(id);
@@ -9223,7 +9453,7 @@ function formatUserTextWithTaskRefs(visibleText,taskRefs){
   out+=fmtSeg(text.slice(last),last===0);
   return out;
 }
-function renderCfUserTurn(text,atts,extraHtml='',quotes=[],extraTaskRefIds=[]){
+function renderCfUserTurn(text,atts,extraHtml='',quotes=[],extraTaskRefIds=[],{foldLongPrompt=false}={}){
   const raw=String(text||'');
   const idx=raw.search(/\n\n---\n(?:延续参考对话|延续参考任务|当前聚焦上下文)：/);
   const trimmed=idx>0?raw.slice(0,idx).trimEnd():raw;
@@ -9245,7 +9475,14 @@ function renderCfUserTurn(text,atts,extraHtml='',quotes=[],extraTaskRefIds=[]){
   const rawVisible=ctxParsed.cleanText;
   const visibleText=isAutoAttachmentPlaceholder(rawVisible,atts)?'':rawVisible;
   const bodyHtml=visibleText?formatUserTextWithTaskRefs(visibleText,mergedTaskRefs):'';
-  const bubbleHtml=bodyHtml?`<div class="cf-user-pill">${bodyHtml}</div>`:'';
+  let bubbleHtml=bodyHtml?`<div class="cf-user-pill">${bodyHtml}</div>`:'';
+  if(foldLongPrompt&&visibleText.length>4000){
+    const chars=Array.from(visibleText);
+    if(chars.length>4000){
+      const preview=esc(chars.slice(0,180).join('').replace(/\s+/g,' ').trimEnd());
+      bubbleHtml=`<details class="cf-user-pill session-long-prompt"><summary><span>${preview}… 展开全文</span><span>收起全文</span></summary>${bodyHtml}</details>`;
+    }
+  }
   return `<div class="cf-user">${renderCfQuoteRefs(quotes)}${renderCfAttachments(atts)}${ctxHtml}${annHtml}${bubbleHtml}${extraHtml}</div>`;
 }
 
@@ -9618,17 +9855,38 @@ function handleComposerPasteEvent(ev,meta){
     }
     if(plain&&inputEl)insertTextAtInputCursor(inputEl,plain);
   };
+  const relayLocalAttachmentsToActivePeer=async atts=>{
+    if(!(typeof activePeerId!=='undefined'&&activePeerId)||!Array.isArray(atts)||!atts.length)return atts;
+    const out=[];
+    for(const a of atts){
+      try{
+        const resp=await fetch(a.url,{credentials:'same-origin'});
+        if(!resp.ok)continue;
+        const blob=await resp.blob();
+        const f=new File([blob],a.filename||'paste.png',{type:a.mime||blob.type||'application/octet-stream'});
+        const kind=isVideoAttachment(a)?'video':(isImageAttachment(a)?'image':'file');
+        const up=await uploadOfficeBinaryFile(f,targetLine,kind);
+        const remoteAtt=up?.attachment||(Array.isArray(up?.attachments)?up.attachments[0]:null);
+        if(remoteAtt)out.push(remoteAtt);
+      }catch{}
+    }
+    return out;
+  };
   const importViaClipboardMedia=(fallbackOpts={})=>{
     if(typeof api!=='function'){
       fallbackNoMedia(fallbackOpts);
       return;
     }
-    api('/api/composer/clipboard-media',{line:targetLine}).then(res=>{
-      const atts=(res&&res.ok&&Array.isArray(res.attachments))?res.attachments:[];
+    const localStageLine=(typeof activePeerId!=='undefined'&&activePeerId)?'personal':targetLine;
+    api('/api/composer/clipboard-media',{line:localStageLine},{localHost:true}).then(async res=>{
+      let atts=(res&&res.ok&&Array.isArray(res.attachments))?res.attachments:[];
       if(atts.length){
-        appendUploadedComposerAttachments(atts,scope,{...meta,line:targetLine});
-        if(plainTrim&&!isImgPlaceholder)insertCleanedPlain();
-        return;
+        atts=await relayLocalAttachmentsToActivePeer(atts);
+        if(atts.length){
+          appendUploadedComposerAttachments(atts,scope,{...meta,line:targetLine});
+          if(plainTrim&&!isImgPlaceholder)insertCleanedPlain();
+          return;
+        }
       }
       fallbackNoMedia(fallbackOpts);
     }).catch(()=>{
@@ -9640,12 +9898,16 @@ function handleComposerPasteEvent(ev,meta){
       importViaClipboardMedia(fallbackOpts);
       return;
     }
-    api('/api/composer/import-local-files',{line:targetLine,paths}).then(res=>{
-      const atts=(res&&res.ok&&Array.isArray(res.attachments))?res.attachments:[];
+    const localStageLine=(typeof activePeerId!=='undefined'&&activePeerId)?'personal':targetLine;
+    api('/api/composer/import-local-files',{line:localStageLine,paths},{localHost:true}).then(async res=>{
+      let atts=(res&&res.ok&&Array.isArray(res.attachments))?res.attachments:[];
       if(atts.length){
-        appendUploadedComposerAttachments(atts,scope,{...meta,line:targetLine});
-        if(plainTrim&&!isImgPlaceholder)insertCleanedPlain();
-        return;
+        atts=await relayLocalAttachmentsToActivePeer(atts);
+        if(atts.length){
+          appendUploadedComposerAttachments(atts,scope,{...meta,line:targetLine});
+          if(plainTrim&&!isImgPlaceholder)insertCleanedPlain();
+          return;
+        }
       }
       importViaClipboardMedia(fallbackOpts);
     }).catch(()=>{
@@ -10658,19 +10920,21 @@ function removeComposerAttachment(scope,aid,scopeKey=''){
 }
 
 function renderComposerAttItemHtml(a,rmAttrName,rmAttrVal){
+  const aUrl=typeof peerAssetUrl==='function'?peerAssetUrl(a.url):a.url;
+  const pUrl=a.poster_url?(typeof peerAssetUrl==='function'?peerAssetUrl(a.poster_url):a.poster_url):'';
   if(isVideoAttachment(a)){
     const dur=formatVideoDuration(a.duration);
-    const thumbHtml=a.poster_url
-      ?`<img src="${esc(a.poster_url)}" alt="${esc(a.filename||'视频')}">`
+    const thumbHtml=pUrl
+      ?`<img src="${esc(pUrl)}" alt="${esc(a.filename||'视频')}">`
       :`<span class="att-video-fallback">${ICONS.video}</span>`;
     return `<div class="composer-att-item is-video">
-      <button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'视频')}" data-poster="${esc(a.poster_url||'')}" title="点击播放视频：${esc(a.filename||'视频')}">${thumbHtml}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur?`<span class="att-video-dur">${esc(dur)}</span>`:''}</button>
+      <button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||'视频')}" data-poster="${esc(pUrl)}" title="点击播放视频：${esc(a.filename||'视频')}">${thumbHtml}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur?`<span class="att-video-dur">${esc(dur)}</span>`:''}</button>
       <button type="button" class="composer-att-rm" ${rmAttrName}="${esc(rmAttrVal)}" data-att-id="${esc(a.id)}" aria-label="移除视频">×</button>
     </div>`;
   }
   if(isImageAttachment(a)){
     return `<div class="composer-att-item">
-      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img src="${esc(a.url)}" alt="${esc(a.filename||'图片')}"></button>
+      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img src="${esc(aUrl)}" alt="${esc(a.filename||'图片')}"></button>
       <button type="button" class="composer-att-rm" ${rmAttrName}="${esc(rmAttrVal)}" data-att-id="${esc(a.id)}" aria-label="移除附件">×</button>
     </div>`;
   }
@@ -10716,7 +10980,8 @@ async function uploadOfficeBinaryFile(file,targetLine,kind='video'){
     :undefined;
   const rawType=String(file?.type||'').trim().toLowerCase();
   const ctype=rawType&&rawType!=='application/json'?rawType:'application/octet-stream';
-  const res=await fetch('/api/office/upload',{
+  const uploadUrl=typeof peerApiPath==='function'?peerApiPath('/api/office/upload'):'/api/office/upload';
+  const res=await fetch(uploadUrl,{
     method:'POST',
     headers:{
       'Content-Type':ctype,
@@ -11249,6 +11514,13 @@ function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
   const nextTopbar=nextShell.querySelector('header.session-topbar');
   if(curTopbar&&nextTopbar&&curTopbar.innerHTML!==nextTopbar.innerHTML){
     curTopbar.innerHTML=nextTopbar.innerHTML;
+  }
+  const oldActivity=curWs.querySelector(':scope > .task-background');
+  const newActivity=nextWs.querySelector(':scope > .task-background');
+  if(oldActivity&&!newActivity)oldActivity.remove();
+  else if(newActivity&&oldActivity?.outerHTML!==newActivity.outerHTML){
+    if(oldActivity)oldActivity.replaceWith(newActivity);
+    else curSc.before(newActivity);
   }
   curSc.dataset.tab=nextSc.dataset.tab||'';
   curSc.dataset.taskStatus=nextSc.dataset.taskStatus||'';

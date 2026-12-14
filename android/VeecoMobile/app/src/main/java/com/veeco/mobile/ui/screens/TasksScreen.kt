@@ -67,6 +67,7 @@ fun TasksScreen(
 ) {
     val c = VeecoTheme.colors
     val ui by store.ui.collectAsState()
+    val conn by store.connection.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     var selectedSegment by remember(ui.selectedLineID) { mutableStateOf(TaskSegment.ALL) }
@@ -217,6 +218,22 @@ fun TasksScreen(
                                     onClick = { store.selectLine(org.id); showLineMenu = false }
                                 )
                             }
+                            if (conn.savedHosts.size > 1) {
+                                HorizontalDivider()
+                                conn.savedHosts.forEach { host ->
+                                    val isCur = conn.profile?.stableId == host.stableId
+                                    DropdownMenuItem(
+                                        text = { Text("电脑：${host.hostname}") },
+                                        leadingIcon = {
+                                            Icon(if (isCur) Icons.Rounded.CheckCircle else Icons.Rounded.LaptopMac, null)
+                                        },
+                                        onClick = {
+                                            showLineMenu = false
+                                            store.connection.switchHost(host.stableId)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -343,6 +360,61 @@ fun TasksScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if ((overview || segment == TaskSegment.PENDING) && query.isEmpty() && ui.crossHostAttention.isNotEmpty()) {
+                    item(key = "cross_host_attn") {
+                        SectionLabel("其他电脑待拍板 (${ui.crossHostAttention.size})")
+                        Spacer(Modifier.height(6.dp))
+                        VeecoCard(borderColor = c.warn.copy(alpha = 0.32f)) {
+                            ui.crossHostAttention.take(6).forEachIndexed { idx, item ->
+                                if (idx > 0) HorizontalDivider(color = c.separator)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .clickable { store.connection.switchHost(item.hostId) },
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                item.hostName,
+                                                color = c.secondaryInk,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                item.badge,
+                                                color = c.warn,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Text(
+                                            item.title,
+                                            color = c.ink,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(
+                                                item.subtitle,
+                                                color = c.secondaryInk,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text("切换", color = c.secondaryInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = c.tertiaryInk, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
                 if (overview && completed.isNotEmpty()) {
                     item(key = "recent") {
                         Row(

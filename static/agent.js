@@ -207,7 +207,6 @@ function formatKbMentionsHtml(rawText, { mode = 'pill', atStart = true, lineId =
     const escTok=esc(tokText);
     out+=esc(text.slice(last,sp.start));
     let extraCls=sp.tone?(' '+sp.tone):'';
-    let dataAttr='';
     if(mode==='backdrop'){
       const prev=i>0?merged[i-1]:null;
       const next=i+1<merged.length?merged[i+1]:null;
@@ -219,10 +218,8 @@ function formatKbMentionsHtml(rawText, { mode = 'pill', atStart = true, lineId =
       if(!chAfter||chAfter==='\n')extraCls+=' is-open-right';
       else if(next&&next.start-sp.end===1&&text[sp.end]===' ')extraCls+=' is-adj-right';
       else if(chAfter!==' '&&chAfter!=='\t')extraCls+=' is-tight-right';
-      if(tokText.length>40)extraCls+=' is-wrap-long';
-      else dataAttr=` data-hl="${escTok}"`;
     }
-    out+=`<${tag} class="${cls}${extraCls}"${dataAttr}>${escTok}</${tag}>`;
+    out+=`<${tag} class="${cls}${extraCls}">${escTok}</${tag}>`;
     last=sp.end;
   }
   out+=esc(text.slice(last));
@@ -254,6 +251,7 @@ function _syncComposerCaretSolidState(el,spansOpt){
   wrap.classList.toggle('is-caret-on-solid',onSolid);
 }
 
+const _composerSpellcheck=new WeakMap();
 function syncKbMentionBackdrop(el){
   if(!el||!el.matches?.('textarea[data-kb-mention="1"]'))return;
   const wrap=el.closest?.('.kb-mention-wrap');
@@ -263,7 +261,20 @@ function syncKbMentionBackdrop(el){
   const val=el.value||'';
   const html=formatKbMentionsHtml(val,{mode:'backdrop',lineId});
   backdrop.innerHTML=html;
-  const hasHl=html.includes('kb-mention-hl');
+  const hasHl=Boolean(backdrop.querySelector('.kb-mention-hl'));
+  // Native spelling markers can paint through transparent text in Electron.
+  const typingSlash=val.includes('/')&&window.slashTokenAtCursor?.(el);
+  if(hasHl||typingSlash){
+    if(el.spellcheck){
+      _composerSpellcheck.set(el,el.getAttribute('spellcheck'));
+      el.spellcheck=false;
+    }
+  }else if(_composerSpellcheck.has(el)){
+    const original=_composerSpellcheck.get(el);
+    if(original===null)el.removeAttribute('spellcheck');
+    else el.setAttribute('spellcheck',original);
+    _composerSpellcheck.delete(el);
+  }
   wrap.classList.toggle('has-kw-hl',hasHl);
   _syncComposerCaretSolidState(el);
   if(el.clientWidth>0&&el.offsetWidth>el.clientWidth+1){
@@ -548,7 +559,7 @@ function renderInlineCard(card){
       ${card.summary?`<p class="hint">${esc(String(card.summary).slice(0,220))}</p>`:''}
       ${crits.length?`<ul class="bot-goal-bp-crits">${crits.map(c=>`<li>${esc(c)}</li>`).join('')}</ul>`:''}
       <div class="bot-card-actions">
-        <button type="button" class="btn-sm primary" data-cmd="botgoalopenproposal" data-line="${esc(card.line||'personal')}" data-title="${esc(card.title||'')}" data-intent="${esc(card.intent||card.title||'')}">拆解并立项</button>
+        <button type="button" class="btn-sm primary" data-cmd="botgoalopenproposal" data-line="${esc(card.line||'personal')}" data-title="${esc(card.title||'')}" data-intent="${esc(card.intent||card.title||'')}">立项并聊方案</button>
       </div>
     </article>`;
   }
@@ -1178,9 +1189,9 @@ function renderTaskCoreConversation(live, detail, opts = {}){
         <button type="button" class="cf-fork-origin-btn truncate" data-cmd="session" data-key="task:${esc(forkOrigin.parent_task)}" title="${esc('返回原会话：'+(forkOrigin.parent_title||'原任务'))}">${esc(forkOrigin.parent_title||'原会话')} · 第 ${Number(forkOrigin.round||1)} 轮 ↗</button>
       </div>`
     :'';
+  const promptText=latestUser?.text||t.body||t.title||'';
   const cleanLatestText=typeof stripSystemContextFooter==='function'
-    ?stripSystemContextFooter(latestUser?.text||t.body||t.title||'')
-    :String(latestUser?.text||t.body||t.title||'');
+    ?stripSystemContextFooter(promptText):String(promptText);
   sessionTurnItems.push({id:curAnchorId,text:cleanLatestText,at:Number(latestUser?.at||t.created||0),kind:''});
   const materialAttIds=new Set();
   for(const ev of (detail?.events||[])){
@@ -1204,8 +1215,15 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
   ].filter(Boolean).join('');
   const latestRefTaskIds=Array.isArray(latestUser?.referenced_task_ids)?latestUser.referenced_task_ids:[];
-  const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
-    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:'',latestUser?.quotes||[],latestRefTaskIds
+  let promptMeta=runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:'';
+  if(hasDelivery&&(customCriteria||hasExtDest)){
+    const label=customCriteria?(hasExtDest?'验收标准与交付目标':'验收标准'):'交付目标';
+    promptMeta=`<details class="session-prompt-more cf-trace cf-trace-right"><summary>${label} ›</summary>
+      <div class="cf-trace-body"><div class="theater-meta-chips">${runMetaChips}</div></div>
+    </details>`;
+  }
+  const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(
+    promptText,latestAtts,promptMeta,latestUser?.quotes||[],latestRefTaskIds,{foldLongPrompt:true}
   )}</div>`;
 
   const engineWarn=!engOk&&!['done','running','publishing'].includes(t.status)
@@ -1217,28 +1235,6 @@ function renderTaskCoreConversation(live, detail, opts = {}){
   if(hasDelivery){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
     const bodyContent=detail.delivery.body;
-    const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
-    const promptFooterIdx=rawPromptText.search(/\n\n---\n(?:延续参考对话|延续参考任务|当前聚焦上下文)：/);
-    const promptBaseText=promptFooterIdx>0?rawPromptText.slice(0,promptFooterIdx).trimEnd():rawPromptText;
-    const promptAnn=typeof parseUiAnnotationsFromText==='function'?parseUiAnnotationsFromText(promptBaseText):{payload:null,cleanText:promptBaseText};
-    const promptCtx=typeof parseComposerCtxFromText==='function'?parseComposerCtxFromText(promptAnn.payload?promptAnn.cleanText:promptBaseText):{cleanText:promptBaseText,folders:[],browsers:[],taskRefs:[]};
-    const hasPromptRichCtx=Boolean(promptCtx.folders.length||promptCtx.browsers.length||promptCtx.taskRefs.length||promptAnn.payload||latestRefTaskIds.length);
-    const curAsk=(roundCount>1||forkOrigin||hasPromptRichCtx)?rawPromptText:t.title;
-    const needPromptDetails=rawPromptText!==String(curAsk||'').trim()||Boolean(customCriteria)||hasExtDest;
-    const promptMetaChips=[
-      execModeChip(t.exec_mode),
-      customCriteria?`<span class="chip">验收：${esc(customCriteria)}</span>`:'',
-      hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
-    ].filter(Boolean).join('');
-    const promptMeta=needPromptDetails
-      ?`<details class="session-prompt-more cf-trace cf-trace-right"><summary>原文与验收标准 ›</summary>
-        <div class="cf-trace-body">
-          <pre class="theater-raw">${esc(latestUser?.text||t.body||t.title)}</pre>
-          ${promptMetaChips?`<div class="theater-meta-chips">${promptMetaChips}</div>`:''}
-        </div>
-      </details>`
-      :'';
-    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(curAsk,latestAtts,promptMeta,latestUser?.quotes||[],latestRefTaskIds)}</div>`;
     const latestRoundAt=Number(latestUser?.at||0);
     let supIdx=0;
     const curRoundSupplementsHtml=(detail?.events||[]).filter(ev=>{
@@ -1282,7 +1278,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
       ${leadBannerHtml}
       ${forkOriginHtml}
       ${priorThreadHtml}
-      ${promptStrip}
+      ${userPromptCard}
       ${curRoundSupplementsHtml}
       <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${todoCardHtml}
@@ -1304,7 +1300,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
       ${leadBannerHtml}
       ${forkOriginHtml}
       ${priorThreadHtml}
-      ${promptStrip}
+      ${userPromptCard}
       ${curRoundSupplementsHtml}
       <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${planCardHtml}
@@ -1451,8 +1447,12 @@ function renderTaskCoreConversation(live, detail, opts = {}){
   const curFollowParams=followExec.params;
   const scene=taskComposerScene(t);
   const inherited=t.composer_models?.[scene];
-  const activeCfgAgent=inherited?.agent||(scene==='review'&&t.reviewer?t.reviewer:savedTaskAgent);
-  const activeCfgParams=normalizeClientModelParams(inherited?.params||t.model_params);
+  const savedNorm=String(savedTaskAgent||'auto').trim().toLowerCase();
+  const isConcreteSaved=Boolean(savedNorm&&savedNorm!=='auto'&&savedNorm!=='local'&&!savedNorm.startsWith('route:'));
+  const rawRev=String(t.reviewer||'').trim().toLowerCase();
+  const effReviewer=(rawRev&&!(rawRev==='auto'&&isConcreteSaved))?rawRev:savedNorm;
+  const activeCfgAgent=inherited?.agent||(scene==='review'?effReviewer:savedNorm);
+  const activeCfgParams=normalizeClientModelParams(inherited?.params||(activeCfgAgent===savedNorm?t.model_params:{}));
   const taskProjDef=(t.line&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(t.line):null;
   const followTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curFollowAgent,curFollowParams,taskProjDef.agent,taskProjDef.params));
   const activeTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(activeCfgAgent,activeCfgParams,taskProjDef.agent,taskProjDef.params));
@@ -1651,6 +1651,7 @@ function sessionView(){
     </div>
   </header>
   <div class="session-workspace">
+    ${backgroundButton(live)}
     <div class="session-scroll" id="sessionScroll" data-task-id="${esc(t.id)}" data-task-status="${esc(t.status)}" data-task-reason="${esc(t.reason||'')}" data-tab="${hasDelivery?'result':'process'}">${streamBody}</div>
     ${typeof renderTurnDotRail==='function'?renderTurnDotRail(sessionTurnItems,'sessionScroll'):''}
     <footer class="session-composer${qaDockHtml?' has-qa-dock':''}">${qaDockHtml}${composerHtml}</footer>

@@ -334,7 +334,13 @@ def _classify_goal_pulse_item(g: dict[str, Any]) -> dict[str, Any]:
     is_lagging = time_pct >= 35 and pct < 100 and (time_pct - pct) >= 20 and st != "done"
     has_risk = st == "blocked" or blocked_cnt > 0 or is_overdue or is_lagging or len(risk_chain) > 0
 
-    if st == "done":
+    if st == "planning":
+        state = "not_started"
+        state_label = "待定稿启动" if nodes else "方案共创中"
+        prio = 3
+        first_launch_node = None
+        focus_node = nodes[0] if nodes and isinstance(nodes[0], dict) else None
+    elif st == "done":
         state = "done"
         state_label = "已达成"
         prio = 4
@@ -373,10 +379,16 @@ def _classify_goal_pulse_item(g: dict[str, Any]) -> dict[str, Any]:
         parts_stat.append(f"阻塞 {blocked_cnt}")
     if done_cnt and len(parts_stat) < 3:
         parts_stat.append(f"已完成 {done_cnt}")
-    node_summary = " · ".join(parts_stat) if parts_stat else "尚未拆解子节点"
+    node_summary = " · ".join(parts_stat) if parts_stat else ("待聊方案拆解节点" if st == "planning" else "尚未拆解子节点")
 
     detail_text = ""
-    if state == "risk":
+    if st == "planning":
+        detail_text = (
+            f"已草拟 {len(nodes)} 项节点，可在共创区微调后定稿启动"
+            if nodes
+            else "已立项，先与 Vixi 沟通方案并生成计划树"
+        )
+    elif state == "risk":
         blk_reason = str(g.get("blocked_task_reason") or "").strip()
         blk_node = next((n for n in nodes if isinstance(n, dict) and n.get("status") == "blocked"), None)
         if blk_node:
@@ -733,7 +745,7 @@ class _OwnedWorkspace:
 
 
 def _owned_workspace(db, member, line):
-    from . import bot_hub
+    from . import bot_group, bot_hub
 
     # Include previous conversations of this same Bot, excluding threads since reassigned.
     owner = member["id"]
@@ -743,7 +755,12 @@ def _owned_workspace(db, member, line):
         LEFT JOIN meta m ON m.key=? || t.id
         WHERE coalesce(b.id,m.value)=?
     """, (bot_hub.BOT_THREAD_OWNER_META_PREFIX, owner))}
-    ids = set()
+    ownership = bot_group.collect_bot_source_ownership(db)
+    ids = {
+        cid
+        for cid, eff_owner in (ownership.get("effective_task_owners") or {}).items()
+        if eff_owner == owner
+    }
     variables = ",".join("?" for _ in threads) or "NULL"
     for (raw,) in db.execute(f"""SELECT cards FROM agent_messages WHERE thread IN ({variables})
                              AND role='assistant' AND cards NOT IN ('','[]')""", tuple(threads)):
@@ -1437,7 +1454,7 @@ def _unwrap_single_json_fence(raw: str) -> str:
     return s
 
 
-def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None):
+def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024):
     from . import line_routing, providers
 
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
@@ -1466,7 +1483,7 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         if proto == "openai" and "JSON" in sys_prompt and not payload.get("response_format"):
             payload["response_format"] = {"type": "json_object"}
         if not payload.get("max_tokens"):
-            payload["max_tokens"] = 1024
+            payload["max_tokens"] = max(256, int(max_tokens or 1024))
         try:
             resp = providers.call_provider_chat(pcfg, payload)
             choice = (resp.get("choices") or [{}])[0]
@@ -1481,7 +1498,7 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         return None
 
     # Only launch adapters that support tool-free conversation.
-    if engine_spec.get("kind") != "cli":
+    if engine_spec.get("kind") not in ("cli", "custom_cli"):
         return None
 
     cli_id = str(engine_spec.get("cli_id") or "").strip().lower()
@@ -1653,6 +1670,28 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             )
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:claude", (model or "claude")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    if cli_id == "gemini":
+        cmd = [bin_path, "-p", full_prompt]
+        if model:
+            cmd.extend(["-m", model])
+        try:
+            proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                return proc.stdout.strip(), "cli-light:gemini", (model or "gemini")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    if engine_spec.get("kind") == "custom_cli":
+        cmd = [bin_path, "-p", full_prompt]
+        try:
+            proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                return proc.stdout.strip(), f"cli-light:{cli_id or 'custom'}", (model or cli_id or "custom")
         except (OSError, subprocess.SubprocessError):
             pass
         return None

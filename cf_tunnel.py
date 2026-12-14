@@ -206,7 +206,15 @@ def cloudflare_handler(
             path = urlsplit(self.path).path
             if path == "/health":
                 # Minimal health check without leaking subsystem or local host details
-                self.reply(200, {"ok": True})
+                from workbench import app_update, device_identity
+                ident = device_identity.get_device_identity(store.root)
+                self.reply(200, {
+                    "ok": True,
+                    "version": app_update.current_version(),
+                    "remote_gateway": True,
+                    "device_id": ident["device_id"],
+                    "device_name": ident["display_name"],
+                })
                 return
 
             if gateway_proxy.is_blocked_remote_path(path):

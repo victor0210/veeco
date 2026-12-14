@@ -385,7 +385,7 @@ function mobileFeedItems(filter = mobileCodexState.filter) {
     const isWait = t.status === 'waiting' || t.status === 'paused';
     const isQuestion = t.status === 'waiting' && t.reason === 'agent_question';
     const isPlanConfirm = t.status === 'waiting' && t.reason === 'plan_confirm';
-    const isRunning = ['queued', 'running', 'publishing'].includes(t.status);
+    const isRunning = Boolean(t.background_activity) || ['queued', 'running', 'publishing'].includes(t.status);
     const needsAttention = !isArch && (isBlocked || isReview || isWait);
     out.push({
       kind: 'task',
@@ -555,6 +555,7 @@ function renderMobileRowRight(it) {
   else if (it.isQuestion) parts.push('<span class="mc-row-badge is-warn">待回答</span>');
   else if (it.isPlanConfirm) parts.push('<span class="mc-row-badge is-cand">待批计划</span>');
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
+  else if (it.task?.background_activity) parts.push(`<span class="mc-row-badge is-run">${backgroundLabel(it.task.background_activity)}</span>`);
   else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
   else if (it.isRunning) parts.push('<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>进行中</span></span>');
   else if (it.status === 'paused') parts.push('<span class="mc-row-tag">已暂停</span>');
@@ -766,6 +767,7 @@ function _renderMobileInlineGoalsHtml(goals) {
     let badgeTxt = '推进中';
     let badgeCls = '';
     if (g.status === 'done') { badgeTxt = '已达成'; badgeCls = 'is-ok'; }
+    else if (g.status === 'planning') { badgeTxt = '方案共创中'; badgeCls = 'is-accent'; }
     else if (blk > 0) { badgeTxt = `${blk} 处卡点`; badgeCls = 'is-warn'; }
     else if (pend > 0) { badgeTxt = `${pend} 项待确认`; badgeCls = 'is-warn'; }
     else if (g.status === 'paused') { badgeTxt = '已暂停'; badgeCls = 'is-muted'; }
@@ -921,13 +923,19 @@ function renderMobileFeedRow(it) {
 
 function mobileBoardOverview(deck, goals) {
   const items = mobileFeedItems('all').filter(it => it.kind === 'task');
-  const recent = items.filter(it => it.status === 'done').slice(0, 2);
+  const recent = items.filter(it => it.status === 'done' && !it.isRunning).slice(0, 2);
   const running = items.filter(it => it.isRunning);
   const paused = items.filter(it => it.status === 'paused');
   const section = (label, content, action = '') => `<section class="mc-action-deck" aria-label="${label}">`+
     `<div class="mc-deck-head"><span class="mc-deck-title">${label}</span>${action}</div>${content}</section>`;
   const more = '<button type="button" class="mc-deck-toggle" data-cmd="mdelivfilter" data-key="all">查看全部 ›</button>';
-  return (recent.length ? section('近期完成', recent.map(renderMobileFeedRow).join(''), more) : '') +
+  const peerAttnItems = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.attention_items))
+    ? peersOverviewState.attention_items.filter(it => it && it.peer_id !== (typeof activePeerId !== 'undefined' ? activePeerId : ''))
+    : [];
+  const peerAttnHtml = peerAttnItems.length
+    ? section(`其他电脑待拍板 (${peerAttnItems.length})`, `<div class="mc-peer-attn-list">${peerAttnItems.slice(0, 4).map(it => `<button type="button" class="mc-feed-row mc-peer-attn-row" data-cmd="peerjumpitem" data-key="${esc(it.peer_id)}:${esc(it.kind === 'candidate' ? 'candidate' : 'task')}:${esc(it.id)}"><span class="mc-row-left"><span class="mc-peer-chip">${esc(it.peer_name)}</span><span class="mc-row-title truncate">${esc(it.title)}</span></span><span class="mc-row-meta"><span class="mc-row-badge is-warn">${esc(it.badge || '待拍板')}</span></span></button>`).join('')}</div>`)
+    : '';
+  return peerAttnHtml + (recent.length ? section('近期完成', recent.map(renderMobileFeedRow).join(''), more) : '') +
     renderMobileActionDeckHtml(deck) +
     (running.length ? section('进行中', running.map(renderMobileFeedRow).join('')) : '') +
     (paused.length ? section('已暂停', paused.map(renderMobileFeedRow).join('')) : '') +
@@ -1087,6 +1095,35 @@ function mobileTerminalView() {
       `</div>`
     : '';
 
+  const isPeerRemote = typeof activePeerId !== 'undefined' && Boolean(activePeerId);
+  const peersList = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.peers) && peersOverviewState.peers.length)
+    ? peersOverviewState.peers
+    : (typeof localPeersRoster !== 'undefined' && Array.isArray(localPeersRoster) ? localPeersRoster : []);
+  const selfName = (typeof peersOverviewState !== 'undefined' && peersOverviewState.self?.display_name)
+    || (typeof localHostTerminal !== 'undefined' && (localHostTerminal?.device_name || localHostTerminal?.hostname))
+    || term.hostname || term.display_addr || '主连接电脑';
+  const peerSwitcherHtml = (peersList.length > 0 || isPeerRemote)
+    ? `<section class="mc-peer-roster-card" aria-label="多电脑快速切换">`+
+        `<div class="mc-sec-heading">已互联电脑 (${peersList.length + 1})</div>`+
+        `<div class="mc-peer-roster-list">`+
+          `<button type="button" class="mc-peer-host-row ${!isPeerRemote ? 'is-active' : ''}" data-cmd="switchpeer" data-key="">`+
+            `<span class="mc-peer-host-main"><i class="mc-ch-dot is-ok" aria-hidden="true"></i><strong>${esc(selfName)}</strong><small>主连接电脑</small></span>`+
+            `<span class="mc-row-badge ${!isPeerRemote ? 'is-ok' : ''}">${!isPeerRemote ? '当前' : '切换'}</span>`+
+          `</button>`+
+          peersList.map(p => {
+            const act = typeof activePeerId !== 'undefined' && activePeerId === p.id;
+            const on = p.status === 'online';
+            const attn = Number(p.attention_count || 0);
+            const chTxt = p.active_channel === 'lan' ? '局域网' : (p.active_channel === 'relay' ? '云中继' : (p.active_channel === 'remote' ? 'Tailscale' : '离线'));
+            return `<button type="button" class="mc-peer-host-row ${act ? 'is-active' : ''}" data-cmd="switchpeer" data-key="${esc(p.id)}">`+
+              `<span class="mc-peer-host-main"><i class="mc-ch-dot is-${on ? 'ok' : 'muted'}" aria-hidden="true"></i><strong>${esc(p.name)}</strong><small>${esc(chTxt)}${attn > 0 ? ` · ${attn} 待拍板` : ''}</small></span>`+
+              `<span class="mc-row-badge ${act ? 'is-ok' : (attn > 0 ? 'is-warn' : '')}">${act ? '当前' : (attn > 0 ? `${attn} 待拍板` : '切换')}</span>`+
+            `</button>`;
+          }).join('')+
+        `</div>`+
+      `</section>`
+    : '';
+
   return `<div class="mc-page mc-terminal-page">`+
     `<header class="mc-topbar">`+
       `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
@@ -1097,8 +1134,8 @@ function mobileTerminalView() {
       `<section class="mc-term-hero" aria-label="桌面终端连接状态">`+
         `<div class="mc-term-hero-top">`+
           `<div class="mc-term-hero-id">`+
-            `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.hostname || term.display_addr)}</span></span>`+
-            `<span class="mc-ch-pill is-${term.channel?.tone || 'muted'}"><i class="mc-ch-dot is-${term.channel?.tone || 'muted'}" aria-hidden="true"></i>${esc(term.channel?.label || '本机')}</span>`+
+            `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.device_name || term.hostname || term.display_addr)}</span></span>`+
+            `<span class="mc-ch-pill is-${isPeerRemote ? 'info' : (term.channel?.tone || 'muted')}"><i class="mc-ch-dot is-${isPeerRemote ? 'ok' : (term.channel?.tone || 'muted')}" aria-hidden="true"></i>${esc(isPeerRemote ? '互联电脑' : (term.channel?.label || '本机'))}</span>`+
           `</div>`+
           `<small class="mc-term-engines">在线引擎：${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}${activeRunCount ? ` · ${activeRunCount} 个任务执行中` : ''}</small>`+
         `</div>`+
@@ -1117,13 +1154,16 @@ function mobileTerminalView() {
           `</div>` : '')+
         `</div>`+
         `<div class="mc-term-actions">`+
+          ((typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname))
+            ? `<button type="button" class="mc-action-btn is-secondary" data-cmd="connectpeer">${ICONS.plus} 连接另一台电脑</button>`
+            : '')+
           `<button type="button" class="mc-action-btn is-secondary" data-cmd="mpairsheet">${ICONS.link} 配对与切换</button>`+
-          `<button type="button" class="mc-action-btn is-secondary" data-cmd="mremotetakeover">${ICONS.eye} 远程接管</button>`+
           `<button type="button" class="mc-action-btn is-secondary" data-cmd="menurefresh">${ICONS.refresh} 刷新</button>`+
         `</div>`+
         nativeControlsHtml+
-        `<p class="mc-term-note">数据与执行均保留在你的 Mac 本机；外出 4G/5G 回连需保持 Mac 开机联网不休眠。</p>`+
+        `<p class="mc-term-note">支持同时连接多台 Mac / PC 并一键切换处理跨电脑任务；数据与执行均保留在各台电脑本机。</p>`+
       `</section>`+
+      peerSwitcherHtml+
       `<div class="mc-sec-heading">工作台模块</div>`+
       `<div class="mc-tool-grid">`+
         tools.map(tl => `<button type="button" class="mc-tool-tile" data-cmd="${tl.cmd}" data-key="${esc(tl.key)}">`+
@@ -1276,8 +1316,28 @@ function mobileComposeView() {
     turbo: { icon: ICONS.shieldAlert, cls: 'is-turbo', title: '审批模式：确认后自动推进（点击切换）' },
   }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: '审批模式' };
 
+  const isPeerRemote = typeof activePeerId !== 'undefined' && Boolean(activePeerId);
+  const peersList = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.peers) && peersOverviewState.peers.length)
+    ? peersOverviewState.peers
+    : (typeof localPeersRoster !== 'undefined' && Array.isArray(localPeersRoster) ? localPeersRoster : []);
+  const selfDisp = (typeof peersOverviewState !== 'undefined' && peersOverviewState.self?.display_name)
+    || (typeof localHostTerminal !== 'undefined' && (localHostTerminal?.device_name || localHostTerminal?.hostname))
+    || `${term.display_addr} (${term.hostname})`;
   const termOpts = [
-    { value: 'host', label: `${term.display_addr} (${term.hostname})`, shortLabel: term.display_addr, badge: '在线', badgeTone: 'accent', icon: 'laptop', desc: term.lan_url || term.local_url || '当前连接主机', selected: true },
+    { value: 'host', label: selfDisp, shortLabel: selfDisp, badge: !isPeerRemote ? '当前' : '在线', badgeTone: 'accent', icon: 'laptop', desc: '主连接电脑工作台', selected: !isPeerRemote },
+    ...peersList.map(p => ({
+      value: `peer:${p.id}`,
+      label: p.name,
+      shortLabel: p.name,
+      badge: activePeerId === p.id ? '当前' : (p.status === 'online' ? '在线' : '离线'),
+      badgeTone: activePeerId === p.id ? 'accent' : '',
+      icon: 'laptop',
+      desc: p.access_scope === 'lines' ? `协作线 (${(p.allowed_lines || []).join(', ')})` : '互联电脑 · 全部工作线',
+      selected: activePeerId === p.id,
+    })),
+    ...((typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname))
+      ? [{ value: '__connect_peer__', label: '连接另一台电脑…', badge: '互联', icon: 'plus', desc: '输入另一台 Veeco 电脑的配对码加入多机列表', selected: false }]
+      : []),
     { value: '__pair__', label: '切换或配对桌面终端…', badge: '配对码', icon: 'link', desc: '查看连接地址或绑定另一台设备', selected: false },
   ];
   const lineOpts = (data?.lines || []).map(l => ({
@@ -1707,6 +1767,10 @@ async function submitMobileCompose() {
   try {
     const reqId = cmp.draftKey || crypto.randomUUID();
     const prio = Number(cmp.priority ?? 1);
+    const fromBotContext = mobileCodexState.prevNonComposePage === 'bot' || mobileCodexState.prevNonComposePage === 'today';
+    const mobOwnerBotId = (fromBotContext && typeof botState !== 'undefined' && botState?.activeBotId)
+      ? (String(botState.activeBotId || 'master').trim() || 'master')
+      : '';
     const submitted = await api(run ? '/api/candidate/run' : '/api/candidate', {
       line: targetLine,
       title,
@@ -1721,6 +1785,7 @@ async function submitMobileCompose() {
       model_params: typeof compactClientModelParams === 'function' ? compactClientModelParams(cmp.modelParams) : {},
       attachments: atts.map(a => a.id),
       ...(run ? { collab_strategy: 'auto' } : {}),
+      ...(mobOwnerBotId ? { owner_bot_id: mobOwnerBotId } : {}),
       target: '',
       request_id: reqId,
     });
@@ -2081,10 +2146,26 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       return;
     }
     if (t.id === 'mcCtxTerminal') {
-      if (t.value === '__pair__') {
-        t.value = 'host';
+      const val = String(t.value || '');
+      if (val === '__pair__') {
+        t.value = (typeof activePeerId !== 'undefined' && activePeerId) ? `peer:${activePeerId}` : 'host';
         if (typeof syncApPickerButton === 'function') syncApPickerButton(t);
         openMobilePairSheet();
+        return;
+      }
+      if (val === '__connect_peer__') {
+        t.value = (typeof activePeerId !== 'undefined' && activePeerId) ? `peer:${activePeerId}` : 'host';
+        if (typeof syncApPickerButton === 'function') syncApPickerButton(t);
+        if (typeof openConnectPeerModal === 'function') openConnectPeerModal();
+        return;
+      }
+      if (val === 'host' && typeof switchActivePeer === 'function') {
+        switchActivePeer('');
+        return;
+      }
+      if (val.startsWith('peer:') && typeof switchActivePeer === 'function') {
+        switchActivePeer(val.slice(5));
+        return;
       }
       return;
     }

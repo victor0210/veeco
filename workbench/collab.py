@@ -835,6 +835,7 @@ def decide_silent_routing(
     agent: str = "auto",
     target: str = "",
     available_agents: set[str] | None = None,
+    owner_bot_id: str = "",
 ) -> dict:
     """Decide silent routing action using two explicit dimensions: relevance_score x conflict_score.
 
@@ -961,7 +962,18 @@ def decide_silent_routing(
             f"主任务「{title_p}」已进入「{sname}」阶段，为避免打断验收已排在验收后续跑队列，本轮通过后自动续跑",
         )
 
-    if top and top.get("status") in in_flight_statuses and not explicit_new_topic:
+    same_owner_bot = True
+    if top and top.get("id"):
+        try:
+            from . import bot_group as _bg_col
+            ownership = _bg_col.collect_bot_source_ownership(db)
+            cur_eff_owner = _bg_col.normalize_valid_owner_bot_id(db, owner_bot_id) or "master"
+            top_eff_owner = ownership["effective_task_owners"].get(str(top["id"]), "master")
+            same_owner_bot = cur_eff_owner == top_eff_owner
+        except Exception:
+            same_owner_bot = True
+
+    if same_owner_bot and top and top.get("status") in in_flight_statuses and not explicit_new_topic:
         peer_files = _norm_file_keys(top.get("touched_files") or [])
         distinct_deliverable = _has_distinct_new_deliverable(clean_body, peer_files)
         rel_score = float(top.get("relevance_score") or top.get("score") or 0.0)
@@ -1013,7 +1025,7 @@ def decide_silent_routing(
         return {
             "action": "sequence_conflict",
             "integration_mode": "sequence_wait",
-            "attach_to_parent": bool(rel_seq >= 0.30),
+            "attach_to_parent": bool(same_owner_bot and rel_seq >= 0.30),
             "anchor_stage_idx": int((top.get("stage_info") or {}).get("total_stages") or 4),
             "stage_info": top.get("stage_info"),
             "preview": preview,
@@ -1026,7 +1038,7 @@ def decide_silent_routing(
     if top and float(top.get("relevance_score") or preview.get("score") or 0.0) >= 0.30 and preview.get("decision") in ("parallel_shared", "merge_into"):
         rel_par = float(top.get("relevance_score") or preview.get("score") or 0.0)
         st_info_p = top.get("stage_info") or {}
-        attach_par = bool(b_is_write and top.get("status") in in_flight_statuses and rel_par >= 0.45 and float(top.get("conflict_score") or 0.0) < 0.45)
+        attach_par = bool(same_owner_bot and b_is_write and top.get("status") in in_flight_statuses and rel_par >= 0.45 and float(top.get("conflict_score") or 0.0) < 0.45)
         return {
             "action": "parallel_shared",
             "integration_mode": "parallel_branch" if attach_par else "context_ref",

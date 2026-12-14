@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit
 
 data class ConnectionUiState(
     val profile: HostProfile? = null,
+    val savedHosts: List<HostProfile> = emptyList(),
+    val activeHostId: String = "",
     val activeURL: String? = null,
     val activeChannel: ActiveChannel = ActiveChannel.OFFLINE,
     val isProbing: Boolean = false,
@@ -48,20 +50,28 @@ class ConnectionManager(
 ) {
     private val appContext = context.applicationContext
     private val store = ProfileStore(appContext)
+    private val clientsByHostId = java.util.concurrent.ConcurrentHashMap<String, VeecoAPIClient>()
+    private val fallbackClient: VeecoAPIClient by lazy { makeScopedAPIClient("__fallback__") }
     private val _state = MutableStateFlow(
-        store.loadProfile().let { loaded ->
+        store.loadHostsRoster().let { (hosts, activeId) ->
+            val activeProf = hosts.firstOrNull { it.stableId == activeId } ?: hosts.firstOrNull()
+            val hid = activeProf?.stableId.orEmpty()
+            val tok = if (hid.isNotEmpty()) (store.loadSessionTokenForHost(hid) ?: store.loadSessionToken()) else store.loadSessionToken()
             ConnectionUiState(
-                profile = loaded,
-                sessionToken = store.loadSessionToken(),
+                profile = activeProf,
+                savedHosts = hosts,
+                activeHostId = hid,
+                sessionToken = tok,
                 appearance = store.loadAppearance(),
-                isProbing = loaded != null,
-                hasCompletedInitialProbe = loaded == null
+                isProbing = activeProf != null,
+                hasCompletedInitialProbe = activeProf == null
             )
         }
     )
     val state: StateFlow<ConnectionUiState> = _state.asStateFlow()
 
     var onReadyForSync: (suspend () -> Unit)? = null
+    var onHostSwitched: (() -> Unit)? = null
 
     private var probeRevision = 0
     private var isOnCellularOnly = false
@@ -77,19 +87,171 @@ class ConnectionManager(
         }
     }
 
-    fun makeAPIClient(): VeecoAPIClient = VeecoAPIClient(
-        baseURLProvider = { _state.value.activeURL },
-        pinProvider = { _state.value.profile?.normalizedFingerprint.orEmpty() },
-        tokenProvider = { _state.value.sessionToken },
+    fun activeAPIClient(): VeecoAPIClient {
+        val hid = _state.value.profile?.stableId.orEmpty()
+        if (hid.isEmpty()) return fallbackClient
+        return clientsByHostId.getOrPut(hid) { makeScopedAPIClient(hid) }
+    }
+
+    fun makeAPIClient(): VeecoAPIClient = activeAPIClient()
+
+    private fun hostProfileFor(hostId: String): HostProfile? {
+        val s = _state.value
+        if (s.profile?.stableId == hostId) return s.profile
+        return s.savedHosts.firstOrNull { it.stableId == hostId }
+    }
+
+    private fun makeScopedAPIClient(fixedHostId: String, fixedBaseURL: String? = null): VeecoAPIClient = VeecoAPIClient(
+        baseURLProvider = {
+            if (!fixedBaseURL.isNullOrBlank()) fixedBaseURL
+            else if (_state.value.profile?.stableId == fixedHostId) _state.value.activeURL
+            else null
+        },
+        pinProvider = { hostProfileFor(fixedHostId)?.normalizedFingerprint.orEmpty() },
+        tokenProvider = {
+            if (_state.value.profile?.stableId == fixedHostId) _state.value.sessionToken
+            else store.loadSessionTokenForHost(fixedHostId)
+        },
         onTokenCaptured = { token ->
-            store.saveSessionToken(token)
-            _state.update { it.copy(sessionToken = token, requiresPairing = false) }
+            store.saveSessionTokenForHost(fixedHostId, token)
+            if (_state.value.profile?.stableId == fixedHostId) {
+                store.saveSessionToken(token)
+                _state.update { it.copy(sessionToken = token, requiresPairing = false) }
+            }
         },
         onUnauthorized = {
-            store.clearSessionToken()
-            _state.update { it.copy(sessionToken = null, requiresPairing = true) }
+            store.clearSessionTokenForHost(fixedHostId)
+            if (_state.value.profile?.stableId == fixedHostId) {
+                store.clearSessionToken()
+                _state.update { it.copy(sessionToken = null, requiresPairing = true) }
+            }
         }
     )
+
+    private fun upsertHostInRoster(host: HostProfile): Pair<HostProfile, List<HostProfile>> {
+        val curList = _state.value.savedHosts.toMutableList()
+        val idx = curList.indexOfFirst { existing ->
+            if (existing.stableId == host.stableId) true
+            else if (existing.normalizedFingerprint.isNotEmpty() && host.normalizedFingerprint.isNotEmpty()) {
+                existing.normalizedFingerprint == host.normalizedFingerprint
+            } else {
+                (existing.lanURL.isNotEmpty() && existing.lanURL.equals(host.lanURL, ignoreCase = true)) ||
+                    (existing.tailscaleURL.isNotEmpty() && existing.tailscaleURL.equals(host.tailscaleURL, ignoreCase = true))
+            }
+        }
+        val resolved = if (idx >= 0) {
+            val keptId = curList[idx].stableId
+            val updated = host.copy(hostId = keptId)
+            curList[idx] = updated
+            updated
+        } else {
+            val added = host.copy(hostId = host.stableId)
+            curList.add(added)
+            added
+        }
+        store.saveHosts(curList)
+        store.saveActiveHostId(resolved.stableId)
+        store.saveProfile(resolved)
+        return resolved to curList
+    }
+
+    fun switchHost(hostId: String) {
+        val target = _state.value.savedHosts.firstOrNull { it.stableId == hostId } ?: return
+        if (_state.value.profile?.stableId == target.stableId) return
+        probeRevision += 1
+        val savedTok = store.loadSessionTokenForHost(target.stableId)
+        store.saveActiveHostId(target.stableId)
+        store.saveProfile(target)
+        if (!savedTok.isNullOrBlank()) store.saveSessionToken(savedTok) else store.clearSessionToken()
+        _state.update {
+            it.copy(
+                profile = target,
+                activeHostId = target.stableId,
+                activeURL = null,
+                activeChannel = ActiveChannel.OFFLINE,
+                isProbing = true,
+                needsRelayAddress = false,
+                pendingPairCode = null,
+                sessionToken = savedTok,
+                requiresPairing = savedTok.isNullOrBlank(),
+                statusMessage = "正在切换至 ${target.hostname}…"
+            )
+        }
+        onHostSwitched?.invoke()
+        scope.launch { resolveEndpoint(forceReconnect = true) }
+    }
+
+    fun removeHost(hostId: String) {
+        val remaining = _state.value.savedHosts.filterNot { it.stableId == hostId }
+        clientsByHostId.remove(hostId)
+        store.clearSessionTokenForHost(hostId)
+        store.saveHosts(remaining)
+        if (_state.value.profile?.stableId == hostId) {
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                _state.update { it.copy(savedHosts = remaining) }
+                switchHost(next.stableId)
+            } else {
+                unbindProfile()
+            }
+        } else {
+            _state.update { it.copy(savedHosts = remaining) }
+        }
+    }
+
+    suspend fun pollOtherHostsAttention(): List<CrossHostAttentionItem> = coroutineScope {
+        val s = _state.value
+        val currentId = s.profile?.stableId.orEmpty()
+        val others = s.savedHosts.filter { it.stableId != currentId && it.hasAnyEndpoint }
+        if (others.isEmpty()) return@coroutineScope emptyList()
+        others.map { host ->
+            async(Dispatchers.IO) {
+                val hid = host.stableId
+                val tok = store.loadSessionTokenForHost(hid)
+                if (tok.isNullOrBlank()) return@async emptyList()
+                val probe = selectEndpoint(buildCandidates(host), host)
+                if (probe.health != EndpointHealth.READY || probe.base.isBlank()) return@async emptyList()
+                val tempClient = makeScopedAPIClient(hid, fixedBaseURL = probe.base)
+                val st = runCatching { tempClient.fetchState(etag = null) }.getOrNull()?.state ?: return@async emptyList()
+                val hostLabel = st.terminal?.hostname?.ifBlank { host.hostname } ?: host.hostname
+                val items = mutableListOf<CrossHostAttentionItem>()
+                for (t in st.tasks) {
+                    if (!t.isArchived && t.needsDecision) {
+                        val badge = when {
+                            t.reason == "plan_confirm" -> "方案待批"
+                            t.status == "blocked" -> "需接管"
+                            else -> "待回答"
+                        }
+                        items += CrossHostAttentionItem(
+                            hostId = hid,
+                            hostName = hostLabel,
+                            kind = "task",
+                            itemId = t.id,
+                            title = t.title,
+                            subtitle = t.pendingQuestion?.effectivePrompt ?: t.bodyExcerpt,
+                            badge = badge,
+                            updatedAt = t.sortTimestamp
+                        )
+                    }
+                }
+                for (c in st.candidates) {
+                    if (c.archivedAt == 0L) {
+                        items += CrossHostAttentionItem(
+                            hostId = hid,
+                            hostName = hostLabel,
+                            kind = "candidate",
+                            itemId = c.id,
+                            title = c.title,
+                            subtitle = c.body,
+                            badge = "待拍板",
+                            updatedAt = c.created
+                        )
+                    }
+                }
+                items
+            }
+        }.awaitAll().flatten().sortedByDescending { it.updatedAt }
+    }
 
     fun setAppearance(appearance: AppAppearance) {
         store.saveAppearance(appearance)
@@ -144,18 +306,26 @@ class ConnectionManager(
             return false
         }
         probeRevision += 1
-        store.saveProfile(next)
+        val prevHostId = _state.value.profile?.stableId
+        val (saved, updatedRoster) = upsertHostInRoster(next)
         val clean = code.trim()
+        val existingTok = if (clean.isEmpty()) store.loadSessionTokenForHost(saved.stableId) else null
         _state.update {
             it.copy(
-                profile = next,
+                profile = saved,
+                savedHosts = updatedRoster,
+                activeHostId = saved.stableId,
                 activeURL = null,
                 activeChannel = ActiveChannel.OFFLINE,
                 needsRelayAddress = false,
+                sessionToken = existingTok,
                 pendingPairCode = clean.ifEmpty { null },
-                requiresPairing = clean.isNotEmpty(),
-                statusMessage = "正在连接 ${next.hostname}…"
+                requiresPairing = clean.isNotEmpty() || existingTok.isNullOrBlank(),
+                statusMessage = "正在连接 ${saved.hostname}…"
             )
+        }
+        if (prevHostId != null && prevHostId != saved.stableId) {
+            onHostSwitched?.invoke()
         }
         scope.launch { resolveEndpoint(forceReconnect = true) }
         return true
@@ -224,13 +394,24 @@ class ConnectionManager(
     fun switchPreference(pref: EndpointPreference) {
         val cur = _state.value.profile ?: return
         val updated = cur.copy(preference = pref)
-        store.saveProfile(updated)
-        _state.update { it.copy(profile = updated) }
+        val (saved, roster) = upsertHostInRoster(updated)
+        _state.update { it.copy(profile = saved, savedHosts = roster) }
         scope.launch { resolveEndpoint(forceReconnect = true) }
     }
 
     fun unbindProfile() {
+        val curId = _state.value.profile?.stableId.orEmpty()
+        if (curId.isNotEmpty() && _state.value.savedHosts.size > 1) {
+            removeHost(curId)
+            return
+        }
         probeRevision += 1
+        if (curId.isNotEmpty()) {
+            store.clearSessionTokenForHost(curId)
+            clientsByHostId.remove(curId)
+        }
+        store.saveHosts(emptyList())
+        store.saveActiveHostId("")
         store.clearProfile()
         _state.update {
             ConnectionUiState(

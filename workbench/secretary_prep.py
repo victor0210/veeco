@@ -18,6 +18,7 @@ from typing import Any
 
 from . import agent_core, feishu_proxy, goals_plans, my_workflows, secretary_autonomy as sa, secretary_graph as sg, secretary_store as ss, team, work_tracks
 from .secretary_store import maybe_one as one
+from .task_titles import task_labels
 from .store import Problem, confirm, create_candidate, meta_prefix_rows, now, pack, rows, uid
 
 _URL_RE = re.compile(r"https?://\S+", re.I)
@@ -1103,6 +1104,12 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             raw_c_title = goals_plans.strip_goal_title_prefix(raw_c_title, c_goal_title)
         title = clean_human_title(raw_c_title, max_len=44)
         body = str(c.get("body") or c.get("criteria") or "等待你确认后启动执行").strip()
+        draft_detail = (body[:4000].rstrip() + "…") if len(body) > 4000 else body
+        criteria = str(c.get("criteria") or "").strip()
+        ev_items = [{"label": "任务草案", "detail": draft_detail, "source_kind": "candidate", "source_id": cid}]
+        if criteria and criteria != body and criteria not in body:
+            crit_detail = (criteria[:1200].rstrip() + "…") if len(criteria) > 1200 else criteria
+            ev_items.append({"label": "验收标准", "detail": crit_detail, "source_kind": "candidate", "source_id": cid})
         pri = 82 if str(c.get("priority") or "").lower() in ("urgent", "high") else 72
         sub = "urgent" if str(c.get("priority") or "").lower() == "urgent" else "decision"
         mat = ss.upsert_matter(
@@ -1113,8 +1120,8 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             sub_bucket=sub,
             title=title,
             one_line_meta=_fmt_short_age(int(c.get("created") or cur_ts), cur_ts),
-            digest_md=f"新任务草案待确认：{body[:240]}",
-            evidence=[{"label": "任务草案", "detail": body[:240], "source_kind": "candidate", "source_id": cid}],
+            digest_md=f"新任务草案待确认：{draft_detail}",
+            evidence=ev_items,
             actions=[
                 {"id": "confirm_task", "label": "确认并启动", "style": "primary", "candidate_id": cid, "version": int(c.get("version") or 1)},
                 {"id": "mark_done", "label": "已完成", "style": "secondary"},
@@ -1127,6 +1134,28 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             preserve_manual_bucket=True,
         )
         ss.link_source_to_matter(db, mat["id"], "candidate", cid)
+        _sync_matter_seed_briefing_msg(db, mat)
+
+    # Archive stale `cand:<cid>` matters whose candidates were ignored, archived, or removed without becoming a task
+    stale_cand_rows = rows(
+        db,
+        """SELECT m.id
+           FROM bot_matters m
+           LEFT JOIN candidates c ON c.id = SUBSTR(m.source_fingerprint, 6)
+           WHERE m.bucket != 'archived'
+             AND m.source_fingerprint LIKE 'cand:%'
+             AND (
+                 c.id IS NULL
+                 OR c.status = 'ignored'
+                 OR (c.status != 'pending' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = c.id))
+                 OR EXISTS (SELECT 1 FROM meta mt WHERE mt.key = ('archive:candidate:' || c.id) AND mt.value != '')
+             )""",
+    )
+    for scr in stale_cand_rows:
+        db.execute(
+            "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+            (cur_ts, scr["id"]),
+        )
 
     # 2. Local tasks -> tracking / todo(urgent|decision|verify|recent_done) / archived
     # Ensure every workline gets up to its 60 most recent visible completed tasks (excluding pure chat threads)
@@ -2345,6 +2374,19 @@ def _resolve_matter_pinned_at(m: dict[str, Any], pins: dict[tuple[str, str], int
     return p_ts
 
 
+def _apply_task_label(matter, entry):
+    """Keep task and goal names consistent in the rail and detail breadcrumb."""
+    if not entry:
+        return
+    label, gid, goal_title = entry
+    if gid:
+        matter["goal_id"] = gid
+        matter["goal_title"] = goal_title
+        matter["title"] = goals_plans.strip_goal_title_prefix(matter["title"], goal_title)
+    if label and label != matter["title"]:
+        matter["display_title"] = label
+
+
 def build_workspace(
     db,
     *,
@@ -2353,6 +2395,7 @@ def build_workspace(
     tab: str = "todo",
     sub: str = "",
     query: str = "",
+    owner_bot: str = "",
     sync: bool = True,
     include_all_rules: bool = False,
 ) -> dict[str, Any]:
@@ -2361,6 +2404,7 @@ def build_workspace(
         sync_matters_from_sources(db, store_root=store_root)
 
     clean_line = str(line or "").strip()
+    clean_owner_bot = str(owner_bot or "").strip()
     clean_tab = str(tab or "todo").strip().lower()
     if clean_tab not in ("all", "todo", "tracking", "info"):
         clean_tab = "todo"
@@ -2377,7 +2421,9 @@ def build_workspace(
     dismiss_notes = _dismiss_note_map(db)
     hidden_tasks = _archived_set(db, "task")
     hidden_cands = _archived_set(db, "candidate")
-    from . import line_routing, smart_routing, store as _st, task_todolist
+    from . import bot_group as _bg_ws, line_routing, smart_routing, store as _st, task_todolist
+    ownership = _bg_ws.collect_bot_source_ownership(db)
+    owner_member_names = ownership.get("member_names") or {}
     pins = _st.pin_map(db)
     disp_map = smart_routing.task_dispatch_map(db)
     todo_map = task_todolist.todolists_map(db)
@@ -2476,22 +2522,70 @@ def build_workspace(
         order_by_updated=True,
         limit=300 if clean_query else 120,
     )
-    if pins:
+    # Guarantee sub-bot-owned archived matters are never crowded out by master's 120 recent tasks
+    subbot_src_fps = [
+        f"task:{cid}"
+        for cid, eff_b in (ownership.get("effective_task_owners") or {}).items()
+        if eff_b and eff_b != "master" and (not clean_owner_bot or eff_b == clean_owner_bot)
+    ]
+    subbot_mat_ids = [
+        mid_k
+        for mid_k, eff_b in (ownership.get("effective_matter_owners") or {}).items()
+        if eff_b and eff_b != "master" and (not clean_owner_bot or eff_b == clean_owner_bot)
+    ]
+    if subbot_src_fps or subbot_mat_ids:
+        seen_raw_arch = {str(m["id"]) for m in raw_archived}
+        sb_clauses: list[str] = []
+        sb_params: list[Any] = []
+        if subbot_mat_ids:
+            sb_m_slice = subbot_mat_ids[:160]
+            sb_clauses.append(f"id IN ({','.join('?' for _ in sb_m_slice)})")
+            sb_params.extend(sb_m_slice)
+        if subbot_src_fps:
+            sb_fp_slice = subbot_src_fps[:240]
+            sb_clauses.append(f"source_fingerprint IN ({','.join('?' for _ in sb_fp_slice)})")
+            sb_params.extend(sb_fp_slice)
+        if sb_clauses:
+            sb_line_sql = " AND line=?" if clean_line else ""
+            if clean_line:
+                sb_params.append(clean_line)
+            for er in rows(
+                db,
+                f"SELECT * FROM bot_matters WHERE bucket='archived' AND ({' OR '.join(sb_clauses)}){sb_line_sql} ORDER BY updated_at DESC LIMIT 80",
+                tuple(sb_params),
+            ):
+                eid = str(er.get("id") or "")
+                if eid and eid not in seen_raw_arch:
+                    seen_raw_arch.add(eid)
+                    hydrated_er = ss.hydrate_matter(er)
+                    if hydrated_er:
+                        raw_archived.append(hydrated_er)
+    # A long-running background task can outlive the default archive window.
+    continuing_mids, continuing_fps = set(), set()
+    if len(raw_archived) >= 80 and store_root:
+        from . import task_background
+        for tid, activity in task_background.activity_map(db, store_root).items():
+            if not clean_line or activity["line"] == clean_line:
+                continuing_fps.add(f"task:{tid}")
+                continuing_mids.update(activity.get("matter_ids", ()))
+    if pins or continuing_fps:
         seen_arch_ids = {str(m["id"]) for m in raw_archived}
-        pinned_mids = [pid for (pkind, pid), pts in pins.items() if pkind == "matter" and pts > 0 and pid not in seen_arch_ids]
-        pinned_fps = [
+        extra_mids = [pid for (pkind, pid), pts in pins.items() if pkind == "matter" and pts > 0 and pid not in seen_arch_ids]
+        extra_fps = [
             f"{'task' if pkind == 'task' else 'cand'}:{pid}"
             for (pkind, pid), pts in pins.items()
             if pkind in ("task", "candidate") and pts > 0
         ]
+        extra_mids.extend(continuing_mids - seen_arch_ids)
+        extra_fps.extend(continuing_fps)
         extra_clauses: list[str] = []
         extra_params: list[Any] = []
-        if pinned_mids:
-            extra_clauses.append(f"id IN ({','.join('?' for _ in pinned_mids)})")
-            extra_params.extend(pinned_mids)
-        if pinned_fps:
-            extra_clauses.append(f"source_fingerprint IN ({','.join('?' for _ in pinned_fps)})")
-            extra_params.extend(pinned_fps)
+        if extra_mids:
+            extra_clauses.append(f"id IN ({','.join('?' for _ in extra_mids)})")
+            extra_params.extend(extra_mids)
+        if extra_fps:
+            extra_clauses.append(f"source_fingerprint IN ({','.join('?' for _ in extra_fps)})")
+            extra_params.extend(extra_fps)
         if extra_clauses:
             line_clause = " AND line=?" if clean_line else ""
             if clean_line:
@@ -2586,31 +2680,12 @@ def build_workspace(
         if str(m.get("source_fingerprint") or "").startswith(("task:", "cand:"))
     ]
     all_src_ids = [sid for sid in dict.fromkeys(all_src_ids) if sid]
-    src_goal_map: dict[str, tuple[str, str]] = {}
-    if all_src_ids:
-        for idx in range(0, len(all_src_ids), 200):
-            chunk = all_src_ids[idx : idx + 200]
-            g_ph = ",".join("?" for _ in chunk)
-            for gr in rows(
-                db,
-                f"""SELECT c.id, c.goal, g.title AS goal_title
-                    FROM candidates c
-                    JOIN goals g ON g.id = c.goal
-                    WHERE c.id IN ({g_ph}) AND c.goal IS NOT NULL AND c.goal != ''""",
-                tuple(chunk),
-            ):
-                src_goal_map[str(gr["id"])] = (str(gr["goal"]), str(gr["goal_title"] or "").strip())
+    labels = task_labels(db, all_src_ids)
     for m in (*all_active, *archived_all):
         fp = str(m.get("source_fingerprint") or "")
-        if fp.startswith(("task:", "cand:")):
-            g_info = src_goal_map.get(fp[5:].strip())
-            if g_info:
-                gid_m, gtitle_m = g_info
-                m["goal_id"] = gid_m
-                m["goal_title"] = gtitle_m
-                stripped_m = goals_plans.strip_goal_title_prefix(str(m.get("title") or ""), gtitle_m)
-                if stripped_m and stripped_m != m.get("title"):
-                    m["title"] = stripped_m
+        if not fp.startswith(("task:", "cand:")):
+            continue
+        _apply_task_label(m, labels.get((m.get("line"), fp[5:].strip())))
 
     # Hydrate richer preview_title (up to 180 chars) for truncated task/candidate matters in one batch
     trunc_src_ids = [
@@ -2629,6 +2704,34 @@ def build_workspace(
         pt = _resolve_matter_preview_title(m, cand_preview_map)
         if pt:
             m["preview_title"] = pt
+
+    # Batch-hydrate per-Bot single-track ownership (`owner_bot_id`, `effective_owner_bot_id`, `owner_bot_name`)
+    all_mat_ids_for_owner = [str(m.get("id") or "") for m in (*all_active, *archived_all) if m.get("id")]
+    owner_links_map: dict[str, list[tuple[str, str]]] = {}
+    for idx in range(0, len(all_mat_ids_for_owner), 400):
+        chunk = all_mat_ids_for_owner[idx : idx + 400]
+        o_ph = ",".join("?" for _ in chunk)
+        for lr in rows(
+            db,
+            f"SELECT matter_id, source_kind, source_id FROM bot_matter_links WHERE source_kind IN ('task','candidate','research_task','research_candidate') AND matter_id IN ({o_ph})",
+            tuple(chunk),
+        ):
+            owner_links_map.setdefault(str(lr["matter_id"] or ""), []).append(
+                (str(lr["source_kind"] or ""), str(lr["source_id"] or ""))
+            )
+    for m in (*all_active, *archived_all):
+        raw_ob, eff_ob = _bg_ws.resolve_matter_owner_from_ownership(
+            m,
+            owner_links_map.get(str(m.get("id") or "")),
+            ownership,
+        )
+        m["owner_bot_id"] = raw_ob
+        m["effective_owner_bot_id"] = eff_ob
+        m["owner_bot_name"] = owner_member_names.get(eff_ob, "")
+
+    if clean_owner_bot:
+        all_active = [m for m in all_active if m.get("effective_owner_bot_id") == clean_owner_bot]
+        archived_all = [m for m in archived_all if m.get("effective_owner_bot_id") == clean_owner_bot]
 
     todo_all = [m for m in all_active if m["bucket"] == "todo"]
     todo_actionable = [m for m in todo_all if m["sub_bucket"] != "recent_done"]
@@ -2801,12 +2904,41 @@ def build_workspace(
             {"id": "muted", "label": "已静默过滤", "tone": "muted", "items": [m for m in tab_pool if m["sub_bucket"] == "muted"]},
         ]
 
-    # Line dropdown summary (counts across ALL active matters regardless of current line filter)
+    # Line dropdown summary (counts across ALL active matters regardless of current line filter; scoped to `owner_bot` when set)
     all_lines = rows(db, "SELECT id, name FROM lines ORDER BY id='personal' DESC, name ASC")
-    per_line_todo = {
-        str(r["line"]): int(r["c"])
-        for r in rows(db, "SELECT line, COUNT(*) AS c FROM bot_matters WHERE bucket='todo' AND sub_bucket!='recent_done' GROUP BY line")
-    }
+    if clean_owner_bot:
+        todo_rows_all = rows(
+            db,
+            "SELECT id, line, thread_id, source_fingerprint FROM bot_matters WHERE bucket='todo' AND sub_bucket!='recent_done'",
+        )
+        todo_mids = [str(r["id"] or "") for r in todo_rows_all if r.get("id")]
+        todo_links_map: dict[str, list[tuple[str, str]]] = {}
+        for idx in range(0, len(todo_mids), 400):
+            chunk = todo_mids[idx : idx + 400]
+            t_ph = ",".join("?" for _ in chunk)
+            for lr in rows(
+                db,
+                f"SELECT matter_id, source_kind, source_id FROM bot_matter_links WHERE source_kind IN ('task','candidate','research_task','research_candidate') AND matter_id IN ({t_ph})",
+                tuple(chunk),
+            ):
+                todo_links_map.setdefault(str(lr["matter_id"] or ""), []).append(
+                    (str(lr["source_kind"] or ""), str(lr["source_id"] or ""))
+                )
+        per_line_todo = {}
+        for tr_m in todo_rows_all:
+            _ro, eo = _bg_ws.resolve_matter_owner_from_ownership(
+                tr_m,
+                todo_links_map.get(str(tr_m.get("id") or "")),
+                ownership,
+            )
+            if eo == clean_owner_bot:
+                lid_m = str(tr_m["line"] or "")
+                per_line_todo[lid_m] = per_line_todo.get(lid_m, 0) + 1
+    else:
+        per_line_todo = {
+            str(r["line"]): int(r["c"])
+            for r in rows(db, "SELECT line, COUNT(*) AS c FROM bot_matters WHERE bucket='todo' AND sub_bucket!='recent_done' GROUP BY line")
+        }
     lines_out = [
         {
             "id": str(r["id"]),
@@ -2874,7 +3006,10 @@ def build_workspace(
         "counts": counts,
         "groups": groups_out,
         "matters": tab_pool,
-        "archived_matters": archived_pool[:80],
+        "archived_matters": archived_pool[:80] + [
+            m for m in archived_pool[80:]
+            if m["id"] in continuing_mids or m.get("source_fingerprint") in continuing_fps
+        ],
         "search": search_payload,
         "task_progress": {
             m["source_fingerprint"]: {
@@ -2899,6 +3034,46 @@ def build_workspace(
     }
 
 
+def _sync_matter_seed_briefing_msg(db, matter: dict[str, Any]) -> None:
+    """Keep the initial `secretary_briefing` message aligned with refreshed `bot_matters` digest/evidence."""
+    tid = str(matter.get("thread_id") or "").strip()
+    if not tid:
+        return
+    new_digest = str(matter.get("digest_md") or "").strip()
+    new_ev = matter.get("evidence")
+    row = one(
+        db,
+        """SELECT id, content, cards FROM agent_messages
+           WHERE thread=? AND role='assistant' AND runtime='veeco-secretary'
+           ORDER BY created ASC, rowid ASC LIMIT 1""",
+        (tid,),
+    )
+    if not row:
+        return
+    cards = ss.json_loads(row.get("cards"), [])
+    if not isinstance(cards, list):
+        return
+    brief_idx = next(
+        (i for i, c in enumerate(cards) if isinstance(c, dict) and c.get("kind") == "secretary_briefing"),
+        -1,
+    )
+    if brief_idx < 0:
+        return
+    card = dict(cards[brief_idx])
+    cur_content = str(row.get("content") or "")
+    target_content = new_digest or cur_content
+    target_ev = list(new_ev) if isinstance(new_ev, list) else card.get("evidence", [])
+    if target_content == cur_content and card.get("evidence") == target_ev:
+        return
+    card["evidence"] = target_ev
+    next_cards = list(cards)
+    next_cards[brief_idx] = card
+    db.execute(
+        "UPDATE agent_messages SET content=?, cards=? WHERE id=?",
+        (target_content, pack(next_cards), row["id"]),
+    )
+
+
 def ensure_matter_thread(db, matter: dict[str, Any], *, store_root: Path | None = None) -> dict[str, Any]:
     """Ensure a matter has its own persistent `agent_threads` row seeded with secretary digest."""
     tid = str(matter.get("thread_id") or "").strip()
@@ -2907,6 +3082,7 @@ def ensure_matter_thread(db, matter: dict[str, Any], *, store_root: Path | None 
             "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
             (agent_core.BOT_THREAD_META_PREFIX + tid, "1"),
         )
+        _sync_matter_seed_briefing_msg(db, matter)
         return agent_core.get_thread(db, tid)
 
     th = agent_core.create_thread(
@@ -2999,21 +3175,7 @@ def get_matter_detail(
     fp = str(mat.get("source_fingerprint") or "")
     src_id_g = fp[5:].strip() if fp.startswith(("task:", "cand:")) else ""
     if src_id_g:
-        gr = one(
-            db,
-            """SELECT c.goal, g.title AS goal_title
-               FROM candidates c
-               JOIN goals g ON g.id = c.goal
-               WHERE c.id=? AND c.goal IS NOT NULL AND c.goal != ''""",
-            (src_id_g,),
-        )
-        if gr:
-            gtitle_m = str(gr["goal_title"] or "").strip()
-            mat["goal_id"] = str(gr["goal"])
-            mat["goal_title"] = gtitle_m
-            stripped_m = goals_plans.strip_goal_title_prefix(str(mat.get("title") or ""), gtitle_m)
-            if stripped_m and stripped_m != mat.get("title"):
-                mat["title"] = stripped_m
+        _apply_task_label(mat, task_labels(db, [src_id_g]).get((mat_lid, src_id_g)))
     if read_only:
         existing_tid = str(mat.get("thread_id") or "").strip()
         thread = agent_core.get_thread(db, existing_tid) if existing_tid else None
@@ -3027,6 +3189,22 @@ def get_matter_detail(
     focused_live = sg.get_node_live_snapshot(db, mat["id"], active_nid, store_root=store_root) if active_nid else None
     links = ss.list_matter_links(db, mat["id"], limit_feishu=50)
     links_total = ss.count_matter_links(db, mat["id"]) if len(links) >= 50 else len(links)
+    try:
+        from . import bot_group as _bg_det
+        det_own = _bg_det.collect_bot_source_ownership(db)
+        det_link_pairs = [
+            (str(l.get("source_kind") or ""), str(l.get("source_id") or ""))
+            for l in links
+            if str(l.get("source_kind") or "") in ("task", "candidate", "research_task", "research_candidate")
+        ]
+        raw_ob, eff_ob = _bg_det.resolve_matter_owner_from_ownership(mat, det_link_pairs, det_own)
+        mat["owner_bot_id"] = raw_ob
+        mat["effective_owner_bot_id"] = eff_ob
+        mat["owner_bot_name"] = (det_own.get("member_names") or {}).get(eff_ob, "")
+    except Exception:
+        mat["owner_bot_id"] = ""
+        mat["effective_owner_bot_id"] = "master"
+        mat["owner_bot_name"] = ""
     primary_tid = ""
     fp = str(mat.get("source_fingerprint") or "")
     if fp.startswith("task:"):
@@ -3584,6 +3762,22 @@ def execute_matter_action(
             research_options = {"flow": "quick", "criteria": "回报故障证据、影响和待核实项，仅做只读排查"}
         elif payload.get("research_line"):
             raise Problem("只有告警排查支持指定项目")
+        mat_eff_owner = ""
+        try:
+            from . import bot_group as _bg_act
+            act_own = _bg_act.collect_bot_source_ownership(db)
+            act_links = [
+                (str(lr["source_kind"] or ""), str(lr["source_id"] or ""))
+                for lr in rows(
+                    db,
+                    "SELECT source_kind, source_id FROM bot_matter_links WHERE matter_id=? AND source_kind IN ('task','candidate','research_task','research_candidate')",
+                    (mat["id"],),
+                )
+            ]
+            raw_mo, eff_mo = _bg_act.resolve_matter_owner_from_ownership(mat, act_links, act_own)
+            mat_eff_owner = eff_mo if raw_mo else str(payload.get("owner_bot_id") or "").strip()
+        except Exception:
+            mat_eff_owner = str(payload.get("owner_bot_id") or "").strip()
         cid = create_candidate(
             db,
             {
@@ -3592,6 +3786,7 @@ def execute_matter_action(
                 "title": f"排查：{mat['title']}"[:80],
                 "body": body[:2400] if alerts else body[:1200],
                 "priority": "high" if mat["sub_bucket"] == "urgent" else "normal",
+                **({"owner_bot_id": mat_eff_owner} if mat_eff_owner else {}),
             },
             "veeco-secretary",
             f"sec:{mat['id']}:{stamp}",
