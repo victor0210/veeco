@@ -6212,6 +6212,8 @@ function _buildSettingsQuickMenuModel(){
 
   const kbAll=Array.isArray(data?.knowledge_sources)?data.knowledge_sources:[];
   const kbEnabled=kbAll.filter(s=>s&&s.enabled).length;
+  const ws=typeof botState!=='undefined'?botState.workspace:null;
+  const pending=Number(ws?.pending_proposals_count??ws?.proposals?.filter(p=>p.status==='pending').length??0);
   const kbBadge=kbEnabled>0?`${kbEnabled} 启用`:(kbAll.length>0?`${kbAll.length} 项`:'配置');
 
   const vuState=(typeof window!=='undefined'&&window.VeecoAppUpdate?.getState)?window.VeecoAppUpdate.getState():null;
@@ -6251,6 +6253,7 @@ function _buildSettingsQuickMenuModel(){
     tokText:`${tokLabel} tokens`,
     enginesText:`${readyEngines} 已就绪`,
     kbBadge,
+    habitsBadge:pending>0?`${pending} 项待审批`:'全局规则',
     curVer,
     latestVer,
     hasUpd,
@@ -6329,6 +6332,11 @@ function renderSettingsQuickMenuInnerHtml(model=null){
       </div>
     </div>
     <div class="ap-sqm-sep" role="separator"></div>
+    <button type="button" class="ap-sqm-row" data-cmd="botopenrules" data-key="bot">
+      <span class="ap-sqm-ico" aria-hidden="true">${ICONS.robot}</span>
+      <span class="ap-sqm-lbl">Bot 习惯</span>
+      <span class="ap-sqm-meta" data-sqm-slot="habits-badge">${esc(m.habitsBadge)}</span>
+    </button>
     <button type="button" class="ap-sqm-row" data-cmd="opensettings" data-key="set-sec-knowledge">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.book}</span>
       <span class="ap-sqm-lbl">上下文与知识库</span>
@@ -6451,6 +6459,7 @@ function refreshSettingsQuickMenuInPlace(){
   setText('[data-sqm-slot="usage-tokens"]',m.tokText);
   setText('[data-sqm-slot="usage-engines"]',m.enginesText);
   setText('[data-sqm-slot="kb-badge"]',m.kbBadge);
+  setText('[data-sqm-slot="habits-badge"]',m.habitsBadge);
   setHtml('[data-sqm-slot="ver-right"]',m.verRightHtml);
 
   const petSw=card.querySelector('.ap-sqm-switch[data-cmd="togglenotchpet"]');

@@ -289,7 +289,14 @@ class VeecoAPIClient(
     }
 
     suspend fun ackTask(id: String, acked: Boolean = true) {
-        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "acked" to JsonPrimitive(acked))).toString()
+        val body = JsonObject(buildMap {
+            put("id", JsonPrimitive(id))
+            put("acked", JsonPrimitive(acked))
+            if (acked) {
+                put("verify", JsonPrimitive(true))
+                put("verify_source", JsonPrimitive("manual"))
+            }
+        }).toString()
         performRaw("/api/task/ack", "POST", body).second.close()
     }
 

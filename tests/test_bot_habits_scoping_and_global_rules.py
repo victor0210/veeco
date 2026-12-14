@@ -1,4 +1,4 @@
-"""Unit & HTTP API tests for topbar Bot Habits per-Bot scoping and Global Rules live learning integration."""
+"""Unit & HTTP API tests for Bot Habits in Settings, per-Bot scoping and Global Rules live learning integration."""
 from __future__ import annotations
 
 import json
@@ -138,7 +138,7 @@ class BotHabitsScopingAndGlobalRulesTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(nl)
                 self.assertEqual(nl["habit"]["bot_id"], sub_id)
-                self.assertIn("顶栏「Bot 习惯」", nl["reply"])
+                self.assertIn("「设置 → Bot 习惯」", nl["reply"])
 
     def test_routing_corrections_and_task_tips_endpoints(self):
         from workbench.store import digest
@@ -251,11 +251,17 @@ class BotHabitsScopingAndGlobalRulesTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
-    def test_frontend_bot_topbar_entry_and_removed_right_rail_footer(self):
-        bot_js = (Path(__file__).resolve().parents[1] / "static" / "bot.js").read_text(encoding="utf-8")
-        # Topbar entry exists and points to botopenrules with label "Bot 习惯"
-        self.assertIn("function _renderBotTopbarHabitsBtnHtml", bot_js)
-        self.assertIn('<span class="bot-tb-habits-lbl">Bot 习惯</span>', bot_js)
+    def test_frontend_bot_habits_in_settings_only_and_removed_right_rail_footer(self):
+        static = Path(__file__).resolve().parents[1] / "static"
+        bot_js = (static / "bot.js").read_text(encoding="utf-8")
+        app_js = (static / "app.js").read_text(encoding="utf-8")
+        views_js = (static / "views.js").read_text(encoding="utf-8")
+        self.assertNotIn("_renderBotTopbarHabitsBtnHtml", bot_js)
+        self.assertNotIn("bot-tb-habits", bot_js)
+        self.assertIn('class="ap-sqm-row" data-cmd="botopenrules" data-key="bot"', app_js)
+        self.assertIn("navLabel:'Bot 习惯'", views_js)
+        self.assertIn("'botopenrules','bot'", views_js)
+        self.assertIn("'botopenrules','global'", views_js)
         # Right-rail footer habits button is removed from _renderBotLeftRailHtml
         rail_fn_start = bot_js.index("function _renderBotLeftRailHtml()")
         rail_fn_end = bot_js.index("function ", rail_fn_start + 30)

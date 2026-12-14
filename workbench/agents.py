@@ -787,7 +787,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 "对非用户明确要求「仅只读排查/暂不修改」的故障排查类任务，若前序阶段已定位明确的源码缺陷且给出修复方案，却未对项目源码做任何实际修改（仅输出报告或隔离 demo）也未通过 `[VEECO_QUESTION]` 转待拍板确认，应判 pass=false 并退回要求落盘修复或转为待拍板。"
             )
         else:
-            if phase_name == "研发" or job.get("stage_role") == "execute":
+            if phase_name in ("研发", "研发与实现", "直接回复") or job.get("stage_role") == "execute":
                 plan_note += (
                     "\n【研发执行】明确要求修改的事项，在授权工作目录实际修改并执行相关检查。"
                     "交接时给出改动位置或产物、已运行的验证和结果，方便下一阶段复核。"
@@ -3093,7 +3093,12 @@ def _execute_claimed_job(store, job):
                         if _sp and not _sp["weekly_target"] and _sp["status"] in ("active", "review"):
                             _ms = _gp._safe_json_loads(_sp["milestones_json"], [])
                             _en = [m for m in _ms if m.get("enabled", True)]
-                            should_eval = bool(_en) and all(m.get("status") in ("done", "skipped") for m in _en)
+                            _active_gt = _rdb.execute(
+                                """SELECT 1 FROM tasks t JOIN candidates c ON c.id=t.id
+                                   WHERE c.goal=? AND t.status IN ('queued','running','waiting','publishing') LIMIT 1""",
+                                (gid_done,),
+                            ).fetchone()
+                            should_eval = bool(_en) and not _active_gt and all(m.get("status") in ("done", "skipped") for m in _en)
                     if should_eval:
                         _ge.schedule_goal_evaluation_async(store, gid_done, wake_fn=wake_workers)
                 except Exception:

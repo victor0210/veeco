@@ -129,6 +129,29 @@ class GoalEngineeringTests(unittest.TestCase):
                 finish(db, job, {"pass": True, "output": "已完成修复并输出报告"})
         return tid
 
+    def test_acknowledged_task_cannot_complete_goal_before_evaluation(self):
+        gid = self._launch_goal()
+        tid = self._finish_milestone_task(gid)
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", ("ack:done:" + tid,))
+            result = goals_plans.on_goal_task_verified(db, tid)
+            self.assertFalse(result["completed"])
+            self.assertNotIn(gid, goals_plans.reconcile_verified_review_goals(db))
+            goal = goals_plans.get_goal_detail(db, gid)
+            self.assertEqual(goal["status"], "review")
+            self.assertEqual(goal["criteria"][0]["status"], "pending")
+
+    def test_reconciliation_requires_all_mandatory_outcomes(self):
+        gid = self._launch_goal(criteria=[
+            {"id": "diff", "text": "修改鉴权", "kind": "diff", "verifier": "auth.py"},
+            {"id": "check", "text": "人工确认结果", "kind": "human"},
+        ])
+        tid = self._finish_milestone_task(gid, with_diff_path="auth.py")
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", ("ack:done:" + tid,))
+            self.assertNotIn(gid, goals_plans.reconcile_verified_review_goals(db))
+            self.assertEqual(goals_plans.get_goal_detail(db, gid)["status"], "review")
+
     def test_m1_schema_columns_and_legacy_criteria_compat(self):
         with self.store.read() as db:
             cols = {r["name"] for r in rows(db, "PRAGMA table_info(goal_specs)")}
@@ -310,19 +333,45 @@ class GoalEngineeringTests(unittest.TestCase):
         pending_replan = [a for a in (g2.get("pending_approvals") or []) if a.get("kind") == "replan_decision" and a.get("status") == "pending"]
         self.assertEqual(len(pending_replan), 1)
 
-        # Approve replan_decision -> resets failure streak and dispatches round 2 remediation
+        # Reject/dismiss replan_decision first -> must NOT falsely default to confirm/replan!
+        with self.store.tx() as db:
+            rej_ap = goals_plans.handle_goal_approval(
+                db,
+                {
+                    "goal_id": gid,
+                    "approval_id": pending_replan[0]["id"],
+                    "decision": "reject",
+                    "note": "暂不重跑",
+                    "revision": g2["revision"],
+                },
+            )
+        self.assertTrue(rej_ap["ok"])
+        self.assertEqual(rej_ap["dispatched_task_id"], "")
+        with self.store.read() as db:
+            g_rej = goals_plans.get_goal_detail(db, gid)
+        self.assertEqual(g_rej["status"], "blocked")
+        self.assertEqual(len(g_rej["replan_history"]), 1)
+
+        # Re-evaluate to generate fresh replan_decision card, then approve -> resets streak & dispatches round 2
+        out2_again = goal_evaluator.evaluate_goal(self.store, gid)
+        self.assertEqual(out2_again["action"], "escalated")
+        with self.store.read() as db:
+            g2b = goals_plans.get_goal_detail(db, gid)
+        pending_replan2 = [a for a in (g2b.get("pending_approvals") or []) if a.get("kind") == "replan_decision" and a.get("status") == "pending"]
+        self.assertEqual(len(pending_replan2), 1)
         with self.store.tx() as db:
             res = goals_plans.handle_goal_approval(
                 db,
                 {
                     "goal_id": gid,
-                    "approval_id": pending_replan[0]["id"],
+                    "approval_id": pending_replan2[0]["id"],
                     "decision": "approve",
                     "note": "换一种方式修单测",
-                    "revision": g2["revision"],
+                    "revision": g2b["revision"],
                 },
             )
         self.assertTrue(res["ok"])
+        self.assertTrue(res["dispatched_task_id"])
         with self.store.read() as db:
             g3 = goals_plans.get_goal_detail(db, gid)
         self.assertEqual(g3["status"], "active")
@@ -377,36 +426,43 @@ class GoalEngineeringTests(unittest.TestCase):
         self.assertEqual(g_final["criteria"][0]["status"], "passed")
 
     def test_m3_secretary_goal_intent_and_single_task_criteria(self):
-        # 1. parse_decision accepts goal intent and single-task execute optional criteria
-        goal_parsed = harness.parse_decision(
-            json.dumps(
-                {
-                    "intent": "goal",
-                    "project": "RepoLine",
-                    "title": "重构支付结算模块并补齐端到端测试",
-                    "summary": "多阶段拆解重构结算逻辑",
-                    "criteria": ["对账单测 100% 通过", "真实代码 diff 覆盖核心结算文件"],
-                },
-                ensure_ascii=False,
-            )
+        # 1. End-to-end single-task execute proposal with `title` + `criteria` persists real candidate criteria in SQLite
+        with self.store.tx() as db:
+            exec_bot_tid = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
+        exec_decision_raw = json.dumps(
+            {
+                "intent": "execute",
+                "project": "RepoLine",
+                "request": "帮我修复登录超时重试逻辑并补单测",
+                "title": "修复登录超时重试逻辑",
+                "summary": "修复登录超时重试逻辑并补充回归单测",
+                "flow": "build",
+                "criteria": ["unittest 回归通过", "真实修改 auth.py"],
+            },
+            ensure_ascii=False,
         )
-        self.assertEqual(goal_parsed["intent"], "goal")
-        self.assertEqual(len(goal_parsed["criteria"]), 2)
-
-        exec_parsed = harness.parse_decision(
-            json.dumps(
-                {
-                    "intent": "execute",
-                    "project": "RepoLine",
-                    "title": "修复登录超时重试逻辑",
-                    "goal": "修复登录超时重试逻辑并补充单测",
-                    "criteria": ["unittest 回归通过", "真实修改 auth.py"],
-                },
-                ensure_ascii=False,
-            )
-        )
-        self.assertEqual(exec_parsed["intent"], "execute")
-        self.assertEqual(len(exec_parsed["criteria"]), 2)
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto"}):
+            with patch(
+                "workbench.secretary_pulse.run_cli_light_qa_turn",
+                return_value=(exec_decision_raw, "mock-runtime", "mock-model"),
+            ):
+                exec_res = agent_core.chat_turn(
+                    self.store,
+                    exec_bot_tid,
+                    "帮我修复登录超时重试逻辑并补单测",
+                    line_override="line_repo",
+                    cli_agent="codex",
+                )
+        exec_cards = (exec_res.get("assistant_message") or {}).get("cards") or []
+        self.assertTrue(exec_cards, f"Expected drafted/started card, got {exec_cards}")
+        cand_id = exec_cards[0]["id"]
+        with self.store.read() as db:
+            cand_row = one(db, "SELECT title, criteria, flow FROM candidates WHERE id=?", (cand_id,))
+            auto_inf = one(db, "SELECT value FROM meta WHERE key=?", ("auto_flow_inferred:" + cand_id,))
+        self.assertIn("unittest 回归通过", cand_row["criteria"])
+        self.assertIn("真实修改 auth.py", cand_row["criteria"])
+        self.assertEqual(cand_row["flow"], "build")
+        self.assertEqual(auto_inf["value"], "1")
 
         # 2. harness.turn grounded GoalProposal -> returns GoalProposal; ungrounded -> falls back to clarify
         grounded_raw = json.dumps(

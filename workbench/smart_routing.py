@@ -524,6 +524,8 @@ def classify_task_features(
             return {"domain": "quick", "complexity": "quick", "signals": signals}
     if has_browser:
         return {"domain": "browser", "complexity": "deep" if len(clean) > 40 else "standard", "signals": signals}
+    if has_attachments and flow == "build":
+        return {"domain": "code", "complexity": "deep", "signals": signals}
     if has_attachments:
         return {"domain": "vision", "complexity": "standard", "signals": signals}
     if has_code and not (has_analysis and not re.search(r"(改|写|修|跑|测试|接口|bug)", clean, re.I)):
@@ -542,13 +544,31 @@ def _effective_dispatch_text(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
         return ""
+    if "[附带上下文]" in raw:
+        from . import collab
+        authored, _ = collab.split_composer_text(raw)
+        if authored.strip():
+            raw = authored.strip()
+    raw = re.split(
+        r"\n\n(?:【(?:总目标|用户已确认口径|执行边界|上一里程碑交付摘要|防假完成红线)|执行限制\n)",
+        raw,
+        maxsplit=1,
+    )[0].strip()
     lines = [_NODE_PROMPT_PREFIX_RE.sub("", ln.strip()).strip() for ln in raw.splitlines() if ln.strip()]
     lines = [ln for ln in lines if ln]
     if len(lines) >= 2:
         first_probe = lines[0].rstrip("….").strip()
         if len(first_probe) >= 8 and lines[1].startswith(first_probe):
             lines = lines[1:]
-    return "\n".join(lines).strip()
+    deduped: list[str] = []
+    title_probe = lines[0].rstrip("….").strip() if lines else ""
+    for idx, ln in enumerate(lines):
+        if idx > 0 and ln.startswith("结合上文："):
+            rest = ln[len("结合上文："):].strip()
+            if not rest or (len(title_probe) >= 8 and (rest.startswith(title_probe) or title_probe.startswith(rest[:len(title_probe)]))):
+                continue
+        deduped.append(ln)
+    return "\n".join(deduped).strip()
 
 
 def classify_dispatch_tier(
@@ -687,7 +707,7 @@ def classify_dispatch_tier(
     line_count = len([ln for ln in clean.splitlines() if ln.strip()])
     has_l3_signal = bool(
         _L3_ORCH_RE.search(clean)
-        or (clean_flow == "build" and (len(clean) >= 240 or line_count >= 5))
+        or (clean_flow == "build" and (len(clean) >= 600 or line_count >= 10))
         or (clean_flow == "research" and (len(clean) >= 160 or re.search(r"竞品|多维度|全景|深度调研|对比.{0,12}(?:款|个|家)", clean)))
     )
     if has_l3_signal:
@@ -1175,11 +1195,13 @@ def resolve_route(
     candidates = _candidate_order(pool_set, db=db, policy=policy)
     parsed_nl = parse_nl_preference(nl_pref, pool_set)
     override_scores = load_domain_override_scores(db, line, domain)
-    # Hard capability gate: computer_use / visual attachments prefer CUA/vision-capable Antigravity unless NL/model domain overrides.
+    # Hard capability gate: explicit desktop/browser computer_use mode requires CUA-capable Antigravity.
+    # Multimodal screenshots on regular tasks are scored via affinity (Antigravity 0.95 on vision, Codex 0.95 on code)
+    # instead of overriding code/build executors.
     if (
         not nl_pref
         and not override_scores
-        and (task_mode == "computer_use" or (has_attachments and str(suggested_domain or "").strip().lower() not in ("code", "analysis")))
+        and task_mode == "computer_use"
         and "antigravity" in pool_set
     ):
         if not (stage_kind == "review" and exclude_runner == "antigravity" and len(candidates) > 1):
@@ -1187,7 +1209,7 @@ def resolve_route(
                 "agent": "antigravity",
                 "domain": domain,
                 "complexity": complexity,
-                "reason": "桌面操控 / 视觉附件硬能力匹配 → Antigravity",
+                "reason": "桌面操控硬能力匹配 → Antigravity",
                 "matched_pref": "",
             }
 

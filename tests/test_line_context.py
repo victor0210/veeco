@@ -340,14 +340,12 @@ class LineContextTests(unittest.TestCase):
                 "request_id": "annotated-ui-feedback",
             })["id"]
             self.assertEqual(db.execute("SELECT flow FROM candidates WHERE id=?", (task_id,)).fetchone()[0], "build")
-            for phase in ("调研", "设计", "研发"):
-                job = claim(db, {"codex", "claude"})
-                self.assertEqual((job["id"], job["phase"], job["runner"]), (task_id, phase, "codex"))
-                if phase == "研发":
-                    self.assertIn("实际修改并执行相关检查", agents._build_prompt(job, True, False, []))
-                finish(db, job, {"output": "可以去掉顶部的下一件"})
+            job = claim(db, {"codex", "claude"})
+            self.assertEqual((job["id"], job["phase"], job["runner"]), (task_id, "研发与实现", "codex"))
+            self.assertIn("实际修改并执行相关检查", agents._build_prompt(job, True, False, []))
+            finish(db, job, {"output": "可以去掉顶部的下一件"})
             review = claim(db, {"codex", "claude"})
-            self.assertEqual((review["phase"], review["runner"]), ("测试与验收", "claude"))
+            self.assertEqual((review["phase"], review["runner"]), ("独立验收", "claude"))
             self.assertIn("只返回建议", agents._build_prompt(review, True, True, []))
             finish(db, review, {"pass": False, "output": "未发现实际修改"})
             self.assertEqual(db.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0], "queued")

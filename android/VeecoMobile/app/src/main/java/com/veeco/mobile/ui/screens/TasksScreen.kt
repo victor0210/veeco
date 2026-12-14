@@ -1,5 +1,8 @@
 package com.veeco.mobile.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,19 +22,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.veeco.mobile.data.WorkbenchStore
 import com.veeco.mobile.model.*
 import com.veeco.mobile.ui.components.*
 import com.veeco.mobile.ui.theme.VeecoTheme
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 enum class TaskSegment(val label: String) {
@@ -136,6 +143,40 @@ fun TasksScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(segment, ui.selectedLineID, deliveredFilter, query) {
         listState.scrollToItem(0)
+    }
+
+    var openTaskID by remember(segment, ui.selectedLineID, deliveredFilter, query) { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<TaskSummary?>(null) }
+
+    @Composable
+    fun SwipeTask(task: TaskSummary, compact: Boolean = false, content: @Composable () -> Unit) {
+        SwipeTaskCard(task, openTaskID == task.id, compact,
+            onOpenChange = { openTaskID = if (it) task.id else null },
+            onComplete = { scope.launch { store.ackTask(task) } },
+            onPin = { scope.launch { store.togglePin("task", task.id, task.isPinned) } },
+            onArchive = { scope.launch { store.toggleArchive("task", task.id, false) } },
+            onDelete = { deleteTarget = task },
+            content = content
+        )
+    }
+
+    deleteTarget?.let { task ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("确认删除任务？") },
+            text = { Text("「${task.title}」删除后无法恢复。正在执行的任务将被中止。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    scope.launch {
+                        runCatching { store.api.deleteItem("task", task.id) }
+                            .onSuccess { store.showToast("已删除任务"); store.refresh(force = true) }
+                            .onFailure { store.showToast(it.message ?: "删除失败", isError = true) }
+                    }
+                }) { Text(if (task.isRunning) "中止并删除" else "确认删除", color = c.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+        )
     }
 
     Scaffold(
@@ -318,17 +359,21 @@ fun TasksScreen(
                         VeecoCard {
                             (if (query.isEmpty()) completed.take(2) else completed).forEachIndexed { index, task ->
                                 if (index > 0) HorizontalDivider(color = c.separator)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onOpenTask(task.id) },
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(task.title, modifier = Modifier.weight(1f), color = c.ink, fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val timestamp = if (task.deliveredAt > 0) task.deliveredAt else task.sortTimestamp
-                                    Text(if (task.isUnackedDelivery) "待验收" else TextClean.relativeTime(timestamp),
-                                        color = if (task.isUnackedDelivery) c.ok else c.secondaryInk, fontSize = 12.sp)
-                                    Icon(Icons.Rounded.ChevronRight, null, tint = c.tertiaryInk, modifier = Modifier.size(16.dp))
+                                SwipeTask(task, compact = true) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onOpenTask(task.id) },
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(task.title, modifier = Modifier.weight(1f), color = c.ink, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (openTaskID != task.id) {
+                                            val timestamp = if (task.deliveredAt > 0) task.deliveredAt else task.sortTimestamp
+                                            Text(if (task.isUnackedDelivery) "待验收" else TextClean.relativeTime(timestamp),
+                                                color = if (task.isUnackedDelivery) c.ok else c.secondaryInk, fontSize = 12.sp)
+                                            Icon(Icons.Rounded.ChevronRight, null, tint = c.tertiaryInk, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -391,12 +436,14 @@ fun TasksScreen(
 
                     if (decisionTasks.isNotEmpty()) {
                         items(decisionTasks, key = { "dec_${it.id}" }) { task ->
-                            DecisionActionCardItem(
-                                task = task,
-                                lineName = ui.lineName(task.line),
-                                store = store,
-                                onOpenTask = { onOpenTask(task.id) }
-                            )
+                            SwipeTask(task) {
+                                DecisionActionCardItem(
+                                    task = task,
+                                    lineName = ui.lineName(task.line),
+                                    store = store,
+                                    onOpenTask = { onOpenTask(task.id) }
+                                )
+                            }
                         }
                     }
 
@@ -466,12 +513,14 @@ fun TasksScreen(
                         activeTasks.groupBy { if (it.isRunning) "进行中" else "已暂停" }.forEach { (label, tasks) ->
                             item(key = "hdr_$label") { SectionLabel("$label (${tasks.size})") }
                             items(tasks, key = { "act_${it.id}" }) { task ->
-                                ActiveTaskCardItem(
-                                    task = task,
-                                    lineName = ui.lineName(task.line),
-                                    agentLabel = ui.agentDisplayName(task.agent),
-                                    onOpenTask = onOpenTask
-                                )
+                                SwipeTask(task) {
+                                    ActiveTaskCardItem(
+                                        task = task,
+                                        lineName = ui.lineName(task.line),
+                                        agentLabel = ui.agentDisplayName(task.agent),
+                                        onOpenTask = onOpenTask
+                                    )
+                                }
                             }
                         }
                     }
@@ -488,12 +537,14 @@ fun TasksScreen(
                         }
                     } else {
                         items(deliveredTasks, key = { "del_${it.id}" }) { task ->
-                            DeliveryCardItem(
-                                task = task,
-                                lineName = ui.lineName(task.line),
-                                onOpen = { onOpenTask(task.id) },
-                                onAck = { scope.launch { store.ackTask(task) } }
-                            )
+                            SwipeTask(task) {
+                                DeliveryCardItem(
+                                    task = task,
+                                    lineName = ui.lineName(task.line),
+                                    onOpen = { onOpenTask(task.id) },
+                                    onAck = { scope.launch { store.ackTask(task) } }
+                                )
+                            }
                         }
                     }
                 }
@@ -907,5 +958,53 @@ private fun EmptyTasksNotice(title: String, subtitle: String, icon: ImageVector 
         Icon(icon, null, tint = c.tertiaryInk, modifier = Modifier.size(36.dp))
         Text(title, color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
         Text(subtitle, color = c.secondaryInk, fontSize = 13.sp, textAlign = TextAlign.Center, lineHeight = 19.sp)
+    }
+}
+
+@Composable
+private fun SwipeTaskCard(
+    task: TaskSummary, open: Boolean, compact: Boolean, onOpenChange: (Boolean) -> Unit,
+    onComplete: () -> Unit, onPin: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val c = VeecoTheme.colors
+    val canArchive = !task.isRunning && task.status != "remote"
+    val count = 2 + (if (canArchive) 1 else 0) + (if (task.isUnackedDelivery) 1 else 0)
+    val width = with(LocalDensity.current) { (56 * count).dp.toPx() }
+    var drag by remember(task.id) { mutableFloatStateOf(0f) }
+    val shift by animateFloatAsState(
+        targetValue = ((if (open) -width else 0f) + drag).coerceIn(-width, 0f),
+        animationSpec = if (drag == 0f) tween(180) else snap(), label = "taskSwipe"
+    )
+    @Composable
+    fun Action(title: String, icon: ImageVector, color: Color = c.ink, action: () -> Unit) {
+        Column(
+            Modifier.width(56.dp).padding(horizontal = 2.dp).height(48.dp)
+                .clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.08f))
+                .clickable(enabled = open) { onOpenChange(false); action() },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, null, tint = color, modifier = Modifier.size(17.dp))
+            Text(title, color = color, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth().clipToBounds()
+            .horizontalSwipe(task.id, 36.dp, { drag = it }, { onOpenChange(it < 0) })
+    ) {
+        Box(if (compact) Modifier.padding(end = with(LocalDensity.current) { (-shift).toDp() })
+            else Modifier.offset { IntOffset(shift.roundToInt(), 0) }) {
+            content()
+            if (open) Box(Modifier.matchParentSize().clickable(onClickLabel = "收起操作") { onOpenChange(false) })
+        }
+        if (open || shift < 0) {
+            Row(Modifier.align(Alignment.CenterEnd).offset { IntOffset((width + shift).roundToInt(), 0) }) {
+                if (task.isUnackedDelivery) Action("完成", Icons.Rounded.Check, action = onComplete)
+                Action(if (task.isPinned) "取消置顶" else "置顶", Icons.Rounded.PushPin, action = onPin)
+                if (canArchive) Action("归档", Icons.Rounded.Archive, action = onArchive)
+                Action("删除", Icons.Rounded.DeleteOutline, c.danger, onDelete)
+            }
+        }
     }
 }

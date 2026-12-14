@@ -111,7 +111,7 @@ class TaskTodolistTests(unittest.TestCase):
                 j = claim(db, {"codex", "claude", "antigravity"})
                 if not j:
                     break
-                is_rev = j["phase"] in ("验收", "测试与验收", "核对原文")
+                is_rev = j["phase"] in ("验收", "独立验收", "测试与验收", "核对原文")
                 finish(db, j, {"pass": True, "output": "验证通过"} if is_rev else {"output": "已补齐测试"})
             todo_done = task_todolist.get_todolist(db, cid_auto)
             self.assertTrue(all(it["status"] == "done" for it in todo_done["items"]))

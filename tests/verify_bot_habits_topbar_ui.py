@@ -1,4 +1,4 @@
-"""Playwright E2E & multi-theme visual verification for unified topbar Bot Habits and Global Rules."""
+"""Playwright E2E & multi-theme visual verification for Bot Habits and Global Rules in Settings."""
 from __future__ import annotations
 
 import os
@@ -104,14 +104,11 @@ def run(out_dir_str: str = "") -> None:
                 page.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); command('page', 'bot'); }")
                 page.wait_for_function("() => botState.threadLoaded && botState.loaded")
                 page.wait_for_selector(".bot-v4-shell", timeout=10000)
-                page.wait_for_selector(".bot-tb-habits-btn", timeout=8000)
-
-                # 1. Topbar entry exists; right-rail bottom habits button is gone
-                assert page.locator("#botTaskPanel [data-cmd='botopenrules']").count() == 0
-                assert page.locator("#botTaskPanel .bot-v4-rail-foot").count() == 0
-                expect(page.locator("#appTitlebar .bot-tb-habits-btn")).to_be_visible()
-                expect(page.locator("#appTitlebar .bot-tb-habits-btn")).to_contain_text("Bot 习惯")
-                page.screenshot(path=str(out_dir / "01-bot-topbar-habits-entry-light.png"))
+                # Neither desktop nor compact titlebars should offer a permanent habits button.
+                expect(page.locator("#appTitlebar [data-cmd='botopenrules'], .bot-v4-topbar [data-cmd='botopenrules']")).to_have_count(0)
+                expect(page.locator("#appTitlebar [data-cmd='botgrouptogglerightpanel']")).to_be_visible()
+                expect(page.locator("#botTaskPanel [data-cmd='botopenrules'], #botTaskPanel .bot-v4-rail-foot")).to_have_count(0)
+                page.screenshot(path=str(out_dir / "01-bot-topbar-light.png"))
 
                 profile = page.locator("#modal.dialog-bot-profile")
                 settings = page.locator("#appTitlebar [data-cmd='botgrouprename']")
@@ -150,8 +147,38 @@ def run(out_dir_str: str = "") -> None:
                 expect(settings).to_be_visible()
                 page.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); render(); }")
 
-                # 2. Click topbar Bot 习惯 -> defaults to current Bot habits tab
-                page.locator("#appTitlebar .bot-tb-habits-btn").click()
+                expect(page.locator("#toast:popover-open")).to_have_count(0, timeout=6000)
+                page.set_viewport_size({"width": 765, "height": 844})
+                expect(page.locator(".is-bot-chat-topbar")).to_have_count(1)
+                expect(page.locator(".bot-v4-topbar [data-cmd='botopenrules']")).to_have_count(0)
+                page.set_viewport_size({"width": 1440, "height": 900})
+
+                # Full Settings must also reach global policies from outside the Bot workspace.
+                page.evaluate("() => command('page', 'team')")
+                gear = page.locator("#settingsTriggerBtn")
+                menu = page.locator("#apSettingsQuickMenu")
+                gear.click()
+                menu.get_by_text("全部设置…", exact=True).click()
+                full = page.locator("#settingsModalRoot")
+                full.get_by_role("tab", name="Bot 习惯").click()
+                expect(full.get_by_role("button", name="管理习惯")).to_be_visible()
+                page.screenshot(path=str(out_dir / "11-habits-settings-light.png"))
+                full.get_by_role("button", name="管理规则").click()
+                expect(full).to_be_hidden()
+                expect(page.locator('.bot-rules-tab[data-key="global"]')).to_have_attribute("aria-selected", "true")
+                page.locator('.bot-verify-policy-row .ap-picker-btn').last.click()
+                page.locator("#apPopover").get_by_text("4 小时后自动沉入已完成", exact=True).click()
+                page.wait_for_function("() => botState.workspace.config.verify_policy.auto_archive_hours === 4")
+                page.locator('.bot-back-chat-btn:visible').first.click()
+                expect(page.locator("#toast:popover-open")).to_have_count(0, timeout=6000)
+
+                # Quick Settings opens the current Bot's habits directly.
+                gear.click()
+                open_habits = menu.locator('[data-cmd="botopenrules"]')
+                expect(open_habits).to_contain_text("Bot 习惯")
+                page.screenshot(path=str(out_dir / "12-habits-menu-light.png"))
+                open_habits.click()
+                expect(menu).to_have_count(0)
                 page.wait_for_selector(".bot-rules-tabs-bar", timeout=8000)
                 expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_have_class(
                     "bot-rules-tab is-active"
@@ -185,6 +212,7 @@ def run(out_dir_str: str = "") -> None:
 
                 page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
                 expect(page.locator(".bot-verify-policy-row")).to_contain_text("交付与归档")
+                expect(rules.locator("#botVerifyWindowPicker")).to_have_value("4")
                 expect(rules).to_contain_text("项目自动归属")
                 expect(rules).to_contain_text("项目返工检查项")
                 expect(rules).to_contain_text("信息箱降噪")
@@ -237,6 +265,12 @@ def run(out_dir_str: str = "") -> None:
 
                 page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); render(); }")
                 page.screenshot(path=str(out_dir / "05-global-rules-dark.png"))
+                gear.click()
+                expect(open_habits).to_be_visible()
+                page.screenshot(path=str(out_dir / "14-habits-menu-dark.png"))
+                open_habits.click()
+                expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_have_attribute("aria-selected", "true")
+                page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
 
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(220)
@@ -275,6 +309,30 @@ def run(out_dir_str: str = "") -> None:
                 entry.click()
                 expect(page.locator("#modal")).to_be_hidden()
                 expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_contain_text("数据巡检 Bot")
+
+                expect(page.locator("#toast:popover-open")).to_have_count(0, timeout=6000)
+                page.evaluate("() => command('page', 'settings')")
+                page.locator(".settings-page").get_by_role("tab", name="Bot 习惯").click()
+                expect(page.locator(".settings-page").get_by_role("tab", name="Bot 习惯")).to_be_in_viewport()
+                mobile_settings = page.locator("#set-sec-habits")
+                expect(mobile_settings.get_by_role("button", name="管理规则")).to_be_visible()
+                assert mobile_settings.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                page.screenshot(path=str(out_dir / "13-habits-settings-mobile.png"))
+                mobile_settings.get_by_role("button", name="管理习惯").click()
+                expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_contain_text("数据巡检 Bot")
+
+                # A pending proposal stays discoverable without a permanent titlebar badge.
+                with store.tx() as db:
+                    ss.create_proposal(db, {"title": "会议提醒自动回复", "status": "pending"})
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.evaluate("() => loadBotWorkspace(true)")
+                gear.click()
+                expect(open_habits).to_contain_text("1 项待审批")
+                open_habits.click()
+                page.locator(".bot-rules-prop-banner button").click()
+                proposal = page.locator(".bot-rule-row.is-proposal", has_text="会议提醒自动回复")
+                expect(proposal.get_by_role("button", name="批准")).to_be_visible()
+                expect(proposal.get_by_role("button", name="忽略")).to_be_visible()
 
                 ctx.close()
                 browser.close()

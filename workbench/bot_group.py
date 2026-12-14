@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS bot_shared_memories(
   bot_id TEXT NOT NULL DEFAULT 'master',
   bot_name TEXT NOT NULL DEFAULT '',
   line TEXT NOT NULL DEFAULT '',
+  line_binding TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT 'auto_turn',
   source_thread_id TEXT NOT NULL DEFAULT '',
@@ -57,6 +58,13 @@ CREATE INDEX IF NOT EXISTS idx_bot_shared_memories_scope
 CREATE INDEX IF NOT EXISTS idx_bot_shared_memories_bot
   ON bot_shared_memories(bot_id, created_at DESC);
 """
+
+
+def ensure_schema_columns(db) -> None:
+    """Additive column migration for existing SQLite databases (`VEECO-COLLAB-003`)."""
+    cols = {str(r[1]) for r in db.execute("PRAGMA table_info(bot_shared_memories)").fetchall()}
+    if cols and "line_binding" not in cols:
+        db.execute("ALTER TABLE bot_shared_memories ADD COLUMN line_binding TEXT NOT NULL DEFAULT ''")
 
 VALID_SHAPES = (
     "circle", "cloud", "cushion", "star4", "clover",
@@ -149,6 +157,36 @@ def _line_name_map(db) -> dict[str, str]:
     return {str(r["id"]): str(r["name"] or r["id"]) for r in rows(db, "SELECT id, name FROM lines")}
 
 
+def _line_bindings_map(db) -> dict[str, tuple[str, int]]:
+    """Return `{line_id: (binding_fingerprint, epoch_generation)}` matching `secretary_scope`."""
+    from . import secretary_scope as _ss_bg
+
+    proj_map = _ss_bg._projects(db, "")
+    out: dict[str, tuple[str, int]] = {}
+    for lid, (name, root_path, gen) in proj_map.items():
+        fp = _ss_bg._fingerprint(lid, name, root_path, gen, _ss_bg._directory(root_path))
+        out[str(lid)] = (fp, int(gen or 0))
+    return out
+
+
+def _is_line_binding_valid(
+    line_id: str,
+    stored_binding: str,
+    bindings_map: dict[str, tuple[str, int]],
+) -> bool:
+    clean_lid = str(line_id or "").strip()
+    if not clean_lid or clean_lid == "personal":
+        return True
+    entry = bindings_map.get(clean_lid)
+    if not entry:
+        return False
+    cur_fp, gen = entry
+    clean_stored = str(stored_binding or "").strip()
+    if clean_stored:
+        return clean_stored == cur_fp
+    return gen == 0
+
+
 def _normalize_private_items(raw: Any) -> list[dict[str, Any]]:
     items = _json_loads(raw, [])
     if not isinstance(items, list):
@@ -162,12 +200,17 @@ def _normalize_private_items(raw: Any) -> list[dict[str, Any]]:
         elif isinstance(it, dict):
             txt = _clean_text(it.get("text") or "", 240)
             if txt:
-                out.append({
+                entry: dict[str, Any] = {
                     "id": str(it.get("id") or f"pc_{idx}")[:40],
                     "text": txt,
                     "kind": str(it.get("kind") or "note")[:24],
                     "created_at": int(it.get("created_at") or 0),
-                })
+                }
+                if it.get("line"):
+                    entry["line"] = str(it.get("line") or "").strip()[:80]
+                if it.get("line_binding"):
+                    entry["line_binding"] = str(it.get("line_binding") or "").strip()[:80]
+                out.append(entry)
     return out
 
 
@@ -387,6 +430,7 @@ def _hydrate_member(
     msg_counts: dict[str, int] | None = None,
     thread_activity: dict[str, dict[str, Any]] | None = None,
     memories_by_bot: dict[str, list[dict[str, Any]]] | None = None,
+    line_bindings: dict[str, tuple[str, int]] | None = None,
 ) -> dict[str, Any] | None:
     if not row:
         return None
@@ -402,6 +446,17 @@ def _hydrate_member(
     ln_map = line_names or {}
     out["line_name"] = ln_map.get(out["line"], out["line"]) if out["line"] else "全部工作线"
     p_items = _normalize_private_items(out.pop("private_context_json", "[]"))
+    if line_bindings is not None:
+        p_items = [
+            it for it in p_items
+            if str(it.get("kind") or "") == "system"
+            or _is_default_system_ctx(it.get("text") or "")
+            or _is_line_binding_valid(
+                str(it.get("line") or out["line"] or ""),
+                str(it.get("line_binding") or ""),
+                line_bindings,
+            )
+        ]
     out["private_context"] = p_items
     out["private_count"] = len(p_items)
     out["sort_order"] = int(out.get("sort_order") or 0)
@@ -775,12 +830,17 @@ def _collect_thread_msg_counts(db, thread_ids: list[str]) -> dict[str, int]:
     return {tid: int(v.get("count") or 0) for tid, v in act.items()}
 
 
-def _collect_recent_memories_by_bot(db) -> dict[str, list[dict[str, Any]]]:
+def _collect_recent_memories_by_bot(
+    db,
+    *,
+    line_bindings: dict[str, tuple[str, int]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     grouped: dict[str, list[dict[str, Any]]] = {"": []}
+    b_map = line_bindings if line_bindings is not None else _line_bindings_map(db)
     try:
         m_rows = rows(
             db,
-            """SELECT bot_id, bot_name, line, summary, kind, pinned, created_at
+            """SELECT bot_id, bot_name, line, line_binding, summary, kind, pinned, created_at
                FROM bot_shared_memories
                ORDER BY pinned DESC, created_at DESC
                LIMIT 40""",
@@ -788,11 +848,14 @@ def _collect_recent_memories_by_bot(db) -> dict[str, list[dict[str, Any]]]:
     except Exception:
         return grouped
     for r in m_rows:
+        ln = str(r.get("line") or "").strip()
+        if not _is_line_binding_valid(ln, str(r.get("line_binding") or ""), b_map):
+            continue
         bid = str(r["bot_id"] or "master")
         item = {
             "bot_id": bid,
             "bot_name": str(r["bot_name"] or ""),
-            "line": str(r["line"] or ""),
+            "line": ln,
             "summary": str(r["summary"] or ""),
             "kind": str(r["kind"] or "auto_turn"),
             "pinned": bool(r["pinned"]),
@@ -1082,6 +1145,7 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
     if not r:
         return None
     line_names = _line_name_map(db)
+    line_bindings = _line_bindings_map(db)
     (
         matter_stats,
         top_matters_map,
@@ -1091,7 +1155,7 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
         member_owned_task_ids,
     ) = _collect_matter_overview(db)
     thread_activity = _collect_thread_activity(db, [str(r["thread_id"] or "")])
-    memories_by_bot = _collect_recent_memories_by_bot(db)
+    memories_by_bot = _collect_recent_memories_by_bot(db, line_bindings=line_bindings)
     return _hydrate_member(
         dict(r),
         line_names=line_names,
@@ -1103,6 +1167,7 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
         member_owned_task_ids=member_owned_task_ids,
         thread_activity=thread_activity,
         memories_by_bot=memories_by_bot,
+        line_bindings=line_bindings,
     )
 
 
@@ -1123,7 +1188,7 @@ def find_member_by_thread(db, thread_id: str) -> dict[str, Any] | None:
     if not r:
         return None
     line_names = _line_name_map(db)
-    return _hydrate_member(dict(r), line_names=line_names)
+    return _hydrate_member(dict(r), line_names=line_names, line_bindings=_line_bindings_map(db))
 
 
 def list_roster_summary(db) -> list[dict[str, Any]]:
@@ -1185,6 +1250,7 @@ def list_members(
     )
     raw_rows = rows(db, sql)
     line_names = _line_name_map(db)
+    line_bindings = _line_bindings_map(db)
     (
         matter_stats,
         top_matters_map,
@@ -1194,7 +1260,7 @@ def list_members(
         member_owned_task_ids,
     ) = _collect_matter_overview(db)
     thread_activity = _collect_thread_activity(db, [str(r["thread_id"] or "") for r in raw_rows])
-    memories_by_bot = _collect_recent_memories_by_bot(db)
+    memories_by_bot = _collect_recent_memories_by_bot(db, line_bindings=line_bindings)
     out: list[dict[str, Any]] = []
     for r in raw_rows:
         item = _hydrate_member(
@@ -1208,6 +1274,7 @@ def list_members(
             member_owned_task_ids=member_owned_task_ids,
             thread_activity=thread_activity,
             memories_by_bot=memories_by_bot,
+            line_bindings=line_bindings,
         )
         if item:
             out.append(item)
@@ -1547,15 +1614,22 @@ def add_private_context(
     clean = _clean_text(text, 240)
     if not clean:
         raise Problem("上下文内容不能为空")
+    m_line = str(row["line"] or "").strip()
+    m_bind = _line_bindings_map(db).get(m_line, ("", 0))[0] if m_line else ""
     items = _normalize_private_items(row["private_context_json"])
     # Deduplicate consecutive identical entries
     items = [it for it in items if it.get("text") != clean]
-    items.insert(0, {
+    new_pc: dict[str, Any] = {
         "id": f"pc_{uid()[:10]}",
         "text": clean,
         "kind": str(kind or "manual")[:24],
         "created_at": now(),
-    })
+    }
+    if m_line:
+        new_pc["line"] = m_line
+    if m_bind:
+        new_pc["line_binding"] = m_bind
+    items.insert(0, new_pc)
     items = items[:MAX_PRIVATE_CONTEXT_ITEMS]
     focus = clean[:120] if update_focus else str(row["focus_title"] or "")
     db.execute(
@@ -1571,11 +1645,22 @@ def remove_private_context(db, member_id: str, entry_id: str) -> dict[str, Any]:
     row = db.execute("SELECT * FROM bot_group_members WHERE id=?", (mid,)).fetchone()
     if not row:
         raise Problem("未找到对应 Bot", 404)
-    items = [it for it in _normalize_private_items(row["private_context_json"]) if it.get("id") != eid]
+    existing_items = _normalize_private_items(row["private_context_json"])
+    removed = [it for it in existing_items if it.get("id") == eid]
+    items = [it for it in existing_items if it.get("id") != eid]
     db.execute(
         "UPDATE bot_group_members SET private_context_json=?, updated_at=? WHERE id=?",
         (pack(items), now(), mid),
     )
+    if removed and removed[0].get("text"):
+        from . import context_engine as _ce_bg
+        _ce_bg.record_memory_tombstone(
+            db,
+            scope_bot=mid,
+            scope_line=str(row["line"] or ""),
+            target_kind="private_context",
+            text=str(removed[0]["text"]),
+        )
     return get_member(db, mid) or {}
 
 
@@ -1594,7 +1679,7 @@ def list_shared_memories(
                WHERE line='' OR line=?
                ORDER BY pinned DESC, created_at DESC
                LIMIT ?""",
-            (clean_line, lim),
+            (clean_line, min(lim * 2, 120)),
         )
     else:
         mem_rows = rows(
@@ -1602,9 +1687,10 @@ def list_shared_memories(
             """SELECT * FROM bot_shared_memories
                ORDER BY pinned DESC, created_at DESC
                LIMIT ?""",
-            (lim,),
+            (min(lim * 2, 120),),
         )
     line_names = _line_name_map(db)
+    line_bindings = _line_bindings_map(db)
     member_meta = {
         str(r["id"]): {
             "name": str(r["name"] or ""),
@@ -1613,11 +1699,17 @@ def list_shared_memories(
         }
         for r in rows(db, "SELECT id, name, color, shape, is_master FROM bot_group_members")
     }
+    from . import context_engine as _ce_bg
     out: list[dict[str, Any]] = []
     for r in mem_rows:
         bid = str(r["bot_id"] or "master")
         mm = member_meta.get(bid, {})
         ln = str(r["line"] or "").strip()
+        if not _is_line_binding_valid(ln, str(r.get("line_binding") or ""), line_bindings):
+            continue
+        sum_txt = str(r["summary"] or "")
+        if _ce_bg.is_tombstoned(db, scope_bot=bid, scope_line=ln, target_kind="shared_memory", text=sum_txt):
+            continue
         out.append({
             "id": str(r["id"]),
             "bot_id": bid,
@@ -1626,12 +1718,14 @@ def list_shared_memories(
             "bot_shape": mm.get("shape") or _DEFAULT_MASTER_SHAPE,
             "line": ln,
             "line_name": line_names.get(ln, ln) if ln else "全部工作线",
-            "summary": str(r["summary"] or ""),
+            "summary": sum_txt,
             "kind": str(r["kind"] or "auto_turn"),
             "source_thread_id": str(r["source_thread_id"] or ""),
             "pinned": bool(r["pinned"]),
             "created_at": int(r["created_at"] or 0),
         })
+        if len(out) >= lim:
+            break
     return out
 
 
@@ -1650,9 +1744,22 @@ def add_shared_memory(
     clean_sum = _clean_text(summary, 220)
     if not clean_sum:
         raise Problem("共享记忆内容不能为空")
+    from . import context_engine as _ce_bg
+    if _ce_bg.contains_sensitive_secret(clean_sum):
+        if kind == "auto_turn":
+            return {"id": "", "summary": "", "skipped_sensitive": True}
+        clean_sum = _ce_bg.redact_sensitive_text(clean_sum)
     bid = str(bot_id or "master").strip() or "master"
     bname = str(bot_name or "").strip()
     clean_line = str(line or "").strip()[:80]
+    if kind == "auto_turn" and _ce_bg.is_tombstoned(
+        db, scope_bot=bid, scope_line=clean_line, target_kind="shared_memory", text=clean_sum
+    ):
+        return {"id": "", "summary": "", "skipped_tombstoned": True}
+    if kind == "manual_pin":
+        _ce_bg.clear_memory_tombstone(
+            db, scope_bot=bid, scope_line=clean_line, target_kind="shared_memory", text=clean_sum
+        )
     if not bname:
         r = db.execute("SELECT name, line FROM bot_group_members WHERE id=?", (bid,)).fetchone()
         if r:
@@ -1663,11 +1770,12 @@ def add_shared_memory(
             bname = _DEFAULT_MASTER_NAME
     stamp = now()
     clean_kind = str(kind or "manual_pin").strip()[:24]
+    cur_line_bind = _line_bindings_map(db).get(clean_line, ("", 0))[0] if clean_line else ""
 
-    # Deduplicate if exact same summary from same bot exists recently
+    # Deduplicate if exact same summary from same bot & current directory binding exists recently
     dup = db.execute(
-        "SELECT id FROM bot_shared_memories WHERE bot_id=? AND summary=? ORDER BY created_at DESC LIMIT 1",
-        (bid, clean_sum),
+        "SELECT id FROM bot_shared_memories WHERE bot_id=? AND line=? AND line_binding=? AND summary=? ORDER BY created_at DESC LIMIT 1",
+        (bid, clean_line, cur_line_bind, clean_sum),
     ).fetchone()
     if dup:
         db.execute(
@@ -1679,14 +1787,15 @@ def add_shared_memory(
         mem_id = f"bsm_{uid()[:12]}"
         db.execute(
             """INSERT INTO bot_shared_memories(
-                 id, bot_id, bot_name, line, summary, kind,
+                 id, bot_id, bot_name, line, line_binding, summary, kind,
                  source_thread_id, source_turn_id, pinned, created_at
-               ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 mem_id,
                 bid,
                 bname[:40],
                 clean_line,
+                cur_line_bind,
                 clean_sum,
                 clean_kind,
                 str(source_thread_id or "")[:64],
@@ -1711,9 +1820,19 @@ def delete_shared_memory(db, memory_id: str) -> dict[str, Any]:
     mid = str(memory_id or "").strip()
     if not mid:
         raise Problem("缺少记忆 ID")
+    old_row = db.execute("SELECT bot_id, line, summary FROM bot_shared_memories WHERE id=?", (mid,)).fetchone()
     cur = db.execute("DELETE FROM bot_shared_memories WHERE id=?", (mid,))
     if cur.rowcount == 0:
         raise Problem("未找到对应共享记忆", 404)
+    if old_row and old_row["summary"]:
+        from . import context_engine as _ce_bg
+        _ce_bg.record_memory_tombstone(
+            db,
+            scope_bot=str(old_row["bot_id"] or "master"),
+            scope_line=str(old_row["line"] or ""),
+            target_kind="shared_memory",
+            text=str(old_row["summary"]),
+        )
     return {"deleted": True, "id": mid}
 
 
@@ -1770,25 +1889,37 @@ def record_turn_context_sync(
     if not member:
         return None
 
+    from . import context_engine as _ce_bg
+    if _ce_bg.contains_sensitive_secret(user_text) or _ce_bg.contains_sensitive_secret(reply_text):
+        return None
     mid = str(member["id"])
     summary = distill_turn_summary(user_text, reply_text, bot_name=member["name"])
-    if not summary:
+    if not summary or _ce_bg.contains_sensitive_secret(summary):
+        return None
+    if _ce_bg.is_tombstoned(db, scope_bot=mid, scope_line=str(member["line"] or ""), target_kind="private_context", text=summary):
         return None
 
     # 1. Always update this Bot's P0 exclusive high-priority private context
     user_topic = _clean_text(user_text, 90)
     update_focus = not member["is_master"] and bool(user_topic) and not _TRIVIAL_TURN_RE.match(user_topic)
     p_text = summary
+    m_line = str(member["line"] or "").strip()
+    m_bind = _line_bindings_map(db).get(m_line, ("", 0))[0] if m_line else ""
     row = db.execute("SELECT private_context_json, focus_title, status FROM bot_group_members WHERE id=?", (mid,)).fetchone()
     if row:
         items = _normalize_private_items(row["private_context_json"])
-        items = [it for it in items if it.get("text") != p_text]
-        items.insert(0, {
+        items = [it for it in items if not (it.get("text") == p_text and str(it.get("line_binding") or "") == m_bind)]
+        new_pc_turn: dict[str, Any] = {
             "id": f"pc_{uid()[:10]}",
             "text": p_text,
             "kind": "turn",
             "created_at": now(),
-        })
+        }
+        if m_line:
+            new_pc_turn["line"] = m_line
+        if m_bind:
+            new_pc_turn["line_binding"] = m_bind
+        items.insert(0, new_pc_turn)
         items = items[:MAX_PRIVATE_CONTEXT_ITEMS]
         next_focus = user_topic if update_focus else str(row["focus_title"] or "")
         next_status = "running" if (not member["is_master"] and str(row["status"] or "") == "idle") else str(row["status"] or "idle")

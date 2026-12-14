@@ -43,12 +43,15 @@ class BotHubTests(unittest.TestCase):
                 st, thread_id, message, cli_agent="codex", cli_qa_runner_fn=runner,
                 page_context="bot", remember_selection=False, include_state=False, **kwargs,
             )
-        extra = int(
-            decision["intent"] == "node_interject" and bool(kwargs.get("focused_context", {}).get("linked_task_id"))
-        )
+        secondary_stages = [
+            json.loads(c.kwargs["user_text"]).get("阶段")
+            for c in runner.call_args_list[1:]
+            if isinstance(c.kwargs.get("user_text"), str) and c.kwargs["user_text"].lstrip().startswith("{")
+        ]
+        extra = sum(1 for stg in secondary_stages if stg in ("独立复核", "重单复核"))
         self.assertEqual(runner.call_count, 1 + extra)
-        if extra:
-            self.assertEqual(json.loads(runner.call_args.kwargs["user_text"])["阶段"], "独立复核")
+        if decision["intent"] == "node_interject" and bool(kwargs.get("focused_context", {}).get("linked_task_id")):
+            self.assertIn("独立复核", secondary_stages)
         context = json.loads(runner.call_args_list[0].kwargs["user_text"])
         self.assertEqual(context["当前消息"], message)
         if kwargs.get("attachment_ids"):

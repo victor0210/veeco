@@ -855,7 +855,7 @@ def try_parse_secretary_instruction(db, text: str, *, line: str = "", bot_id: st
             hab = learn_filter_habit(db, line=line, keywords=[kw], action=act, origin="user_explicit")
             return {
                 "habit": hab,
-                "reply": f"已记住：**含「{kw}」→ {lbl}**。左侧列表已按新规则重算，随时可在顶栏「Bot 习惯 → 全局规则」撤销或编辑。",
+                "reply": f"已记住：**含「{kw}」→ {lbl}**。左侧列表已按新规则重算，随时可在「设置 → Bot 习惯 → 全局规则」撤销或编辑。",
             }
 
     # Tone rule: 回同事直接给结论 / 汇报故障必附影响订单占比
@@ -886,7 +886,7 @@ def try_parse_secretary_instruction(db, text: str, *, line: str = "", bot_id: st
         )
         return {
             "habit": hab,
-            "reply": f"已记住风格习惯：**{hab['title']}**。后续对话与汇报将自动生效，可在顶栏「Bot 习惯」随时编辑或撤销。",
+            "reply": f"已记住风格习惯：**{hab['title']}**。后续对话与汇报将自动生效，可在「设置 → Bot 习惯」随时编辑或撤销。",
         }
     return None
 

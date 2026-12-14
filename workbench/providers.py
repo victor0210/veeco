@@ -770,7 +770,7 @@ def _cli_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[int, ...]]
             [bin_path, "--version"],
             capture_output=True,
             text=True,
-            timeout=1.5,
+            timeout=4.0,
             check=False,
             shell=False,
         )

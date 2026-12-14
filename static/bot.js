@@ -7,7 +7,7 @@
  * - Merged single right task panel (304px, mobile slide-over drawer <= 768px):
  *   project richPicker + topbar tools (搜索 / 筛选 / 信息箱 Inbox / 新会话) + L2 cooldown bar
  *   + unified urgency-ordered cardless one-line matter list (with compact child-node tree under 执行中)
- *   + unified topbar Bot Habits entry (单 Bot 习惯 + 全局规则); 团队与飞书 moved to left unified rail (#railTeamBtn)
+ *   + Bot Habits in Settings (单 Bot 习惯 + 全局规则); 团队与飞书 moved to left unified rail (#railTeamBtn)
  * - Right 3-in-1 workspace:
  *   1. Matter Conversation (pre-digested briefing + collapsible evidence + actions + pure chat)
  *   2. Tracking Multi-Task DAG + Frameless Node Live Stream (compact / panoramic / collapsed)
@@ -4812,23 +4812,8 @@ function _renderBotMsgCardsHtml(msg) {
   return out.join('');
 }
 
-function _botSparkleIcoSvg(cls = 'bot-tb-habits-ico') {
+function _botSparkleIcoSvg(cls) {
   return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.35 5.8 13 7.15 9.35 8.5 8 12.1 6.65 8.5 3 7.15 6.65 5.8 8 2.2Z"/><path d="M12.6 11.1 13.2 12.5 14.6 13.1 13.2 13.7 12.6 15.1 12 13.7 10.6 13.1 12 12.5 12.6 11.1Z"/></svg>`;
-}
-
-function _renderBotTopbarHabitsBtnHtml({ compact = false } = {}) {
-  const ws = botState.workspace || {};
-  const pendingProps = Number(
-    ws.pending_proposals_count
-    ?? (Array.isArray(ws.proposals) ? ws.proposals.filter(p => p && p.status === 'pending').length : 0)
-  );
-  const activeBot = _getActiveBotMember();
-  const bName = String(activeBot?.name || 'Bot').trim();
-  const isActive = botState.rightMode === 'rules';
-  const tip = pendingProps > 0
-    ? `${bName} 习惯与全局规则（${pendingProps} 项提案待确认）`
-    : `管理 ${bName} 习惯与全局规则`;
-  return `<button type="button" class="bot-tb-habits-btn${compact ? ' is-compact' : ''}${isActive ? ' is-active' : ''}" data-cmd="botopenrules" aria-label="${_botEsc(tip)}" data-tip="${_botEsc(tip)}" data-tip-pos="bottom">${_botSparkleIcoSvg()}<span class="bot-tb-habits-lbl">Bot 习惯</span>${pendingProps > 0 ? `<span class="bot-tb-habits-badge">${pendingProps}</span>` : ''}</button>`;
 }
 
 function _renderBotRightPanelToggleHtml() {
@@ -4837,17 +4822,14 @@ function _renderBotRightPanelToggleHtml() {
   return `<button type="button" class="tb-btn${open ? ' is-active' : ''}" data-cmd="botgrouptogglerightpanel" aria-label="任务与进度" data-tip="${tip}" data-tip-pos="bottom" aria-expanded="${open}" aria-controls="botTaskPanel">${ICONS.clipboardCheck || ICONS.list}</button>`;
 }
 
-function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', actions = '', hideHabitsBtn = false } = {}) {
+function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', actions = '' } = {}) {
   if (_botIsNarrow()) return;
   if (typeof _desktopTitlebarSlot !== 'undefined') {
-    const habitsBtn = hideHabitsBtn ? '' : _renderBotTopbarHabitsBtnHtml();
-    const toggleBtn = _renderBotRightPanelToggleHtml();
-    const mergedActions = [actions, habitsBtn, toggleBtn].filter(Boolean).join('');
     _desktopTitlebarSlot = {
       isBotUnified: true,
       title,
       customCrumbHtml,
-      actions: mergedActions,
+      actions: actions + _renderBotRightPanelToggleHtml(),
       sidebarRightHtml: '',
     };
   }
@@ -4904,7 +4886,7 @@ function _renderBotGroupOverviewHtml() {
   const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
   const crumbHtml = `<h2 class="bot-v4-top-title">全组 Bot 进度总览</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
   const rightActionsHtml = `<button type="button" class="bot-btn-primary" data-cmd="botgroupopenmodal">+ 新建 Bot</button>`;
-  _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml, hideHabitsBtn: true });
+  _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml });
 
   const cardsHtml = members.map(b => {
     const tone = _botStatusTone(b.status);
@@ -5409,7 +5391,7 @@ function _renderFreeChatRightHtml() {
     : (isNarrow
       ? `<header class="bot-v4-topbar is-bot-chat-topbar">
           <div class="bot-v4-top-left" data-bot-mascot-color="${pillColor}">${crumbHtml}</div>
-          <div class="bot-v4-top-right">${_renderBotTopbarHabitsBtnHtml({ compact: true })}${mobileBtn}</div>
+          <div class="bot-v4-top-right">${mobileBtn}</div>
         </header>`
       : '');
 
@@ -7142,6 +7124,21 @@ function _renderRulesCard(title, count, body = '', actions = '') {
   </section>`;
 }
 
+// Settings shortcuts and in-page tabs must clear the same scope-specific editors.
+function _setBotRulesTab(key) {
+  const nextTab = key === 'global' ? 'global' : 'bot';
+  if (botState.rightMode === 'rules' && botState.rulesTab === nextTab) return false;
+  botState.rulesTab = nextTab;
+  botState.newHabitOpen = false;
+  botState.newHabitForm = null;
+  botState.editingHabitId = '';
+  botState.editingHabitForm = null;
+  botState.revokingHabitId = '';
+  botState.routingCorrectionForm = null;
+  botState.rulesQuickInput = null;
+  return true;
+}
+
 function _botRulesQuickInput() {
   const scope = botState.rulesTab === 'global' ? 'global' : _getActiveBotMember()?.id || 'master';
   if (botState.rulesQuickInput?.scope !== scope) {
@@ -7569,7 +7566,6 @@ function _renderRulesRightHtml() {
   _applyBotDesktopTitlebar({
     title: 'Bot 习惯',
     customCrumbHtml: `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">Bot 习惯</h2>`,
-    hideHabitsBtn: true,
   });
   const mobileTopbarHtml = isNarrow
     ? `<header class="bot-v4-topbar is-rules-topbar">
@@ -11053,6 +11049,7 @@ async function handleBotCommand(cmd, key, el) {
     return;
   }
   if (cmd === 'botopenrules') {
+    _ensureBotPageForRailAction();
     if (typeof closeAgentPlusMenu === 'function') closeAgentPlusMenu();
     const dlg = typeof document !== 'undefined' ? document.getElementById('modal') : null;
     if (dlg?.open && typeof close === 'function') close();
@@ -11060,16 +11057,8 @@ async function handleBotCommand(cmd, key, el) {
     if (targetBid && targetBid !== botState.activeBotId) {
       botState.activeBotId = targetBid;
     }
-    const wantTab = String(key || '').trim();
-    if (botState.rightMode !== 'rules') {
-      botState.rulesQuickInput = null;
-      botState.routingCorrectionForm = null;
-    }
-    if (wantTab === 'bot' || wantTab === 'global') {
-      botState.rulesTab = wantTab;
-    } else if (botState.rightMode !== 'rules') {
-      botState.rulesTab = 'bot';
-    }
+    const nextTab = key || (botState.rightMode === 'rules' ? botState.rulesTab : 'bot');
+    _setBotRulesTab(nextTab);
     botState.rightMode = 'rules';
     botState.mobileRailOpen = false;
     botState.mobileSwitcherOpen = false;
@@ -11080,18 +11069,7 @@ async function handleBotCommand(cmd, key, el) {
     return;
   }
   if (cmd === 'botrulestab') {
-    const nextTab = String(key || '').trim() === 'global' ? 'global' : 'bot';
-    if (botState.rulesTab !== nextTab) {
-      botState.rulesTab = nextTab;
-      botState.newHabitOpen = false;
-      botState.newHabitForm = null;
-      botState.editingHabitId = '';
-      botState.editingHabitForm = null;
-      botState.revokingHabitId = '';
-      botState.routingCorrectionForm = null;
-      botState.rulesQuickInput = null;
-      if (typeof render === 'function') render();
-    }
+    if (_setBotRulesTab(key) && typeof render === 'function') render();
     return;
   }
   if (cmd === 'botmemfold') {

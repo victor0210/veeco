@@ -36,7 +36,7 @@ class GoalsPlansTests(unittest.TestCase):
                 if not job or job["id"] != tid:
                     return t["status"]
             phase = job["phase"]
-            if phase in ("验收", "测试与验收"):
+            if phase in ("验收", "独立验收", "测试与验收"):
                 res = {"pass": True, "output": outputs_by_phase.get(phase, "验收通过")}
             else:
                 res = {"output": outputs_by_phase.get(phase, f"**核心结论**：完成阶段 {phase}")}

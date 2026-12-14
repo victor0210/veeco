@@ -1483,13 +1483,18 @@ def chat_turn(
             raise Problem("请指定有效的模型名称")
         history = [
             _decode_message(r)
-            for r in rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 12", (thread_id,))
+            for r in rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 16", (thread_id,))
         ][::-1]
         user_msg_id = uid()
         scope = None
+        burst_env = None
         if is_bot_th:
+            from . import context_engine
             from .secretary_scope import TurnScope
             scope = TurnScope.capture(db, thread_id, user_msg_id, target_line)
+            burst_env = context_engine.coalesce_unanswered_burst(
+                db, history, scope=scope, current_ts=now()
+            )
             history = scope.filter_history(db, history)
             model_focus = scope.focus(db, focused_context, task_target or node_target)
             if model_focus:
@@ -1525,6 +1530,17 @@ def chat_turn(
             "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
             (user_msg_id, thread_id, "user", clean_text, "", "", "[]", "[]", stamp),
         )
+        if is_bot_th and scope:
+            from . import collab as _collab_env, context_engine
+            context_engine.record_user_turn_envelope(
+                db,
+                msg_id=user_msg_id,
+                thread_id=thread_id,
+                scope=scope,
+                user_authored=bool(raw_clean),
+                has_material=bool(_collab_env.split_composer_text(clean_text)[1]),
+                created_at=stamp,
+            )
         if public_atts:
             from . import uploads
             uploads.bind_message_attachments(db, "agent_msg_attachments", user_msg_id, public_atts)
@@ -1640,7 +1656,7 @@ def chat_turn(
             params=norm_params, attachments=resolved_atts, runner=cli_qa_runner_fn, focus=model_focus,
             references=referenced_tasks, executor=executor, reference_ids=ref_items_chat,
             inherit_project_exec=inherit_project_exec, inspection=inspection, user_authored=bool(raw_clean),
-            audit=intent_trace, workspace_action=workspace_action,
+            audit=intent_trace, workspace_action=workspace_action, burst=burst_env,
         )
         if routed is None:
             message = ("请先选择可用的秘书模型。" if engine in ("local", "none", "chat")
@@ -1714,6 +1730,9 @@ def chat_turn(
         if scope:
             scope.verify(db, decision_line)
             if not scope.is_latest(db):
+                if intent_trace.get("private"):
+                    from . import context_engine
+                    context_engine.mark_user_turn_private(db, user_msg_id)
                 # A late HTTP response must not become the next visible answer,
                 # move the conversation cursor or teach this Bot. Preserve the
                 # response shape for clients with an outstanding send.
@@ -1760,7 +1779,7 @@ def chat_turn(
         elif isinstance(reply_text, harness.Draft):
             reply_text, cards = reply_text.persist(db, thread_id, user_msg_id)
             if not cards:
-                intent_trace["result"] = "draft_failed"
+                intent_trace.update(result="draft_failed", intent="clarify")
         elif isinstance(reply_text, secretary_pulse.NodeInterjection):
             latest = db.execute("SELECT id FROM agent_messages WHERE thread=? AND role='user' ORDER BY rowid DESC LIMIT 1",
                                 (thread_id,)).fetchone()
@@ -1824,17 +1843,69 @@ def chat_turn(
             (asst_id, thread_id, "assistant", reply_text, actual_runtime, chosen_model, pack(traces), pack(cards), done_stamp),
         )
         outcome = intent_trace.get("result", "ok" if live_verified else "unavailable")
+        foreign = False
         if scope:
             # Materials and referenced tasks shared for just this turn must not
             # become global history, a learned example or a group memory.
-            foreign = (intent_trace.get("private") or intent_trace.get("reference_only") or
-                       any(a.get("source_line") not in ("personal", decision_line) for a in resolved_atts)
-                       or any(r.get("line") != decision_line for r in referenced_tasks)
-                       or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line))
+            foreign = bool(
+                intent_trace.get("private")
+                or intent_trace.get("reference_only")
+                or any(a.get("source_line") not in ("personal", decision_line) for a in resolved_atts)
+                or any(r.get("line") != decision_line for r in referenced_tasks)
+                or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line)
+            )
+            record_line = decision_line
             if foreign and outcome == "ok":
                 offered = any(card.get("kind") in ("draft_project", "inspect_project") for card in cards)
-                outcome = "offer" if offered else "private"
-            scope.record(db, asst_id, intent_trace, decision_line, outcome)
+                if offered:
+                    outcome = "offer"
+                elif (
+                    not decision_line
+                    and not scope.locked
+                    and not intent_trace.get("private")
+                    and not intent_trace.get("reference_only")
+                    and not referenced_tasks
+                    and all(a.get("source_line") in ("personal", decision_line) for a in resolved_atts)
+                    and model_focus
+                    and model_focus.get("focus_kind") == "matter"
+                ):
+                    fl = str(model_focus.get("line") or "").strip()
+                    if fl in ("", "personal"):
+                        record_line = ""
+                    elif fl in scope.projects:
+                        record_line = fl
+                    else:
+                        outcome = "private"
+                else:
+                    outcome = "private"
+            scope.record(db, asst_id, intent_trace, record_line, outcome)
+            from . import context_engine
+            if intent_trace.get("private") or foreign or outcome == "private":
+                context_engine.mark_user_turn_private(db, user_msg_id)
+            elif live_verified and outcome in ("ok", "offer"):
+                draft_meta = intent_trace.get("draft_meta") or {}
+                context_engine.reduce_turn_state(
+                    db,
+                    thread_id=thread_id,
+                    scope=scope,
+                    user_msg_id=user_msg_id,
+                    asst_msg_id=asst_id,
+                    user_text=clean_text,
+                    reply_text=reply_text if isinstance(reply_text, str) else "",
+                    intent=str(intent_trace.get("intent") or ""),
+                    resolved_line=str(decision_line or intent_trace.get("topic_line") or ""),
+                    cards=cards,
+                    current_attachments=resolved_atts,
+                    bound_attachment_ids=draft_meta.get("bound_atts") or (),
+                    topic_delta=intent_trace.get("topic_delta"),
+                    offer_options=intent_trace.get("offer_options"),
+                    reply_lang=intent_trace.get("reply_lang"),
+                    draft_summary=str(draft_meta.get("summary") or ""),
+                    draft_constraints=draft_meta.get("constraints") or (),
+                    draft_only=bool(draft_meta.get("draft_only")),
+                    is_private=bool(intent_trace.get("private")),
+                    now_ts=done_stamp,
+                )
             selected = task_target or node_target
             if selected and outcome == "ok" and intent_trace.get("intent") in ("chat", "clarify"):
                 db.execute("INSERT INTO secretary_turn_targets VALUES(?,?,?,?)",
@@ -1843,18 +1914,31 @@ def chat_turn(
             from . import intent_memory
             intent_memory.record(db, thread_id, user_msg_id, asst_id, target_line,
                                  clean_text, intent_trace.get("intent"), intent_trace.get("correction"), audit=intent_trace)
-            if intent_trace.get("learning"):
-                saved_learning = intent_memory.record_learning(
-                    db, thread_id, target_line,
-                    intent_trace["learning"], audit=intent_trace,
-                )
-                if saved_learning:
-                    intent_trace["learned_lesson"] = saved_learning
-                    detail = {**(intent_trace.get("trace_detail") or {}), "learned_lesson": saved_learning}
-                    try:
-                        db.execute("UPDATE secretary_turn_traces SET detail_json=? WHERE reply=?", (pack(detail), asst_id))
-                    except Exception:
-                        pass
+        if (
+            intent_trace
+            and live_verified
+            and raw_clean
+            and intent_trace.get("learning")
+            and not intent_trace.get("repaired")
+            and not intent_trace.get("private")
+            and not intent_trace.get("reference_only")
+            and (
+                outcome == "ok"
+                or (not target_line and intent_trace.get("result") is None and not referenced_tasks)
+            )
+        ):
+            from . import intent_memory
+            saved_learning = intent_memory.record_learning(
+                db, thread_id, target_line,
+                intent_trace["learning"], audit=intent_trace,
+            )
+            if saved_learning:
+                intent_trace["learned_lesson"] = saved_learning
+                detail = {**(intent_trace.get("trace_detail") or {}), "learned_lesson": saved_learning}
+                try:
+                    db.execute("UPDATE secretary_turn_traces SET detail_json=? WHERE reply=?", (pack(detail), asst_id))
+                except Exception:
+                    pass
         new_title = thread["title"]
         if not is_bot_th and not is_manual_title(db, "thread", thread_id) and is_trivial_title(thread["title"]):
             snippet = derive_task_title(clean_text, limit=28)
@@ -1870,7 +1954,8 @@ def chat_turn(
                 work_tracks.auto_sync_entity(db, "thread", thread_id, store_root=store.root)
             except Exception:
                 pass
-        if (scope and live_verified and not is_ephemeral_pulse and outcome == "ok" and intent_trace.get("may_sync")
+        if (scope and not foreign and live_verified and not is_ephemeral_pulse and outcome == "ok" and intent_trace.get("may_sync")
+                and not (not decision_line and intent_trace.get("hydrated_unshared"))
                 and scope.can_sync(db, decision_line) and not referenced_tasks and not resolved_atts
                 and not intent_trace.get("feedback_signal")
                 and intent_trace.get("intent") not in ("status", "inspect")):

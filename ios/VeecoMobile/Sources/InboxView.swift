@@ -7,6 +7,8 @@ enum InboxDestination: Hashable {
 
 struct InboxView: View {
     @Environment(WorkbenchStore.self) private var store
+    @State private var openTaskID: String?
+    @State private var deleteTarget: TaskSummary?
     @State private var segment: TasksSegment = .all
     @State private var showSearch = false
     @State private var deliveryFilter: DeliveredSubfilter = .all
@@ -151,7 +153,7 @@ struct InboxView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
-                .onChange(of: segment) { _, _ in Haptics.selection() }
+                .onChange(of: segment) { _, _ in openTaskID = nil; Haptics.selection() }
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -185,6 +187,18 @@ struct InboxView: View {
                     CandidateDetailView(candidate: cand)
                 }
             }
+            .onDisappear { openTaskID = nil }
+            .alert("确认删除任务？", isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            ), presenting: deleteTarget) { task in
+                Button("取消", role: .cancel) {}
+                Button(task.isRunning ? "中止并删除" : "确认删除", role: .destructive) {
+                    Task { await store.deleteTask(task.id) }
+                }
+            } message: { task in
+                Text("「\(task.title)」删除后无法恢复。正在执行的任务将被中止。")
+            }
             .sheet(isPresented: $showCompose) {
                 ComposeTaskSheet()
             }
@@ -217,12 +231,15 @@ struct InboxView: View {
                 #endif
             }
             .onChange(of: deliveryFilter) { _, _ in
+                openTaskID = nil
                 visibleDeliveredLimit = 30
             }
             .onChange(of: searchText) { _, _ in
+                openTaskID = nil
                 visibleDeliveredLimit = 30
             }
             .onChange(of: store.selectedLineID) { _, _ in
+                openTaskID = nil
                 segment = .all
                 searchText = ""
                 showSearch = false
@@ -370,19 +387,22 @@ struct InboxView: View {
                                         .font(.subheadline.weight(.medium))
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
-                                    if task.isUnackedDelivery {
-                                        Text("待验收").foregroundStyle(VeecoPalette.ok)
-                                    } else {
-                                        Text(TextClean.relativeTime(from: task.deliveredAt > 0 ? task.deliveredAt : task.sortTimestamp))
-                                            .foregroundStyle(.secondary)
+                                    if openTaskID != task.id {
+                                        if task.isUnackedDelivery {
+                                            Text("待验收").foregroundStyle(VeecoPalette.ok)
+                                        } else {
+                                            Text(TextClean.relativeTime(from: task.deliveredAt > 0 ? task.deliveredAt : task.sortTimestamp))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                     }
-                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }
                                 .font(.caption)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .modifier(swipeActions(task, compact: true))
                         }
                     }
                 }
@@ -616,18 +636,7 @@ struct InboxView: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button {
-                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
-            } label: {
-                Label(task.isPinned ? "取消置顶" : "置顶", systemImage: task.isPinned ? "pin.slash" : "pin")
-            }
-            Button {
-                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
-            } label: {
-                Label("归档", systemImage: "archivebox")
-            }
-        }
+        .modifier(swipeActions(task))
     }
 
     // MARK: - 3. Delivered (新交付: unacked & completed deliveries with one-tap 验收通过 + artifact badge)
@@ -680,6 +689,7 @@ struct InboxView: View {
                     ) {
                         ackDelivery(task)
                     }
+                    .modifier(swipeActions(task))
                 }
 
                 if remainingCount > 0 {
@@ -887,6 +897,7 @@ struct InboxView: View {
             }
         }
         .buttonStyle(.plain)
+        .modifier(swipeActions(task))
     }
 
     private func candidateCard(_ cand: CandidateItem) -> some View {
@@ -969,12 +980,105 @@ struct InboxView: View {
         .padding(.horizontal, 2)
     }
 
+    private func swipeActions(_ task: TaskSummary, compact: Bool = false) -> TaskSwipeActions {
+        TaskSwipeActions(task: task, compact: compact, openID: $openTaskID, onComplete: { ackDelivery(task) },
+                         onDelete: { deleteTarget = task })
+    }
+
     private func ackDelivery(_ task: TaskSummary) {
+        guard busyAckIDs.insert(task.id).inserted else { return }
         Task {
-            busyAckIDs.insert(task.id)
             await store.ackTask(task)
             busyAckIDs.remove(task.id)
         }
+    }
+}
+
+// ScrollView cards cannot use List.swipeActions. Track horizontal motion alongside scrolling.
+private struct TaskSwipeActions: ViewModifier {
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let task: TaskSummary
+    let compact: Bool
+    @Binding var openID: String?
+    let onComplete: () -> Void
+    let onDelete: () -> Void
+    @GestureState private var drag: CGFloat?
+
+    func body(content: Content) -> some View {
+        let open = openID == task.id
+        let canArchive = !task.isRunning && task.status != "remote"
+        let width: CGFloat = 56 * (2 + (canArchive ? 1 : 0) + (task.isUnackedDelivery ? 1 : 0))
+        let offset = min(0, max(-width, (open ? -width : 0) + (drag ?? 0)))
+        content
+            .disabled(open || (drag ?? 0) != 0)
+            .overlay {
+                if open {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { openID = nil }
+                }
+            }
+            .padding(.trailing, compact ? -offset : 0)
+            .offset(x: compact ? 0 : offset)
+            .overlay(alignment: .trailing) {
+                if open || offset < 0 {
+                    HStack(spacing: 0) {
+                        if task.isUnackedDelivery {
+                            action("完成", "checkmark", hint: "完成验收", perform: onComplete)
+                        }
+                        action(task.isPinned ? "取消置顶" : "置顶", task.isPinned ? "pin.slash" : "pin") {
+                            Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
+                        }
+                        if canArchive {
+                            action("归档", "archivebox") {
+                                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: false) }
+                            }
+                        }
+                        action("删除", "trash", color: VeecoPalette.danger, perform: onDelete)
+                    }
+                    .frame(width: width)
+                    .offset(x: width + offset)
+                    .disabled((drag ?? 0) != 0)
+                    .allowsHitTesting(open)
+                    .accessibilityHidden(!open)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                    .updating($drag) { value, state, _ in
+                        let d = value.translation
+                        if state == nil && abs(d.width) <= abs(d.height) * 1.5 { state = 0 }
+                        else if state != 0 { state = d.width }
+                    }
+                    .onEnded { value in
+                        let d = value.translation
+                        guard drag != 0, abs(d.width) > max(36, abs(d.height) * 1.5) else { return }
+                        openID = d.width < 0 ? task.id : nil
+                    }
+            )
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: open)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: drag == nil)
+            .accessibilityAction(named: open ? "收起操作" : "显示任务操作") { openID = open ? nil : task.id }
+    }
+
+    private func action(_ title: String, _ icon: String, color: Color = .primary,
+                        hint: String? = nil, perform: @escaping () -> Void) -> some View {
+        Button {
+            openID = nil
+            perform()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.subheadline)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(color)
+            .frame(width: 52, height: 44)
+            .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .frame(width: 56)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hint ?? title)
     }
 }
 

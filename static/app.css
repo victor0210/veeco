@@ -4468,6 +4468,16 @@ html[data-theme="dark"]{
 .mc-group-head{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;padding:8px 0;min-height:32px;font-size:13.5px;font-weight:600;color:var(--mc-ink);letter-spacing:-0.005em}
 .mc-group-head .icon{width:13px;height:13px;color:var(--mc-ink-3)}
 .mc-group-list{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
+.mc-swipe{overflow:clip;min-width:0;touch-action:pan-y pinch-zoom}
+.mc-swipe-track{position:relative;transform:translateX(var(--swipe-x,0px));transition:transform .18s ease-out}
+.mc-swipe-track>.mc-feed-row{transform:translateX(calc(-1 * var(--swipe-x,0px)));padding-right:calc(4px - var(--swipe-x,0px));transition:transform .18s ease-out,padding-right .18s ease-out}
+.mc-swipe.is-open .mc-row-meta,.mc-swipe.is-dragging .mc-row-meta{display:none}
+.mc-swipe.is-dragging .mc-swipe-track,.mc-swipe.is-dragging .mc-feed-row{transition:none}
+.mc-swipe-actions{position:absolute;left:100%;top:50%;transform:translateY(-50%);display:flex;gap:4px;padding:0 2px}
+.mc-swipe-actions button{display:grid;justify-items:center;align-content:center;gap:3px;width:52px;height:44px;background:var(--mc-pill);color:var(--mc-ink);border:0;border-radius:12px;font-size:12px;padding:0;white-space:nowrap}
+.mc-swipe-actions button .icon{width:16px;height:16px}
+.mc-swipe-actions button[data-cmd="deleteitem"]{color:var(--danger);background:color-mix(in srgb,var(--danger) 9%,transparent)}
+@media (prefers-reduced-motion:reduce){.mc-swipe-track,.mc-swipe-track>.mc-feed-row{transition:none}}
 .mc-feed-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-width:0;overflow:hidden;min-height:48px;padding:12px 4px;border:0;border-radius:10px;background:transparent;color:var(--mc-ink);text-align:left;transition:background-color .12s ease}
 .mc-feed-row:active,.mc-feed-row:hover{background:var(--mc-pill)}
 .mc-row-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;overflow:hidden}
@@ -38022,72 +38032,9 @@ html[data-theme="dark"] .bot-node-health-pill.is-slow {
 }
 
 /* ============================================================================
-   Bot Topbar Habits Entry & Dual-Tab Bot Habits / Global Rules View
+   Dual-Tab Bot Habits / Global Rules View
    ============================================================================ */
 
-.bot-tb-habits-btn {
-  -webkit-app-region: no-drag;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--sb-pill-border, var(--bot-line));
-  background: var(--sb-pill-bg, var(--bot-surface));
-  color: var(--sb-ink-2, var(--bot-ink-2));
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-.bot-tb-habits-btn:hover,
-.bot-tb-habits-btn:focus-visible {
-  background: var(--sb-pill-hover-bg, var(--bot-hover));
-  border-color: var(--sb-pill-border, var(--bot-line-strong));
-  color: var(--sb-active-ink, var(--bot-ink));
-  outline: none;
-}
-.bot-tb-habits-btn.is-active {
-  background: var(--sb-active-bg, var(--bot-active));
-  border-color: var(--bot-line-strong, var(--sb-pill-border));
-  color: var(--sb-active-ink, var(--bot-ink));
-  font-weight: 600;
-}
-.bot-tb-habits-btn.is-compact {
-  height: 28px;
-  padding: 0 8px;
-}
-.bot-tb-habits-ico {
-  width: 13px;
-  height: 13px;
-  display: block;
-  flex-shrink: 0;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.45;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.bot-tb-habits-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 99px;
-  background: var(--bot-ink);
-  color: var(--bot-bg);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
 .bot-rules-tabs-bar {
   display: flex;
   align-items: center;
