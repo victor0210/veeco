@@ -19,7 +19,7 @@ def scan(path, hours):
                    CASE WHEN json_valid(cards) THEN json_extract(cards,'$[0].choices[0].id') END,
                    CASE WHEN json_valid(cards) THEN json_array_length(cards,'$[0].choices') END,
                    content LIKE '我在呀%直接发截图%', content LIKE '草案未保存%附件%',
-                   content LIKE '暂时无法连接所选模型%'
+                   (content LIKE '暂时无法连接所选模型%' OR content LIKE '所选模型响应超时%')
             FROM agent_messages m
             WHERE thread=(SELECT value FROM meta WHERE key='veeco_bot:active_thread_id')
               AND created>=? ORDER BY created, rowid

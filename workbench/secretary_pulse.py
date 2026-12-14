@@ -1309,9 +1309,35 @@ def _remaining(deadline: float) -> float:
 # A stalled worker retains its slot until it exits, even after caller timeout.
 # Bound blocked I/O across concurrent conversations, not just within a turn.
 _TRANSPORT_SLOTS = threading.BoundedSemaphore(8)
+_LAST_CALL_STATUS = threading.local()
 
 
-def _wait_for_transport(deadline, invoke):
+def clear_last_call_status() -> None:
+    _LAST_CALL_STATUS.result = ""
+
+
+def consume_last_call_status() -> str:
+    val = str(getattr(_LAST_CALL_STATUS, "result", "") or "")
+    _LAST_CALL_STATUS.result = ""
+    return val
+
+
+def _mark_last_call_timeout() -> None:
+    _LAST_CALL_STATUS.result = "timeout"
+
+
+def _is_timeout_exc(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, FuturesTimeoutError, subprocess.TimeoutExpired)):
+        return True
+    status = getattr(exc, "status", None)
+    if status in (408, 504):
+        return True
+    if status == 502 and "超时" in str(exc):
+        return True
+    return "响应超时" in str(exc) or "执行超时" in str(exc)
+
+
+def _wait_for_transport(deadline, invoke, *, state_out: dict[str, Any] | None = None):
     """Bound the caller even if DNS, streamed reads or client teardown stall.
 
     The worker only performs I/O. It cannot commit a response or start an
@@ -1338,8 +1364,16 @@ def _wait_for_transport(deadline, invoke):
     result.add_done_callback(lambda _: _TRANSPORT_SLOTS.release())
     try:
         value = result.result(timeout=_remaining(deadline))
+        if time.monotonic() >= deadline or (isinstance(state_out, dict) and state_out.get("result") == "timeout"):
+            _mark_last_call_timeout()
         return value if time.monotonic() < deadline else None
-    except (FuturesTimeoutError, OSError):
+    except (FuturesTimeoutError, TimeoutError):
+        _mark_last_call_timeout()
+        result.cancel()
+        return None
+    except OSError as exc:
+        if _is_timeout_exc(exc):
+            _mark_last_call_timeout()
         result.cancel()
         return None
 
@@ -1363,6 +1397,7 @@ def run_cli_light_qa_turn(
     """
     from . import line_routing
 
+    clear_last_call_status()
     clean_q = str(user_text or "").strip()
     if not clean_q or not math.isfinite(timeout_sec) or timeout_sec <= 0:
         return None
@@ -1400,6 +1435,7 @@ def run_cli_light_qa_turn(
     full_prompt = f"{sys_prompt}\n\n{ctx_block}用户：{clean_q}\nVixi："
 
     if time.monotonic() >= deadline:
+        _mark_last_call_timeout()
         return None
     if cli_runner_fn is not None:
         res = cli_runner_fn(
@@ -1409,6 +1445,7 @@ def run_cli_light_qa_turn(
             cli_agent=cli_agent,
         )
         if time.monotonic() >= deadline:
+            _mark_last_call_timeout()
             return None
         if isinstance(res, dict):
             txt = str(res.get("text") or "").strip()
@@ -1416,7 +1453,7 @@ def run_cli_light_qa_turn(
                 return (
                     txt,
                     f"cli-light:{res.get('cli_id') or cli_agent or 'cli'}",
-                    str(res.get("model") or (engine_spec or {}).get("model") or ""),
+                    str(res.get('model') or (engine_spec or {}).get('model') or ''),
                 )
         elif isinstance(res, str) and res.strip():
             return res.strip(), f"cli-light:{cli_agent or 'cli'}", str((engine_spec or {}).get("model") or "")
@@ -1425,10 +1462,15 @@ def run_cli_light_qa_turn(
     if not isinstance(engine_spec, dict):
         return None
 
-    out = _wait_for_transport(deadline, lambda: _light_transport(
-        store.root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths,
-        model_params=model_params,
-    ))
+    transport_state: dict[str, Any] = {"result": ""}
+    out = _wait_for_transport(
+        deadline,
+        lambda: _light_transport(
+            store.root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths,
+            model_params=model_params, state_out=transport_state,
+        ),
+        state_out=transport_state,
+    )
     if out and "JSON" in sys_prompt:
         txt, rt, mdl = out
         unwrapped = _unwrap_single_json_fence(txt)
@@ -1454,7 +1496,7 @@ def _unwrap_single_json_fence(raw: str) -> str:
     return s
 
 
-def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024):
+def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None):
     from . import line_routing, providers
 
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
@@ -1493,7 +1535,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             txt = str(msg.get("content") or "").strip()
             if txt:
                 return txt, "provider-direct", mdl
-        except Exception:
+        except Exception as exc:
+            if state_out is not None and _is_timeout_exc(exc):
+                state_out["result"] = "timeout"
             return None
         return None
 
@@ -1559,7 +1603,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                 return None
             except acp_client.AcpUnavailableError:
                 pass  # Initialization failed before sending a prompt.
-            except Exception:
+            except Exception as exc:
+                if state_out is not None and _is_timeout_exc(exc):
+                    state_out["result"] = "timeout"
                 return None
         timeout_sec = _remaining(deadline)
         cmd = [bin_path, "--sandbox", "--disable-slash-commands", "--effort", "low", "--print-timeout", f"{int(max(5, timeout_sec))}s"]
@@ -1570,7 +1616,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:antigravity", (low_model or model or "antigravity")
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            if state_out is not None and _is_timeout_exc(exc):
+                state_out["result"] = "timeout"
             pass
         return None
 
@@ -1622,7 +1670,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                 return None
             except codex_client.CodexHandshakeError:
                 pass  # No turn/start was submitted. Exec may spend the remainder.
-            except Exception:
+            except Exception as exc:
+                if state_out is not None and _is_timeout_exc(exc):
+                    state_out["result"] = "timeout"
                 return None
         with tempfile.TemporaryDirectory(prefix="veeco-lqa-cdx-", ignore_cleanup_errors=True) as out_td:
             out_file = Path(out_td) / "qa_out.txt"
@@ -1649,7 +1699,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                 raw_out = out_file.read_text(encoding="utf-8", errors="ignore").strip() if out_file.is_file() else (proc.stdout or "").strip()
                 if proc.returncode == 0 and raw_out:
                     return raw_out, "cli-light:codex", (model or "codex")
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError) as exc:
+                if state_out is not None and _is_timeout_exc(exc):
+                    state_out["result"] = "timeout"
                 pass
         return None
 
@@ -1670,7 +1722,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             )
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:claude", (model or "claude")
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            if state_out is not None and _is_timeout_exc(exc):
+                state_out["result"] = "timeout"
             pass
         return None
 
@@ -1682,7 +1736,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:gemini", (model or "gemini")
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            if state_out is not None and _is_timeout_exc(exc):
+                state_out["result"] = "timeout"
             pass
         return None
 
@@ -1692,7 +1748,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             proc = subprocess.run(cmd, cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False)
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), f"cli-light:{cli_id or 'custom'}", (model or cli_id or "custom")
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            if state_out is not None and _is_timeout_exc(exc):
+                state_out["result"] = "timeout"
             pass
         return None
 

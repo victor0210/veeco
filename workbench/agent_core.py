@@ -1699,8 +1699,12 @@ def chat_turn(
             audit=intent_trace, workspace_action=workspace_action, burst=burst_env,
         )
         if routed is None:
-            message = ("请先选择可用的秘书模型。" if engine in ("local", "none", "chat")
-                       else "暂时无法连接所选模型，请稍后重试。")
+            if engine in ("local", "none", "chat"):
+                message = "请先选择可用的秘书模型。"
+            elif intent_trace.get("result") == "timeout":
+                message = "所选模型响应超时，本次未执行任何改动；请稍后重试。"
+            else:
+                message = "暂时无法连接所选模型，请稍后重试。"
             routed = (message, [], "local-deterministic", norm_params.get("model", ""))
         reply_text, cards, actual_runtime, routed_model = routed
         traces = []

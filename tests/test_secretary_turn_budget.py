@@ -89,3 +89,104 @@ class TurnBudgetTests(TestCase):
             self.assertIsNone(session.ask("system", {}))
             model.assert_not_called()
         self.assertEqual(audit["result"], "timeout")
+
+    def test_multimodal_turn_uses_extended_budget_and_timeout_copy_distinguished(self):
+        from workbench import uploads
+
+        with self.store.tx() as db:
+            up = uploads.save_upload_bytes(
+                db, self.store.root, "personal", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "screen.png"
+            )
+            db.execute("INSERT INTO lines(id,name,share,learn) VALUES('l_veeco','veeco',0,1)")
+
+        timeouts: list[float] = []
+        replies = [
+            (32, {"intent": "inspect", "search": "snippet"}),
+            (10, {"intent": "chat", "answer": "done"}),
+        ]
+
+        def model(*args, **kw):
+            timeouts.append(kw["timeout_sec"])
+            duration, answer = replies.pop(0)
+            self.clock += duration
+            return json.dumps(answer), "cli-light:fixture", "test"
+
+        with patch.object(secretary_pulse, "run_cli_light_qa_turn", side_effect=model):
+            res = agent_core.chat_turn(
+                self.store,
+                self.tid,
+                "帮我看一下审批模式和任务状态",
+                page_context="bot",
+                line_override="personal",
+                cli_agent="antigravity",
+                attachment_ids=[up["id"]],
+                include_state=False,
+            )
+        self.assertEqual(timeouts, [50, 28])
+        self.assertEqual(res["assistant_message"]["content"], "done")
+
+        # Hard timeout beyond 50s returns explicit timeout copy (never "无法连接所选模型").
+        with patch.object(secretary_pulse, "run_cli_light_qa_turn", side_effect=lambda *a, **kw: (self.clock.__add__(0), None)[1]):
+            def _slow(*args, **kw):
+                self.clock += kw["timeout_sec"] + 1
+                return json.dumps({"intent": "chat", "answer": "late"}), "cli-light:fixture", "test"
+
+            with patch.object(secretary_pulse, "run_cli_light_qa_turn", side_effect=_slow):
+                res_to = agent_core.chat_turn(
+                    self.store,
+                    self.tid,
+                    "再试一次",
+                    page_context="bot",
+                    line_override="personal",
+                    cli_agent="antigravity",
+                    attachment_ids=[up["id"]],
+                    include_state=False,
+                )
+        self.assertEqual(res_to["assistant_message"]["content"], "所选模型响应超时，本次未执行任何改动；请稍后重试。")
+        self.assertEqual(res_to["assistant_message"]["cards"], [])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 0)
+
+        # Immediate transport connection failure (result != "timeout") retains connection error copy.
+        with patch.object(secretary_pulse, "run_cli_light_qa_turn", return_value=None):
+            res_conn = agent_core.chat_turn(
+                self.store,
+                self.tid,
+                "纯文字连接失败",
+                page_context="bot",
+                line_override="personal",
+                cli_agent="antigravity",
+                include_state=False,
+            )
+        self.assertEqual(res_conn["assistant_message"]["content"], "暂时无法连接所选模型，请稍后重试。")
+
+    def test_p1_2_early_transport_504_surfaces_timeout_copy(self):
+        from workbench import acp_client, line_routing
+        from workbench.store import Problem
+
+        def _early_504(**_kwargs):
+            self.clock += 27.6
+            raise Problem("antigravity (ACP) 执行超时", 504)
+
+        with patch.object(
+            line_routing,
+            "_resolve_routing_engine",
+            return_value={"kind": "cli", "cli_id": "antigravity", "agent": "antigravity", "bin": "agy", "model": "gemini-4-neon-low"},
+        ), patch.object(acp_client, "is_agy_acp_enabled", return_value=True), patch.object(
+            acp_client, "run_agy_acp_turn", side_effect=_early_504
+        ):
+            res = agent_core.chat_turn(
+                self.store,
+                self.tid,
+                "帮我总结一下当前进度",
+                page_context="bot",
+                line_override="personal",
+                cli_agent="antigravity",
+                include_state=False,
+            )
+        self.assertEqual(res["assistant_message"]["content"], "所选模型响应超时，本次未执行任何改动；请稍后重试。")
+        with self.store.read() as db:
+            receipt = db.execute(
+                "SELECT result FROM secretary_turns WHERE reply=?", (res["assistant_message"]["id"],)
+            ).fetchone()
+        self.assertEqual(receipt["result"], "timeout")
