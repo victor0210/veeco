@@ -59,6 +59,10 @@ def run_verify(out_dir: Path | None = None) -> None:
             providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg-tkp"}, local_desktop=True)
             db.execute("INSERT OR IGNORE INTO lines(id, name, share) VALUES('vmeg-tkp', 'vmeg-tkp', 1)")
             db.execute("INSERT OR IGNORE INTO lines(id, name, share) VALUES('veeco', 'veeco', 1)")
+            db.executemany(
+                "INSERT OR IGNORE INTO lines(id, name, share) VALUES(?, ?, 1)",
+                [("design", "Design"), ("ops", "Operations"), ("shop", "Shop")],
+            )
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("single-track-ui"), now() + 3600))
 
             bot_group.ensure_master_member(db, store_root=store.root)
@@ -141,6 +145,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator("#appTitlebar #apTaskIslandTrigger")).to_contain_text("1")
                 expect(page.locator("#botTaskPanel")).to_contain_text("停用/下线老寄样入口")
 
+                trigger = page.locator('[data-picker-trigger="botV4LinePicker"]')
+                popup = page.locator('#apPopover[data-for-select="botV4LinePicker"]')
+                line_count = page.evaluate("botState.workspace.lines.length")
+                assert line_count == 6
+                expect(trigger).to_have_text(f"全组 · {line_count} 线")
+
                 # Hover Tiki: MUST NOT show `推进中 · 1` or Vixi's task!
                 tiki_btn.hover()
                 hover_card = page.locator("#apBotHoverCard.is-open")
@@ -159,6 +169,31 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator("#appTitlebar #apTaskIslandTrigger")).to_have_count(0)
                 expect(page.locator("#botTaskPanel")).not_to_contain_text("停用/下线老寄样入口")
                 expect(page.locator("#botTaskPanel")).to_contain_text("「Tiki」暂无待处理或进行中任务")
+
+                expect(trigger).to_have_text("vmeg-tkp")
+                page.wait_for_function("() => botState.workspace.line === 'vmeg-tkp'")
+                trigger.click()
+                expect(popup.get_by_role("option")).to_have_count(1)
+                expect(popup.get_by_role("option", selected=True)).to_contain_text("vmeg-tkp")
+                if out_dir:
+                    page.screenshot(path=out_dir / "bound-dark.png", animations="disabled")
+                popup.locator('[data-cmd="botgroupscope"][data-key="all"]').click()
+                expect(trigger).to_have_text(f"全组 · {line_count} 线")
+                expect(popup.get_by_role("option")).to_have_count(line_count + 1)
+                expect(popup.get_by_role("option", selected=True)).to_contain_text("全部工作线")
+                expect(page.locator("#botTaskPanel")).to_contain_text("停用/下线老寄样入口")
+                assert page.evaluate("botState.dispatchLine") == "vmeg-tkp"
+                if out_dir:
+                    page.screenshot(path=out_dir / "group-dark.png", animations="disabled")
+                popup.get_by_role("option", name="veeco").click()
+                page.wait_for_function("() => botState.workspace.line === 'veeco'")
+                expect(trigger).to_have_text("全组 · veeco")
+                trigger.click()
+                popup.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
+                expect(trigger).to_have_text("vmeg-tkp")
+                expect(popup.get_by_role("option")).to_have_count(1)
+                expect(page.locator("#botTaskPanel")).not_to_contain_text("停用/下线老寄样入口")
+                page.keyboard.press("Escape")
 
                 # Phase 2: Complete Vixi's task and start a running task inside Tiki
                 with store.tx() as db:
@@ -233,9 +268,21 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(tiki_btn.locator(".bot-status-pip.is-running")).to_have_count(1)
                 expect(vixi_btn.locator(".bot-status-pip")).to_have_count(0)
                 expect(page.locator("#appTitlebar #apTaskIslandTrigger")).to_contain_text("1")
-                expect(page.locator("#botTaskPanel")).to_contain_text("统一切换到最新版本")
+                # A compact display title may omit the trailing clause. Check the actual task ID.
+                running = page.evaluate(
+                    "tid => botState.workspace.matters.find(m => m.source_fingerprint === 'task:' + tid)", tiki_cid
+                )
+                assert running and "统一切换到最新版本" in running["title"]
+                tiki_row = page.locator(f'#botTaskPanel .bot-matter-row[data-matter="{running["id"]}"]')
+                expect(tiki_row).to_be_visible()
                 expect(page.locator("#botTaskPanel")).to_contain_text("完成以下 4 项修改与优化")
                 expect(page.locator("#botTaskPanel")).not_to_contain_text("停用/下线老寄样入口")
+
+                trigger.click()
+                selected_line = popup.get_by_role("option", selected=True)
+                expect(selected_line.locator(".ap-opt-title")).to_have_text("vmeg-tkp")
+                expect(selected_line.locator(".ap-opt-badge")).to_have_text("1")
+                page.keyboard.press("Escape")
 
                 # Phase 3: Open Tiki's embedded pending candidate draft view and verify Bot v4 native stage (Dark & Light & Mobile)
                 page.locator("#botTaskPanel .bot-matter-row", has_text="完成以下 4 项修改与优化").first.click()
@@ -243,7 +290,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.mouse.move(16, 16)
                 page.wait_for_timeout(120)
                 expect(page.locator(".focus-stage")).to_have_count(0)
-                expect(page.locator(".bot-draft-title")).to_have_text("在 vmeg-tkp（OneDay Platform）中完成以下 4 项修改与优化")
+                expect(page.locator(".bot-draft-title")).to_have_text("在 vmeg-tkp中完成以下 4 项修改与优化")
                 expect(page.locator(".bot-draft-points li")).to_have_count(4)
                 expect(page.locator(".bot-draft-crit-list li")).to_have_count(4)
                 expect(page.locator(".bot-draft-atts .cf-user-att")).to_have_count(4)
@@ -305,9 +352,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator("#appTitlebar #apTaskIslandTrigger")).to_have_count(0)
                 panel = page.locator("#botTaskPanel")
                 count = panel.locator('[data-key="matters"] .bgt-rail-tab-cnt')
-                trigger = panel.locator('[data-picker-trigger="botV4LinePicker"]')
-                popup = page.locator('#apPopover[data-for-select="botV4LinePicker"]')
-                expect(panel).to_contain_text("统一切换到最新版本")
+                expect(trigger).to_have_text(f"全组 · {line_count} 线")
+                expect(tiki_row).to_be_visible()
                 expect(panel).to_contain_text("完成以下 4 项修改与优化")
                 expect(count).to_have_text("2")
                 if out_dir:
@@ -317,7 +363,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 trigger.click()
                 popup.get_by_role("option", name="vmeg-tkp").click()
                 page.wait_for_function("() => botState.workspace.line === 'vmeg-tkp'")
-                expect(panel).not_to_contain_text("统一切换到最新版本")
+                expect(tiki_row).to_have_count(0)
                 expect(count).to_have_count(0)
                 trigger.click()
                 popup.get_by_role("option", name="全部工作线").click()
@@ -328,7 +374,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 # must not broaden Tiki's panel on the next member switch.
                 trigger.click()
                 popup.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
-                expect(panel).not_to_contain_text("统一切换到最新版本")
+                expect(tiki_row).to_have_count(0)
                 expect(panel).not_to_contain_text("完成以下 4 项修改与优化")
                 expect(count).to_have_count(0)
                 popup.locator('[data-cmd="botgroupscope"][data-key="all"]').click()
@@ -338,7 +384,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 # Switch back to Tiki: verify `编辑草案` syncs right-rail title & `忽略` exits to chat cleanly (`P1-R2-1`)
                 tiki_btn.click()
                 page.wait_for_function("() => botState.activeBotId !== 'master'", timeout=5000)
-                expect(trigger).not_to_contain_text("全组")
+                expect(trigger).to_have_text("vmeg-tkp")
                 page.locator("#botTaskPanel .bot-matter-row", has_text="完成以下 4 项修改与优化").first.click()
                 page.wait_for_selector(".bot-draft-stage", timeout=8000)
                 page.locator(".bot-draft-edit-btn").click()
@@ -354,6 +400,33 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bot-draft-stage")).to_have_count(0)
                 expect(page.locator(".bot-embedded-card button", has_text="确认并启动")).to_have_count(0)
                 expect(page.locator("#botTaskPanel")).not_to_contain_text("TKP 寄样与导出优化已编辑")
+
+                # Rebind through the editor, then inspect the same picker on a narrow screen.
+                tiki_btn.click(button="right")
+                page.locator('[data-picker-trigger="botCreateLinePicker"]').click()
+                page.locator('#apPopover[data-for-select="botCreateLinePicker"] [data-value="veeco"]').click()
+                page.locator('.bot-create-modal [data-cmd="botgroupsave"]').click()
+                page.wait_for_function("() => botState.workspace.line === 'veeco'")
+                expect(trigger).to_have_text("veeco")
+                expect(tiki_row).to_have_count(0)
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.locator('[data-cmd="botmobmore"]').click()
+                page.locator('.bot-mob-sheet [data-cmd="botmobrail"]').click()
+                trigger.click()
+                expect(popup.get_by_role("option")).to_have_count(1)
+                expect(popup.get_by_role("option", selected=True)).to_have_text("veeco")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if out_dir:
+                    page.screenshot(path=out_dir / "bound-mobile.png", animations="disabled")
+                page.keyboard.press("Escape")
+
+                # A remote unbind received on a refresh also clears the old line.
+                with store.tx() as db:
+                    bot_group.update_member(db, tiki["id"], {"line": ""}, store_root=store.root)
+                page.evaluate("() => loadBotWorkspace(true, { fresh: true })")
+                expect(trigger).to_have_text(f"Tiki · {line_count} 线")
+                expect(tiki_row).to_be_visible()
+                expect(page.locator("#botV4LinePicker option")).to_have_count(line_count + 1)
 
                 # Verify zero visible bare <select> (excluding richPicker hidden backing select) and zero page errors
                 raw_selects = page.evaluate(

@@ -1,4 +1,4 @@
-"""Playwright E2E & visual verification for Bot pill composer multiline / attachment stacking."""
+"""Playwright E2E & visual verification for Bot session composer auto-growth and attachment stacking."""
 from __future__ import annotations
 
 import base64
@@ -56,7 +56,6 @@ def _layout_metrics(page) -> dict:
           const streamRect = stream ? stream.getBoundingClientRect() : null;
           const compRect = compInner ? compInner.getBoundingClientRect() : null;
           return {
-            isMultiline: box.classList.contains('is-multiline'),
             hasAttStrip: Boolean(box.querySelector('[data-composer-att-strip]')),
             boxW: Math.round(br.width),
             boxH: Math.round(br.height),
@@ -149,65 +148,48 @@ def run() -> None:
 
                     page.goto(base_url + "/#pair=bot-pill-code", wait_until="domcontentloaded")
                     page.wait_for_selector("#sidebar:not([hidden])", timeout=10000)
-                    page.locator('.sb-bot-pin, [data-cmd="page"][data-key="bot"]').first.click()
+                    page.evaluate("() => command('page', 'bot')")
                     page.wait_for_selector(".bot-pill-box #agentInput", timeout=10000)
 
-                    # 1. Dark mode single-line pill baseline
+                    # 1. Dark mode two-row session card
                     page.evaluate("() => { document.documentElement.dataset.theme = 'dark'; localStorage.setItem('apliot_theme', 'dark'); }")
                     page.wait_for_timeout(120)
                     m_idle = _layout_metrics(page)
-                    assert m_idle and not m_idle["isMultiline"], f"Idle should not be multiline: {m_idle}"
-                    assert m_idle["boxH"] <= 54, f"Idle pill too tall: {m_idle}"
-                    assert m_idle["hasStandardSendIcon"], f"Bot pill send button must use standard ICONS.send: {m_idle}"
+                    assert m_idle and m_idle["boxRadius"] == 18, m_idle
+                    assert m_idle["taH"] == 51 and m_idle["taWidthRatio"] >= 0.90, m_idle
+                    assert m_idle["plusTop"] >= m_idle["taBottom"] + 8, m_idle
                     assert m_idle["sendW"] == 36 and m_idle["sendH"] == 36, f"Bot pill send button must match standard 36x36 composer-send-btn: {m_idle}"
                     assert abs(m_idle["plusTop"] - m_idle["sendTop"]) <= 3, f"Single-line controls misaligned: {m_idle}"
                     assert m_idle["alignLeftDiff"] <= 1.5 and m_idle["alignRightDiff"] <= 1.5, f"Alignment drift: {m_idle}"
                     assert page.locator(".bot-free-starters, .bot-starter-chip").count() == 0, "Preset starter chips must be removed"
                     page.screenshot(path=str(out_dir / "bot-pill-dark-single.png"))
 
-                    # 2. Short 1-line typing stays single-line pill (no flicker/jump)
+                    # 2. Typing a short draft keeps the same full-width input
                     page.fill("#agentInput", "你好，帮我看一下今天进度")
                     page.wait_for_timeout(80)
                     m_short = _layout_metrics(page)
-                    assert m_short and not m_short["isMultiline"], f"Short 1-line should remain pill: {m_short}"
+                    assert m_short["hasStandardSendIcon"], m_short
+                    assert m_short["taW"] == m_idle["taW"], m_short
                     assert m_short["boxH"] == m_idle["boxH"], f"1-line height jumped: idle={m_idle} short={m_short}"
 
                     # 3. Auto-wrap long paragraph -> stacks cleanly into 2-row card, full-width textarea, bottom toolbar
                     page.fill("#agentInput", LONG_PARAGRAPH)
                     page.wait_for_timeout(120)
                     m_wrap = _layout_metrics(page)
-                    assert m_wrap and m_wrap["isMultiline"], f"Wrapped paragraph must activate .is-multiline: {m_wrap}"
+                    assert m_wrap["taH"] > m_idle["taH"], m_wrap
                     assert m_wrap["taWidthRatio"] >= 0.90, f"Expanded textarea not full width: {m_wrap}"
                     assert m_wrap["plusTop"] >= m_wrap["taBottom"] - 2, f"Plus button not below textarea: {m_wrap}"
                     assert m_wrap["sendTop"] >= m_wrap["taBottom"] - 2, f"Send button not below textarea: {m_wrap}"
                     assert abs(m_wrap["plusTop"] - m_wrap["sendTop"]) <= 3, f"Bottom bar controls misaligned: {m_wrap}"
-                    assert m_wrap["boxRadius"] <= 22, f"Expanded radius should soften from 26px pill: {m_wrap}"
+                    assert m_wrap["boxRadius"] == m_idle["boxRadius"], m_wrap
                     assert not m_wrap["overflowX"], f"Horizontal overflow in dark multiline: {m_wrap}"
 
-                    # 4. Hysteresis anti-bounce check: typing extra chars right past wrap threshold stays stacked
-                    page.fill("#agentInput", "")
-                    page.wait_for_timeout(80)
-                    m_cleared = _layout_metrics(page)
-                    assert m_cleared and not m_cleared["isMultiline"], f"Clearing input should collapse to pill: {m_cleared}"
-                    # Type incrementally until first wrap triggers
-                    chunk = "这是一段用于触发换行的中文输入内容用来验证单行胶囊平滑切换多行卡片且不会来回抖动"
-                    wrapped_len = None
-                    for n in range(10, len(chunk) + 1, 2):
-                        page.fill("#agentInput", chunk[:n])
+                    # 4. Wrapping and deleting text must not move controls onto the input line.
+                    for text in ("", LONG_PARAGRAPH[:50], LONG_PARAGRAPH[:60], "短消息"):
+                        page.fill("#agentInput", text)
                         cur = _layout_metrics(page)
-                        if cur["isMultiline"]:
-                            wrapped_len = n
-                            break
-                    assert wrapped_len is not None, "Expected long text to trigger multiline wrap"
-                    # Typing +1, +2, +3 more chars must NOT bounce back to single-line
-                    for extra in (1, 2, 3):
-                        page.fill("#agentInput", chunk[:wrapped_len] + "啊" * extra)
-                        after = _layout_metrics(page)
-                        assert after["isMultiline"], f"Bounced back to single-line at +{extra} chars: {after}"
-                    # Deleting back to short text cleanly collapses back to single-line pill
-                    page.fill("#agentInput", "短消息")
-                    m_back = _layout_metrics(page)
-                    assert m_back and not m_back["isMultiline"], f"Short text after delete should collapse to pill: {m_back}"
+                        assert cur["taW"] == m_idle["taW"] and cur["boxH"] == m_idle["boxH"], cur
+                        assert cur["sendTop"] >= cur["taBottom"] + 8, cur
 
                     # 5. Exact user screenshot scenario: image attachment + 4-line wrapped paragraph (Dark mode)
                     page.set_input_files("#agentImageFile", str(img_path))
@@ -215,7 +197,7 @@ def run() -> None:
                     page.fill("#agentInput", LONG_PARAGRAPH)
                     page.wait_for_timeout(150)
                     m_att_dark = _layout_metrics(page)
-                    assert m_att_dark and m_att_dark["hasAttStrip"] and m_att_dark["isMultiline"], f"Attachment+multiline state unexpected: {m_att_dark}"
+                    assert m_att_dark and m_att_dark["hasAttStrip"] and m_att_dark["taH"] > m_idle["taH"], f"Attachment+multiline state unexpected: {m_att_dark}"
                     assert m_att_dark["taWidthRatio"] >= 0.90, f"Attachment+multiline textarea not full width: {m_att_dark}"
                     assert m_att_dark["plusTop"] >= m_att_dark["taBottom"] - 2, f"Plus not below textarea with attachment: {m_att_dark}"
                     assert m_att_dark["sendTop"] >= m_att_dark["taBottom"] - 2, f"Send not below textarea with attachment: {m_att_dark}"
@@ -229,7 +211,7 @@ def run() -> None:
                     page.fill("#agentInput", "第一行需求\n第二行补充说明\n第三行验收标准")
                     page.wait_for_timeout(120)
                     m_light = _layout_metrics(page)
-                    assert m_light and m_light["isMultiline"] and not m_light["hasAttStrip"], f"Light multiline unexpected: {m_light}"
+                    assert m_light and m_light["taH"] > m_idle["taH"] and not m_light["hasAttStrip"], f"Light multiline unexpected: {m_light}"
                     assert m_light["taWidthRatio"] >= 0.90 and m_light["plusTop"] >= m_light["taBottom"] - 2, f"Light stacked layout wrong: {m_light}"
                     page.screenshot(path=str(out_dir / "bot-pill-light-multiline.png"))
 
@@ -238,7 +220,7 @@ def run() -> None:
                     page.evaluate("() => { const el = document.querySelector('#agentInput'); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')); }")
                     page.wait_for_timeout(80)
                     m_over = _layout_metrics(page)
-                    assert m_over and m_over["overflowY"] == "auto" and m_over["taH"] <= 245 and m_over["hasTopFade"], f"Overflow fade unexpected: {m_over}"
+                    assert m_over and m_over["overflowY"] == "auto" and m_over["taH"] == 268 and m_over["hasTopFade"], f"Overflow fade unexpected: {m_over}"
 
                     # 7. Mobile 390x844 (Dark mode, multiline)
                     page.evaluate("() => { document.documentElement.dataset.theme = 'dark'; localStorage.setItem('apliot_theme', 'dark'); }")
@@ -246,7 +228,7 @@ def run() -> None:
                     page.fill("#agentInput", LONG_PARAGRAPH)
                     page.wait_for_timeout(180)
                     m_mob = _layout_metrics(page)
-                    assert m_mob and m_mob["isMultiline"] and not m_mob["overflowX"], f"Mobile multiline failed: {m_mob}"
+                    assert m_mob and m_mob["taH"] > m_idle["taH"] and not m_mob["overflowX"], f"Mobile multiline failed: {m_mob}"
                     assert m_mob["taWidthRatio"] >= 0.88 and m_mob["plusTop"] >= m_mob["taBottom"] - 2, f"Mobile stacked layout wrong: {m_mob}"
                     page.screenshot(path=str(out_dir / "bot-pill-mobile-multiline.png"))
 

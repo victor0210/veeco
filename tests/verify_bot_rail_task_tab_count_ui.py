@@ -130,6 +130,24 @@ def seed(store: Store) -> None:
         secretary_prep.sync_matters_from_sources(db, store_root=store.root)
 
 
+def assert_single_line_tabs(rail) -> None:
+    tabs = rail.locator(".bgt-rail-tabs")
+    layout = tabs.evaluate("""row => {
+        const labels = [...row.querySelectorAll('button > span:first-of-type')];
+        return {
+            text: labels.map(label => label.textContent),
+            lines: labels.map(label => {
+                const range = document.createRange();
+                range.selectNodeContents(label);
+                return range.getClientRects().length;
+            }),
+            overflow: row.scrollWidth - row.clientWidth,
+        };
+    }""")
+    assert layout["text"] == ["任务", "专项", "最近任务"], layout
+    assert layout["lines"] == [1, 1, 1] and layout["overflow"] == 0, layout
+
+
 def verify() -> None:
     out = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-rail-task-tab-count"))
     out.mkdir(parents=True, exist_ok=True)
@@ -178,6 +196,17 @@ def verify() -> None:
             expect(matters_cnt).to_have_text("3")
             expect(goals_cnt).to_be_visible()
             expect(goals_cnt).to_have_text("1")
+            assert_single_line_tabs(rail)
+
+            # Drag past the minimum, then check the restored width with both badges.
+            handle = rail.locator("#botTaskResizeHandle")
+            handle.hover()
+            page.mouse.down()
+            page.mouse.move(page.viewport_size["width"] - 200, 450, steps=8)
+            page.mouse.up()
+            expect(rail).to_have_css("width", "220px")
+            rail.locator(".bgt-rail-tabs").screenshot(path=out / "tabs-220.png", animations="disabled")
+            assert_single_line_tabs(rail)
 
             # Typography & inactive/active color parity check between 任务 and 专项 counts
             style_cmp = page.evaluate("""() => {
@@ -199,6 +228,7 @@ def verify() -> None:
             # 2. Switch to 专项 tab and 最近任务 tab -> 任务 count remains 3 and active/inactive color swaps identically
             goals_tab.click()
             expect(matters_cnt).to_have_text("3")
+            assert_single_line_tabs(rail)
             swap_cmp = page.evaluate("""() => {
                 const m = document.querySelector('.bgt-rail-tab[data-key="matters"] .bgt-rail-tab-cnt');
                 const g = document.querySelector('.bgt-rail-tab[data-key="goals"] .bgt-rail-tab-cnt');
@@ -209,8 +239,11 @@ def verify() -> None:
 
             recent_tab.click()
             expect(matters_cnt).to_have_text("3")
+            assert_single_line_tabs(rail)
             matters_tab.click()
             expect(matters_cnt).to_have_text("3")
+            handle.dblclick()
+            expect(rail).to_have_css("width", "304px")
 
             # 3. Sub-filter via filter popover keeps total active count steady on 任务 tab
             rail.locator(".bot-v4-filter-btn").click()
@@ -276,6 +309,7 @@ def verify() -> None:
             expect(matters_cnt).to_have_text("2")
             expect(goals_cnt).to_have_text("1")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Mobile horizontal overflow"
+            assert_single_line_tabs(rail)
             page.screenshot(path=out / "05-mobile-390x844-rail.png", animations="disabled")
 
             assert not console_errs, f"Console errors: {console_errs}"
