@@ -204,9 +204,10 @@ class TurnScope:
         idx = len(history)
         while idx >= 2 and len(kept) < 8:
             user, answer = history[idx - 2:idx]
-            idx -= 2
             if user.get("role") != "user" or answer.get("role") != "assistant":
+                idx -= 1
                 continue
+            idx -= 2
             item = receipt.get(answer["id"])
             if item:
                 q_id, rec_line, rec_binding, rec_result = item

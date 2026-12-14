@@ -389,6 +389,7 @@ function mobileFeedItems(filter = mobileCodexState.filter) {
     const needsAttention = !isArch && (isBlocked || isReview || isWait);
     out.push({
       kind: 'task',
+      task: t,
       id: t.id,
       title: t.title,
       line: t.line,
@@ -591,6 +592,7 @@ function collectMobileActionDeck() {
         kind: 'agent_question',
         id: t.id,
         openCmd: 'session',
+        task: t,
         openKey: `task:${t.id}`,
         tag: '子代理提问',
         tone: 'warn',
@@ -606,6 +608,7 @@ function collectMobileActionDeck() {
         kind: 'plan_confirm',
         id: t.id,
         openCmd: 'session',
+        task: t,
         openKey: `task:${t.id}`,
         tag: '待批计划',
         tone: 'cand',
@@ -621,6 +624,7 @@ function collectMobileActionDeck() {
         kind: 'blocked',
         id: t.id,
         openCmd: 'session',
+        task: t,
         openKey: `task:${t.id}`,
         tag: '需人工接管',
         tone: 'danger',
@@ -668,7 +672,7 @@ function renderMobileActionDeckHtml(deck) {
       (deck.length > 3 ? `<button type="button" class="mc-deck-toggle" data-cmd="mdecktoggle">${mobileCodexState.actionDeckExpanded ? '收起' : `展开全部 +${moreCount}`}</button>` : '')+
     `</div>`+
     `<div class="mc-deck-list">`+
-      visible.map(card => `<article class="mc-action-card is-${card.tone}">`+
+      visible.map(card => mobileSwipeRow(card.task, `<article class="mc-action-card is-${card.tone}">`+
         `<button type="button" class="mc-action-main" data-cmd="${card.openCmd}" data-key="${esc(card.openKey)}">`+
           `<div class="mc-action-meta"><span class="mc-action-tag is-${card.tone}">${esc(card.tag)}</span><span class="mc-action-org truncate">${esc(card.lineLabel)}</span></div>`+
           `<strong class="mc-action-title">${esc(card.title)}</strong>`+
@@ -678,7 +682,7 @@ function renderMobileActionDeckHtml(deck) {
           (card.secondaryLabel ? `<button type="button" class="mc-action-btn is-secondary" data-cmd="${card.secondaryCmd}" data-key="${esc(card.secondaryKey)}">${esc(card.secondaryLabel)}</button>` : '')+
           `<button type="button" class="mc-action-btn is-primary" data-cmd="${card.primaryCmd}" data-key="${esc(card.primaryKey)}">${esc(card.primaryLabel)}</button>`+
         `</div>`+
-      `</article>`).join('')+
+      `</article>`)).join('')+
     `</div>`+
   `</section>`;
 }
@@ -712,7 +716,7 @@ function _renderMobileInlineDeliveriesHtml() {
         const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
         const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
         const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
-        return `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
+        return mobileSwipeRow(t, `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
           `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
             `<div class="mc-deliv-meta">`+
               `<span class="mc-deliv-org truncate">${esc(lineName(t.line))}</span>`+
@@ -729,7 +733,7 @@ function _renderMobileInlineDeliveriesHtml() {
             `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">${isInfo ? '查看结果' : '阅读交付'}</button>`+
             `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} ${isInfo ? '标为已读' : '验收通过'}</button>`+
           `</div>` : '')+
-        `</article>`;
+        `</article>`);
       }).join('')
     : `<div class="mc-empty">`+
         `<strong>${curFilter === 'unacked' ? '所有交付均已验收' : (curFilter === 'artifacts' ? '暂无带产物的交付' : '还没有完成的交付')}</strong>`+
@@ -784,13 +788,135 @@ function _renderMobileInlineGoalsHtml(goals) {
   }).join('') + `</div>`;
 }
 
+function mobileSwipeRow(task, html) {
+  if (!task || task.archived_at) return html;
+  const key = 'task:' + task.id;
+  const action = (cmd, label, icon, id = key) =>
+    `<button type="button" data-cmd="${cmd}" data-key="${esc(id)}">${icon}<span>${label}</span></button>`;
+  const actions = [];
+  if (task.status === 'done' && !task.acked_at) {
+    actions.push(action('mackdelivery', '完成', ICONS.check, task.id));
+  }
+  actions.push(action('togglepin', task.pinned_at ? '取消置顶' : '置顶', task.pinned_at ? ICONS.pinOff : ICONS.pin));
+  if (['done', 'waiting', 'paused', 'blocked'].includes(task.status)) {
+    actions.push(action('archive', '归档', ICONS.archive));
+  }
+  actions.push(action('deleteitem', '删除', ICONS.trash));
+  return `<div class="mc-swipe"><div class="mc-swipe-track">${html}<div class="mc-swipe-actions" inert>${actions.join('')}</div></div></div>`;
+}
+
+// Touch listeners leave native scrolling and pinch zoom in charge. Lock direction once.
+let mobileSwipes = null;
+function bindMobileSwipes() {
+  let gesture = null;
+  let opened = null;
+  let suppressClickUntil = 0;
+  function settle(row, open, offset) {
+    row.classList.remove('is-dragging');
+    row.classList.toggle('is-open', open);
+    row.style.setProperty('--swipe-x', open ? offset : '0px');
+    row.querySelector('.mc-swipe-actions').inert = !open;
+    opened = open ? row : null;
+  }
+  function endGesture() {
+    const previous = gesture;
+    gesture = null;
+    if (previous?.row) flushDeferredInteractionRender();
+    return previous;
+  }
+  function cancel() {
+    const previous = endGesture();
+    if (previous?.row) settle(previous.row, previous.row === opened, -previous.width + 'px');
+  }
+  document.addEventListener('touchstart', e => {
+    cancel();
+    suppressClickUntil = 0;
+    if (!isMobileViewport() || e.touches.length !== 1) return;
+    const row = e.target.closest('.mc-swipe');
+    if (opened && opened !== row) settle(opened, false);
+    const stream = e.target.closest('.bot-v4-stream-scroll[data-scroll-scope^="bot:"]');
+    if (!row && !stream) return;
+    if (stream) {
+      if (e.target.closest('input, textarea, [contenteditable], pre, video, [role="slider"]')) return;
+      for (let el = e.target; el && el !== stream; el = el.parentElement) {
+        if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+      }
+    }
+    const {clientX, clientY} = e.touches[0];
+    gesture = {row, stream, x: clientX, y: clientY, width: row?.querySelector('.mc-swipe-actions').offsetWidth};
+  }, {passive: true});
+  document.addEventListener('touchmove', e => {
+    if (!gesture) return;
+    if (e.touches.length !== 1) return cancel();
+    const g = gesture;
+    const dx = e.touches[0].clientX - g.x;
+    const dy = e.touches[0].clientY - g.y;
+    if (!g.horizontal) {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.5) return cancel();
+      g.horizontal = true;
+    }
+    if (g.row) {
+      const x = Math.max(-g.width, Math.min(0, dx - (opened === g.row ? g.width : 0)));
+      g.row.classList.add('is-dragging');
+      g.row.style.setProperty('--swipe-x', x + 'px');
+    }
+  }, {passive: true});
+  document.addEventListener('touchcancel', cancel, {passive: true});
+  document.addEventListener('touchend', e => {
+    const g = endGesture();
+    if (!g?.horizontal) return;
+    suppressClickUntil = performance.now() + 400;
+    const dx = e.changedTouches[0].clientX - g.x;
+    const dy = Math.abs(e.changedTouches[0].clientY - g.y);
+    if (g.row) {
+      const moved = Math.abs(dx) > Math.max(36, dy * 1.5);
+      settle(g.row, moved ? dx < 0 : opened === g.row, -g.width + 'px');
+    } else if (dx > Math.max(72, dy * 2) && g.stream.isConnected && page === 'bot') {
+      handleMobileCommand('mhome');
+    }
+  }, {passive: true});
+  document.addEventListener('click', e => {
+    const suppressClick = performance.now() < suppressClickUntil;
+    const dismiss = opened?.contains(e.target) && !e.target.closest('.mc-swipe-actions');
+    if ((suppressClick && e.detail) || dismiss) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (dismiss && !suppressClick) settle(opened, false);
+    } else if (opened) settle(opened, false);
+    suppressClickUntil = 0;
+  }, true);
+  return {
+    get touchingCard() { return Boolean(gesture?.row?.isConnected); },
+    restore(root) {
+      if (!opened || opened.isConnected) return;
+      // Polls may replace the whole board. Never transfer an action to a different task or state.
+      const oldActions = opened.querySelector('.mc-swipe-actions');
+      const key = oldActions.querySelector('[data-cmd="deleteitem"]').dataset.key;
+      // Reading offsetWidth on the replacement would paint it closed and replay the slide.
+      const offset = opened.style.getPropertyValue('--swipe-x');
+      opened = null;
+      const matches = root.querySelectorAll(`.mc-swipe-actions [data-cmd="deleteitem"][data-key="${CSS.escape(key)}"]`);
+      for (const button of matches) {
+        // A pending task can have both a decision card and a compact row on the same board.
+        const actions = button.parentElement;
+        if (actions.previousElementSibling.className === oldActions.previousElementSibling.className &&
+            actions.innerHTML === oldActions.innerHTML) {
+          settle(button.closest('.mc-swipe'), true, offset);
+          break;
+        }
+      }
+    },
+  };
+}
+
 function renderMobileFeedRow(it) {
   const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
   const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
-  return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
+  return mobileSwipeRow(it.task, `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
     `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
     `${renderMobileRowRight(it)}`+
-  `</button>`;
+  `</button>`);
 }
 
 function mobileBoardOverview(deck, goals) {
@@ -890,7 +1016,7 @@ function mobileDeliveriesView() {
         const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
         const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
         const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
-        return `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
+        return mobileSwipeRow(t, `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
           `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
             `<div class="mc-deliv-meta">`+
               `<span class="mc-deliv-org truncate">${esc(lineName(t.line))}</span>`+
@@ -907,7 +1033,7 @@ function mobileDeliveriesView() {
             `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">${isInfo ? '查看结果' : '阅读交付'}</button>`+
             `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} ${isInfo ? '标为已读' : '验收通过'}</button>`+
           `</div>` : '')+
-        `</article>`;
+        `</article>`);
       }).join('')
     : `<div class="mc-empty">`+
         `<strong>${curFilter === 'unacked' ? '所有交付均已验收' : (curFilter === 'artifacts' ? '暂无带产物的交付' : '还没有完成的交付')}</strong>`+
@@ -1891,6 +2017,7 @@ async function handleMobileCommand(cmd, key) {
 
 if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
   globalThis.__apMobileCodexBound = true;
+  mobileSwipes = bindMobileSwipes();
 
   document.addEventListener('input', e => {
     if (e.target?.id !== 'mcComposeInput') return;
@@ -2032,6 +2159,7 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     const nowMob = isMobileViewport();
     const crossedBreakpoint = nowMob !== _lastMobViewport;
     _lastMobViewport = nowMob;
+    if (typeof page === 'undefined') return;
     const isMobPage = page === 'mhome' || page === 'mcompose' || page === 'mdeliveries' || page === 'mterminal';
     if (!nowMob && (isMobPage || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
       mobileCodexState.drawerOpen = false;

@@ -761,13 +761,28 @@ def message_attachments_map(db, prefix: str, item_ids) -> dict[str, list[dict]]:
 
 
 def draft_attachment_ids(db, thread, message, line, ids):
-    """Give explicitly supplied personal uploads a project reference without moving the original."""
+    """Give explicitly supplied personal uploads a project reference without moving the original.
+
+    `message` may be a single user message ID or a sequence of verified user message IDs
+    from the same thread (e.g., coalesced multi-part bursts or multi-turn unconsumed shelf items).
+    """
     if not ids:
         return []
-    owner = db.execute("SELECT 1 FROM agent_messages WHERE thread=? AND id=? AND role='user'",
-                       (thread, message)).fetchone()
-    submitted = message_attachments_map(db, "agent_msg_attachments", [message]).get(message, [])
-    if not owner or not set(ids).issubset({a["id"] for a in submitted}):
+    if isinstance(message, (list, tuple, set)):
+        msg_ids = [str(m).strip() for m in message if str(m or "").strip()]
+    else:
+        msg_ids = [str(message).strip()] if str(message or "").strip() else []
+    if not msg_ids:
+        raise Problem("附件不属于这条消息", 403)
+    msg_ids = list(dict.fromkeys(msg_ids))
+    ph = ",".join("?" for _ in msg_ids)
+    owned = db.execute(
+        f"SELECT COUNT(*) FROM agent_messages WHERE thread=? AND role='user' AND id IN ({ph})",
+        (thread, *msg_ids),
+    ).fetchone()[0]
+    att_map = message_attachments_map(db, "agent_msg_attachments", msg_ids)
+    submitted_ids = {a["id"] for mid in msg_ids for a in att_map.get(mid, []) if a.get("id")}
+    if owned != len(msg_ids) or not set(ids).issubset(submitted_ids):
         raise Problem("附件不属于这条消息", 403)
     scoped = []
     for aid in ids:

@@ -8237,6 +8237,12 @@ function settingsView(opts={}){
       customBody:typeof renderSkillsPanelHtml==='function'?renderSkillsPanelHtml({embedded:true}):'',
       sections:[],
       foot:''},
+    {id:'set-sec-habits',navLabel:'Bot 习惯',navIcon:ICONS.robot,
+      title:'Bot 习惯',desc:'为单个 Bot 设置偏好，或管理所有 Bot 共用的规则',
+      sections:[['',[
+        {name:'当前 Bot',desc:'查看专属习惯、通用习惯和纠偏经验',action:button('管理习惯','botopenrules','bot','btn-sm')},
+        {name:'全局规则',desc:'管理交付与归档、自动外发审批、项目自动归属和信息箱降噪',action:button('管理规则','botopenrules','global','btn-sm')},
+      ]]]},
     {id:'set-sec-knowledge',navLabel:'上下文与知识库',navIcon:ICONS.book,navCount:kbSources.length?String(kbEnabledCount||kbSources.length):'',
       title:'上下文与知识库',desc:'统一纳管各项目上下文文档、飞书知识源与长期参考资料，供 Bot 与执行 Agent 自动检索引用',
       actions:`<button type="button" class="btn-sm primary" data-cmd="kbadd">${ICONS.plus}<span>添加知识源</span></button>`,
@@ -11401,7 +11407,8 @@ function render(opts={}){
   const pickerOpen=_apOpenTrigger?.isConnected;
   const keepPickerOpen=pickerOpen&&!opts.allowWhilePickerOpen&&(opts.afterInteraction||(isBotPage&&root.contains(_apOpenTrigger)));
   // Replacing the active editor ends native IME composition even if we restore its text and focus.
-  if(keepPickerOpen||_apPickerDismissPointer!==null||(_imeCompositionTarget&&focused===_imeCompositionTarget)){
+  const touchingCard=(page==='mhome'||page==='mdeliveries')&&typeof mobileSwipes!=='undefined'&&mobileSwipes?.touchingCard;
+  if(touchingCard||keepPickerOpen||_apPickerDismissPointer!==null||(_imeCompositionTarget&&focused===_imeCompositionTarget)){
     _deferredInteractionRender=true;
     return;
   }
@@ -11499,6 +11506,7 @@ function render(opts={}){
   const sessionComposerPreserved=Boolean(inPlaceSes?.composerPreserved||inPlaceBot?.composerPreserved);
   if(!inPlaceSes&&!inPlaceBot){
     root.innerHTML=body;
+    if(typeof mobileSwipes!=='undefined')mobileSwipes?.restore(root);
     if(page==='session')_stampSessionHistoryHtml(root);
   }
   _syncTaskIslandSurfaceTone();
@@ -11523,7 +11531,10 @@ function render(opts={}){
   }else if(botPickerId&&!focused.isConnected){
     root.querySelector(`[data-picker-trigger="${CSS.escape(botPickerId)}"]`)?.focus({preventScroll:true});
   }
-  if(page==='settings'&&typeof wireProviderFormEvents==='function')wireProviderFormEvents(root);
+  if(page==='settings'){
+    root.querySelector('.settings-nav-list.is-mobile .set-nav-item.is-active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(typeof wireProviderFormEvents==='function')wireProviderFormEvents(root);
+  }
   if((page==='skills'||page==='settings')&&typeof wireSkillsView==='function')wireSkillsView(root);
   if(page==='workflow'&&typeof wireMyWorkflowsEvents==='function')wireMyWorkflowsEvents(root);
   else if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);

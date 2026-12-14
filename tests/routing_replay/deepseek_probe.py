@@ -52,6 +52,14 @@ def role_for(request, text, first):
             if set(context) - {"当时草案标题"} != {"阶段", "原要求", "当时回复", "当时动作"}:
                 raise RuntimeError("原意回看只能核对上一轮")
             expected = intent_memory.PAST
+        elif stage == "重单复核":
+            if (
+                set(context) != {"阶段", "当前消息", "本轮委托", "拟起草任务", "候选任务"}
+                or not isinstance(context["候选任务"], list)
+                or not context["候选任务"]
+            ):
+                raise RuntimeError("重单复核范围不符")
+            expected = harness.DEDUP_REVIEW
         else:
             if (set(context) != {"阶段", "当前消息", "候选"} or not isinstance(context["候选"], dict)
                     or set(context["候选"]) - {"表达习惯", "纠偏经验"}):
@@ -61,7 +69,7 @@ def role_for(request, text, first):
             raise RuntimeError("复核提示包含额外上下文")
         return stage
     if prompt.startswith(harness.REVIEW):
-        if first or context != {"当前消息": text}:
+        if first or context.get("当前消息") != text or (set(context) - {"当前消息", "本轮前序未答补充"}):
             raise RuntimeError("协议修复范围不符")
         return "协议修复"
     # A selected previous question may be restored only on a later ordinary turn.

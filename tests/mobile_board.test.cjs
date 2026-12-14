@@ -124,3 +124,17 @@ test('the project name opens its own picker and More keeps view actions separate
   await command('msetline', '');
   assert.match(header(), /<span>全部项目<\/span>/);
 });
+
+test('swipe actions respect task status and never bypass confirmation', async () => {
+  const { check, command } = board();
+  const actions = task => check({ tasks: [task] }, 'all', task.title)
+    .match(/<div class="mc-swipe-actions" inert>(.*?)<\/div>/s)[1];
+  assert.match(actions(done), /data-cmd="mackdelivery" data-key="t2".*完成/);
+  assert.doesNotMatch(actions({ ...done, acked_at: 1 }), /mackdelivery/);
+  assert.match(actions(running), /togglepin.*data-cmd="deleteitem" data-key="task:t1"/);
+  assert.doesNotMatch(actions(running), /mackdelivery|archive|deleteitemconfirm/);
+  assert.match(actions({ ...running, status: 'paused' }), /archive/);
+  assert.doesNotMatch(check({ candidates: [candidate] }, 'all', candidate.title), /mc-swipe/);
+  await command('mdelivfilter', 'all');
+  assert.match(check({ tasks: [done] }, 'deliveries', done.title), /mc-swipe-actions.*mackdelivery.*deleteitem/);
+});

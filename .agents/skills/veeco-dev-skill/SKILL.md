@@ -42,6 +42,11 @@ description: >-
 5. **脱敏与仓库卫生（`VEECO-ENG-004`）**：严禁提交 `.runtime/`、SQLite 数据库、真实 API Key/Token/配对码、私有群正文或个人本机路径（`/Users/<non-demo>/...`）；严禁修改 `website/assets/` 原始套件。
 6. **同名同类全仓巡检 + 先验收再交付**：修复规范违规须排查全仓同类入口；交付前完成单测、E2E、真图视觉复核与独立碎片工程记录沉淀，并区分离线回归与真机实测结果。
 7. **需要重启的改动默认自动重启（`VEECO-OPS-004`，免询问）**：凡在 Veeco 中完成任何需要重启本地服务、桌面端或后台组件才能生效的改动（含 Python 后端 `local.apliot.server` / `veeco.service`、Electron 桌面端 `Veeco.app`、原生壳、隔离浏览器池、隧道/守护进程等），验证通过后**直接自动重启生效，无需询问用户或等用户确认**（除非用户明确要求暂不重启）；若当前 Agent 运行在 Veeco 托管任务内，改用脱离父进程的后台延迟重启脚本防中断当前回复，并核验重启后健康状态。
+8. **多 CLI / 多模型对等、跨语种语义契约、实证闭环与三角色目标自迭代门禁（`VEECO-ENG-007` ~ `011`）**：
+   - **多引擎一等对等（`VEECO-ENG-007`）**：所有智能能力必须同时支持多 CLI（`codex`/`claude`/`antigravity`/`gemini`/`cli:*`）与多 API 模型，未配直连 API Key 时无缝走已授权 CLI 通道；传输/解析层统一剥离围栏与寒暄、兼容同义字段、禁止向用户气泡吐裸协议 JSON；多模态 `build` 任务尊重所选代码执行器，硬门禁仅限显式 `computer_use`。
+   - **跨语种语义契约、零关键词补丁与适度分级（`VEECO-ENG-008`）**：所有意图、指代、提议确认/消歧与语气理解必须建立在**语种无关的底层语义状态契约**上（本轮言语授权 `request` 与跨轮汇总 `summary` 解耦；主动提议禁将「收纳 vs 删除」等互斥动作捆绑进单一是非问句，多方案笼统附和走 `clarify`），宿主仅校验语种中立的溯源与隔离不变量，**严禁用特定语种关键词/短语列表（如硬匹配 `"嗯|好|行|yes"`）给语义漏判打补丁**；感知未归档任务状态防重单，在校验项目兼容防串线前提下跨轮继承未消费截图；常规研发默认走高速 `L1`/`L2`（禁膨胀为 4 阶段 `L3`）并一致注入实改校验要求。
+   - **结果契约前移与反假绿务实测试（`VEECO-ENG-009`）**：专项里程碑透明下发终态验收契约，结构化实证目标统一由 `goal_evaluator` 独立裁决防状态竞态；单测必须走真实业务入口覆盖正反分支，严禁编写仅测字典回显或靠缺省 fallback 碰巧通过的同义反复假绿测试。
+   - **调度与上下文/记忆三角色目标自迭代闭环（`VEECO-ENG-011`，详见 [veeco-dev-goal-skill](../veeco-dev-goal-skill/SKILL.md)）**：凡涉及调度策略、秘书上下文语义理解、分层工作/长期记忆或 Goal 编排算法，必须启用三角色物理隔离飞轮——① **`研发 Agent`**（剖析结构根因、设计系统方案与正反评测基准并实现）；② **`方案 Review Agent`**（独立 Subagent #1，编码前对抗评审可行性、可靠性与反补丁）；③ **`验收 Agent`**（独立 Subagent #2，实现后直接按用户目标制定验收计划、主动挖掘系统设计与体验不足并输出 `P0–P3` 分级报告：`P0/P1` 自动闭环迭代，`P2/P3` 极低频偏僻分支仅记入报告、严禁过度优化堆砌特例）。
 
 ## 4. 按改动类型分流
 
@@ -49,7 +54,7 @@ description: >-
 | --- | --- | --- |
 | 多人协作 / 分支 / PR / 冲突 / 回滚 | [references/collaboration-workflow.md](references/collaboration-workflow.md) | `make wt-new` 持久化 Worktree、`L0–L3` 风险分级、`pr-governance`、`CODEOWNERS`、Squash 合入 |
 | 前端 UI / 像素办公室 / 弹窗 / 更新提示 | [docs/设计规范.md](../../../docs/设计规范.md)、[references/color-design-system.md](references/color-design-system.md)、`VEECO-UI-*` | `richPicker` + `#apPopover`、统一配色 Token、无多余输入外框、对齐 `<= 1.5px`、亮/暗/Codex/`390×844` 真图复核 |
-| Python 后端 / SQLite / 调度 / API | [docs/研发规范.md](../../../docs/研发规范.md)、[references/architecture-map.md](references/architecture-map.md) | 增量迁移、网络调用移出事务外、`os.pread` 读共享流、`scripts/verify.sh --ci` |
+| Python 后端 / SQLite / 调度 / Harness / 上下文记忆 / Goal | [veeco-dev-goal-skill](../veeco-dev-goal-skill/SKILL.md)、[docs/研发规范.md](../../../docs/研发规范.md)、`VEECO-ENG-007..011` | 三角色自迭代（`研发 Agent` + `方案 Review Agent` + `验收 Agent` 分级防过度优化）、多 CLI 对等、`scripts/verify.sh --ci` |
 | Electron / macOS / Linux 桌面端 | `VEECO-DESK-*`、`VEECO-REL-001` | 品牌统一 `Veeco`、`VERSION` 单源、独立后端打包、刘海与 `⌘W` 规范 |
 | 隔离 Chrome 池 / 扩展 / 远控 | `VEECO-BROW-001` | 默认池 `9301–9304` 隔离、Worktree `APLIOT_BROWSER_PORT_OFFSET`、非默认 Store 独立池目录、最小权限单页授权 |
 | 官网 `website/` | `VEECO-WEB-001` | `website/assets/` 零改动、定制收口 `website/veeco/`、多断点核验 |

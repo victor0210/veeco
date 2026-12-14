@@ -11,7 +11,7 @@ from workbench.store import Problem
 MODEL = "deepseek-chat"
 HOST = "api.deepseek.com"
 PATH = "/chat/completions"
-REVIEWS = frozenset(("独立复核", "反馈复核", "原意回看", "偏好复核"))
+REVIEWS = frozenset(("独立复核", "反馈复核", "原意回看", "偏好复核", "重单复核"))
 ROLES = REVIEWS | {"首判", "续答", "协议修复"}
 
 

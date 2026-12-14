@@ -778,6 +778,23 @@ final class WorkbenchStore {
         }
     }
 
+    @discardableResult
+    func deleteTask(_ taskID: String) async -> Bool {
+        do {
+            try await api.deleteItem(kind: "task", id: taskID)
+            Haptics.warning()
+            showToast("已删除任务")
+            if activeChatTaskID == taskID {
+                startNewThreadDraft()
+            }
+            await refresh(force: true)
+            return true
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
     func ackTask(_ task: TaskSummary) async {
         do {
             try await api.ackTask(id: task.id, acked: true)

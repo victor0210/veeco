@@ -847,15 +847,43 @@ def update_habit_lesson(db, rev_id: str, patch: dict[str, Any]) -> dict[str, Any
            WHERE id=?""",
         (next_enabled, next_lesson, next_reason, rid),
     )
+    if next_lesson:
+        from . import context_engine as _ce_ss
+        if not next_enabled:
+            _ce_ss.record_memory_tombstone(
+                db,
+                scope_bot=str(cur.get("bot_id") or ""),
+                scope_line=str(cur.get("line") or ""),
+                target_kind="intent",
+                text=next_lesson,
+            )
+        else:
+            _ce_ss.clear_memory_tombstone(
+                db,
+                scope_bot=str(cur.get("bot_id") or ""),
+                scope_line=str(cur.get("line") or ""),
+                target_kind="intent",
+                text=next_lesson,
+            )
     updated = hydrate_habit_revision(maybe_one(db, "SELECT * FROM bot_habit_revisions WHERE id=?", (rid,)))
     return intent_feedback.present(db, [updated])[0]
 
 
 def delete_habit_lesson(db, rev_id: str) -> dict[str, Any]:
     rid = str(rev_id or "").strip()
+    cur = maybe_one(db, "SELECT bot_id, line, lesson_text FROM bot_habit_revisions WHERE id=?", (rid,))
     res = db.execute("DELETE FROM bot_habit_revisions WHERE id=?", (rid,))
     if res.rowcount == 0:
         raise Problem("未找到对应修正与经验记录", 404)
+    if cur and cur.get("lesson_text"):
+        from . import context_engine as _ce_ss
+        _ce_ss.record_memory_tombstone(
+            db,
+            scope_bot=str(cur.get("bot_id") or ""),
+            scope_line=str(cur.get("line") or ""),
+            target_kind="intent",
+            text=str(cur["lesson_text"]),
+        )
     return {"ok": True, "id": rid}
 
 
@@ -990,6 +1018,11 @@ def create_habit(db, payload: dict[str, Any], *, record_revision: bool = False) 
             prevent_pattern="",
             lesson_enabled=False,
         )
+    if origin == "user_explicit" and enabled and instruction:
+        from . import context_engine as _ce_ss
+        _ce_ss.clear_memory_tombstone(
+            db, scope_bot=h_bot_id, scope_line=h_line, target_kind=kind, text=instruction,
+        )
     return hab
 
 
@@ -1040,6 +1073,23 @@ def update_habit(
            WHERE id=?""",
         (h_line, h_bot_id, kind, final_title, pack(next_match), final_instruction, next_origin, enabled, now(), hid),
     )
+    from . import context_engine as _ce_ss
+    if content_changed and cur.get("instruction_text") and final_instruction != cur["instruction_text"]:
+        _ce_ss.record_memory_tombstone(
+            db,
+            scope_bot=str(cur.get("bot_id") or ""),
+            scope_line=str(cur.get("line") or ""),
+            target_kind=str(cur.get("kind") or kind),
+            text=str(cur["instruction_text"]),
+        )
+    if enabled and final_instruction and (enabled_changed or (content_changed and next_origin in ("user_explicit", "user_corrected"))):
+        _ce_ss.clear_memory_tombstone(
+            db, scope_bot=h_bot_id, scope_line=h_line, target_kind=kind, text=final_instruction,
+        )
+    elif enabled_changed and not enabled and final_instruction:
+        _ce_ss.record_memory_tombstone(
+            db, scope_bot=h_bot_id, scope_line=h_line, target_kind=kind, text=final_instruction,
+        )
     updated = hydrate_habit(maybe_one(db, "SELECT * FROM bot_habits WHERE id=?", (hid,)))
     assert updated is not None
 
@@ -1089,6 +1139,15 @@ def delete_habit(
     res = db.execute("DELETE FROM bot_habits WHERE id=?", (hid,))
     if res.rowcount == 0:
         raise Problem("未找到对应习惯规则", 404)
+    if prevent_recurrence and cur.get("instruction_text"):
+        from . import context_engine as _ce_ss
+        _ce_ss.record_memory_tombstone(
+            db,
+            scope_bot=str(cur.get("bot_id") or ""),
+            scope_line=str(cur.get("line") or ""),
+            target_kind=str(cur.get("kind") or "tone"),
+            text=str(cur["instruction_text"]),
+        )
     prevent_pat = compute_prevent_pattern(before_snap) if prevent_recurrence else ""
     rev = record_habit_revision(
         db,

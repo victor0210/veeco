@@ -438,6 +438,7 @@ struct ChatTabView: View {
 
     @Environment(WorkbenchStore.self) private var store
     @State private var chatPath: [ChatRoute] = []
+    @GestureState private var horizontalDrag: Bool?
     @State private var draftText: String = ""
     @State private var agentOverride: String = ""
     @State private var modelOverride: String = ""
@@ -649,23 +650,46 @@ struct ChatTabView: View {
 
     // MARK: - Full-Screen Grok Bot Root Canvas
 
+    private func navigateBack() {
+        Haptics.light()
+        isComposerFocused = false
+        KeyboardHelper.dismiss()
+        if chatPath.isEmpty { onBackToBoard() } else { chatPath.removeLast() }
+    }
+
     private var grokBotRootCanvas: some View {
         ZStack(alignment: .top) {
             GrokBotStyle.canvas
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if let thread = store.activeBotThread, !thread.messages.isEmpty {
-                    botCardStream(thread)
-                } else if store.isLoadingBotThread {
-                    Spacer()
-                    ProgressView("连接 \(activeBot.shortDisplayName)…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    botWelcomeCanvas
+                Group {
+                    if let thread = store.activeBotThread, !thread.messages.isEmpty {
+                        botCardStream(thread)
+                    } else if store.isLoadingBotThread {
+                        Spacer()
+                        ProgressView("连接 \(activeBot.shortDisplayName)…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    } else {
+                        botWelcomeCanvas
+                    }
                 }
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                        .updating($horizontalDrag) { value, state, _ in
+                            if state == nil {
+                                state = abs(value.translation.width) > abs(value.translation.height) * 1.5
+                            }
+                        }
+                        .onEnded { value in
+                            let d = value.translation
+                            guard chatPath.isEmpty, horizontalDrag != false, d.width > max(72, abs(d.height) * 2) else { return }
+                            navigateBack()
+                        }
+                )
 
                 grokFloatingComposer
             }
@@ -694,14 +718,7 @@ struct ChatTabView: View {
             HStack(alignment: .top) {
                 // 1. Top-Left (40x40 circular material button): "<" returning to 看板
                 Button {
-                    Haptics.light()
-                    isComposerFocused = false
-                    KeyboardHelper.dismiss()
-                    if !chatPath.isEmpty {
-                        chatPath.removeLast()
-                    } else {
-                        onBackToBoard()
-                    }
+                    navigateBack()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 15, weight: .semibold))
@@ -928,6 +945,8 @@ struct ChatTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
+            // Cancel a pressed prompt without disabling the enclosing scroll gesture.
+            .disabled(horizontalDrag == true)
         }
         .scrollDismissesKeyboard(.interactively)
         .dismissKeyboardOnTap()
@@ -1046,6 +1065,7 @@ struct ChatTabView: View {
                         .frame(height: 1)
                         .id("bot-bottom-anchor")
                 }
+                .disabled(horizontalDrag == true)
                 .padding(.top, 88) // Floating header clearance, including row spacing.
                 .padding(.bottom, 12)
             }

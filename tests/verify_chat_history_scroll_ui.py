@@ -342,7 +342,8 @@ def run_check(shot_dir: Path | None = None) -> None:
                     page.screenshot(path=str(shot_dir / "bot_history_scroll_stable.png"))
 
                 # Non-chat Bot view (Rules) must start at top and stay at top on poll
-                page.locator('[data-cmd="botopenrules"]').first.click()
+                page.locator("#settingsTriggerBtn").click()
+                page.locator('#apSettingsQuickMenu [data-cmd="botopenrules"]').click()
                 page.wait_for_selector('.bot-v4-stream-scroll[data-scroll-scope="rules"]', timeout=10000)
                 page.wait_for_timeout(250)
                 page.evaluate("() => refresh(true)")

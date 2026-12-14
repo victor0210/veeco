@@ -291,9 +291,13 @@ fun GrokBotScreen(
             .fillMaxSize()
             .background(c.background)
     ) {
-        // 1. Main Full-Screen Content Stream
+        // Only the message area participates. Header and composer keep their own gestures.
+        val returnGesture = Modifier.horizontalSwipe(onBackToBoard, 72.dp, {}) { dx ->
+            if (dx > 0) onBackToBoard()
+        }
         if (messages.isEmpty() && !ui.isLoadingBotThread) {
             GrokBotWelcomeView(
+                modifier = returnGesture,
                 activeBot = activeBot,
                 lineName = if (activeBot.isMaster || activeBot.line.isBlank()) "跨工作线全局调度" else ui.lineName(activeBot.line),
                 isOffline = conn.shouldShowOfflineBanner,
@@ -308,7 +312,7 @@ fun GrokBotScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = returnGesture.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -656,6 +660,7 @@ fun BotAvatarCircle(
 
 @Composable
 private fun GrokBotWelcomeView(
+    modifier: Modifier,
     activeBot: BotGroupMember,
     lineName: String,
     isOffline: Boolean,
@@ -673,7 +678,7 @@ private fun GrokBotWelcomeView(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)

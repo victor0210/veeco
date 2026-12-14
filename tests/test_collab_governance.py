@@ -85,13 +85,15 @@ def _create_mini_repo(tmp: Path, *, branch: str = "master") -> Path:
         encoding="utf-8",
     )
 
-    skill_dir = repo / ".agents" / "skills" / "veeco-dev-skill"
-    (skill_dir / "references").mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("---\nname: veeco-dev-skill\n---\n# Veeco\n", encoding="utf-8")
+    for skill_name in ("veeco-dev-skill", "veeco-dev-goal-skill"):
+        skill_dir = repo / ".agents" / "skills" / skill_name
+        (skill_dir / "references").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(f"---\nname: {skill_name}\n---\n# Veeco\n", encoding="utf-8")
     for tool in (".claude", ".codex", ".gemini"):
         td = repo / tool / "skills"
         td.mkdir(parents=True)
-        os.symlink("../../.agents/skills/veeco-dev-skill", td / "veeco-dev-skill")
+        for skill_name in ("veeco-dev-skill", "veeco-dev-goal-skill"):
+            os.symlink(f"../../.agents/skills/{skill_name}", td / skill_name)
 
     _run(["git", "add", "."], cwd=repo)
     res = _run(

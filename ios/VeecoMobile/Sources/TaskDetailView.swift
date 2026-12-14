@@ -1770,18 +1770,7 @@ struct TaskDetailView: View {
     }
 
     private func deleteTask() async {
-        do {
-            try await store.api.deleteItem(kind: "task", id: taskID)
-            Haptics.warning()
-            store.showToast("已删除任务")
-            if store.activeChatTaskID == taskID {
-                store.startNewThreadDraft()
-            }
-            await store.refresh(force: true)
-            dismiss()
-        } catch {
-            store.showToast(error.localizedDescription, isError: true)
-        }
+        if await store.deleteTask(taskID) { dismiss() }
     }
 
     private func statusLabel(_ d: TaskDetail) -> String {

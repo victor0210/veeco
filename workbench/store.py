@@ -436,12 +436,18 @@ def _sync_task_phases_for_confirm(
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
                 smart_routing.save_task_dispatch(db, tid, {**disp, "agent": agent})
                 return
-            if tier == "L2" and same_engine and not distinct_role_rev:
+            if tier == "L2" or (tier in ("L0", "L1") and (has_target or distinct_role_rev or not same_engine)):
+                rec_b = list(disp["phases"]) if tier == "L2" else ["研发与实现", "独立验收"]
+                disp_b = (
+                    {**disp, "agent": agent}
+                    if tier == "L2"
+                    else {**disp, "tier": "L2", "label": "双步闭环", "short_label": "L2 双步", "phases": rec_b, "cross_review": True, "agent": agent}
+                )
                 db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
-                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(disp["phases"], ensure_ascii=False)))
-                smart_routing.save_task_dispatch(db, tid, {**disp, "agent": agent})
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(rec_b, ensure_ascii=False)))
+                smart_routing.save_task_dispatch(db, tid, disp_b)
                 return
-            # L3 or explicit distinct reviewer -> keep full FLOWS["build"]
+            # True L3 -> keep full FLOWS["build"]
             db.execute("DELETE FROM meta WHERE key IN (?,?)", ("task_phases:" + tid, "task_stage_specs:" + tid))
             eff_b = list(FLOWS["build"])
             disp_b = {**disp, "tier": "L3", "label": "完整编排", "short_label": "L3 编排", "phases": eff_b, "agent": agent} if not same_engine else {**disp, "agent": agent}
@@ -524,15 +530,17 @@ class Store:
             from .feishu_kb import SCHEMA as feishu_kb_schema
             from .feishu_proxy import SCHEMA as feishu_proxy_schema
             from .secretary_store import SCHEMA as secretary_schema, ensure_schema_columns as ensure_secretary_columns
-            from .bot_group import SCHEMA as bot_group_schema
+            from .bot_group import SCHEMA as bot_group_schema, ensure_schema_columns as ensure_bot_group_columns
             from .secretary_scope import SCHEMA as secretary_scope_schema
             from .intent_feedback import SCHEMA as intent_feedback_schema
+            from .context_engine import SCHEMA as context_engine_schema
             from .my_workflows import SCHEMA as my_workflows_schema
-            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+"\nPRAGMA user_version=5;")
+            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+context_engine_schema+"\nPRAGMA user_version=5;")
             ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
             ensure_line_team_columns(db)
             ensure_secretary_columns(db)
+            ensure_bot_group_columns(db)
             # Legacy habit tables receive bot_id above, before its feedback index.
             db.executescript("BEGIN IMMEDIATE;\n"+intent_feedback_schema)
             # Backward-compatible additive columns on usage_records (stays v5-compatible)

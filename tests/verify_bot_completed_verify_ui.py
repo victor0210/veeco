@@ -369,8 +369,9 @@ def run_verify(out_dir: Path | None = None, *, verify_first: bool = False) -> No
                 if out_dir:
                     page.screenshot(path=out_dir / "completed-dark-detail.png")
 
-                # 5b. Open Bot Habits topbar entry -> switch to Global Rules tab -> verify Verify Policy richPickers render cleanly with zero bare <select>
-                page.locator('[data-cmd="botopenrules"]').first.click()
+                # 5b. Open Bot Habits in Settings -> switch to Global Rules tab -> verify Verify Policy richPickers render cleanly with zero bare <select>
+                page.locator("#settingsTriggerBtn").click()
+                page.locator('#apSettingsQuickMenu [data-cmd="botopenrules"]').click()
                 page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
                 expect(page.locator(".bot-verify-policy-row")).to_be_visible()
                 expect(page.locator(".bot-verify-policy-row .ap-picker-btn")).to_have_count(2)

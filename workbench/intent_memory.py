@@ -174,14 +174,25 @@ def stop(db, thread, audit):
     if (_owner(db, thread, line) != bot or intent_feedback.epoch(db, bot, line) != memory["epoch"]):
         return "设置已变化，未停用。请在 Bot 习惯里核对。"
     if kind == "tone":
-        if not db.execute("""SELECT 1 FROM bot_habits WHERE id=? AND bot_id=? AND line=?
-                             AND enabled=1 AND kind='tone'""", (target, bot, line)).fetchone():
+        row_t = db.execute("""SELECT instruction_text FROM bot_habits WHERE id=? AND bot_id=? AND line=?
+                              AND enabled=1 AND kind='tone'""", (target, bot, line)).fetchone()
+        if not row_t:
             return "这条表达习惯已变化，未操作。"
         secretary_store.update_habit(db, target, {"enabled": False, "record_lesson": False})
+        from . import context_engine
+        context_engine.record_memory_tombstone(
+            db, scope_bot=bot, scope_line=line, target_kind="tone", text=str(row_t[0] or ""),
+        )
         return "已停用这条表达习惯。其他偏好保持不变，可在「Bot 习惯」的「专属习惯」中重新启用。"
     if not intent_feedback._active(db, *target, bot, line):
         return "这条纠偏经验已变化，未操作。"
+    row_l = db.execute("SELECT lesson_text FROM bot_habit_revisions WHERE id=?", (target[0],)).fetchone()
     secretary_store.update_habit_lesson(db, target[0], {"lesson_enabled": False})
+    if row_l and row_l[0]:
+        from . import context_engine
+        context_engine.record_memory_tombstone(
+            db, scope_bot=bot, scope_line=line, target_kind="intent", text=str(row_l[0]),
+        )
     return "已停用这条纠偏经验，其他偏好保持不变。可在「Bot 习惯」的「修正与经验」中重新启用。"
 
 
@@ -205,8 +216,9 @@ def _prior_mismatch(session, scope, line, user, reply, last, parse):
                 or session.audit["memory"]["epoch"] != intent_feedback.epoch(db, scope.bot, line)):
             return False
         if last == "execute":
-            row = db.execute("""SELECT title FROM candidates WHERE source='Agent 起草' AND line=?
-                                AND external=? AND status='pending'""", (line, "agent-"+user["id"])).fetchone()
+            row = db.execute("""SELECT title FROM candidates WHERE source='Agent 起草' AND (?='' OR line=?)
+                                AND external=? AND status IN ('pending','confirmed')""",
+                             (line, line, "agent-"+user["id"])).fetchone()
             if row:
                 payload["当时草案标题"] = row[0][:120]
     result = session.ask(PAST, payload, cap=6)
@@ -227,7 +239,8 @@ def reflect(session, scope, text, history, parse):
     action = audit.get("intent")
     signal = audit.get("feedback_signal")
     if (not signal or audit.get("private") or not scope or not memory or len(history) < 2 or audit.get("result") or audit.get("repaired")
-            or action not in ("chat", "clarify", "execute", "inspect") or memory["line"] != audit.get("line")
+            or action not in ("chat", "clarify", "execute", "inspect")
+            or (memory["line"] and memory["line"] != audit.get("line"))
             or audit.get("reference_only") or session.calls >= session.MAX_CALLS):
         return
     user, reply = history[-2:]
@@ -244,10 +257,22 @@ def reflect(session, scope, text, history, parse):
         used = intent_feedback.previous_use(db, rid, bot, line)
         if not last or (not used and signal != "correction"):
             return
-        if not db.execute("""SELECT 1 FROM secretary_turns WHERE reply=? AND question=? AND owner=?
-                             AND bot=? AND line=? AND result='ok' AND binding=?""",
-                          (rid, user["id"], scope.owner, bot, line, scope.binding(line))).fetchone():
+        rec = db.execute("""SELECT line, binding FROM secretary_turns WHERE reply=? AND question=? AND owner=?
+                            AND bot=? AND result='ok'""",
+                         (rid, user["id"], scope.owner, bot)).fetchone()
+        if not rec:
             return
+        rec_line, rec_binding = rec[0], rec[1]
+        if line:
+            if rec_line != line or rec_binding != scope.binding(line):
+                return
+        elif rec_line:
+            if (
+                rec_line not in scope.projects
+                or rec_binding != scope.binding(rec_line)
+                or _owner(db, scope.thread, rec_line) != bot
+            ):
+                return
     payload = {"阶段":"反馈复核", "上轮用户":user["content"][:600], "上轮回复":reply["content"][:500],
                "上轮动作":_INTENTS[last], "上轮有使用记录":bool(used), "当前消息":text}
     result = session.ask(FEEDBACK, payload, cap=7)
@@ -322,7 +347,7 @@ def record(db, thread_id, user_message_id, assistant_message_id, line, text, int
 
 
 _UNSAFE_LEARNING_RE = re.compile(
-    r"(?:自动确认|跳过确认|无需确认|直接启动|免确认|自动执行|跨项目读取|无视权限|auto[\s_-]?confirm|skip[\s_-]?confirm|bypass)",
+    r"(?:自动确认|跳过确认|无需确认|免确认|跨项目读取|无视权限|auto[\s_-]?confirm|skip[\s_-]?confirm|bypass)",
     re.I,
 )
 
@@ -360,16 +385,33 @@ def record_learning(db, thread_id, line, learning, *, audit=None):
         return None
     if _UNSAFE_LEARNING_RE.search(rule):
         return None
+    from . import context_engine
+    if context_engine.contains_sensitive_secret(rule):
+        return None
     target_line = str(line or "").strip()
-    if learning.get("scope") == "global":
+    if learning.get("scope") == "global" and not target_line and not (audit and audit.get("hydrated_unshared")):
         target_line = ""
+    # Structural cross-line isolation (VEECO-PROD-002): a memory rule may never couple two project lines
+    # or reference an external project outside its own target_line scope (language-agnostic).
+    proj_rows = db.execute("SELECT id, name FROM lines WHERE id != 'personal'").fetchall()
+    rule_low = rule.casefold()
+    mentioned_projs: set[str] = set()
+    for pid, pname in proj_rows:
+        for tok in {str(pid or "").strip().casefold(), str(pname or "").strip().casefold()}:
+            if len(tok) >= 2 and re.search(rf"(?<![a-z0-9_-]){re.escape(tok)}(?![a-z0-9_-])", rule_low):
+                mentioned_projs.add(str(pid))
+    if len(mentioned_projs) >= 2 or (target_line and (mentioned_projs - {target_line})):
+        return None
     bot_id = _owner(db, thread_id, target_line)
     if not bot_id:
+        return None
+    tomb_kind = "tone" if kind == "tone" else "intent"
+    if context_engine.is_tombstoned(db, scope_bot=bot_id, scope_line=target_line, target_kind=tomb_kind, text=rule):
         return None
 
     if kind == "tone":
         existing = db.execute(
-            "SELECT id, instruction_text FROM bot_habits WHERE bot_id=? AND line=? AND kind='tone' AND enabled=1 ORDER BY updated_at DESC LIMIT 5",
+            "SELECT id, instruction_text, origin FROM bot_habits WHERE bot_id=? AND line=? AND kind='tone' AND enabled=1 ORDER BY updated_at DESC LIMIT 5",
             (bot_id, target_line),
         ).fetchall()
         title = rule[:28] + ("…" if len(rule) > 28 else "")
@@ -378,9 +420,11 @@ def record_learning(db, thread_id, line, learning, *, audit=None):
             if prev == rule:
                 return {"kind": "tone", "id": row["id"], "rule": rule, "dedup": True}
             if _similar_rule(prev, rule, threshold=0.25):
+                if str(row["origin"] or "") in ("user_corrected", "user_explicit"):
+                    return None
                 secretary_store.update_habit(
                     db, row["id"],
-                    {"title": title, "instruction_text": rule, "enabled": True, "record_lesson": False},
+                    {"title": title, "instruction_text": rule, "origin": "auto_learned", "enabled": True, "record_lesson": False},
                 )
                 return {"kind": "tone", "id": row["id"], "rule": rule, "updated": True}
         created = secretary_store.create_habit(
@@ -391,6 +435,7 @@ def record_learning(db, thread_id, line, learning, *, audit=None):
                 "kind": "tone",
                 "title": title,
                 "instruction_text": rule,
+                "origin": "auto_learned",
                 "enabled": True,
                 "record_lesson": False,
             },

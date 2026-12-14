@@ -997,8 +997,9 @@ def run() -> None:
                     _assert_v4_invariants(page, check_alignment=True)
                     page.screenshot(path=str(OUT_DIR / "05-bot-v4-collapsed-blocked.png"))
 
-                    # Shot 6: Topbar Bot Habits & Global Rules dual-tab page — per-Bot tone habit, Global Rules filter correction, trajectory, quick confirm & lessons
-                    page.locator('[data-cmd="botopenrules"]').first.click()
+                    # Shot 6: Settings > Bot Habits & Global Rules dual-tab page — per-Bot tone habit, Global Rules filter correction, trajectory, quick confirm & lessons
+                    page.locator("#settingsTriggerBtn").click()
+                    page.locator('#apSettingsQuickMenu [data-cmd="botopenrules"]').click()
                     page.wait_for_selector('.bot-rules-inner', timeout=8000)
                     page.wait_for_timeout(300)
                     _assert_v4_invariants(page, check_alignment=False)

@@ -1170,6 +1170,59 @@ def _format_criteria_metric(criteria: list[dict], fallback: str = "") -> str:
     return (joined or fallback or "按目标完成对应交付并附可核验依据")[:1000]
 
 
+_CRITERION_KIND_LABELS = {
+    "command": "命令实证",
+    "diff": "代码Diff",
+    "artifact": "交付产物",
+    "rubric": "独立评估",
+    "human": "人工核验",
+}
+
+
+def _has_structured_outcome_verifiers(criteria_raw) -> bool:
+    norm = _normalize_criteria_list(criteria_raw, allow_empty=True)
+    return any(c.get("kind") in ("command", "diff", "artifact") for c in norm)
+
+
+def _goal_has_outcome_blocker(spec: dict) -> bool:
+    criteria = _normalize_criteria_list(_safe_json_loads(spec.get("criteria_json"), []), allow_empty=True)
+    req_c = [c for c in criteria if c.get("required", True)] or criteria
+    # A task acknowledgement can arrive before the independent verifier finishes.
+    # Legacy text-only goals still use their original final-review flow.
+    if _has_structured_outcome_verifiers(criteria) and any(c.get("status") != "passed" for c in req_c):
+        return True
+    if any(c.get("status") == "failed" for c in req_c):
+        return True
+    approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
+    return any(a.get("kind") == "replan_decision" and a.get("status") == "pending" for a in approvals)
+
+
+def _format_outcome_contract_block(criteria_raw, *, max_chars: int = 1200) -> str:
+    norm = [
+        c for c in _normalize_criteria_list(criteria_raw, allow_empty=True)
+        if c.get("checked", True) and str(c.get("text") or "").strip()
+    ]
+    if not norm:
+        return ""
+    lines_out: list[str] = []
+    used = 0
+    for c in norm:
+        klbl = _CRITERION_KIND_LABELS.get(str(c.get("kind") or "rubric"), "独立评估")
+        req_lbl = "必达" if c.get("required", True) else "可选"
+        ver = str(c.get("verifier") or "").strip()
+        ap = str(c.get("anti_proxy") or "").strip()
+        item = f"- [{klbl}·{req_lbl}] {c['text']}"
+        if ver:
+            item += f"（核验：{ver[:120]}）"
+        if ap:
+            item += f"；防假完成：{ap[:100]}"
+        if used + len(item) + 1 > max_chars:
+            break
+        lines_out.append(item)
+        used += len(item) + 1
+    return "\n".join(lines_out).strip()
+
+
 def _build_milestone_task_body(goal_row: dict, spec: dict, milestone: dict, prev_excerpt: str = "") -> str:
     criteria = _safe_json_loads(spec.get("criteria_json"), [])
     boundaries = _safe_json_loads(spec.get("boundaries_json"), [])
@@ -1181,9 +1234,13 @@ def _build_milestone_task_body(goal_row: dict, spec: dict, milestone: dict, prev
         f"【当前里程碑 {m_pos}/{max(1, len(milestones))}】{milestone['title']}",
         f"【本阶段具体任务】\n{milestone.get('body') or milestone['title']}",
     ]
-    checked_criteria = [c["text"] for c in criteria if c.get("checked", True)]
-    if checked_criteria:
-        parts.append("【总目标成功标准】\n" + "\n".join(f"- {c}" for c in checked_criteria))
+    contract_block = _format_outcome_contract_block(criteria, max_chars=1200)
+    if contract_block:
+        parts.append("【总目标终态验收契约（独立评估器将自动实证核验）】\n" + contract_block)
+    else:
+        checked_criteria = [c["text"] for c in criteria if isinstance(c, dict) and c.get("checked", True) and c.get("text")]
+        if checked_criteria:
+            parts.append("【总目标成功标准】\n" + "\n".join(f"- {c}" for c in checked_criteria))
     answered = []
     for q in questions:
         ans = str(q.get("custom") or q.get("answer") or "").strip()
@@ -1227,6 +1284,13 @@ def _dispatch_milestone_task(
     flow = m.get("flow") if m.get("flow") in ("brief", "research", "build") else "auto"
     raw_m_title = strip_goal_title_prefix(str(m.get("title") or "").strip(), str(goal_row.get("title") or ""))
     task_title = (raw_m_title or str(m.get("title") or "").strip() or str(goal_row.get("title") or "未命名任务").strip())[:60]
+    ms_crit = str(m.get("criteria") or "完成本里程碑交付并附核验依据").strip()
+    contract_hint = _format_outcome_contract_block(_safe_json_loads(spec.get("criteria_json"), []), max_chars=900)
+    cand_criteria = (
+        f"【本里程碑交付要求】{ms_crit}\n【总目标终态验收契约（独立评估器将自动核验）】\n{contract_hint}"
+        if contract_hint and not m.get("is_replan")
+        else ms_crit
+    )[:1500]
     cid = create_candidate(
         db,
         {
@@ -1234,8 +1298,9 @@ def _dispatch_milestone_task(
             "goal": gid,
             "title": task_title,
             "body": body,
-            "criteria": m.get("criteria") or "完成本里程碑交付并附核验依据",
+            "criteria": cand_criteria,
             "flow": flow,
+            "_auto_flow_inferred": True,
             "agent": agent if agent else "auto",
             "reviewer": "auto",
         },
@@ -2328,13 +2393,21 @@ def _advance_goal_after_node_done(
     enabled_ms = [m for m in milestones if m.get("enabled", True)]
     enabled_done = [m for m in enabled_ms if m.get("status") == "done"]
     has_agent_deliverables = any(bool(m.get("task_id")) for m in enabled_done)
+    raw_criteria = _safe_json_loads(spec["criteria_json"], [])
+    has_structured_eval = _has_structured_outcome_verifiers(raw_criteria)
     has_final = db.execute(
         "SELECT id FROM candidates WHERE goal=? AND external=?",
         (gid, f"goal:{gid}:final_review"),
     ).fetchone()
-    if len(enabled_ms) >= 2 and not has_final and len(enabled_done) >= 2 and has_agent_deliverables:
+    if (
+        not has_structured_eval
+        and len(enabled_ms) >= 2
+        and not has_final
+        and len(enabled_done) >= 2
+        and has_agent_deliverables
+    ):
         goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
-        criteria = _safe_json_loads(spec["criteria_json"], [])
+        criteria = raw_criteria
         criteria_txt = "\n".join(f"- {c['text']}" for c in criteria if c.get("checked", True)) or goal_row["metric"]
         summary_lines = "\n".join(
             f"- {m['title']}：{m.get('excerpt') or '已完成'}" for m in enabled_ms
@@ -2348,6 +2421,7 @@ def _advance_goal_after_node_done(
                 "body": f"请汇总检查目标「{goal_row['title']}」各里程碑交付产物，逐条核对是否满足下列成功标准，给出结论与实际证据摘要。\n\n【成功标准】\n{criteria_txt}\n\n【里程碑产出】\n{summary_lines}",
                 "criteria": "逐条对照目标成功标准给出证据与未决项清单",
                 "flow": "brief",
+                "_auto_flow_inferred": True,
                 "agent": "auto",
                 "reviewer": "auto",
             },
@@ -2366,9 +2440,16 @@ def _advance_goal_after_node_done(
             (stamp, gid),
         )
         return {"dispatched_task_id": cid}
+    if spec.get("status") == "blocked" and _goal_has_outcome_blocker(spec):
+        return {"dispatched_task_id": ""}
+    review_summary = (
+        "所有里程碑已交付，正在按终态验收契约独立评估…"
+        if has_structured_eval
+        else "所有里程碑已交付，待你确认达成"
+    )
     db.execute(
-        "UPDATE goal_specs SET status='review',summary='所有里程碑已交付，待你确认达成',revision=revision+1,updated=? WHERE goal=?",
-        (stamp, gid),
+        "UPDATE goal_specs SET status='review',summary=?,revision=revision+1,updated=? WHERE goal=?",
+        (review_summary, stamp, gid),
     )
     return {"dispatched_task_id": ""}
 
@@ -2527,6 +2608,9 @@ def on_goal_task_finished(db, tid: str) -> None:
     cand = db.execute("SELECT id,line,goal,title,external FROM candidates WHERE id=?", (tid,)).fetchone()
     if not cand or not cand["goal"]:
         return
+    t_row = db.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()
+    if t_row and str(t_row["status"] or "") != "done":
+        return
     gid = cand["goal"]
     spec_row = db.execute("SELECT * FROM goal_specs WHERE goal=?", (gid,)).fetchone()
     if not spec_row:
@@ -2539,6 +2623,13 @@ def on_goal_task_finished(db, tid: str) -> None:
     stamp = now()
 
     if str(cand["external"] or "") == f"goal:{gid}:final_review":
+        cur_ms = _safe_json_loads(spec.get("milestones_json"), [])
+        if (
+            spec.get("status") == "blocked"
+            or _goal_has_outcome_blocker(spec)
+            or any(m.get("enabled", True) and m.get("status") not in ("done", "skipped") for m in cur_ms)
+        ):
+            return
         db.execute(
             "UPDATE goal_specs SET status='review',summary=?,revision=revision+1,updated=? WHERE goal=?",
             (f"终验核对完成，待你确认达成：{excerpt[:180]}" if excerpt else "终验核对完成，待你确认达成", stamp, gid),
@@ -2578,6 +2669,8 @@ def on_goal_task_verified(db, tid: str, *, verify_source: str = "manual") -> dic
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
 
     if ext == f"goal:{gid}:final_review":
+        if _goal_has_outcome_blocker(spec):
+            return {"updated": False, "goal_id": gid, "completed": False}
         criteria = _safe_json_loads(spec.get("criteria_json"), [])
         for c in criteria:
             c["checked"] = True
@@ -2628,7 +2721,7 @@ def on_goal_task_verified(db, tid: str, *, verify_source: str = "manual") -> dic
 
     # If the goal is already waiting in review AND its final_review task (when present) was already verified/acked
     # AND no unfinished tasks or unarchived `verify` / `recent_done` matters remain for this goal, auto-complete cleanly.
-    if spec.get("status") == "review":
+    if spec.get("status") == "review" and not _goal_has_outcome_blocker(spec):
         final_row = db.execute(
             "SELECT id FROM candidates WHERE goal=? AND external=?",
             (gid, f"goal:{gid}:final_review"),
@@ -2706,7 +2799,7 @@ def reconcile_verified_review_goals(db, *, stamp: int | None = None) -> list[str
         return completed_ids
     for spec in review_specs:
         gid = str(spec.get("goal") or "").strip()
-        if not gid:
+        if not gid or _goal_has_outcome_blocker(spec):
             continue
         milestones = _safe_json_loads(spec.get("milestones_json"), [])
         enabled_ms = [m for m in milestones if m.get("enabled", True)]
@@ -2929,7 +3022,16 @@ def handle_goal_approval(db, data: dict) -> dict:
     """Human-in-the-loop confirmation for goal nudge / delegation / verify cards."""
     gid = str(data.get("goal_id") or data.get("id") or "").strip()
     aid = str(data.get("approval_id") or "").strip()
-    action = str(data.get("action") or "confirm").strip().lower()
+    raw_action = str(data.get("action") or data.get("decision") or "confirm").strip().lower()
+    action_aliases = {
+        "approve": "confirm",
+        "approved": "confirm",
+        "accept": "confirm",
+        "reject": "dismiss",
+        "rejected": "dismiss",
+        "ignore": "dismiss",
+    }
+    action = action_aliases.get(raw_action, raw_action)
     if not gid or not aid or action not in ("confirm", "manual", "dismiss"):
         raise Problem("无效的确认请求参数")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
@@ -3623,14 +3725,37 @@ def goal_action(db, data: dict) -> dict:
             (stamp, gid),
         )
     elif action == "complete":
-        criteria = _safe_json_loads(spec["criteria_json"], [])
+        criteria = _normalize_criteria_list(_safe_json_loads(spec["criteria_json"], []), allow_empty=True)
         for c in criteria:
             c["checked"] = True
+            if c.get("status") != "passed":
+                prev_st = c.get("status")
+                c["status"] = "passed"
+                c["verified_by"] = "human"
+                c["verified_at"] = stamp
+                c["failure_streak"] = 0
+                if not c.get("evidence") or prev_st == "failed":
+                    c["evidence"] = "已由你手动确认整个目标达成"
         milestones = _safe_json_loads(spec.get("milestones_json"), [])
         for m in milestones:
             if m.get("enabled", True) and m.get("status") not in ("done", "skipped"):
                 m["status"] = "done"
                 m["progress"] = 100
+        approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
+        for ap in approvals:
+            if ap.get("kind") == "replan_decision" and ap.get("status") == "pending":
+                ap["status"] = "dismissed"
+                ap["updated"] = stamp
+        budget = _normalize_budget(_safe_json_loads(spec.get("budget_json"), {}))
+        prev_eval = _safe_json_loads(spec.get("outcome_eval_json"), {})
+        sum_obj = _compute_outcome_summary(criteria, prev_eval, budget)
+        next_eval = {
+            **prev_eval,
+            "verdict": "passed",
+            "score_passed": sum_obj["passed"],
+            "score_total": sum_obj["total"],
+            "evaluated_at": stamp,
+        }
         pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
         note_txt = str(data.get("note") or "").strip()[:240]
         pm_feed.append({
@@ -3643,10 +3768,10 @@ def goal_action(db, data: dict) -> dict:
         })
         db.execute(
             """UPDATE goal_specs
-               SET status='done',criteria_json=?,milestones_json=?,summary='目标已验收达成',
-                   pm_feed_json=?,revision=revision+1,updated=?
+               SET status='done',criteria_json=?,outcome_eval_json=?,pending_approvals_json=?,
+                   milestones_json=?,summary='目标已验收达成',pm_feed_json=?,revision=revision+1,updated=?
                WHERE goal=?""",
-            (pack(criteria), pack(milestones), pack(pm_feed[-40:]), stamp, gid),
+            (pack(criteria), pack(next_eval), pack(approvals), pack(milestones), pack(pm_feed[-40:]), stamp, gid),
         )
         done_tids = [
             str(r["id"])

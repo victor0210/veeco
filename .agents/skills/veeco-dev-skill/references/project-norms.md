@@ -147,6 +147,54 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_model_agent_core_toggle.py tests/test_perf_optimizations.py`、`EXPLAIN QUERY PLAN` 零 `SCAN meta`。
 - **权威出处**：[performance-playbook.md](performance-playbook.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-07）
 
+### `VEECO-ENG-007` · 多 CLI / 多模型一等公民对等与传输层协议归一化
+- **状态**：`active`
+- **适用范围**：`workbench/{secretary_pulse,harness,smart_routing,providers,custom_agents,agents,goals_plans,goal_evaluator}.py`
+- **规则**：
+  1. **多引擎对等与无 API Key 可用性**：Veeco 面向多个 CLI（`codex` / `claude` / `antigravity` / `gemini` / `cli:*`）与多个云端/本地 API 模型协同工作，严禁假定用户只使用单一模型或必须配置直连 API Provider Key；秘书对话、专项拆解（`propose_goal`）、独立终态评估（`goal_evaluator`）与语义路由在无 API Key 时必须无缝复用已启用 CLI 的轻量通道。
+  2. **传输层协议容错与防 JSON 泄露**：不同 CLI / 模型在结构化 JSON Prompt 下可能附加 ` ```json ` 围栏、前后自然语言寒暄或同义键名（如 `title` 与 `summary`、`decision` 与 `action`）；必须在传输与解析边界安全剥离围栏、兼容同义字段；格式重试（`format_retry`）续跑轮须保持首轮 `primary_pass` 语义（不丢失 `vision`、`learning`、`select`、`goal` 等首轮能力），且任何解析失败严禁将包含 `{"intent":...}` 的半成品协议 JSON 原样回显给用户对话气泡。
+  3. **多模态任务尊重所选代码执行器**：`codex`、`claude`、`antigravity` 等现代 CLI 均原生支持多模态读图；当任务属于代码/界面改动（`flow == "build"`）或命中用户显式绑定的代码通道时，附带截图不得硬改派劫持到单一 CUA 引擎（硬门禁仅限显式 `task_mode == "computer_use"`）。
+- **验证方式**：`PYTHONPATH=.:tests python3 -m unittest tests/test_pragmatic_dispatch_and_goals.py tests/test_goal_engineering.py tests/test_custom_agents_and_models.py`。
+- **权威出处**：[AGENTS.md](../../../../AGENTS.md)、`docs/engineering-logs/2026-12/20261213-dispatch-harness-goal-audit.md`
+
+### `VEECO-ENG-008` · 跨语种语义契约完备性、零关键词打补丁红线与适度分级编排
+- **状态**：`active`
+- **适用范围**：`workbench/{harness,agent_core,intent_memory,intent_feedback,secretary_scope,smart_routing,store,agents}.py`
+- **规则**：
+  1. **跨语种语义契约完备性与零关键词打补丁红线**：用户可能来自任意国家、使用任意人类语言、口语省略或肯定符号（如 `嗯` / `Sounds good` / `それでお願い` / `हाँ` / `👍`）。自然语言意图、跨轮指代、提议确认/消歧与语气理解**必须 100% 建立在语种无关的底层语义状态契约与结构化字段（如 `intent`、`draft_only`）之上**；宿主代码仅校验语种中立的溯源边界（如 `request` 逐字锚定当轮输入防切片/注入，与跨轮汇总 `summary` 职责彻底解耦）、范围隔离与状态不变量。**严禁在遇到某一句口语漏判时，通过堆砌特定语种关键词/短语正则列表（如硬匹配 `"嗯|好|行|yes|ok"`）打补丁**；凡遇语义理解缺口，必须下潜审查底层言语行为契约、多方案提议纪律（禁止把互斥动作如「收纳迁移」与「直接删除」塞进同一个是非问句；多互斥选项下收到笼统附和必须走 `clarify` 消歧）及复核协议 Schema 是否完整。
+  2. **二阶目的识别与跨轮连续（严守组织线隔离）**：对描述具体改进痛点的委婉疑问句（任意语种）直接识别落地意图起草 `execute`；询问 Veeco 自身用法直接 `chat` 解答；禁止在用户未要求只读时向 `constraints` 编造只读限制。跨轮提议确认与多轮澄清（含锁线与未锁线）须在校验项目上下文一致性（防 `"personal"` 截图跨项目串线）的前提下自动继承未消费截图与项目归属；右栏仅高亮事项（`focus_kind="matter"`）不得清空历史或阻断自学习；`auto_start` 自动确认同等触发 `intent_feedback.on_candidate_confirmed`；严守 `VEECO-PROD-002`，绝不向未锁线 `line=""` 跨线注入具体项目私有经验。
+  3. **适度 `L1–L3` 分级（反 4 阶段膨胀）**：秘书与专项里程碑派发须携带 `_auto_flow_inferred=True`；复杂度评估（`_effective_dispatch_text`）须剥离 `[附带上下文]`、重复摘要与专项契约/边界样板；常规 `build` 任务默认走 `L1`（同引擎单轮直跑）或 `L2`（异构 Reviewer / 需复核时走 `研发与实现 -> 独立验收` 双步闭环），仅真正跨模块高复杂重构才启用 4 阶段 `L3`，且 `L1`/`L2`/`L3` 执行阶段均须一致注入 `【研发执行】` 实改与检查要求。
+- **验证方式**：`PYTHONPATH=.:tests python3 -m unittest tests/test_pragmatic_dispatch_and_goals.py tests/test_secretary_smart_harness.py tests/test_routing_replay.py`。
+- **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/双向学习.md](../../../../docs/双向学习.md)、`docs/engineering-logs/2026-12/20261213-dispatch-harness-goal-audit.md`
+
+### `VEECO-ENG-009` · Harness × Goal Engineering 实证闭环与反假绿务实测试原则
+- **状态**：`active`
+- **适用范围**：`workbench/{goals_plans,goal_evaluator,agents,harness}.py`、`tests/`
+- **规则**：
+  1. **契约透明前移与单一终态裁判**：严格区分「步骤跑完（Output）」与「验收标准实证达标（Outcome）」。派发专项里程碑时须将总目标终态验收契约（核验方式与 `anti_proxy` 防假完成红线）透明注入任务说明；已配置结构化实证标准（`command` / `diff` / `artifact`）的目标统一由独立 `goal_evaluator` 裁决与定向补课，不再重复派生旧式 `final_review` 文本汇总任务；当存在必达标准 `failed` 或待拍板 `replan_decision` 时，任何任务验收或后台对账均不得将目标自动置为 `done`；用户显式执行人工强制完结（`complete`）时须同步将未过标准对齐为 `passed (verified_by='human')`。
+  2. **拒绝同义反复与假绿单测**：测试必须驱动真实生产链路与状态落库（如 `chat_turn -> Draft.persist -> SQLite`、审批通过与驳回双路径对照），严禁编写「只测 `json.loads` 字段回显」「靠参数名拼错落入默认 fallback 碰巧通过」或「绕过生产白名单的孤立 mock」测试；涉及 Prompt 与语义路由演进时，除离线确定性边界回归外，须维护可按需执行的 `VEECO_LIVE_EVAL=1` 真模型回归用例。
+- **验证方式**：`PYTHONPATH=.:tests python3 -m unittest tests/test_goal_engineering.py tests/test_pragmatic_dispatch_and_goals.py`（可选 `VEECO_LIVE_EVAL=1` 真模型联测）。
+- **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)、`docs/engineering-logs/2026-12/20261213-dispatch-harness-goal-audit.md`
+
+### `VEECO-ENG-010` · 调度与意图编排算法双阶段独立 Subagent 对抗审查门禁
+- **状态**：`superseded`（2026-12-13 升级并入 `VEECO-ENG-011` 三角色目标自迭代闭环，保留编码前审方案要求并将编码后审查升级为独立 `验收 Agent` 目标驱动体验验收与防过度优化分级机制）
+- **适用范围**：同 `VEECO-ENG-011`
+- **规则**：已由 `VEECO-ENG-011`（[veeco-dev-goal-skill](../../veeco-dev-goal-skill/SKILL.md)）完整承接并扩展。
+- **验证方式**：见 `VEECO-ENG-011`。
+- **权威出处**：`docs/engineering-logs/2026-12/20261213-semantic-dedup-and-subagent-gate.md`
+
+### `VEECO-ENG-011` · 智能调度与秘书上下文/记忆系统三角色目标自迭代闭环（`veeco-dev-goal-skill`）
+- **状态**：`active`
+- **适用范围**：凡涉及智能调度选路/分级、秘书 Harness 入口意图判断、多轮上下文组装/结构化工作记忆/分话题摘要/长期记忆与墓碑治理、任务去重协同或 Goal Engineering 编排评估算法的架构演进与复杂缺陷治理（`workbench/{context_engine,harness,line_routing,smart_routing,collab,secretary_pulse,secretary_review,secretary_scope,secretary_store,intent_memory,intent_feedback,bot_group,agent_core,goals_plans,goal_evaluator,agents}.py`）
+- **规则**：
+  1. **三角色职责物理隔离（消除确认偏见）**：必须加载并执行 [.agents/skills/veeco-dev-goal-skill/SKILL.md](../../veeco-dev-goal-skill/SKILL.md)，划分三个独立角色且 **`方案 Review Agent` 与 `验收 Agent` 必须使用两个彼此独立的 Subagent 实例**：
+     - **`研发 Agent`（主控架构与研发）**：剖析底层结构根因（严禁针对单次对话 case-by-case 打补丁），输出系统方案、正反评测基准集、生产代码与收敛迭代；
+     - **`方案 Review Agent`（独立只读 Subagent #1）**：编码前对抗审查方案可行性、多 CLI 单轮时延/协议容错（`VEECO-ENG-006/007`）、跨语种零关键词补丁（`VEECO-ENG-008`）、确认与组织线/目录重绑隔离（`VEECO-PROD-001/002`）及评测集含金量（`VEECO-ENG-009`），收敛至 `PASS` 后方可进入实现；
+     - **`验收 Agent`（独立 Subagent #2 · QA + 产品目标验收）**：实现后**不得仅跑现成单测**，必须直接依据用户核心目标制定验收计划，构造多轮拟真交互与真模型探针（`VEECO_LIVE_EVAL=1`）主动挖掘系统设计盲区与用户体验不足，出具分级反馈报告驱动闭环。
+  2. **防过度优化四级分流（`P0–P3`）与有界收敛**：`验收 Agent` 将发现项划分为 `P0`（安全/脑裂/崩溃阻断）、`P1`（高频多轮体验与共性设计短板）、`P2`（中低频后续增强）、`P3`（极小概率/偏僻刁钻分支）；**仅 `P0` 与 `P1` 自动回流 `研发 Agent` 推进下一轮系统化优化**（最多 3 轮收敛至 `P0=0, P1=0`，保持已有基准单调不退化且常规轮 `calls=1`）；**对 `P3` 极低频偏僻分支仅在验收报告中透明体现（`REPORT_ONLY`），严禁自动追改堆砌特例或污染 Prompt 信噪比**。
+- **验证方式**：`scripts/verify.sh --ci`（含 `veeco-dev-goal-skill` 完整性检查、`tests/test_routing_replay.py` 460 项、`tests/test_context_memory_540.py` 540+ 项正常/异常基准）、`VEECO_LIVE_EVAL=1` 真模型多轮实测，以及会话/工程记录中留存的 `方案 Review Agent` 与 `验收 Agent` 分级验收报告。
+- **权威出处**：[veeco-dev-goal-skill](../../veeco-dev-goal-skill/SKILL.md)、[AGENTS.md](../../../../AGENTS.md)、[docs/specs/context-and-memory-v0.4.0.md](../../../../docs/specs/context-and-memory-v0.4.0.md)
+
 ---
 
 ## 4. 桌面端规范（`VEECO-DESK`）

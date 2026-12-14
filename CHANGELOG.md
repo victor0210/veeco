@@ -4,6 +4,26 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.4.1] - 2026-12-13
+
+### Highlights (English)
+
+- Vixi keeps related messages and screenshots together when you send them in quick succession. It can pick up a previous topic and asks which option you meant when several are still open.
+- Repeated requests can lead back to an existing task and its current status. Asking for a fresh run creates a new draft for you to confirm.
+- Routine development tasks use fewer stages. Goal milestones now show the acceptance criteria and the evidence needed for review. Marking a task complete no longer closes a goal while required checks are pending.
+- Open Bot habits from Settings. Manage the current Bot’s habits and global rules separately in All Settings.
+- On the mobile web board, swipe left to reveal task actions. The actions stay with the same task after a refresh. Swipe right from Bot to return to the board.
+
+### 更新摘要（简体中文）
+
+- 连续发送的说明和截图能一起用于起草任务。切回先前话题时，Vixi 会接续上下文。若有多个方案待选，会先问清你的选择。
+- 重复提出同一需求时，Vixi 可找回已有任务并显示当前进度。明确要求重跑时，会新建草稿，等你确认后再启动。
+- 常规开发任务减少不必要的阶段。专项里程碑会列出验收标准和需要提交的证据。必达项仍待核验时，标记单个任务完成不会提前结束专项。
+- 从设置菜单进入「Bot 习惯」，也可在「全部设置」中分别管理当前 Bot 的习惯和全局规则。
+- 手机网页版看板支持左滑展开任务操作，刷新后仍对应原任务。在 Bot 首页右滑即可返回看板。
+
+---
+
 ## [v0.4.0] - 2026-12-13
 
 ### Highlights (English)

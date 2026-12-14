@@ -83,25 +83,6 @@ struct DeliveryTaskCardView: View {
                 }
             }
         }
-        .contextMenu {
-            if isNew {
-                Button {
-                    onAck()
-                } label: {
-                    Label("验收通过", systemImage: "checkmark.circle")
-                }
-            }
-            Button {
-                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
-            } label: {
-                Label(task.isPinned ? "取消置顶" : "置顶", systemImage: task.isPinned ? "pin.slash" : "pin")
-            }
-            Button {
-                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
-            } label: {
-                Label(task.isArchived ? "恢复显示" : "归档", systemImage: task.isArchived ? "arrow.uturn.backward" : "archivebox")
-            }
-        }
     }
 }
 
@@ -172,13 +153,6 @@ struct ArchivedTasksSheet: View {
                                     Label("恢复", systemImage: "arrow.uturn.backward")
                                 }
                                 .tint(VeecoPalette.info)
-                            }
-                            .contextMenu {
-                                Button {
-                                    Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: true) }
-                                } label: {
-                                    Label("恢复显示", systemImage: "arrow.uturn.backward")
-                                }
                             }
                         }
                     }

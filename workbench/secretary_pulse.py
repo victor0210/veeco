@@ -1371,12 +1371,14 @@ def run_cli_light_qa_turn(
         "请直接用简洁、自然、准确的中文回答用户的轻量问答、概念解释、翻译或文案润色；"
         "无需调用外部工具，不要输出多余寒暄或思考过程标签。"
     )
+    from . import context_engine as _ce_pulse
+
     hist_lines: list[str] = []
-    for m in (history or [])[-4:]:
+    for m in (history or [])[-8:]:
         role_lbl = "用户" if m.get("role") == "user" else "Vixi"
         c_txt = str(m.get("content") or "").strip()
         if c_txt and m.get("runtime") != "briefing":
-            hist_lines.append(f"{role_lbl}：{c_txt[:220]}")
+            hist_lines.append(f"{role_lbl}：{_ce_pulse.format_history_turn_head_tail(c_txt)}")
     ctx_block = ("\n".join(hist_lines) + "\n\n") if hist_lines else ""
     full_prompt = f"{sys_prompt}\n\n{ctx_block}用户：{clean_q}\nVixi："
 
@@ -1406,10 +1408,33 @@ def run_cli_light_qa_turn(
     if not isinstance(engine_spec, dict):
         return None
 
-    return _wait_for_transport(deadline, lambda: _light_transport(
+    out = _wait_for_transport(deadline, lambda: _light_transport(
         store.root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths,
         model_params=model_params,
     ))
+    if out and "JSON" in sys_prompt:
+        txt, rt, mdl = out
+        unwrapped = _unwrap_single_json_fence(txt)
+        if unwrapped != txt:
+            return unwrapped, rt, mdl
+    return out
+
+
+def _unwrap_single_json_fence(raw: str) -> str:
+    """Normalize live CLI/Gemini/Claude ```json {...} ``` wrappers to match OpenAI json_object output."""
+    s = str(raw or "").strip()
+    if not s.startswith("```"):
+        return s
+    lines = s.splitlines()
+    if len(lines) < 3 or lines[-1].strip() != "```":
+        return s
+    head = lines[0].strip().lower()
+    if head not in ("```", "```json"):
+        return s
+    inner = "\n".join(lines[1:-1]).strip()
+    if inner.startswith("{") and inner.endswith("}"):
+        return inner
+    return s
 
 
 def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None):

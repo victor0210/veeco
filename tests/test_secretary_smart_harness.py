@@ -66,6 +66,43 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
         self.assertEqual(queue, [])
         return res["assistant_message"]
 
+    def _scroll_draft(self, line=""):
+        text = "Implement scroll anchoring for pinned cards in veeco"
+        decision = {"intent": "execute", "request": text, "summary": text, "project": "veeco", "flow": "build"}
+        draft = self._send(text, decision, line=line)["cards"][0]
+        self.assertEqual(draft["kind"], "candidate")
+        return text, decision, draft["id"]
+
+    def test_rebound_directory_excludes_previous_agent_drafts_from_both_prompts(self):
+        text, decision, old_id = self._scroll_draft()
+        new_root = self.enterContext(tempfile.TemporaryDirectory())
+        with self.store.tx() as db:
+            line_context.save_line_context(db, {"line": "l_veeco", "root_path": new_root})
+        self._send("What is the status?", {"intent": "chat", "answer": "No updates."}, line="l_veeco")
+        self.assertNotIn(old_id, json.dumps(self.payloads))
+        fresh = self._send(text, decision)["cards"][0]
+        self.assertNotIn(old_id, json.dumps(self.payloads))
+        self.assertNotEqual(fresh["id"], old_id)
+
+    def test_pending_followup_uses_candidate_card_until_confirmed(self):
+        _, _, cid = self._scroll_draft()
+        request = {"intent": "followup", "task_id": cid, "answer": "See the existing draft."}
+        for expected in ("candidate", "task"):
+            reply = self._send("Show the pinned cards work", request)
+            self.assertEqual([(c["kind"], c["id"], c["passive"]) for c in reply["cards"]], [(expected, cid, True)])
+            if expected == "candidate":
+                with self.store.tx() as db:
+                    confirm(db, [{"id": cid, "version": 1}])
+
+    def test_cross_thread_duplicate_links_to_pending_card(self):
+        text, decision, cid = self._scroll_draft()
+        # A project draft outside the current conversation can surface during deduplication.
+        with self.store.tx() as db:
+            db.execute("UPDATE agent_messages SET cards='[]' WHERE thread=?", (self.thread,))
+        reply = self._send(text, decision, {"verdict": "duplicate", "id": cid, "answer": "See the existing draft."})
+        self.assertEqual(self.payloads[-1]["阶段"], "重单复核")
+        self.assertEqual([(c["kind"], c["id"], c["passive"]) for c in reply["cards"]], [("candidate", cid, True)])
+
     def test_single_pass_screenshot_draft_without_blind_veto(self):
         """Screenshot + short deictic request ('可以把这个模型去掉吗？') drafts directly in 1 call."""
         text = "可以把这个模型去掉吗？"
@@ -670,6 +707,121 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
 
         # Secretary prompt explicitly forbids fabricating readonly constraints
         self.assertIn("严禁在 constraints 里自行编造", harness.PROMPT)
+
+    def test_cli_fenced_json_format_retry_and_multi_turn_screenshot_continuity(self):
+        """Reproduces & guards the exact 3 real failures:
+        1) Live CLI ```json {...} ``` execute responses unwrap cleanly instead of collapsing to {};
+        2) A step-0 JSON format hiccup never pollutes observations or blocks execute on step 1;
+        3) '发截图讨论 -> 下一轮说《我的意思实现一下》' resolves the project WITHOUT asking '这次放到哪个项目？' and inherits Turn 1's screenshots!
+        """
+        from workbench import harness, secretary_pulse
+
+        # 1. Live CLI fenced JSON unwrap
+        fenced_exec = '```json\n{"intent":"execute","request":"卡片可以左滑吗","summary":"实现卡片左滑快捷操作","flow":"build"}\n```'
+        unwrapped = secretary_pulse._unwrap_single_json_fence(fenced_exec)
+        self.assertEqual(harness.parse_decision(unwrapped).get("intent"), "execute")
+        # Non-JSON prose or multi-block text is untouched
+        self.assertEqual(secretary_pulse._unwrap_single_json_fence("普通回复文本"), "普通回复文本")
+
+        # 2. Step-0 malformed output followed by valid execute on step 1 must NOT lock out execute or drop images
+        with self.store.tx() as db:
+            bot_hub.update_config(db, {"auto_start_clear_intent": True})
+            up1 = uploads.save_upload_bytes(db, self.store.root, "personal", IMAGE, "swipe_1.png")
+            up2 = uploads.save_upload_bytes(db, self.store.root, "personal", IMAGE, "swipe_2.png")
+
+        calls_seen = []
+
+        def flaky_first_step_runner(**req):
+            calls_seen.append(req)
+            if len(calls_seen) == 1:
+                return '```json\n{"intent":"execute","summary":"truncated"\n```'
+            return json.dumps(
+                {
+                    "intent": "execute",
+                    "request": "卡片可以左滑出现删除或者完成之类的操作吗，就不用长按",
+                    "summary": "为 Veeco 手机端实现卡片左滑删除与完成快捷操作",
+                    "flow": "build",
+                    "vision": {"line": "veeco", "confidence": 0.95, "role": "subject"},
+                },
+                ensure_ascii=False,
+            )
+
+        with patch.object(
+            line_routing,
+            "extract_image_ocr_text",
+            return_value={"text": "Veeco Vixi 看板 置顶 归档", "image_count": 2, "engine": "fixture"},
+        ):
+            res_retry = agent_core.chat_turn(
+                self.store,
+                self.thread,
+                "卡片可以左滑出现删除或者完成之类的操作吗，就不用长按",
+                page_context="bot",
+                attachment_ids=[up1["id"], up2["id"]],
+                cli_agent="codex",
+                cli_qa_runner_fn=flaky_first_step_runner,
+                include_state=False,
+            )["assistant_message"]
+        self.assertEqual(len(calls_seen), 2)
+        self.assertEqual([c["kind"] for c in res_retry["cards"]], ["candidate"])
+
+        # 3. Multi-turn continuity: Turn A has 2 Veeco screenshots + chat answer; Turn B says '我的意思实现一下' (no images, no project word)
+        with self.store.tx() as db:
+            db.execute("DELETE FROM agent_messages WHERE thread=?", (self.thread,))
+            s1 = uploads.save_upload_bytes(db, self.store.root, "personal", IMAGE, "bot_1.png")
+            s2 = uploads.save_upload_bytes(db, self.store.root, "personal", IMAGE, "bot_2.png")
+
+        with patch.object(
+            line_routing,
+            "extract_image_ocr_text",
+            return_value={"text": "Veeco Vixi 手机端 卡片 置顶 归档", "image_count": 2, "engine": "fixture"},
+        ):
+            # Turn A: exploratory chat answer mentioning Veeco
+            turn_a = agent_core.chat_turn(
+                self.store,
+                self.thread,
+                "现在手机端卡片有左滑操作吗？先问下",
+                page_context="bot",
+                attachment_ids=[s1["id"], s2["id"]],
+                cli_agent="codex",
+                cli_qa_runner_fn=lambda **_kw: json.dumps(
+                    {"intent": "chat", "answer": "目前 Veeco 手机端卡片只有长按菜单，还没有左滑快捷操作。需要我现在加上吗？"},
+                    ensure_ascii=False,
+                ),
+                include_state=False,
+            )["assistant_message"]
+            self.assertEqual(turn_a["cards"], [])
+
+            # Turn B: '我的意思实现一下' with 0 attachments & 0 project name in user text -> MUST draft in l_veeco AND inherit s1 + s2!
+            turn_b = agent_core.chat_turn(
+                self.store,
+                self.thread,
+                "我的意思实现一下",
+                page_context="bot",
+                attachment_ids=[],
+                cli_agent="codex",
+                cli_qa_runner_fn=lambda **_kw: json.dumps(
+                    {
+                        "intent": "execute",
+                        "request": "我的意思实现一下",
+                        "summary": "为 Veeco 手机端实现任务卡片左滑删除与完成快捷操作",
+                        "flow": "build",
+                        "project": "",
+                    },
+                    ensure_ascii=False,
+                ),
+                include_state=False,
+            )["assistant_message"]
+
+        self.assertNotIn("这次放到哪个项目", turn_b["content"])
+        task_cards = [c for c in turn_b["cards"] if c.get("kind") == "candidate"]
+        self.assertEqual(len(task_cards), 1, f"Expected a pending draft in veeco, got {turn_b}")
+        created_tid = task_cards[0]["id"]
+        with self.store.read() as db:
+            cand_row = db.execute("SELECT line, title, status FROM candidates WHERE id=?", (created_tid,)).fetchone()
+            bound_atts = uploads.resolved_attachments(db, created_tid)
+        self.assertEqual(cand_row["line"], "l_veeco")
+        self.assertEqual(cand_row["status"], "pending")
+        self.assertEqual(len(bound_atts), 2, f"Expected Turn A's 2 screenshots inherited onto task, got {bound_atts}")
 
 
 if __name__ == "__main__":

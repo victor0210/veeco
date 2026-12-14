@@ -122,30 +122,33 @@ if ver_file.is_file():
     if not pm or pm.group(1).strip() != ver:
         raise SystemExit(f"[version] VERSION ({ver}) != macos/ApliotApp/Info.plist ({pm.group(1) if pm else 'missing'})")
 
-# 5. veeco-dev-skill integrity check (frontmatter, relative links & tool symlinks)
-skill_dir = root / ".agents" / "skills" / "veeco-dev-skill"
-skill_md = skill_dir / "SKILL.md"
-if not skill_md.is_file():
-    raise SystemExit("[skill] Missing .agents/skills/veeco-dev-skill/SKILL.md")
-md_text = skill_md.read_text(encoding="utf-8")
-if not (md_text.startswith("---\n") and "\nname: veeco-dev-skill\n" in md_text[:400]):
-    raise SystemExit("[skill] Invalid YAML frontmatter in veeco-dev-skill/SKILL.md")
-for md_file in [skill_md, *sorted((skill_dir / "references").glob("*.md"))]:
-    content = md_file.read_text(encoding="utf-8")
-    for link in re.findall(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)", content):
-        if "://" in link or link.startswith("mailto:"):
-            continue
-        target = (md_file.parent / link).resolve()
-        if not target.exists():
-            raise SystemExit(f"[skill] Broken link in {md_file}: {link} -> {target}")
-expected_skill_dir = skill_dir.resolve()
-for tool_link in (
-    root / ".claude" / "skills" / "veeco-dev-skill",
-    root / ".codex" / "skills" / "veeco-dev-skill",
-    root / ".gemini" / "skills" / "veeco-dev-skill",
-):
-    if not tool_link.exists() or tool_link.resolve() != expected_skill_dir:
-        raise SystemExit(f"[skill] Broken or mismatched symlink: {tool_link} (expected -> {expected_skill_dir})")
+# 5. veeco-dev-skill & veeco-dev-goal-skill integrity check (frontmatter, relative links & tool symlinks)
+for skill_name in ("veeco-dev-skill", "veeco-dev-goal-skill"):
+    skill_dir = root / ".agents" / "skills" / skill_name
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise SystemExit(f"[skill] Missing .agents/skills/{skill_name}/SKILL.md")
+    md_text = skill_md.read_text(encoding="utf-8")
+    if not (md_text.startswith("---\n") and f"\nname: {skill_name}\n" in md_text[:400]):
+        raise SystemExit(f"[skill] Invalid YAML frontmatter in {skill_name}/SKILL.md")
+    ref_dir = skill_dir / "references"
+    md_files = [skill_md, *(sorted(ref_dir.glob("*.md")) if ref_dir.is_dir() else [])]
+    for md_file in md_files:
+        content = md_file.read_text(encoding="utf-8")
+        for link in re.findall(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)", content):
+            if "://" in link or link.startswith("mailto:"):
+                continue
+            target = (md_file.parent / link).resolve()
+            if not target.exists():
+                raise SystemExit(f"[skill] Broken link in {md_file}: {link} -> {target}")
+    expected_skill_dir = skill_dir.resolve()
+    for tool_link in (
+        root / ".claude" / "skills" / skill_name,
+        root / ".codex" / "skills" / skill_name,
+        root / ".gemini" / "skills" / skill_name,
+    ):
+        if not tool_link.exists() or tool_link.resolve() != expected_skill_dir:
+            raise SystemExit(f"[skill] Broken or mismatched symlink: {tool_link} (expected -> {expected_skill_dir})")
 
 # 6. Diff-based CSP (inline style, data:/blob: URLs) & bare-<select> guard (--staged and --ci)
 comment_re = re.compile(r"^\s*(?://|\*|/\*)")

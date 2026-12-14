@@ -2903,7 +2903,7 @@ def try_apply_nl_policy_command(
                 cfg = update_config(db, {"policy_slot": {"preset": pid}})
                 pm = cfg["policy_slot"]["preset_meta"]
                 return {
-                    "reply": f"已将 Veeco Bot 关注策略切换为 **{pm['label']}**：{pm['desc']}\n\n列表已按新策略重新分桶，随时可在顶栏「Bot 习惯 → 全局规则」微调。",
+                    "reply": f"已将 Veeco Bot 关注策略切换为 **{pm['label']}**：{pm['desc']}\n\n列表已按新策略重新分桶，随时可在「设置 → Bot 习惯 → 全局规则」微调。",
                     "config": cfg,
                 }
 
@@ -2946,7 +2946,7 @@ def try_apply_nl_policy_command(
             except Exception:
                 pass
             return {
-                "reply": f"已记住并生效：**命中「{kw}」→ {act_lbl}**。列表已按新规则重算，随时可在顶栏「Bot 习惯 → 全局规则」编辑或撤销。",
+                "reply": f"已记住并生效：**命中「{kw}」→ {act_lbl}**。列表已按新规则重算，随时可在「设置 → Bot 习惯 → 全局规则」编辑或撤销。",
                 "config": cfg,
             }
 
