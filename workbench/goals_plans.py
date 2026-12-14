@@ -48,7 +48,7 @@ def strip_goal_title_prefix(title: str, goal_title: str) -> str:
             if len(rest) >= 2:
                 return rest
     return t
-GOAL_STATUSES = ("active", "paused", "blocked", "review", "done", "archived")
+GOAL_STATUSES = ("planning", "active", "paused", "blocked", "review", "done", "archived")
 GOAL_AUTONOMIES = ("auto", "checkpoint")
 GOAL_SCOPES = ("personal", "org")
 GOAL_OWNER_TYPES = ("agent", "external", "me")
@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS goal_specs(
  schedule_id TEXT NOT NULL DEFAULT '',
  revision INTEGER NOT NULL DEFAULT 1,
  summary TEXT NOT NULL DEFAULT '',
+ brief TEXT NOT NULL DEFAULT '',
  created INTEGER NOT NULL DEFAULT 0,
  updated INTEGER NOT NULL DEFAULT 0,
  outcome_eval_json TEXT NOT NULL DEFAULT '{}',
@@ -111,6 +112,7 @@ def ensure_schema_columns(db) -> None:
         ("outcome_eval_json", "TEXT NOT NULL DEFAULT '{}'"),
         ("replan_history_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("budget_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("brief", "TEXT NOT NULL DEFAULT ''"),
     )
     for col_name, col_def in additions:
         if col_name not in cols:
@@ -625,7 +627,98 @@ def _normalize_pm_feed_list(raw_items) -> list[dict]:
     return out
 
 
-def _normalize_milestones_list(raw_items, goal_title: str = "", default_criteria: str = "") -> list[dict]:
+def _derive_goal_title(intent: str, explicit_title: str = "") -> str:
+    clean_explicit = " ".join(str(explicit_title or "").split()).strip()
+    if clean_explicit:
+        return clean_explicit[:180]
+    raw = str(intent or "").strip()
+    if not raw:
+        return ""
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    if not first_line:
+        return ""
+    head = re.split(r"[。！？!?；;]", first_line, maxsplit=1)[0].strip()
+    cand = head if 4 <= len(head) <= 52 else first_line
+    return (cand[:47].rstrip() + "…") if len(cand) > 48 else cand
+
+
+def _sanitize_milestone_dag_deps(milestones: list[dict], *, edited_id: str = "") -> list[dict]:
+    """Strip unknown/self deps and break any directed cycle so milestone scheduling never deadlocks."""
+    if not milestones:
+        return milestones
+    valid_ids = [str(m.get("id") or "").strip() for m in milestones if str(m.get("id") or "").strip()]
+    valid_set = set(valid_ids)
+    # Build dep adjacency: node -> list of prerequisites (deps)
+    deps_by_id: dict[str, list[str]] = {}
+    for m in milestones:
+        mid = str(m.get("id") or "").strip()
+        seen_d: set[str] = set()
+        clean_d: list[str] = []
+        for d in (m.get("deps") or []):
+            ds = str(d).strip()
+            if ds and ds != mid and ds in valid_set and ds not in seen_d:
+                seen_d.add(ds)
+                clean_d.append(ds)
+        m["deps"] = clean_d[:8]
+        if mid:
+            deps_by_id[mid] = list(m["deps"])
+
+    # When a single node was just edited, drop any new dep on it that creates a cycle back to edited_id
+    # instead of corrupting downstream nodes' existing valid dependencies.
+    edit_key = str(edited_id or "").strip()
+    if edit_key and edit_key in deps_by_id:
+        def _reaches_edited(start_id: str) -> bool:
+            stack = [start_id]
+            seen_r: set[str] = set()
+            while stack:
+                cur = stack.pop()
+                if cur == edit_key:
+                    return True
+                if cur in seen_r:
+                    continue
+                seen_r.add(cur)
+                for nxt in deps_by_id.get(cur, []):
+                    if nxt == edit_key:
+                        return True
+                    if nxt not in seen_r:
+                        stack.append(nxt)
+            return False
+
+        deps_by_id[edit_key] = [d for d in deps_by_id[edit_key] if not _reaches_edited(d)]
+
+    # Iterative cycle-breaking via DFS: if prereq -> ... -> node reaches node, drop that prereq edge
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+
+    def _dfs(node_id: str) -> None:
+        state[node_id] = 1
+        kept: list[str] = []
+        for dep_id in deps_by_id.get(node_id, []):
+            st = state.get(dep_id, 0)
+            if st == 1:
+                continue  # back-edge forms a cycle; break it
+            if st == 0:
+                _dfs(dep_id)
+            kept.append(dep_id)
+        deps_by_id[node_id] = kept
+        state[node_id] = 2
+
+    for mid in valid_ids:
+        if state.get(mid, 0) == 0:
+            _dfs(mid)
+    for m in milestones:
+        mid = str(m.get("id") or "").strip()
+        if mid in deps_by_id:
+            m["deps"] = deps_by_id[mid]
+    return milestones
+
+
+def _normalize_milestones_list(
+    raw_items,
+    goal_title: str = "",
+    default_criteria: str = "",
+    *,
+    allow_empty: bool = False,
+) -> list[dict]:
     out = []
     if isinstance(raw_items, list):
         for idx, m in enumerate(raw_items):
@@ -737,7 +830,7 @@ def _normalize_milestones_list(raw_items, goal_title: str = "", default_criteria
             out.append(item)
             if len(out) >= 24:
                 break
-    if not out and goal_title.strip():
+    if not out and not allow_empty and goal_title.strip():
         out = [{
             "id": "m1",
             "title": f"推进与交付：{goal_title.strip()[:80]}",
@@ -759,7 +852,7 @@ def _normalize_milestones_list(raw_items, goal_title: str = "", default_criteria
             "due": "",
             "wait_text": "",
         }]
-    return out
+    return _sanitize_milestone_dag_deps(out)
 
 
 def _heuristic_goal_proposal(intent: str, line_ctx: dict | None = None) -> dict:
@@ -767,8 +860,8 @@ def _heuristic_goal_proposal(intent: str, line_ctx: dict | None = None) -> dict:
     first_line = str(intent or "").splitlines()[0].strip() if str(intent or "").strip() else clean
     title = (first_line[:44] + "…") if len(first_line) > 45 else (first_line or "长期目标")
     low = clean.lower()
-    has_code = bool((line_ctx or {}).get("root_path")) or bool(
-        re.search(r"代码|重构|接口|页面|功能|bug|修复|测试|脚本|部署|构建|build|api|ui", low)
+    has_code = bool(
+        re.search(r"代码|重构|接口|页面|功能|bug|修复|测试|脚本|部署|构建|组件|数据库|build|api|ui|fix|refactor|test", low)
     )
     has_research = bool(re.search(r"调研|分析|竞品|对比|报告|梳理|总结|盘点|方案|选型|评估", low))
     has_external = bool(re.search(r"发布|上线|发送|邮件|飞书|公众号|推广|部署|同事|协作|联调|审批", low))
@@ -962,6 +1055,74 @@ def _heuristic_goal_proposal(intent: str, line_ctx: dict | None = None) -> dict:
     }
 
 
+def _resolve_goal_ai_engine(db, store_root: Path | str | None, data: dict | None = None) -> dict:
+    """Resolve the active AI engine strictly matching Vixi's current selection -> bot default -> global routing."""
+    payload = data if isinstance(data, dict) else {}
+    req_agent = str(payload.get("agent") or "").strip()
+    req_mp = payload.get("model_params") if isinstance(payload.get("model_params"), dict) else None
+    bot_member = str(payload.get("bot_member") or "master").strip() or "master"
+
+    fast_prov = None
+    cli_routing_spec = None
+    resolved_mp = dict(req_mp or {})
+    try:
+        from . import composer_models, line_routing
+        if req_agent and req_agent.lower() not in ("auto", "local", "none"):
+            cand_spec = line_routing._resolve_routing_engine(
+                db,
+                store_root,
+                agent=req_agent,
+                model_params=req_mp,
+            )
+            if isinstance(cand_spec, dict):
+                if cand_spec.get("kind") == "api" and isinstance(cand_spec.get("provider_cfg"), dict):
+                    fast_prov = cand_spec["provider_cfg"]
+                elif cand_spec.get("kind") in ("cli", "custom_cli"):
+                    cli_routing_spec = cand_spec
+        if not fast_prov and not cli_routing_spec:
+            bot_def = composer_models.bot_default(db, bot_member)
+            if isinstance(bot_def, dict) and bot_def.get("agent"):
+                bot_mp = bot_def.get("params") if isinstance(bot_def.get("params"), dict) else None
+                cand_spec = line_routing._resolve_routing_engine(
+                    db,
+                    store_root,
+                    agent=str(bot_def["agent"]),
+                    model_params=bot_mp,
+                )
+                if isinstance(cand_spec, dict):
+                    if cand_spec.get("kind") == "api" and isinstance(cand_spec.get("provider_cfg"), dict):
+                        fast_prov = cand_spec["provider_cfg"]
+                    elif cand_spec.get("kind") in ("cli", "custom_cli"):
+                        cli_routing_spec = cand_spec
+                    if not resolved_mp and bot_mp:
+                        resolved_mp = dict(bot_mp)
+        if not fast_prov and not cli_routing_spec:
+            cand_spec = line_routing._resolve_routing_engine(db, store_root)
+            if isinstance(cand_spec, dict):
+                if cand_spec.get("kind") == "api" and isinstance(cand_spec.get("provider_cfg"), dict):
+                    fast_prov = cand_spec["provider_cfg"]
+                elif cand_spec.get("kind") in ("cli", "custom_cli"):
+                    cli_routing_spec = cand_spec
+    except Exception:
+        pass
+
+    if not fast_prov and not cli_routing_spec:
+        active_prov = providers.resolve_background_provider(db, store_root)
+        if active_prov and active_prov.get("key_configured"):
+            fast_prov = active_prov
+    if not fast_prov and not cli_routing_spec:
+        ds_row = next((p for p in providers.list_providers(db, store_root).get("items", []) if p["id"] == "deepseek"), None)
+        has_ds = bool(ds_row and ds_row.get("manually_configured") and ds_row.get("ready") and ds_row.get("worker_enabled") and ds_row.get("key_configured"))
+    else:
+        has_ds = False
+    return {
+        "fast_provider_cfg": fast_prov,
+        "has_deepseek_key": has_ds,
+        "cli_routing_spec": cli_routing_spec,
+        "model_params": resolved_mp,
+    }
+
+
 def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
     if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return None
@@ -997,20 +1158,21 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
     prompt = (
         "你是 Vixi（Veeco 目标工程助手）。请把用户的目标拆解为【结果导向（Outcome-First）】的 2 层直白结构（目标 → 2-3 个阶段分组 → 3-7 项带前后依赖的任务），不要使用 OKR / KR 术语。\n"
         "关键要求（Goal Engineering）：\n"
-        "1. criteria 必须描述可验证的真实终态（Outcome）而非空泛过程，每条带 kind：\n"
-        "   - diff：真实项目源码改动（verifier 可填关键文件/目录线索，anti_proxy 写明不可用临时隔离脚本代替）\n"
-        "   - command：可在本机目录运行的验证命令（如 unittest/pytest/verify.sh，仅限只读/测试命令，verifier 填命令）\n"
-        "   - artifact：需产出的持久化文件/截图/报告（verifier 填文件名或后缀）\n"
+        "1. 领域严格匹配用户意图（商务拓展/运营/调研/写作专项绝不能套用软件开发、单测或代码审查步骤，即使上下文显示已有项目目录）。\n"
+        "2. criteria 必须描述可验证的真实终态（Outcome）而非空泛过程，每条带 kind：\n"
+        "   - diff：真实项目源码改动（仅研发类专项适用；verifier 可填关键文件/目录线索）\n"
+        "   - command：可在本机目录运行的验证命令（仅研发类专项适用；verifier 填命令）\n"
+        "   - artifact：需产出的持久化文件/截图/报告/清单（verifier 填文件名或后缀）\n"
         "   - rubric：由独立评估器核对真实交付证据的语义标准\n"
-        "   - human：必须由人工肉眼或真机拍板的终态（如视觉满意度、真机扫码）\n"
-        "2. 若上下文提供了团队成员目录或职能目录，且任务明确需要同事配合，可将对应节点 owner_type 设为 external 并填入匹配的 owner_member_id、owner_capability 与 owner_label。\n"
+        "   - human：必须由人工肉眼或业务拍板的终态\n"
+        "3. 若上下文提供了团队成员目录或职能目录，且任务明确需要同事配合，可将对应节点 owner_type 设为 external 并填入匹配的 owner_member_id、owner_capability 与 owner_label。\n"
         "请只输出一个 JSON 对象，不要附加 markdown 解释：\n"
         "{\n"
         '  "title": "精炼目标标题（<=40字）",\n'
         '  "scope": "personal 或 org",\n'
         '  "summary": "1-2句推进与验收策略说明",\n'
         '  "phases": [{"id":"p1","title":"阶段 1 · 短标题","date_range":""}],\n'
-        '  "criteria": [{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"可选测试命令或路径线索","anti_proxy":"防假完成约束（如不可仅写报告未改源码）"}],\n'
+        '  "criteria": [{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"可选测试命令或路径线索","anti_proxy":"防假完成约束"}],\n'
         '  "boundaries": ["不做什么/何时必须停下问用户"],\n'
         '  "questions": [{"id":"q1","question":"仅存在真实分歧时提1-2题，否则[]","options":[{"label":"推荐做法","recommended":true},{"label":"备选做法","recommended":false}]}],\n'
         '  "milestones": [{"id":"m1","phase_id":"p1","title":"任务短标题","body":"具体交付要求","criteria":"本阶段验收标准","owner_type":"agent|external|me","owner_label":"本地 Agent 或 我 或 同事名","owner_member_id":"","owner_capability":"","deps":[],"flow":"research或build或brief","risk":"low或write或external"}]\n'
@@ -1018,19 +1180,21 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
         f"上下文：{pack(ctx_summary)}"
     )
     if not prov and not use_ds:
-        # Support local CLI engines (Codex / Antigravity / Claude) when no API provider is configured!
+        # Support local CLI engines (Codex / Antigravity / Claude / Gemini / custom) when no API provider is configured!
         if cli_spec and store_root:
             try:
                 from . import secretary_pulse
                 cli_res = secretary_pulse._light_transport(
                     Path(store_root),
                     cli_spec,
-                    time.monotonic() + 20.0,
+                    time.monotonic() + 30.0,
                     pack(ctx_summary),
                     prompt,
                     "",
                     prompt,
                     (),
+                    model_params=ctx_bundle.get("model_params"),
+                    max_tokens=2800,
                 )
                 if cli_res and cli_res[0]:
                     parsed = _extract_json_block(cli_res[0])
@@ -1040,14 +1204,14 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
             except Exception:
                 return None
         return None
-    payload = {"messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1800}
+    payload = {"messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 2800}
     try:
         if prov:
             payload["model"] = prov["model"]
-            resp = providers.call_provider_chat(prov, payload, timeout=18)
+            resp = providers.call_provider_chat(prov, payload, timeout=25)
         else:
             payload["model"] = os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
-            resp = call_deepseek_chat(payload, timeout=18)
+            resp = call_deepseek_chat(payload, timeout=25)
         choices = resp.get("choices") or []
         msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
         content = msg.get("content") if isinstance(msg, dict) else ""
@@ -1072,10 +1236,7 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
     auto_sched = bool(data.get("auto_schedule_review", bool(due)))
     lctx = line_context.build_prompt_context(db, target_line, include_excerpts=False)
     recent_goals = rows(db, "SELECT id,title FROM goals WHERE line=? ORDER BY rowid DESC LIMIT 5", (target_line,))
-    active_prov = providers.resolve_background_provider(db, store_root)
-    fast_prov = active_prov if (active_prov and active_prov.get("key_configured")) else None
-    ds_row = next((p for p in providers.list_providers(db, store_root).get("items", []) if p["id"] == "deepseek"), None)
-    has_ds = bool(ds_row and ds_row.get("manually_configured") and ds_row.get("ready") and ds_row.get("worker_enabled") and ds_row.get("key_configured"))
+    eng = _resolve_goal_ai_engine(db, store_root, data)
     team_binding = {}
     team_members = []
     team_capabilities = []
@@ -1090,15 +1251,6 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
                 scope = "org"
     except Exception:
         pass
-    cli_routing_spec = None
-    if not fast_prov and not has_ds:
-        try:
-            from . import line_routing
-            cand_spec = line_routing._resolve_routing_engine(db, store_root)
-            if isinstance(cand_spec, dict) and cand_spec.get("kind") == "cli":
-                cli_routing_spec = cand_spec
-        except Exception:
-            cli_routing_spec = None
     return {
         "line": target_line,
         "line_name": line_row["name"],
@@ -1109,9 +1261,10 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
         "line_ctx": lctx,
         "weekly_target": data.get("weekly_target"),
         "recent_goals": recent_goals,
-        "fast_provider_cfg": fast_prov,
-        "has_deepseek_key": has_ds,
-        "cli_routing_spec": cli_routing_spec,
+        "fast_provider_cfg": eng["fast_provider_cfg"],
+        "has_deepseek_key": eng["has_deepseek_key"],
+        "cli_routing_spec": eng["cli_routing_spec"],
+        "model_params": eng["model_params"],
         "store_root": str(store_root) if store_root else "",
         "team_binding": team_binding,
         "team_members": team_members,
@@ -1449,7 +1602,7 @@ def ensure_default_goal_spec(db, gid: str, title: str, metric: str, scope: str =
 
 
 def launch_goal(db, data: dict) -> dict:
-    """Create a structured Goal 2.0 and immediately launch initial local milestone (idempotent via request_id)."""
+    """Create a structured Goal 2.0 (either fast `planning` co-creation or immediate `active` launch)."""
     target_line = str(data.get("line") or "").strip()
     if not target_line:
         raise Problem("请选择所属组织线")
@@ -1469,7 +1622,11 @@ def launch_goal(db, data: dict) -> dict:
                     "schedule_id": detail.get("schedule_id") or "",
                 }
 
-    title = field({"title": data.get("title") or ""}, "title", 180)
+    raw_brief = str(data.get("brief") or data.get("intent") or "").strip()[:2000]
+    title = _derive_goal_title(raw_brief, str(data.get("title") or ""))
+    if not title:
+        raise Problem("请输入专项描述或标题")
+    is_planning = str(data.get("mode") or data.get("status") or "").strip().lower() == "planning"
     summary = str(data.get("summary") or "").strip()[:500]
     due = str(data.get("due") or "").strip()[:20]
     scope = _normalize_scope(data.get("scope"), target_line)
@@ -1481,24 +1638,93 @@ def launch_goal(db, data: dict) -> dict:
             raise Problem("请选择有效的目标起止日期")
         gid = uid()
         db.execute("INSERT INTO goals VALUES(?,?,?,?,?)", (gid, target_line, title, f"每周本人记录 {target} 次", due))
+        from . import bot_group as _bg_goal
+        _bg_goal.stamp_goal_owner_bot(
+            db,
+            gid,
+            data.get("owner_bot_id") or data.get("bot_member_id") or "",
+            thread_id=str(data.get("thread_id") or ""),
+        )
         ensure_default_goal_spec(db, gid, title, title, scope)
-        db.execute("UPDATE goal_specs SET start_date=?,weekly_target=?,milestones_json='[]',autonomy='checkpoint' WHERE goal=?", (start_date, target, gid))
+        db.execute("UPDATE goal_specs SET start_date=?,weekly_target=?,milestones_json='[]',autonomy='checkpoint',brief=? WHERE goal=?", (start_date, target, raw_brief, gid))
         if req_key:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (req_key, gid))
         return {"id": gid, "goal": get_goal_detail(db, gid), "first_task_id": "", "schedule_id": ""}
+
     report_schedule = str(data.get("report_schedule") or "周三 / 周五 09:00 自动汇报进度与卡点").strip()[:80]
     autonomy = str(data.get("autonomy") or "auto").strip().lower()
     if autonomy not in GOAL_AUTONOMIES:
         raise Problem("无效的目标推进模式")
-    criteria = _normalize_criteria_list(data.get("criteria"), fallback_text=str(data.get("metric") or ""))
     budget = _normalize_budget(data.get("budget"))
-    metric = _format_criteria_metric(criteria, fallback=summary or title)
     boundaries = _normalize_boundaries_list(data.get("boundaries"))
     questions = _normalize_questions_list(data.get("questions"))
-    milestones = _normalize_milestones_list(data.get("milestones"), goal_title=title, default_criteria=metric)
-    phases = _normalize_phases_list(data.get("phases"), milestones)
     pending_approvals = _normalize_approvals_list(data.get("pending_approvals"))
     pm_feed = _normalize_pm_feed_list(data.get("pm_feed"))
+
+    if is_planning:
+        criteria = _normalize_criteria_list(data.get("criteria"), allow_empty=True)
+        metric = _format_criteria_metric(criteria, fallback=summary or raw_brief or title)
+        milestones = _normalize_milestones_list(data.get("milestones"), goal_title=title, default_criteria=metric, allow_empty=True)
+        phases = _normalize_phases_list(data.get("phases"), milestones)
+        if not pm_feed:
+            brief_hint = f"（背景：{raw_brief[:120]}{'…' if len(raw_brief) > 120 else ''}）" if raw_brief and raw_brief != title else ""
+            pm_feed = [{
+                "id": f"pm_init_{uid()[:6]}",
+                "role": "vixi",
+                "kind": "briefing",
+                "time_label": _fmt_time_hm(stamp),
+                "body": f"已立项「{title}」{brief_hint}。你可以先在下方聊聊预期结果、资源约束或协作分工，我会结合讨论为你生成和调整阶段计划；也可以直接点「先出一版方案草稿」快速起草。",
+                "created": stamp,
+            }]
+        gid = uid()
+        db.execute("INSERT INTO goals VALUES(?,?,?,?,?)", (gid, target_line, title, metric, due))
+        from . import bot_group as _bg_goal
+        _bg_goal.stamp_goal_owner_bot(
+            db,
+            gid,
+            data.get("owner_bot_id") or data.get("bot_member_id") or "",
+            thread_id=str(data.get("thread_id") or ""),
+        )
+        db.execute(
+            """INSERT INTO goal_specs(goal,status,autonomy,scope,start_date,phases_json,report_schedule,
+               pm_feed_json,pending_approvals_json,criteria_json,boundaries_json,questions_json,
+               milestones_json,current_milestone,schedule_id,revision,summary,brief,created,updated,
+               outcome_eval_json,replan_history_json,budget_json)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                gid,
+                "planning",
+                autonomy,
+                scope,
+                start_date,
+                pack(phases),
+                report_schedule,
+                pack(pm_feed),
+                pack(pending_approvals),
+                pack(criteria),
+                pack(boundaries),
+                pack(questions),
+                pack(milestones),
+                0,
+                "",
+                1,
+                summary or "已立项，等待聊方案并生成可执行计划",
+                raw_brief,
+                stamp,
+                stamp,
+                "{}",
+                "[]",
+                pack(budget),
+            ),
+        )
+        if req_key:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (req_key, gid))
+        return {"id": gid, "goal": get_goal_detail(db, gid), "first_task_id": "", "schedule_id": ""}
+
+    criteria = _normalize_criteria_list(data.get("criteria"), fallback_text=str(data.get("metric") or ""))
+    metric = _format_criteria_metric(criteria, fallback=summary or title)
+    milestones = _normalize_milestones_list(data.get("milestones"), goal_title=title, default_criteria=metric)
+    phases = _normalize_phases_list(data.get("phases"), milestones)
     enabled_indices = [i for i, m in enumerate(milestones) if m.get("enabled", True)]
     if not enabled_indices:
         milestones[0]["enabled"] = True
@@ -1518,15 +1744,22 @@ def launch_goal(db, data: dict) -> dict:
 
     gid = uid()
     db.execute("INSERT INTO goals VALUES(?,?,?,?,?)", (gid, target_line, title, metric, due))
+    from . import bot_group as _bg_goal
+    _bg_goal.stamp_goal_owner_bot(
+        db,
+        gid,
+        data.get("owner_bot_id") or data.get("bot_member_id") or "",
+        thread_id=str(data.get("thread_id") or ""),
+    )
     sched_id = ""
     if due and data.get("auto_schedule_review", True):
         sched_id = _maybe_create_due_schedule(db, target_line, gid, title, metric, due)
     db.execute(
         """INSERT INTO goal_specs(goal,status,autonomy,scope,start_date,phases_json,report_schedule,
            pm_feed_json,pending_approvals_json,criteria_json,boundaries_json,questions_json,
-           milestones_json,current_milestone,schedule_id,revision,summary,created,updated,
+           milestones_json,current_milestone,schedule_id,revision,summary,brief,created,updated,
            outcome_eval_json,replan_history_json,budget_json)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             gid,
             "active",
@@ -1545,6 +1778,7 @@ def launch_goal(db, data: dict) -> dict:
             sched_id,
             1,
             summary,
+            raw_brief,
             stamp,
             stamp,
             "{}",
@@ -1571,9 +1805,159 @@ def launch_goal(db, data: dict) -> dict:
     }
 
 
+def _compute_goal_risk_alerts(
+    *,
+    status: str,
+    nodes: list[dict],
+    days_left: int | None,
+    time_pct: int | None,
+    pct_overall: int,
+    done_n: int,
+    total_n: int,
+    running_n: int,
+    blocked_n: int,
+    outcome_summary: dict | None = None,
+    now_dt: datetime | None = None,
+) -> list[dict]:
+    """Pure O(N) read-only risk & reminder signals for active/blocked/review initiatives."""
+    if status in ("planning", "done", "archived") or total_n <= 0:
+        return []
+    alerts: list[dict] = []
+    cur_dt = now_dt or datetime.now()
+    today_date = cur_dt.date()
+
+    for n in nodes:
+        if n.get("status") == "blocked":
+            down_cnt = len(n.get("downstream_ids") or [])
+            msg = f"「{n['title']}」受阻" + (f"（阻塞下游 {down_cnt} 项）" if down_cnt else "")
+            alerts.append({
+                "id": f"blk_{n['id']}",
+                "kind": "blocked_cascade",
+                "level": "high",
+                "node_id": n["id"],
+                "message": msg[:140],
+                "action_hint": "inspect_node",
+            })
+
+    if days_left is not None and done_n < total_n:
+        if days_left < 0:
+            alerts.append({
+                "id": "goal_overdue",
+                "kind": "goal_overdue",
+                "level": "high",
+                "node_id": "",
+                "message": f"专项已逾期 {abs(days_left)} 天（剩余 {total_n - done_n} 项未完成）",
+                "action_hint": "ask_vixi",
+            })
+        elif days_left <= 2:
+            alerts.append({
+                "id": "goal_due_soon",
+                "kind": "goal_due_soon",
+                "level": "medium",
+                "node_id": "",
+                "message": f"距专项截止仅剩 {days_left} 天（当前完成 {pct_overall}%）",
+                "action_hint": "ask_vixi",
+            })
+
+    for n in nodes:
+        if n.get("status") == "done":
+            continue
+        nd_dt = _parse_iso_date(n.get("raw_due") or "")
+        if not nd_dt:
+            continue
+        nd_days = (nd_dt.date() - today_date).days
+        if nd_days < 0:
+            alerts.append({
+                "id": f"nd_over_{n['id']}",
+                "kind": "node_overdue",
+                "level": "high",
+                "node_id": n["id"],
+                "message": f"节点「{n['title']}」已逾期 {abs(nd_days)} 天",
+                "action_hint": "inspect_node",
+            })
+        elif nd_days <= 1:
+            alerts.append({
+                "id": f"nd_soon_{n['id']}",
+                "kind": "node_due_soon",
+                "level": "medium",
+                "node_id": n["id"],
+                "message": f"节点「{n['title']}」{'今日到期' if nd_days == 0 else '明日到期'}",
+                "action_hint": "inspect_node",
+            })
+
+    if (
+        time_pct is not None
+        and time_pct >= 40
+        and (time_pct - pct_overall) >= 20
+        and (days_left is None or days_left >= 0)
+    ):
+        alerts.append({
+            "id": "pace_lag",
+            "kind": "pace_lag",
+            "level": "medium",
+            "node_id": "",
+            "message": f"时间已过 {time_pct}% 但完成度 {pct_overall}%，建议检查排期或精简后续节点",
+            "action_hint": "ask_vixi",
+        })
+
+    if running_n == 0 and blocked_n == 0 and status == "active":
+        done_ids = {n["id"] for n in nodes if n.get("status") == "done"}
+        for n in nodes:
+            if n.get("status") != "waiting":
+                continue
+            deps = n.get("deps") or []
+            if not all(d in done_ids for d in deps):
+                continue
+            otype = n.get("owner_type")
+            if otype == "me":
+                alerts.append({
+                    "id": f"gate_me_{n['id']}",
+                    "kind": "human_gate",
+                    "level": "medium",
+                    "node_id": n["id"],
+                    "message": f"前置已就绪，轮到你推进「{n['title']}」",
+                    "action_hint": "inspect_node",
+                })
+                break
+            if otype == "external" and not n.get("delegation_id"):
+                alerts.append({
+                    "id": f"gate_ext_{n['id']}",
+                    "kind": "human_gate",
+                    "level": "medium",
+                    "node_id": n["id"],
+                    "message": f"前置已就绪，待你确认委派「{n['title']}」",
+                    "action_hint": "inspect_node",
+                })
+                break
+            if otype == "agent" and not n.get("task_id"):
+                alerts.append({
+                    "id": f"ready_ag_{n['id']}",
+                    "kind": "ready_unlaunched",
+                    "level": "medium",
+                    "node_id": n["id"],
+                    "message": f"节点「{n['title']}」已就绪，可点击启动本地任务",
+                    "action_hint": "inspect_node",
+                })
+                break
+
+    if isinstance(outcome_summary, dict) and int(outcome_summary.get("failed") or 0) > 0:
+        alerts.append({
+            "id": "crit_failed",
+            "kind": "criterion_failed",
+            "level": "high",
+            "node_id": "",
+            "message": f"有 {int(outcome_summary['failed'])} 项验收标准未达标，需补充修复或核查",
+            "action_hint": "criteria_tab",
+        })
+
+    alerts.sort(key=lambda a: (0 if a["level"] == "high" else 1, a["id"]))
+    return alerts[:6]
+
+
 def _compute_goal_tree_view(
     goal_row: dict,
     *,
+    status: str = "active",
     line_name: str,
     scope: str,
     start_date: str,
@@ -1583,21 +1967,22 @@ def _compute_goal_tree_view(
     pending_approvals: list[dict],
     pm_feed: list[dict],
     created: int,
+    outcome_summary: dict | None = None,
 ) -> dict:
     gid = goal_row["id"]
     task_by_id = {t["id"]: t for t in tasks_for_goal}
     mapped_task_ids: set[str] = set()
 
-    # Ensure every enabled milestone has a phase_id
+    # Ensure every enabled milestone has a phase_id (but keep 0-node `planning` initiatives clean)
     phases = [dict(p) for p in raw_phases if isinstance(p, dict) and p.get("id")]
     phase_by_id = {p["id"]: p for p in phases}
-    if not phases:
+    enabled_ms = [m for m in milestones if m.get("enabled", True)]
+    if not phases and (enabled_ms or status != "planning"):
         default_p = {"id": "p1", "title": "阶段 1 · 核心推进", "date_range": ""}
         phases.append(default_p)
         phase_by_id["p1"] = default_p
 
     nodes: list[dict] = []
-    enabled_ms = [m for m in milestones if m.get("enabled", True)]
     for idx, m in enumerate(enabled_ms):
         mid = str(m.get("id") or f"m{idx + 1}")
         tid = str(m.get("task_id") or "")
@@ -1919,39 +2304,62 @@ def _compute_goal_tree_view(
     active_pending_approvals = [a for a in approvals_out if a.get("status") == "pending"]
 
     # Automatic Vixi briefing (calm prose)
-    pace_txt = ""
-    if time_pct is not None:
-        if pct_overall + 5 < time_pct:
-            pace_txt = f"，略慢于时间进度（{time_pct}%）"
-        elif pct_overall >= time_pct + 5:
-            pace_txt = f"，快于时间进度（{time_pct}%）"
-        else:
-            pace_txt = f"，与时间进度（{time_pct}%）基本持平"
-    active_node = next((n for n in nodes if n["status"] == "running"), None)
-    blocked_node = next((n for n in nodes if n["status"] == "blocked"), None)
-    tail_bits = []
-    if active_node:
-        tail_bits.append(f"「{active_node['title']}」正推进至 {active_node['pct']}%")
-    if blocked_node:
-        tail_bits.append(f"「{blocked_node['title']}」（{blocked_node['owner_label']}）存在卡点")
-    if not tail_bits and done_n == total_n and total_n > 0:
-        tail_bits.append("全部关联任务已完成，可核对收口")
-    auto_briefing = (
-        f"当前完成 {done_n}/{total_n}（{pct_overall}%）{pace_txt}。"
-        + ("；".join(tail_bits) + "。" if tail_bits else "所有阶段节奏正常。")
-    )
+    if status == "planning":
+        auto_briefing = (
+            f"当前已草拟 {len(enriched_phases)} 个阶段、{total_n} 项任务节点；可在右侧继续对话微调，确认后点击「确认定稿并启动」。"
+            if total_n > 0
+            else "当前处于方案共创阶段；先在右侧聊聊背景、边界和预期结果，或直接点击「先出一版方案草稿」。"
+        )
+    else:
+        pace_txt = ""
+        if time_pct is not None:
+            if pct_overall + 5 < time_pct:
+                pace_txt = f"，略慢于时间进度（{time_pct}%）"
+            elif pct_overall >= time_pct + 5:
+                pace_txt = f"，快于时间进度（{time_pct}%）"
+            else:
+                pace_txt = f"，与时间进度（{time_pct}%）基本持平"
+        active_node = next((n for n in nodes if n["status"] == "running"), None)
+        blocked_node = next((n for n in nodes if n["status"] == "blocked"), None)
+        tail_bits = []
+        if active_node:
+            tail_bits.append(f"「{active_node['title']}」正推进至 {active_node['pct']}%")
+        if blocked_node:
+            tail_bits.append(f"「{blocked_node['title']}」（{blocked_node['owner_label']}）存在卡点")
+        if not tail_bits and done_n == total_n and total_n > 0:
+            tail_bits.append("全部关联任务已完成，可核对收口")
+        auto_briefing = (
+            f"当前完成 {done_n}/{total_n}（{pct_overall}%）{pace_txt}。"
+            + ("；".join(tail_bits) + "。" if tail_bits else "所有阶段节奏正常。")
+        )
 
     next_gate_node = next(
         (n for n in nodes if n["status"] == "waiting" and n.get("deps")),
         None,
     )
-    if next_gate_node:
+    if status == "planning":
+        next_hint = ""
+    elif next_gate_node:
         if next_gate_node["owner_type"] == "external":
             next_hint = f"下一步：前置就绪后，将请你确认委派「{next_gate_node['title']}」给 {next_gate_node['owner_label']}。"
         else:
             next_hint = f"下一步：前置就绪后，将自动解锁「{next_gate_node['title']}」（{next_gate_node['owner_label']}）。"
     else:
         next_hint = ""
+
+    risk_alerts = _compute_goal_risk_alerts(
+        status=status,
+        nodes=nodes,
+        days_left=days_left,
+        time_pct=time_pct,
+        pct_overall=pct_overall,
+        done_n=done_n,
+        total_n=total_n,
+        running_n=running_n,
+        blocked_n=blocked_n,
+        outcome_summary=outcome_summary,
+        now_dt=now_dt,
+    )
 
     scope_label = f"团队 · {line_name}" if scope == "org" else "个人"
 
@@ -1975,6 +2383,7 @@ def _compute_goal_tree_view(
         },
         "risk_chain_ids": risk_chain_ids,
         "risk_dep_edges": sorted(risk_edges),
+        "risk_alerts": risk_alerts,
         "pending_approvals": approvals_out,
         "pending_approvals_count": len(active_pending_approvals),
         "pm_feed": pm_feed,
@@ -2079,6 +2488,7 @@ def _enrich_goal_row(
         schedule_id = spec_d.get("schedule_id") or ""
         revision = int(spec_d.get("revision") or 1)
         summary = spec_d.get("summary") or ""
+        brief = str(spec_d.get("brief") or "")
         created = int(spec_d.get("created") or 0)
         updated = int(spec_d.get("updated") or 0)
     else:
@@ -2104,6 +2514,7 @@ def _enrich_goal_row(
         schedule_id = ""
         revision = 1
         summary = ""
+        brief = ""
         created = 0
         updated = 0
 
@@ -2137,8 +2548,10 @@ def _enrich_goal_row(
     if status == "active" and blocked_task and not active_task:
         status = "blocked"
 
+    outcome_summary = _compute_outcome_summary(criteria, outcome_eval, budget)
     tree_view = _compute_goal_tree_view(
         goal_row,
+        status=status,
         line_name=resolved_line_name,
         scope=scope,
         start_date=start_date,
@@ -2148,6 +2561,7 @@ def _enrich_goal_row(
         pending_approvals=pending_approvals,
         pm_feed=pm_feed,
         created=created,
+        outcome_summary=outcome_summary,
     )
     blocked_nodes_count = tree_view["status_counts"]["blocked"]
     pv_map = pending_verify_by_task if isinstance(pending_verify_by_task, dict) else {}
@@ -2182,6 +2596,7 @@ def _enrich_goal_row(
         "status_counts": tree_view["status_counts"],
         "risk_chain_ids": tree_view["risk_chain_ids"],
         "risk_dep_edges": tree_view["risk_dep_edges"],
+        "risk_alerts": tree_view["risk_alerts"],
         "pending_approvals": tree_view["pending_approvals"],
         "pending_approvals_count": tree_view["pending_approvals_count"],
         "pending_verify_count": pending_verify_count,
@@ -2190,7 +2605,7 @@ def _enrich_goal_row(
         "next_hint": tree_view["next_hint"],
         "criteria": criteria,
         "outcome_eval": outcome_eval,
-        "outcome_summary": _compute_outcome_summary(criteria, outcome_eval, budget),
+        "outcome_summary": outcome_summary,
         "replan_history": replan_history,
         "budget": budget,
         "boundaries": boundaries,
@@ -2200,6 +2615,7 @@ def _enrich_goal_row(
         "schedule_id": schedule_id,
         "revision": revision,
         "summary": summary,
+        "brief": brief,
         "created": created,
         "updated": updated,
         "done_count": done_ms,
@@ -2225,7 +2641,7 @@ def _enrich_goal_row(
                         autonomy="checkpoint", milestones=[], phases=[], nodes=[], owners=[], criteria=[], boundaries=[],
                         pm_feed=[], pending_approvals=[], pending_approvals_count=0, report_schedule="",
                         auto_briefing=f"{period}本人已记录 {count}/{target} 次", metric=f"每周本人记录 {target} 次",
-                        status_counts=dict.fromkeys(tree_view["status_counts"], 0), risk_chain_ids=[], risk_dep_edges=[],
+                        status_counts=dict.fromkeys(tree_view["status_counts"], 0), risk_chain_ids=[], risk_dep_edges=[], risk_alerts=[],
                         next_hint="按实际完成日期记录", final_review_task_id="",
                         active_task_id="", blocked_task_id="", pending_verify_count=0, blocked_count=0)
     return enriched
@@ -2253,8 +2669,14 @@ def list_enriched_goals(db) -> list[dict]:
     for c in c_rows:
         c_by_goal.setdefault(c["goal"], []).append(c)
     pv_map = _pending_verify_matter_map(db)
-    return [
-        _enrich_goal_row(
+    from . import bot_group as _bg_gl
+    g_ownership = _bg_gl.collect_bot_source_ownership(db)
+    raw_g_owners = g_ownership.get("raw_goal_owners") or {}
+    eff_g_owners = g_ownership.get("effective_goal_owners") or {}
+    m_names = g_ownership.get("member_names") or {}
+    out_goals: list[dict] = []
+    for g in g_rows:
+        eg = _enrich_goal_row(
             g,
             specs.get(g["id"]),
             t_by_goal.get(g["id"], []),
@@ -2262,8 +2684,13 @@ def list_enriched_goals(db) -> list[dict]:
             line_name=line_names.get(g["line"], g["line"]),
             pending_verify_by_task=pv_map,
         )
-        for g in g_rows
-    ]
+        gid_str = str(g["id"])
+        eff_bid = eff_g_owners.get(gid_str, "master")
+        eg["owner_bot_id"] = raw_g_owners.get(gid_str, "")
+        eg["effective_owner_bot_id"] = eff_bid
+        eg["owner_bot_name"] = m_names.get(eff_bid, "")
+        out_goals.append(eg)
+    return out_goals
 
 
 def get_goal_detail(db, gid: str) -> dict:
@@ -2290,6 +2717,17 @@ def get_goal_detail(db, gid: str) -> dict:
     )
     enriched["tasks"] = t_rows
     enriched["pending_candidates"] = [c for c in c_rows if c["status"] == "pending"]
+    try:
+        from . import bot_group as _bg_gd
+        gd_own = _bg_gd.collect_bot_source_ownership(db)
+        eff_bid = (gd_own.get("effective_goal_owners") or {}).get(str(gid), "master")
+        enriched["owner_bot_id"] = (gd_own.get("raw_goal_owners") or {}).get(str(gid), "")
+        enriched["effective_owner_bot_id"] = eff_bid
+        enriched["owner_bot_name"] = (gd_own.get("member_names") or {}).get(eff_bid, "")
+    except Exception:
+        enriched["owner_bot_id"] = ""
+        enriched["effective_owner_bot_id"] = "master"
+        enriched["owner_bot_name"] = ""
     try:
         from . import team
         tb = team.get_line_team_binding(db, g["line"])
@@ -2326,7 +2764,7 @@ def _advance_goal_after_node_done(
     if not spec_row:
         return {"dispatched_task_id": ""}
     spec = dict(spec_row)
-    if spec["weekly_target"] or spec["status"] in ("paused", "done", "archived"):
+    if spec["weekly_target"] or spec["status"] in ("planning", "paused", "done", "archived"):
         return {"dispatched_task_id": ""}
     stamp = now()
     milestones = _safe_json_loads(spec["milestones_json"], [])
@@ -2616,7 +3054,7 @@ def on_goal_task_finished(db, tid: str) -> None:
     if not spec_row:
         return
     spec = dict(spec_row)
-    if spec["weekly_target"] or spec["status"] in ("paused", "done", "archived"):
+    if spec["weekly_target"] or spec["status"] in ("planning", "paused", "done", "archived"):
         return
     deliv = db.execute("SELECT body FROM deliveries WHERE task=?", (tid,)).fetchone()
     excerpt = str(deliv["body"] if deliv else "")[:500]
@@ -2638,14 +3076,68 @@ def on_goal_task_finished(db, tid: str) -> None:
 
     milestones = _safe_json_loads(spec["milestones_json"], [])
     matched_idx = next((i for i, m in enumerate(milestones) if m.get("task_id") == tid), -1)
+    done_node_title = ""
     if matched_idx >= 0:
         milestones[matched_idx]["status"] = "done"
         milestones[matched_idx]["progress"] = 100
+        done_node_title = str(milestones[matched_idx].get("title") or "").strip()
         if excerpt:
             milestones[matched_idx]["excerpt"] = excerpt[:360]
         db.execute("UPDATE goal_specs SET milestones_json=?,updated=? WHERE goal=?", (pack(milestones), stamp, gid))
 
-    _advance_goal_after_node_done(db, gid, prev_task_id=tid, prev_excerpt=excerpt)
+    adv = _advance_goal_after_node_done(db, gid, prev_task_id=tid, prev_excerpt=excerpt)
+    # Append concise deduplicated progress + next-step reminder to pm_feed
+    try:
+        fresh_spec = db.execute("SELECT status, milestones_json, pm_feed_json FROM goal_specs WHERE goal=?", (gid,)).fetchone()
+        if fresh_spec:
+            fresh_ms = _safe_json_loads(fresh_spec["milestones_json"], [])
+            enabled_ms = [m for m in fresh_ms if m.get("enabled", True)]
+            done_cnt = sum(1 for m in enabled_ms if m.get("status") == "done")
+            total_cnt = len(enabled_ms)
+            pct_now = round((done_cnt / total_cnt) * 100) if total_cnt else 0
+            pm_feed = _normalize_pm_feed_list(_safe_json_loads(fresh_spec["pm_feed_json"], []))
+            dedup_id = f"pm_done_{tid[:20]}"
+            if not any(it.get("id") == dedup_id for it in pm_feed):
+                next_tid = str(adv.get("dispatched_task_id") or "").strip()
+                next_m = next((m for m in enabled_ms if m.get("task_id") == next_tid), None) if next_tid else None
+                me_ready = next(
+                    (
+                        m for m in enabled_ms
+                        if m.get("status") == "pending" and m.get("owner_type") == "me"
+                        and all(d in {x.get("id") for x in enabled_ms if x.get("status") == "done"} for d in (m.get("deps") or []))
+                    ),
+                    None,
+                )
+                ext_ready = next(
+                    (
+                        m for m in enabled_ms
+                        if m.get("status") == "pending" and m.get("owner_type") == "external"
+                        and all(d in {x.get("id") for x in enabled_ms if x.get("status") == "done"} for d in (m.get("deps") or []))
+                    ),
+                    None,
+                )
+                if next_m:
+                    next_msg = f"已自动解锁并启动下一节点「{next_m.get('title')}」。"
+                elif ext_ready:
+                    next_msg = f"前置已就绪，待你在上方确认委派「{ext_ready.get('title')}」给 {ext_ready.get('owner_label') or '协作方'}。"
+                elif me_ready:
+                    next_msg = f"前置已就绪，接下来需要你亲自推进「{me_ready.get('title')}」。"
+                elif fresh_spec["status"] == "review":
+                    next_msg = "全部节点已完成，已进入待终验状态。"
+                else:
+                    next_msg = "当前进度正常推进中。"
+                lbl = done_node_title or str(cand["title"] or "当前节点")
+                pm_feed.append({
+                    "id": dedup_id,
+                    "role": "vixi",
+                    "kind": "action",
+                    "time_label": _fmt_time_hm(stamp),
+                    "body": f"节点「{lbl}」已完成（总体进度 {done_cnt}/{total_cnt} · {pct_now}%）。{next_msg}",
+                    "created": stamp,
+                })
+                db.execute("UPDATE goal_specs SET pm_feed_json=? WHERE goal=?", (pack(pm_feed[-40:]), gid))
+    except Exception:
+        pass
 
 
 def on_goal_task_verified(db, tid: str, *, verify_source: str = "manual") -> dict:
@@ -2863,18 +3355,40 @@ def on_goal_task_blocked(db, tid: str, reason: str = "") -> None:
         return
     gid = cand["goal"]
     spec_row = db.execute("SELECT * FROM goal_specs WHERE goal=?", (gid,)).fetchone()
-    if not spec_row or spec_row["weekly_target"] or spec_row["status"] in ("done", "archived", "paused"):
+    if not spec_row or spec_row["weekly_target"] or spec_row["status"] in ("planning", "done", "archived", "paused"):
         return
     milestones = _safe_json_loads(spec_row["milestones_json"], [])
+    blk_node = None
     for m in milestones:
         if m.get("task_id") == tid:
             m["status"] = "blocked"
+            blk_node = m
             break
     short_reason = " ".join(str(reason or "").split())[:180]
     summary = f"推进受阻：{short_reason}" if short_reason else "推进受阻，需你拍板处理"
+    stamp = now()
+    pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec_row["pm_feed_json"], []))
+    node_title = str((blk_node or {}).get("title") or "关联任务").strip()
+    blk_id = str((blk_node or {}).get("id") or "")
+    down_cnt = sum(1 for m in milestones if blk_id and blk_id in (m.get("deps") or []))
+    alert_body = (
+        f"风险预警：节点「{node_title}」执行受阻"
+        + (f"（影响下游 {down_cnt} 项节点）" if down_cnt else "")
+        + (f"：{short_reason}" if short_reason else "，请尽快处理或让我调整计划。")
+    )
+    last_vixi = pm_feed[-1] if pm_feed else None
+    if not (last_vixi and last_vixi.get("kind") == "alert" and last_vixi.get("body") == alert_body):
+        pm_feed.append({
+            "id": f"pm_blk_{uid()[:6]}",
+            "role": "vixi",
+            "kind": "alert",
+            "time_label": _fmt_time_hm(stamp),
+            "body": alert_body,
+            "created": stamp,
+        })
     db.execute(
-        "UPDATE goal_specs SET status='blocked',milestones_json=?,summary=?,revision=revision+1,updated=? WHERE goal=?",
-        (pack(milestones), summary, now(), gid),
+        "UPDATE goal_specs SET status='blocked',milestones_json=?,pm_feed_json=?,summary=?,revision=revision+1,updated=? WHERE goal=?",
+        (pack(milestones), pack(pm_feed[-40:]), summary, stamp, gid),
     )
 
 
@@ -2892,6 +3406,7 @@ def update_goal(db, data: dict) -> dict:
 
     title = field({"title": data.get("title", goal_row["title"])}, "title", 180)
     summary = str(data.get("summary") if "summary" in data else spec["summary"]).strip()[:500]
+    brief = str(data.get("brief") if "brief" in data else (spec.get("brief") or "")).strip()[:2000]
     due = str(data.get("due") if "due" in data else goal_row["due"]).strip()[:20]
     scope = _normalize_scope(data.get("scope") if "scope" in data else spec.get("scope"), goal_row["line"])
     start_date = str(data.get("start_date") if "start_date" in data else spec.get("start_date") or "").strip()[:20]
@@ -2901,8 +3416,9 @@ def update_goal(db, data: dict) -> dict:
     autonomy = str(data.get("autonomy") if "autonomy" in data else spec["autonomy"]).strip().lower()
     if autonomy not in GOAL_AUTONOMIES:
         raise Problem("无效的推进模式")
+    is_planning_spec = spec.get("status") == "planning"
     criteria = (
-        _normalize_criteria_list(data["criteria"], fallback_text=str(data.get("metric") or ""))
+        _normalize_criteria_list(data["criteria"], fallback_text=str(data.get("metric") or ""), allow_empty=is_planning_spec)
         if "criteria" in data
         else _safe_json_loads(spec["criteria_json"], [])
     )
@@ -2911,8 +3427,8 @@ def update_goal(db, data: dict) -> dict:
         if "boundaries" in data
         else _safe_json_loads(spec["boundaries_json"], [])
     )
-    milestones = (
-        _normalize_milestones_list(data["milestones"], goal_title=title, default_criteria=goal_row["metric"])
+    milestones = _sanitize_milestone_dag_deps(
+        _normalize_milestones_list(data["milestones"], goal_title=title, default_criteria=goal_row["metric"], allow_empty=is_planning_spec)
         if "milestones" in data
         else _safe_json_loads(spec["milestones_json"], [])
     )
@@ -2926,16 +3442,16 @@ def update_goal(db, data: dict) -> dict:
         if "pending_approvals" in data
         else _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
     )
-    metric = _format_criteria_metric(criteria, fallback=summary or title)
+    metric = _format_criteria_metric(criteria, fallback=summary or brief or title)
     sched_id = spec["schedule_id"] or ""
-    if due and due != goal_row["due"] and data.get("auto_schedule_review", True) and not sched_id:
+    if due and not is_planning_spec and due != goal_row["due"] and data.get("auto_schedule_review", True) and not sched_id:
         sched_id = _maybe_create_due_schedule(db, goal_row["line"], gid, title, metric, due)
 
     db.execute("UPDATE goals SET title=?,metric=?,due=? WHERE id=?", (title, metric, due, gid))
     db.execute(
         """UPDATE goal_specs SET autonomy=?,scope=?,start_date=?,phases_json=?,report_schedule=?,
            pending_approvals_json=?,criteria_json=?,boundaries_json=?,milestones_json=?,
-           schedule_id=?,summary=?,revision=revision+1,updated=? WHERE goal=?""",
+           schedule_id=?,summary=?,brief=?,revision=revision+1,updated=? WHERE goal=?""",
         (
             autonomy,
             scope,
@@ -2948,6 +3464,7 @@ def update_goal(db, data: dict) -> dict:
             pack(milestones),
             sched_id,
             summary,
+            brief,
             now(),
             gid,
         ),
@@ -3242,6 +3759,8 @@ def add_goal_node(db, data: dict) -> dict:
         raise Problem("此目标按本人打卡记录跟踪，请打开打卡记录")
     if data.get("revision") is not None and int(data["revision"]) != int(spec["revision"]):
         raise Problem("目标已在其他终端更新，请刷新后重试", 409)
+    if spec.get("status") == "planning" and bool(data.get("launch_now")):
+        raise Problem("请先确认定稿启动专项后再立即派发任务", 400)
 
     title = field({"title": data.get("title") or ""}, "title", 120)
     milestones = _safe_json_loads(spec.get("milestones_json"), [])
@@ -3325,6 +3844,36 @@ def update_goal_node(db, data: dict) -> dict:
     m = milestones[m_idx]
     stamp = now()
     launched_tid = ""
+    is_planning_goal = spec.get("status") == "planning"
+
+    if is_planning_goal and (
+        bool(data.get("launch_task"))
+        or bool(data.get("delegate_now"))
+        or bool(data.get("nudge_now"))
+        or str(data.get("status") or "").strip().lower() == "done"
+    ):
+        raise Problem("请先确认定稿启动专项后再执行节点动作", 400)
+
+    if "title" in data:
+        clean_title = str(data.get("title") or "").strip()[:120]
+        if not clean_title:
+            raise Problem("节点名称不能为空")
+        m["title"] = clean_title
+    if "body" in data:
+        m["body"] = str(data.get("body") or "").strip()[:2000]
+    if "criteria" in data:
+        m["criteria"] = str(data.get("criteria") or "").strip()[:600]
+    if "phase_id" in data:
+        new_pid = str(data.get("phase_id") or "").strip()[:32]
+        if new_pid:
+            m["phase_id"] = new_pid
+            if "phase_title" in data and str(data.get("phase_title") or "").strip():
+                m["phase_title"] = str(data.get("phase_title") or "").strip()[:80]
+            else:
+                phases_cur = _safe_json_loads(spec.get("phases_json"), [])
+                ph_match = next((p for p in phases_cur if isinstance(p, dict) and p.get("id") == new_pid), None)
+                if ph_match and ph_match.get("title"):
+                    m["phase_title"] = str(ph_match["title"])[:80]
 
     if "status" in data:
         nst = str(data["status"] or "pending").strip().lower()
@@ -3341,9 +3890,11 @@ def update_goal_node(db, data: dict) -> dict:
             pass
     if "due" in data:
         m["due"] = str(data["due"] or "").strip()[:20]
-    if "owner_label" in data:
-        lbl = str(data["owner_label"] or "").strip()[:48]
+    if "owner_label" in data or "owner_type" in data:
+        lbl = str(data["owner_label"] if "owner_label" in data else (m.get("owner_label") or "")).strip()[:48]
         otype = _normalize_owner_type(data.get("owner_type") or m.get("owner_type"), lbl)
+        if "owner_label" not in data and otype != m.get("owner_type"):
+            lbl = _default_owner_label(otype)
         m["owner_type"] = otype
         m["owner_label"] = lbl or _default_owner_label(otype)
         m["owner_tone"] = _default_owner_tone(otype, m["owner_label"])
@@ -3353,6 +3904,10 @@ def update_goal_node(db, data: dict) -> dict:
         m["owner_capability"] = str(data.get("owner_capability") or "").strip()[:64]
     if "owner_feishu_open_id" in data:
         m["owner_feishu_open_id"] = str(data.get("owner_feishu_open_id") or "").strip()[:80]
+    if m.get("owner_type") != "external":
+        m["owner_member_id"] = ""
+        m["owner_capability"] = ""
+        m["owner_feishu_open_id"] = ""
     if "wait_text" in data:
         m["wait_text"] = str(data["wait_text"] or "").strip()[:80]
     if "deps" in data and isinstance(data["deps"], list):
@@ -3427,6 +3982,7 @@ def update_goal_node(db, data: dict) -> dict:
             feed_changed = True
 
     milestones[m_idx] = m
+    milestones = _sanitize_milestone_dag_deps(milestones, edited_id=nid)
     next_goal_status = spec["status"]
     req_status = str(data.get("status") or "").strip().lower()
     if req_status in ("pending", "waiting", "running") and next_goal_status in ("review", "done"):
@@ -3473,51 +4029,251 @@ def update_goal_node(db, data: dict) -> dict:
     }
 
 
-def goal_pm_chat(db, data: dict) -> dict:
-    """Focused Vixi Project-Manager chat inside the right panel of a Goal Progress Tree."""
+def delete_goal_node(db, data: dict) -> dict:
+    """Delete a milestone node cleanly, cancelling active tasks and preventing ghost extra_tasks resurrection."""
     gid = str(data.get("goal_id") or data.get("id") or "").strip()
-    text = field({"text": data.get("text") or ""}, "text", 1200)
-    if not gid:
-        raise Problem("缺少目标 ID")
+    nid = str(data.get("node_id") or "").strip()
+    if not gid or not nid:
+        raise Problem("缺少目标或节点 ID")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
     spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (gid,)))
     if spec["weekly_target"]:
         raise Problem("此目标按本人打卡记录跟踪，请打开打卡记录")
-    detail = get_goal_detail(db, gid)
+    if data.get("revision") is not None and int(data["revision"]) != int(spec["revision"]):
+        raise Problem("目标已在其他终端更新，请刷新后重试", 409)
+
+    milestones = _safe_json_loads(spec.get("milestones_json"), [])
+    m_idx = next((i for i, m in enumerate(milestones) if m.get("id") == nid), -1)
+    if m_idx < 0:
+        raise Problem("未找到对应任务节点", 404)
+
+    removed = milestones.pop(m_idx)
+    for m in milestones:
+        if isinstance(m.get("deps"), list) and nid in m["deps"]:
+            m["deps"] = [d for d in m["deps"] if d != nid]
+    milestones = _sanitize_milestone_dag_deps(milestones)
+
     stamp = now()
-    time_lbl = _fmt_time_hm(stamp)
+    cancel_ids: list[str] = []
+    linked_tid = str(removed.get("task_id") or "").strip()
+    if linked_tid:
+        t_row = db.execute("SELECT status FROM tasks WHERE id=?", (linked_tid,)).fetchone()
+        if t_row and str(t_row["status"] or "") in ("queued", "running", "waiting", "remote"):
+            db.execute(
+                "UPDATE tasks SET status='paused',reason='所属专项节点已移除',wake=0,lease='',expires=0,tries=0,updated=? WHERE id=?",
+                (stamp, linked_tid),
+            )
+            event(db, linked_tid, "pause", "所属专项节点已从计划移除")
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", linked_tid)
+            except Exception:
+                pass
+            cancel_ids.append(linked_tid)
+        # Unlink candidate from goal so `_compute_goal_tree_view` (`extra_tasks`) never resurrects `task_<tid>`!
+        db.execute("UPDATE candidates SET goal=NULL WHERE id=?", (linked_tid,))
+        _archive_goal_task_matters(db, [linked_tid], stamp=stamp, verify_source="manual")
+
+    approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
+    for ap in approvals:
+        if ap.get("node_id") == nid and ap.get("status") == "pending":
+            ap["status"] = "dismissed"
+            ap["updated"] = stamp
 
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
-    milestones = _safe_json_loads(spec.get("milestones_json"), [])
-    phases = _normalize_phases_list(_safe_json_loads(spec.get("phases_json"), []), milestones)
-    approvals = _normalize_approvals_list(detail.get("pending_approvals") or [])
-
     pm_feed.append({
-        "id": f"pm_u_{uid()[:8]}",
-        "role": "user",
-        "kind": "chat",
-        "time_label": time_lbl,
-        "body": text,
+        "id": f"pm_del_{uid()[:6]}",
+        "role": "vixi",
+        "kind": "action",
+        "time_label": _fmt_time_hm(stamp),
+        "body": f"已从计划中移除节点「{removed.get('title') or nid}」，并自动清理关联前置依赖。",
         "created": stamp,
     })
 
-    reply_body = ""
-    reply_kind = "chat"
-    mutated = False
+    phases = _normalize_phases_list(_safe_json_loads(spec.get("phases_json"), []), milestones)
+    if spec.get("status") == "planning" and not milestones:
+        phases = []
+    next_status = spec["status"]
+    if next_status == "blocked" and not any(m.get("enabled", True) and m.get("status") == "blocked" for m in milestones):
+        next_status = "active"
 
-    # 1. Natural language: add a new task node to tree
+    db.execute(
+        """UPDATE goal_specs SET status=?,phases_json=?,milestones_json=?,pending_approvals_json=?,
+           pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?""",
+        (next_status, pack(phases), pack(milestones), pack(approvals), pack(pm_feed[-40:]), stamp, gid),
+    )
+    return {
+        "ok": True,
+        "deleted_node_id": nid,
+        "cancel_ids": cancel_ids,
+        "goal": get_goal_detail(db, gid),
+    }
+
+
+def _merge_plan_update_safely(
+    fresh_milestones: list[dict],
+    incoming_raw: list,
+    *,
+    goal_title: str = "",
+    tasks_by_id: dict[str, dict] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Merge AI/co-planning milestones against fresh DB state without losing running/done task links or creating cycles."""
+    t_map = tasks_by_id if isinstance(tasks_by_id, dict) else {}
+    existing_norm = _normalize_milestones_list(fresh_milestones, goal_title=goal_title, allow_empty=True)
+    incoming_norm = _normalize_milestones_list(incoming_raw, goal_title=goal_title, allow_empty=True)
+
+    by_id = {str(m.get("id") or ""): m for m in existing_norm if m.get("id")}
+    by_tid = {str(m.get("task_id") or ""): m for m in existing_norm if m.get("task_id")}
+    by_title: dict[str, dict] = {}
+    for m in existing_norm:
+        tk = " ".join(str(m.get("title") or "").lower().split())
+        if tk and tk not in by_title:
+            by_title[tk] = m
+
+    matched_existing_ids: set[str] = set()
+    used_ids: set[str] = set()
+    merged: list[dict] = []
+
+    for idx, inc in enumerate(incoming_norm):
+        inc_id = str(inc.get("id") or "").strip()
+        inc_tid = str(inc.get("task_id") or "").strip()
+        inc_tk = " ".join(str(inc.get("title") or "").lower().split())
+
+        prev = None
+        if inc_id and inc_id in by_id and inc_id not in matched_existing_ids:
+            prev = by_id[inc_id]
+        elif inc_tid and inc_tid in by_tid and str(by_tid[inc_tid].get("id") or "") not in matched_existing_ids:
+            prev = by_tid[inc_tid]
+        elif inc_tk and inc_tk in by_title and str(by_title[inc_tk].get("id") or "") not in matched_existing_ids:
+            prev = by_title[inc_tk]
+
+        if prev is not None:
+            pid_key = str(prev.get("id") or "")
+            if pid_key:
+                matched_existing_ids.add(pid_key)
+            eff_id = pid_key or inc_id or f"m_{uid()[:6]}"
+            if eff_id in used_ids:
+                eff_id = f"m_{uid()[:6]}"
+            used_ids.add(eff_id)
+
+            prev_tid = str(prev.get("task_id") or "").strip()
+            t_live = t_map.get(prev_tid) if prev_tid else None
+            live_st = str(t_live.get("status") or prev.get("status") or "pending").lower() if t_live else str(prev.get("status") or "pending").lower()
+            is_live_locked = bool(prev_tid) or live_st in ("done", "running", "blocked")
+
+            item = dict(prev)
+            item["id"] = eff_id
+            item["title"] = inc["title"]
+            item["body"] = inc["body"]
+            item["criteria"] = inc["criteria"]
+            item["phase_id"] = inc["phase_id"] or prev.get("phase_id") or "p1"
+            item["phase_title"] = inc["phase_title"] or prev.get("phase_title") or ""
+            item["deps"] = list(inc.get("deps") or [])
+            if inc.get("due"):
+                item["due"] = inc["due"]
+            if not is_live_locked:
+                item["owner_type"] = inc["owner_type"]
+                item["owner_label"] = inc["owner_label"]
+                item["owner_tone"] = inc["owner_tone"]
+                item["owner_member_id"] = inc.get("owner_member_id") or ""
+                item["owner_capability"] = inc.get("owner_capability") or ""
+                item["owner_feishu_open_id"] = inc.get("owner_feishu_open_id") or ""
+                item["flow"] = inc["flow"]
+                item["risk"] = inc["risk"]
+            else:
+                item["task_id"] = prev_tid
+                item["status"] = "done" if live_st == "done" else ("blocked" if live_st == "blocked" else ("running" if live_st in ("queued", "running", "waiting", "publishing", "remote") else prev.get("status", "pending")))
+            merged.append(item)
+        else:
+            eff_id = inc_id if (inc_id and inc_id not in used_ids) else f"m_{uid()[:6]}"
+            used_ids.add(eff_id)
+            item = dict(inc)
+            item["id"] = eff_id
+            item["task_id"] = ""
+            item["status"] = "pending"
+            item["delegation_id"] = ""
+            item["delegation_status"] = ""
+            merged.append(item)
+
+    # Safety: auto-retain any existing done/running/task-linked/delegation-linked milestone omitted by LLM
+    for prev in existing_norm:
+        pid_key = str(prev.get("id") or "")
+        if pid_key in matched_existing_ids:
+            continue
+        prev_tid = str(prev.get("task_id") or "").strip()
+        t_live = t_map.get(prev_tid) if prev_tid else None
+        live_st = str(t_live.get("status") or prev.get("status") or "").lower() if t_live else str(prev.get("status") or "").lower()
+        if prev_tid or live_st in ("done", "running", "blocked") or prev.get("delegation_id"):
+            item = dict(prev)
+            if item["id"] in used_ids:
+                item["id"] = f"m_{uid()[:6]}"
+            used_ids.add(item["id"])
+            merged.append(item)
+
+    merged = _sanitize_milestone_dag_deps(merged)
+    return merged, existing_norm
+
+
+def _merge_criteria_safely(fresh_criteria: list[dict], incoming_raw) -> list[dict]:
+    """Merge updated criteria while preserving human/verifier evidence on unchanged criteria."""
+    incoming = _normalize_criteria_list(incoming_raw, allow_empty=True)
+    if not incoming:
+        return fresh_criteria
+    by_id = {str(c.get("id") or ""): c for c in fresh_criteria if isinstance(c, dict) and c.get("id")}
+    by_text = {" ".join(str(c.get("text") or "").lower().split()): c for c in fresh_criteria if isinstance(c, dict) and c.get("text")}
+    out: list[dict] = []
+    for c in incoming:
+        prev = by_id.get(str(c.get("id") or "")) or by_text.get(" ".join(str(c.get("text") or "").lower().split()))
+        if prev and prev.get("status") in ("passed", "failed") and (prev.get("evidence") or prev.get("verified_by")):
+            c["status"] = prev["status"]
+            c["evidence"] = prev.get("evidence", "")
+            c["evidence_refs"] = prev.get("evidence_refs", [])
+            c["verified_by"] = prev.get("verified_by", "")
+            c["verified_at"] = prev.get("verified_at", 0)
+            c["failure_streak"] = prev.get("failure_streak", 0)
+        out.append(c)
+    return out
+
+
+def _local_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
+    """Deterministic offline co-planning / PM fallback used when APLIOT_AGENT_MODE=local or no AI engine is ready."""
+    text = str(ctx_bundle.get("text") or "").strip()
+    action = str(ctx_bundle.get("action") or "").strip().lower()
+    detail = ctx_bundle.get("goal_detail") or {}
+    goal_title = str(detail.get("title") or "").strip()
+    brief = str(detail.get("brief") or goal_title).strip()
+    line_ctx = ctx_bundle.get("line_ctx") or {}
+    existing_nodes = list(detail.get("nodes") or [])
+    existing_phases = list(detail.get("phases") or [])
+    existing_criteria = list(detail.get("criteria") or [])
+
+    if action == "draft_plan" or (not existing_nodes and re.search(r"草稿|出.*方案|出.*计划|生成.*计划|拆解|plan|draft", text, re.I)):
+        seed_intent = brief if not text or action == "draft_plan" else f"{brief}\n补充要求：{text}"
+        prop = _heuristic_goal_proposal(seed_intent, line_ctx)
+        ms = prop.get("milestones") or []
+        phs = prop.get("phases") or []
+        crits = prop.get("criteria") or []
+        return {
+            "operation": "replace_plan",
+            "reply": f"已结合专项描述整理出一版 {len(phs)} 阶段、{len(ms)} 项节点的计划草稿与验收标准；你可以直接在左侧树图点击节点编辑，或在右侧继续提修改意见，满意后点击「确认定稿并启动」。",
+            "phases": phs,
+            "milestones": ms,
+            "criteria": crits,
+            "summary": prop.get("summary") or "",
+        }
+
     m_add = re.search(r"(?:加一个|新增|添加|增加)(?:任务|节点)?[：:\s「『\"']*(.+?)[」』\"']*$", text)
     if m_add and not re.search(r"周报|简报|汇报|催", text):
         new_title = m_add.group(1).strip(" 。，,!！")[:80]
         if new_title:
-            target_phase = phases[-1] if phases else {"id": "p1", "title": "阶段 1 · 核心推进", "date_range": ""}
-            if not phases:
-                phases.append(target_phase)
+            target_phase = existing_phases[-1] if existing_phases else {"id": "p1", "title": "阶段 1 · 核心推进", "date_range": ""}
+            phs = existing_phases or [target_phase]
             owner_type = "me" if re.search(r"我自己|由我|我来", text) else ("external" if re.search(r"同事|飞书|外部|协作|agent", text, re.I) else "agent")
             owner_label = _default_owner_label(owner_type)
             nid = f"m_{uid()[:8]}"
-            milestones.append({
+            next_ms = list(detail.get("milestones") or [])
+            next_ms.append({
                 "id": nid,
                 "title": new_title,
                 "body": new_title,
@@ -3538,26 +4294,398 @@ def goal_pm_chat(db, data: dict) -> dict:
                 "due": "",
                 "wait_text": "",
             })
-            mutated = True
-            reply_kind = "action"
-            reply_body = f"已在「{target_phase['title']}」下新增节点「{new_title}」（执行方：{owner_label}），左侧树图已实时刷新。"
+            return {
+                "operation": "replace_plan",
+                "reply": f"已在「{target_phase['title']}」下新增节点「{new_title}」（执行方：{owner_label}），左侧树图已实时刷新。",
+                "phases": phs,
+                "milestones": next_ms,
+                "criteria": existing_criteria,
+            }
 
-    # 2. Natural language: draft a nudge confirmation card (NEVER auto-send!)
-    if not reply_body and re.search(r"催办|催一下|提醒.{1,12}", text):
-        blocked_node = next((n for n in detail["nodes"] if n["status"] == "blocked"), None)
+    if re.search(r"精简|缩短|3\s*步|三步|去掉最后|删除最后", text, re.I) and existing_nodes:
+        kept = [m for m in (detail.get("milestones") or []) if m.get("status") in ("done", "running") or m.get("task_id")]
+        pending = [m for m in (detail.get("milestones") or []) if m not in kept]
+        trimmed = kept + pending[:max(1, 3 - len(kept))]
+        return {
+            "operation": "replace_plan",
+            "reply": f"已将后续待办节点精简为 {len(trimmed)} 项核心步骤（保留已启动或已完成节点）。",
+            "phases": existing_phases,
+            "milestones": trimmed,
+            "criteria": existing_criteria,
+        }
+
+    if re.search(r"催办|催一下|提醒.{1,12}", text):
+        blocked_node = next((n for n in existing_nodes if n.get("status") == "blocked"), None)
         target_lbl = blocked_node["owner_label"] if blocked_node else "外部协作方"
-        node_title = blocked_node["title"] if blocked_node else goal_row["title"]
-        ap_id = f"nudge_{uid()[:8]}"
+        node_title = blocked_node["title"] if blocked_node else goal_title
+        return {
+            "operation": "draft_nudge",
+            "reply": f"已为你拟好给 {target_lbl} 的催办卡片并置顶到上方待确认区；按边界约定，外发前不会自动发送，等你一键确认。",
+            "nudge": {
+                "node_id": blocked_node["id"] if blocked_node else "",
+                "task_id": blocked_node.get("task_id", "") if blocked_node else "",
+                "target": target_lbl,
+                "title": f"待确认 · 催办 {target_lbl}",
+                "desc": f"针对「{node_title}」拟好提醒，确认后才会外发：",
+                "preview_text": f"辛苦看下「{node_title}」的最新进展，确认后这边即可继续推进下游任务～",
+            },
+        }
+
+    if re.search(r"周报|简报|汇报|总结|进度|风险|卡点", text):
+        sc = detail.get("status_counts") or {"done": 0, "running": 0, "blocked": 0, "waiting": 0}
+        blk_names = "、".join(n["title"] for n in existing_nodes if n.get("status") == "blocked")
+        run_names = "、".join(n["title"] for n in existing_nodes if n.get("status") == "running")
+        alerts = detail.get("risk_alerts") or []
+        parts = [
+            f"目标「{goal_title}」当前总进度 {detail.get('pct', 0)}%（已完成 {sc['done']}/{len(existing_nodes)}，推进中 {sc['running']}，卡点 {sc['blocked']}，待解锁 {sc['waiting']}）。",
+        ]
+        if run_names:
+            parts.append(f"正在推进：{run_names}。")
+        if blk_names:
+            parts.append(f"当前卡点：{blk_names}（建议优先确认上方催办或调整后续节点）。")
+        if alerts:
+            parts.append("风险提示：" + "；".join(a["message"] for a in alerts[:2]) + "。")
+        if detail.get("days_left") is not None:
+            parts.append(f"距离截止日期还剩 {detail['days_left']} 天。")
+        return {"operation": "progress_brief", "reply": " ".join(parts)}
+
+    sc = detail.get("status_counts") or {"done": 0, "running": 0, "blocked": 0, "waiting": 0}
+    if detail.get("status") == "planning":
+        reply_body = (
+            "已记下你的思路。你可以继续补充目标边界、阶段要求或协作分工，我再生成方案；"
+            "也可以直接说「先出一版方案」或点左侧「先出一版方案草稿」。"
+        )
+    else:
+        reply_body = (
+            f"已记录在「{goal_title}」推进流中。当前进度 {detail.get('pct', 0)}%（{sc['done']}/{len(existing_nodes)} 已完成"
+            + (f"，{sc['blocked']} 处卡点" if sc["blocked"] else "")
+            + "）。你可以直接说「加一个任务：…」「调整后续计划」「催一下协作方」或「出周报」。"
+        )
+    return {"operation": "discuss", "reply": reply_body}
+
+
+def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> dict:
+    """Read SQLite state required for out-of-transaction Goal co-planning / PM chat."""
+    gid = str(data.get("goal_id") or data.get("id") or "").strip()
+    if not gid:
+        raise Problem("缺少目标 ID")
+    action = str(data.get("action") or "").strip().lower()
+    raw_text = str(data.get("text") or "").strip()
+    if action == "draft_plan" and not raw_text:
+        text = "请基于当前专项描述与讨论记录，先整理出一版结构清晰的阶段、任务节点与验收标准草稿。"
+    else:
+        text = field({"text": raw_text}, "text", 1200)
+    goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
+    ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
+    spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (gid,)))
+    if spec["weekly_target"]:
+        raise Problem("此目标按本人打卡记录跟踪，请打开打卡记录")
+    detail = get_goal_detail(db, gid)
+    lctx = line_context.build_prompt_context(db, goal_row["line"], include_excerpts=False)
+    eng = _resolve_goal_ai_engine(db, store_root, data)
+    team_members = []
+    team_capabilities = []
+    try:
+        from . import team
+        tb = team.get_line_team_binding(db, goal_row["line"])
+        if tb.get("share_scope") == "org_shared" and tb.get("org_id"):
+            tdir = team.list_directory(db, str(tb["org_id"]))
+            team_members = tdir.get("members") or []
+            team_capabilities = tdir.get("capabilities") or []
+    except Exception:
+        pass
+    return {
+        "goal_id": gid,
+        "action": action,
+        "text": text,
+        "user_text_display": raw_text if raw_text else "请帮我先出一版方案草稿",
+        "request_id": str(data.get("request_id") or "").strip()[:120],
+        "read_revision": int(spec.get("revision") or 1),
+        "goal_detail": detail,
+        "line_ctx": lctx,
+        "team_members": team_members,
+        "team_capabilities": team_capabilities,
+        "fast_provider_cfg": eng["fast_provider_cfg"],
+        "has_deepseek_key": eng["has_deepseek_key"],
+        "cli_routing_spec": eng["cli_routing_spec"],
+        "model_params": eng["model_params"],
+        "store_root": str(store_root) if store_root else "",
+    }
+
+
+def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
+    """Execute at most 1 out-of-transaction model call for co-planning, plan edits, or risk advice."""
+    if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
+        return _local_goal_pm_chat_turn(ctx_bundle)
+    prov = ctx_bundle.get("fast_provider_cfg")
+    use_ds = ctx_bundle.get("has_deepseek_key")
+    cli_spec = ctx_bundle.get("cli_routing_spec")
+    store_root = ctx_bundle.get("store_root")
+    if not prov and not use_ds and not (cli_spec and store_root):
+        return _local_goal_pm_chat_turn(ctx_bundle)
+
+    detail = ctx_bundle["goal_detail"]
+    line_ctx = ctx_bundle.get("line_ctx") or {}
+    recent_feed = [
+        {"role": e.get("role"), "body": str(e.get("body") or "")[:300]}
+        for e in (detail.get("pm_feed") or [])[-12:]
+    ]
+    cur_plan = {
+        "title": detail.get("title") or "",
+        "status": detail.get("status") or "planning",
+        "scope": detail.get("scope") or "personal",
+        "due": detail.get("due") or "",
+        "brief": detail.get("brief") or "",
+        "summary": detail.get("summary") or "",
+        "phases": [{"id": p.get("id"), "title": p.get("title")} for p in (detail.get("phases") or [])],
+        "milestones": [
+            {
+                "id": m.get("id"),
+                "phase_id": m.get("phase_id"),
+                "title": m.get("title"),
+                "body": str(m.get("body") or "")[:240],
+                "criteria": str(m.get("criteria") or "")[:160],
+                "owner_type": m.get("owner_type"),
+                "owner_label": m.get("owner_label"),
+                "status": m.get("status"),
+                "task_id": m.get("task_id") or "",
+                "deps": m.get("deps") or [],
+                "due": m.get("due") or "",
+                "flow": m.get("flow") or "auto",
+            }
+            for m in (detail.get("milestones") or [])
+        ],
+        "criteria": [
+            {"id": c.get("id"), "text": c.get("text"), "kind": c.get("kind"), "status": c.get("status")}
+            for c in (detail.get("criteria") or [])
+        ],
+        "risk_alerts": detail.get("risk_alerts") or [],
+    }
+    team_info = {}
+    if ctx_bundle.get("team_members"):
+        team_info["团队成员"] = [
+            {"member_id": m.get("id"), "name": m.get("display_name") or m.get("title"), "kind": m.get("member_kind") or "veeco_node"}
+            for m in ctx_bundle["team_members"][:12]
+        ]
+    if ctx_bundle.get("team_capabilities"):
+        team_info["团队职能"] = [{"slug": c.get("slug"), "title": c.get("title")} for c in ctx_bundle["team_capabilities"][:10]]
+
+    ctx_payload = {
+        "项目线": detail.get("line_name") or "",
+        "项目背景": str(line_ctx.get("instructions") or "")[:450],
+        "当前专项": cur_plan,
+        "近期讨论": recent_feed,
+        **team_info,
+        "当前动作": ctx_bundle.get("action") or "chat",
+        "用户消息": ctx_bundle.get("text") or "",
+    }
+    sys_prompt = (
+        "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项工作区右侧与用户协作，帮助用户：\n"
+        "A) 在立项共创期（status='planning'）先聊清楚目标、范围、取舍与分工，再配合生成或反复修改可执行的 2 层计划树（phases -> milestones）与结果验收标准（criteria）。\n"
+        "B) 在执行期（status='active'/'blocked'/'review'）随时按用户意见修改后续计划（增删改节点、调依赖/责任人/排期），做好风险分析、催办草拟（绝不自动外发）与进展汇报。\n"
+        "严格约束：\n"
+        "1. 领域严格贴合用户专项真实业务场景（商务/运营/研究/内容专项绝不可套用代码开发/单测模板，即使项目有代码目录）。\n"
+        "2. 判断语义决定 operation：\n"
+        "   - 'discuss'：用户仍在探讨思路/提问/给补充信息且尚未要求出计划或改计划（当前无计划时仅纯讨论）。此时 milestones 设为 []。\n"
+        "   - 'replace_plan'：用户明确要求生成方案、点击出草稿、给出明确分工步骤、或要求新增/删除/调整阶段、节点、依赖、负责人、截止日、验收标准。此时输出完整更新后的 phases（2-4个）、milestones（保留原有未删节点的 id；已 done/running 或有 task_id 的节点不可删除且保留其 id）与 criteria。\n"
+        "   - 'draft_nudge'：用户要求催办/提醒某外部协作方，在 nudge 中拟好草稿（绝不直接发送）。\n"
+        "   - 'progress_brief'：用户询问当前进度、风险汇总或周报。\n"
+        "3. 只输出单个 JSON 对象，禁止 markdown 代码块外废话，reply 必须是给用户看的自然语言回复（绝不含 JSON）：\n"
+        '{"operation":"discuss|replace_plan|draft_nudge|progress_brief","reply":"自然语言回复","title":"","due":"","summary":"","phases":[{"id":"p1","title":"阶段 1 · 短标题","date_range":""}],"milestones":[{"id":"m1","phase_id":"p1","title":"节点标题","body":"具体交付要求","criteria":"本节点验收标准","owner_type":"agent|external|me","owner_label":"本地 Agent 或 我 或 同事名","owner_member_id":"","owner_capability":"","deps":[],"due":"","flow":"research|build|brief|auto","risk":"low|write|external"}],"criteria":[{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"","anti_proxy":""}],"nudge":{"node_id":"","target":"","title":"","desc":"","preview_text":""}}'
+    )
+    user_ctx_str = pack(ctx_payload)
+    full_prompt = f"{sys_prompt}\n\n上下文：{user_ctx_str}"
+
+    raw_txt = ""
+    try:
+        if prov:
+            from . import secretary_pulse
+            res = secretary_pulse._light_transport(
+                Path(store_root) if store_root else None,
+                {
+                    "kind": "api",
+                    "model": prov.get("model") or "",
+                    "provider_cfg": prov,
+                    "supports_vision": False,
+                    "lowest_effort": "",
+                },
+                time.monotonic() + 40.0,
+                user_ctx_str,
+                sys_prompt,
+                "",
+                full_prompt,
+                (),
+                model_params=ctx_bundle.get("model_params"),
+                max_tokens=2800,
+            )
+            raw_txt = res[0] if res and res[0] else ""
+        elif cli_spec and store_root:
+            from . import secretary_pulse
+            res = secretary_pulse._light_transport(
+                Path(store_root),
+                cli_spec,
+                time.monotonic() + 45.0,
+                user_ctx_str,
+                sys_prompt,
+                "",
+                full_prompt,
+                (),
+                model_params=ctx_bundle.get("model_params"),
+                max_tokens=2800,
+            )
+            raw_txt = res[0] if res and res[0] else ""
+        elif use_ds:
+            resp = call_deepseek_chat(
+                {
+                    "model": os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat",
+                    "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_ctx_str}],
+                    "temperature": 0.2,
+                    "max_tokens": 2800,
+                },
+                timeout=35,
+            )
+            choices = resp.get("choices") or []
+            msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+            raw_txt = str(msg.get("content") or "") if isinstance(msg, dict) else ""
+    except Exception:
+        raw_txt = ""
+
+    parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
+    if not parsed:
+        cleaned_plain = _strip_model_markup(raw_txt).strip()
+        if cleaned_plain and not cleaned_plain.startswith("{") and not cleaned_plain.startswith("```") and ctx_bundle.get("action") != "draft_plan":
+            return {"operation": "discuss", "reply": cleaned_plain[:1500]}
+        return _local_goal_pm_chat_turn(ctx_bundle)
+
+    op = str(parsed.get("operation") or "").strip().lower()
+    raw_ms = parsed.get("milestones")
+    if op not in ("discuss", "replace_plan", "draft_nudge", "progress_brief"):
+        op = "replace_plan" if isinstance(raw_ms, list) and len(raw_ms) > 0 else "discuss"
+    if op == "replace_plan" and (not isinstance(raw_ms, list) or len(raw_ms) == 0):
+        op = "discuss"
+
+    reply_clean = _strip_model_markup(str(parsed.get("reply") or "")).strip()
+    if not reply_clean or reply_clean.startswith("{"):
+        reply_clean = (
+            f"已根据讨论更新「{detail.get('title') or ''}」计划（共 {len(raw_ms or [])} 项节点），请查看左侧进度树。"
+            if op == "replace_plan"
+            else "已收到你的沟通内容。"
+        )
+    out = {
+        "operation": op,
+        "reply": reply_clean[:1500],
+        "title": str(parsed.get("title") or "").strip()[:180],
+        "due": str(parsed.get("due") or "").strip()[:20],
+        "summary": _strip_model_markup(str(parsed.get("summary") or "")).strip()[:500],
+    }
+    if op == "replace_plan":
+        out["phases"] = parsed.get("phases") if isinstance(parsed.get("phases"), list) else []
+        out["milestones"] = raw_ms
+        out["criteria"] = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
+    elif op == "draft_nudge" and isinstance(parsed.get("nudge"), dict):
+        out["nudge"] = parsed["nudge"]
+    return out
+
+
+def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
+    """Commit co-planning / PM chat results onto the LATEST SQLite goal_specs row inside store.tx()."""
+    gid = str(data.get("goal_id") or data.get("id") or "").strip()
+    if not gid:
+        raise Problem("缺少目标 ID")
+    req_id = str(data.get("request_id") or "").strip()[:120]
+    req_key = f"goal_pm_req:{gid}:{req_id}" if req_id else ""
+    if req_key:
+        seen_req = db.execute("SELECT value FROM meta WHERE key=?", (req_key,)).fetchone()
+        if seen_req and seen_req["value"]:
+            return {"ok": True, "mutated": False, "reply": str(seen_req["value"]), "goal": get_goal_detail(db, gid)}
+
+    goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
+    ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
+    spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (gid,)))
+    if spec["weekly_target"]:
+        raise Problem("此目标按本人打卡记录跟踪，请打开打卡记录")
+    if spec["status"] == "archived":
+        raise Problem("该专项已归档，请先恢复后再对话或修改计划", 409)
+
+    stamp = now()
+    time_lbl = _fmt_time_hm(stamp)
+    action = str(data.get("action") or "").strip().lower()
+    raw_user = str(data.get("text") or "").strip()
+    user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" else "")
+
+    pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
+    if user_display:
+        pm_feed.append({
+            "id": f"pm_u_{uid()[:8]}",
+            "role": "user",
+            "kind": "chat",
+            "time_label": time_lbl,
+            "body": user_display[:1200],
+            "created": stamp,
+        })
+
+    # Re-read live task statuses inside tx so concurrent worker completions are never lost
+    t_rows = rows(
+        db,
+        """SELECT t.id,t.status,t.reason,c.title FROM tasks t JOIN candidates c ON c.id=t.id WHERE c.goal=?""",
+        (gid,),
+    )
+    tasks_by_id = {str(r["id"]): dict(r) for r in t_rows}
+
+    fresh_milestones = _safe_json_loads(spec.get("milestones_json"), [])
+    fresh_phases = _normalize_phases_list(_safe_json_loads(spec.get("phases_json"), []), fresh_milestones)
+    fresh_criteria = _normalize_criteria_list(_safe_json_loads(spec.get("criteria_json"), []), allow_empty=(spec.get("status") == "planning"))
+    approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
+
+    op = str(turn_result.get("operation") or "discuss").strip().lower()
+    reply_body = str(turn_result.get("reply") or "").strip() or "已记录。"
+    reply_kind = "chat"
+    mutated = False
+    dispatched_tid = ""
+    next_status = spec["status"]
+    next_title = goal_row["title"]
+    next_due = goal_row["due"]
+    next_summary = spec.get("summary") or ""
+
+    if op == "replace_plan" and isinstance(turn_result.get("milestones"), list) and turn_result["milestones"]:
+        merged_ms, _ = _merge_plan_update_safely(
+            fresh_milestones,
+            turn_result["milestones"],
+            goal_title=turn_result.get("title") or next_title,
+            tasks_by_id=tasks_by_id,
+        )
+        fresh_milestones = merged_ms
+        fresh_phases = _normalize_phases_list(turn_result.get("phases") or fresh_phases, fresh_milestones)
+        if turn_result.get("criteria"):
+            fresh_criteria = _merge_criteria_safely(fresh_criteria, turn_result["criteria"])
+        if turn_result.get("title") and spec["status"] == "planning":
+            next_title = str(turn_result["title"])[:180]
+        if turn_result.get("due") and re.match(r"^\d{4}-\d{2}-\d{2}$", str(turn_result["due"])):
+            next_due = str(turn_result["due"])[:20]
+        if turn_result.get("summary"):
+            next_summary = str(turn_result["summary"])[:500]
+        elif spec["status"] == "planning":
+            next_summary = f"已生成 {len(fresh_phases)} 阶段、{len(fresh_milestones)} 项节点草稿，微调后可确认定稿启动"
+        if next_status == "review" and any(m.get("enabled", True) and m.get("status") not in ("done", "skipped") for m in fresh_milestones):
+            next_status = "active"
+        elif next_status == "blocked" and not any(m.get("enabled", True) and m.get("status") == "blocked" for m in fresh_milestones):
+            next_status = "active"
+        mutated = True
+        reply_kind = "action"
+    elif op == "draft_nudge":
+        nudge = turn_result.get("nudge") if isinstance(turn_result.get("nudge"), dict) else {}
+        target_lbl = str(nudge.get("target") or "外部协作方")[:80]
+        node_id = str(nudge.get("node_id") or "")[:48]
         approvals.insert(0, {
-            "id": ap_id,
+            "id": f"nudge_{uid()[:8]}",
             "kind": "nudge",
-            "node_id": blocked_node["id"] if blocked_node else "",
-            "task_id": blocked_node.get("task_id", "") if blocked_node else "",
-            "title": f"待确认 · 催办 {target_lbl}",
+            "node_id": node_id,
+            "task_id": str(nudge.get("task_id") or "")[:64],
+            "title": str(nudge.get("title") or f"待确认 · 催办 {target_lbl}")[:120],
             "target": target_lbl,
             "wait_text": "刚刚拟稿",
-            "desc": f"针对「{node_title}」拟好提醒，确认后才会外发：",
-            "preview_text": f"辛苦看下「{node_title}」的最新进展，确认后这边即可继续推进下游任务～",
+            "desc": str(nudge.get("desc") or f"针对「{next_title}」拟好提醒，确认后才会外发：")[:260],
+            "preview_text": str(nudge.get("preview_text") or f"辛苦看下「{next_title}」的最新进展，确认后这边即可继续推进～")[:600],
             "channel": "feishu",
             "status": "pending",
             "created": stamp,
@@ -3565,60 +4693,66 @@ def goal_pm_chat(db, data: dict) -> dict:
         })
         mutated = True
         reply_kind = "action"
-        reply_body = f"已为你拟好给 {target_lbl} 的催办卡片并置顶到上方待确认区；按边界约定，外发前不会自动发送，等你一键确认。"
-
-    # 3. Natural language: instant progress briefing / weekly report
-    if not reply_body and re.search(r"周报|简报|汇报|总结|进度", text):
-        sc = detail["status_counts"]
-        blk_names = "、".join(n["title"] for n in detail["nodes"] if n["status"] == "blocked")
-        run_names = "、".join(n["title"] for n in detail["nodes"] if n["status"] == "running")
-        parts = [
-            f"目标「{goal_row['title']}」当前总进度 {detail['pct']}%（已完成 {sc['done']}/{len(detail['nodes'])}，推进中 {sc['running']}，卡点 {sc['blocked']}，待解锁 {sc['waiting']}）。",
-        ]
-        if run_names:
-            parts.append(f"正在推进：{run_names}。")
-        if blk_names:
-            parts.append(f"当前卡点：{blk_names}（建议优先确认上方催办或手动跟进）。")
-        if detail.get("days_left") is not None:
-            parts.append(f"距离截止日期还剩 {detail['days_left']} 天。")
+    elif op == "progress_brief":
         reply_kind = "briefing"
-        reply_body = " ".join(parts)
-
-    # 4. Default calm Vixi PM response grounded in real tree state
-    if not reply_body:
-        sc = detail["status_counts"]
-        reply_body = (
-            f"已记录在「{goal_row['title']}」推进流中。当前进度 {detail['pct']}%（{sc['done']}/{len(detail['nodes'])} 已完成"
-            + (f"，{sc['blocked']} 处卡点" if sc["blocked"] else "")
-            + "）。你可以直接说「加一个任务：…」「催一下协作方」或「出周报」让我实时调整树图与汇报。"
-        )
 
     pm_feed.append({
         "id": f"pm_v_{uid()[:8]}",
         "role": "vixi",
         "kind": reply_kind,
-        "time_label": _fmt_time_hm(stamp),
-        "body": reply_body,
+        "time_label": time_lbl,
+        "body": reply_body[:1600],
         "created": stamp,
     })
 
+    metric = _format_criteria_metric(fresh_criteria, fallback=next_summary or next_title)
+    db.execute("UPDATE goals SET title=?,metric=?,due=? WHERE id=?", (next_title, metric, next_due, gid))
     db.execute(
-        """UPDATE goal_specs SET phases_json=?,milestones_json=?,pending_approvals_json=?,
-           pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?""",
-        (pack(phases), pack(milestones), pack(approvals), pack(pm_feed[-40:]), stamp, gid),
+        """UPDATE goal_specs SET status=?,phases_json=?,milestones_json=?,criteria_json=?,
+           pending_approvals_json=?,pm_feed_json=?,summary=?,revision=revision+1,updated=? WHERE goal=?""",
+        (
+            next_status,
+            pack(fresh_phases),
+            pack(fresh_milestones),
+            pack(fresh_criteria),
+            pack(approvals),
+            pack(pm_feed[-40:]),
+            next_summary,
+            stamp,
+            gid,
+        ),
     )
+
+    if req_key:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (req_key, reply_body[:500]))
+
+    if mutated and op == "replace_plan" and next_status == "active":
+        has_running_t = any(str(t.get("status") or "") in ("queued", "running", "waiting", "publishing") for t in t_rows)
+        if not has_running_t:
+            adv = _advance_goal_after_node_done(db, gid)
+            dispatched_tid = str(adv.get("dispatched_task_id") or "")
+
     return {
         "ok": True,
         "mutated": mutated,
+        "operation": op,
         "reply": reply_body,
+        "dispatched_task_id": dispatched_tid,
         "goal": get_goal_detail(db, gid),
     }
+
+
+def goal_pm_chat(db, data: dict) -> dict:
+    """Synchronous wrapper for unit tests / `mutate(db, '/api/goal/pm-chat', ...)`; HTTP server uses 3-phase out-of-tx flow."""
+    ctx_bundle = read_goal_pm_chat_context(db, None, data)
+    turn_result = compute_goal_pm_chat_turn(ctx_bundle)
+    return apply_goal_pm_chat_turn(db, data, turn_result)
 
 
 def goal_action(db, data: dict) -> dict:
     gid = str(data.get("id") or "").strip()
     action = str(data.get("action") or "").strip().lower()
-    if not gid or action not in ("checkin", "undo_checkin", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete"):
+    if not gid or action not in ("checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete"):
         raise Problem("未知的目标操作")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
@@ -3661,6 +4795,59 @@ def goal_action(db, data: dict) -> dict:
         db.execute("DELETE FROM goal_specs WHERE goal=?", (gid,))
         db.execute("DELETE FROM goals WHERE id=?", (gid,))
         return {"ok": True, "deleted": gid, "cancel_ids": []}
+
+    if action == "finalize":
+        if spec["status"] != "planning":
+            return {"ok": True, "goal": get_goal_detail(db, gid), "dispatched_task_id": "", "cancel_ids": []}
+        milestones = _sanitize_milestone_dag_deps(_safe_json_loads(spec.get("milestones_json"), []))
+        enabled_indices = [i for i, m in enumerate(milestones) if m.get("enabled", True)]
+        if not enabled_indices:
+            raise Problem("请先与 Vixi 生成或添加至少 1 个计划节点后再定稿启动", 400)
+        criteria = _normalize_criteria_list(
+            _safe_json_loads(spec.get("criteria_json"), []),
+            fallback_text=str(goal_row.get("metric") or spec.get("brief") or goal_row["title"]),
+            allow_empty=False,
+        )
+        metric = _format_criteria_metric(criteria, fallback=spec.get("summary") or goal_row["title"])
+        phases = _normalize_phases_list(_safe_json_loads(spec.get("phases_json"), []), milestones)
+        sched_id = spec.get("schedule_id") or (
+            _maybe_create_due_schedule(db, goal_row["line"], gid, goal_row["title"], metric, goal_row["due"])
+            if goal_row.get("due")
+            else ""
+        )
+        pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
+        db.execute("UPDATE goals SET metric=? WHERE id=?", (metric, gid))
+        db.execute(
+            """UPDATE goal_specs
+               SET status='active',phases_json=?,milestones_json=?,criteria_json=?,
+                   schedule_id=?,summary=?,revision=revision+1,updated=?
+               WHERE goal=?""",
+            (
+                pack(phases),
+                pack(milestones),
+                pack(criteria),
+                sched_id,
+                f"方案已定稿并启动推进（共 {len(enabled_indices)} 项任务节点）",
+                stamp,
+                gid,
+            ),
+        )
+        adv = _advance_goal_after_node_done(db, gid)
+        dispatched_tid = str(adv.get("dispatched_task_id") or "")
+        pm_feed.append({
+            "id": f"pm_fin_{uid()[:6]}",
+            "role": "vixi",
+            "kind": "action",
+            "time_label": _fmt_time_hm(stamp),
+            "body": (
+                f"方案已定稿并正式启动推进（共 {len(enabled_indices)} 项节点，已自动启动首批本地任务；后续仍可随时在树图或对话中微调计划）。"
+                if dispatched_tid
+                else f"方案已定稿并正式启动（共 {len(enabled_indices)} 项节点；首节点为人工/外部协作节点，请按上方待确认卡片或节点指引推进）。"
+            ),
+            "created": stamp,
+        })
+        db.execute("UPDATE goal_specs SET pm_feed_json=? WHERE goal=?", (pack(pm_feed[-40:]), gid))
+        return {"ok": True, "dispatched_task_id": dispatched_tid, "schedule_id": sched_id, "goal": get_goal_detail(db, gid), "cancel_ids": []}
 
     if action == "pause":
         active_tasks = rows(
@@ -3725,6 +4912,8 @@ def goal_action(db, data: dict) -> dict:
             (stamp, gid),
         )
     elif action == "complete":
+        if spec["status"] == "planning":
+            raise Problem("专项尚在方案共创阶段，请先确认定稿并启动后再验收达成", 400)
         criteria = _normalize_criteria_list(_safe_json_loads(spec["criteria_json"], []), allow_empty=True)
         for c in criteria:
             c["checked"] = True

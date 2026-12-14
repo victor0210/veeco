@@ -29,7 +29,7 @@ make setup
 | --- | --- | --- | --- | --- |
 | **受保护主干** | `master` | 永久 | — | 仅接受发版前人工审查合入或 PR 合入；永远可编译、全测试通过、可发布；本地 `pre-commit` / `pre-push` 默认拦截直改与直推 |
 | **PC 统一本地集测** | `dev/pc` | 本地长期 | `master` | 纯本地 PC 端（Web/后端/Electron）统一开发与真实数据联测分支；主仓日常运行于此分支；`pre-push` 默认拦截误推远端（仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）；发版前由用户手动审查合入 `master` |
-| **日常功能 / 修复** | `<type>/<scope>-<slug>`（`feat`/`fix`/`ui`/`perf`/`refactor`/`test`/`docs`/`chore`/`ci`） | 1–3 天 | `dev/pc`（若存在）或 `origin/master` | 本地可通过 `make wt-land` 汇入 `dev/pc` 联测（保留 Worktree）；正式合入 `master` 走 **Squash and merge** |
+| **日常功能 / 修复** | `<type>/<scope>-<slug>`（`feat`/`fix`/`ui`/`perf`/`refactor`/`test`/`docs`/`chore`/`ci`） | 1–3 天 | 按 `VEECO-COLLAB-005` 选择 | 本地可通过 `make wt-land` 汇入 `dev/pc` 联测（保留 Worktree）；正式合入 `master` 走 **Squash and merge** |
 | **发版稳定（可选）** | `release/vX.Y.Z` | 1–2 天 | `origin/master` | 仅收发版前 Bugfix、`bump-version`、`CHANGELOG`；**Merge commit** 回合 `master` 后打 Tag |
 | **线上紧急热修** | `hotfix/vX.Y.Z-<slug>` | 数小时 | 线上故障 Tag（如 `v0.1.2`） | 验证后打补丁 Tag（`v0.1.3`），发布后开 PR **Merge commit** 回合 `master` |
 
@@ -37,14 +37,21 @@ make setup
 
 ### 2.2 持久化 Git Worktree 脚手架与并行运行时隔离（每次新改动必守）
 
-无论是单人开发、多人协作，还是多个 AI Agent（Codex + Claude Code + Antigravity）同时推进任务，**默认每次新改动都通过 `scripts/wt.sh` / `Makefile` 在独立持久化 Worktree 中完成**（默认路径位于主仓同级 `../veeco-worktrees/<branch-slug>`，可通过 `VEECO_WT_ROOT` 覆写；`/tmp/veeco-*` 仅用于自动化测试与一次性实验，避免 macOS 重启清空丢进度）：
+**选择开发目标（`VEECO-COLLAB-005`）**
+
+1. 用户明确指定的分支或版本优先，包括明确指定的旧版本或 `dev/pc`。保护分支限制始终有效。仅预填的项目目录、当前检出分支、`VERSION` 文件和桌面服务路径均不代表用户指定。
+2. 未指定时运行 `bash scripts/wt.sh default-base`。从本地分支和已有的 `origin` 远端跟踪分支中严格匹配 `feat/veeco-vX.Y.Z`，按主、次、补丁版本的整数值取最大值，同版本优先本地。例如 `0.10.0` 高于 `0.9.9`。忽略标签、预发布后缀和普通功能分支。无匹配时依次回退到 `dev/pc`、`origin/master`、`master` 作为隔离开发基线。
+3. 开工时确定目标，记录 `git worktree list` 和目标目录的 `git status -sb`。单线任务复用目标版本 Worktree。目标已有本地分支但没有 Worktree 时，用 `make wt-new BRANCH=<目标分支>` 挂载。只有远端跟踪分支时，先在独立目录建立对应本地跟踪分支。并行或存在改动冲突时，以选定目标为 `BASE` 新建独立 Worktree，交付目标保持不变。不得覆盖他人改动或擅自合并、切换常驻服务。
+4. 需要在桌面验收时，核实实际服务路径和返回的资源。若运行版本与目标不同，在交付中说明差异。
+
+**创建和维护隔离 Worktree**
 
 1. **新建隔离 Worktree**：
    ```bash
    make wt-new BRANCH=feat/<scope>-<slug>
    # 等价于 bash scripts/wt.sh new feat/<scope>-<slug>
    ```
-   自动拉齐 `origin/master`、校验分支名、确认 `.githooks` 激活（若本地存在 `dev/pc` 且未显式指定 `BASE`，默认基于 `dev/pc` 切出，否则基于 `origin/master`），并输出该 Worktree 的确定性隔离运行参数。
+   `wt-new` 创建新分支时优先使用显式 `BASE`，否则在尝试更新远端引用后按上述规则选基线。已有分支复用原提交。默认持久化目录为 `../veeco-worktrees/<branch-slug>`，可用 `VEECO_WT_ROOT` 覆写。
 2. **多 Worktree 并行运行时与浏览器池隔离**：
    非主仓调试必须避开默认 `8765`/`8766`、`.runtime/` 与默认浏览器池端口（`9300–9304`），直接运行 `make wt-env` 给出的隔离命令（注入 `APLIOT_BROWSER_PORT_OFFSET`、独立 `--port` 与 `../veeco-worktrees/.data/<slug>`）：
    ```bash
@@ -72,7 +79,7 @@ make setup
 
 1. **主仓常驻 `dev/pc`**：本地主目录可常驻 `dev/pc` 运行 `python3 app.py serve`（`127.0.0.1:8765`）与 `Veeco.app`，所有已通过 `verify.sh --ci` 的 PC 端改动汇入 `dev/pc` 后即可在同一窗口用真实历史数据叠加验证。
 2. **双模式开发**：
-   - **多 Agent / 并行任务（默认）**：各任务仍在独立 Worktree 开发并跑绿，再经 `make wt-land BRANCH=<branch>` 合并到 `dev/pc`（不强制删除 Worktree），避免并发改写同一目录互相踩踏。
+   - **多 Agent / 并行任务**：从已选目标隔离开发。仅在授权进行 PC 集测合入时使用 `make wt-land BRANCH=<branch>`。
    - **单线指定统一开发**：当用户明确指定「统一在本地 `dev/pc` 开发」时，允许直接在主仓 `dev/pc` 上开展单线开发与小步实名 Conventional Commit（`.githooks/pre-commit` 已放行 `dev/pc`，继续严拦截 `master`/`main`）。
 3. **真实库安全护栏**：主仓跑 `dev/pc` 时直接读写生产 `.runtime/workbench.sqlite3`，任何改动都必须严守 `VEECO-COLLAB-003`（SQLite 仅增量向后兼容迁移），保证随时切回 `master` 无损启动。
 4. **纯本地与手工发版回合**：`.githooks/pre-push` 默认拦截推送 `dev/pc` 到远端（防止未整理测试历史污染远端；确需远端备份时使用 `VEECO_ALLOW_DEV_PUSH=1` 显式放行）。准备发版时由用户通过 `git log master..dev/pc` 审查待发清单（不想要的单点改动直接 `git revert`），再手动合入 `master`、执行 `make release-check` 并打 Tag 发布。

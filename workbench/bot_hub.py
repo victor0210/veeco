@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import agent_core, feishu_proxy, line_routing, my_workflows, team, work_tracks
+from .task_titles import compact_title
 from .store import Problem, ack_map, create_candidate, now, one, pack, rows, uid
 
 BOT_CONFIG_KEY = "veeco_bot:config"
@@ -117,6 +118,7 @@ DEFAULT_VERIFY_POLICY: dict[str, Any] = {
 DEFAULT_BOT_CONFIG: dict[str, Any] = {
     "autonomy_level": "A1",
     "single_entry": True,
+    "auto_start_low_risk": False,
     "troubleshooting_policy": "auto_fix_or_confirm",
     "sources": {
         "local": True,
@@ -459,6 +461,7 @@ def get_config(db) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "autonomy_level": DEFAULT_BOT_CONFIG["autonomy_level"],
         "single_entry": DEFAULT_BOT_CONFIG["single_entry"],
+        "auto_start_low_risk": DEFAULT_BOT_CONFIG["auto_start_low_risk"],
         "troubleshooting_policy": DEFAULT_BOT_CONFIG["troubleshooting_policy"],
         "sources": dict(DEFAULT_BOT_CONFIG["sources"]),
         "policy_slot": _normalize_policy_slot(DEFAULT_POLICY_SLOT),
@@ -521,6 +524,7 @@ def _persist_config(db, next_cfg: dict[str, Any]) -> dict[str, Any]:
     stored = {
         "autonomy_level": next_cfg["autonomy_level"],
         "single_entry": bool(next_cfg["single_entry"]),
+        "auto_start_low_risk": False,
         "troubleshooting_policy": (
             str(next_cfg.get("troubleshooting_policy") or "auto_fix_or_confirm").strip().lower()
             if str(next_cfg.get("troubleshooting_policy") or "").strip().lower() in TROUBLESHOOTING_POLICIES
@@ -557,6 +561,7 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
     next_cfg = {
         "autonomy_level": cur["autonomy_level"],
         "single_entry": cur["single_entry"],
+        "auto_start_low_risk": False,
         "troubleshooting_policy": str(cur.get("troubleshooting_policy") or "auto_fix_or_confirm"),
         "sources": dict(cur["sources"]),
         "policy_slot": {
@@ -1795,12 +1800,15 @@ def _build_buckets(
 def _align_master_roster_status(roster_members: list[dict[str, Any]], counts: dict[str, Any]) -> list[dict[str, Any]]:
     if not roster_members:
         return roster_members
-    urgent_n = int(counts.get("todo_urgent") or 0) + int(counts.get("tracking_blocked") or 0)
-    trk_n = int(counts.get("in_progress") or counts.get("tracking") or 0)
-    todo_n = int(counts.get("action_required") or counts.get("todo") or 0)
     for m in roster_members:
         if not (m.get("is_master") or m.get("id") == "master"):
             continue
+        if isinstance(m.get("matter_stats"), dict):
+            # Already hydrated with per-Bot single-track stats by `bot_group.list_roster_summary`.
+            continue
+        urgent_n = int(counts.get("todo_urgent") or 0) + int(counts.get("tracking_blocked") or 0)
+        trk_n = int(counts.get("in_progress") or counts.get("tracking") or 0)
+        todo_n = int(counts.get("action_required") or counts.get("todo") or 0)
         if urgent_n > 0:
             m["status"] = "urgent"
             m["status_label"] = f"待关注 · {urgent_n}"
@@ -1935,6 +1943,15 @@ def ensure_bot_thread(db, store_root: Path | None = None) -> dict[str, Any]:
     """Return the active persistent Veeco Bot thread (a standard `agent_threads` row)."""
     existing = read_bot_thread(db)
     if existing is not None:
+        tid = str(existing.get("id") or "").strip()
+        if tid:
+            try:
+                from .store import Store
+                if Store.is_write_connection(db):
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (BOT_THREAD_META_PREFIX + tid, "1"))
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (BOT_THREAD_OWNER_META_PREFIX + tid, "master"))
+            except Exception:
+                pass
         return existing
     return new_bot_thread(db, store_root=store_root)
 
@@ -2197,6 +2214,8 @@ def read_bot_thread_history(
     user_msg_ids = [str(m.get("id") or "") for m in all_raw_msgs if m.get("role") == "user" and m.get("id")]
     msg_att_map = uploads.message_attachments_map(db, "agent_msg_attachments", user_msg_ids) if user_msg_ids else {}
 
+    from . import task_receipts
+    task_receipts.project(db, all_raw_msgs)
     collected_sessions.reverse()  # chronological ASC across sessions
     out_sessions: list[dict[str, Any]] = []
     for sess in collected_sessions:
@@ -2244,6 +2263,7 @@ def record_task_in_bot_thread(
     db,
     *,
     thread_id: str = "",
+    bot_id: str = "",
     user_text: str = "",
     target_line: str = "",
     candidate_id: str = "",
@@ -2260,17 +2280,26 @@ def record_task_in_bot_thread(
 ) -> dict[str, Any]:
     """Record a Bot-launched task directly inside the Bot chat stream for inline follow-through."""
     tid = str(thread_id or "").strip()
+    is_matter_th = False
+    if tid and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'").fetchone():
+        is_matter_th = bool(db.execute("SELECT 1 FROM bot_matters WHERE thread_id=?", (tid,)).fetchone())
     if not tid or not db.execute("SELECT id FROM agent_threads WHERE id=?", (tid,)).fetchone():
         th = ensure_bot_thread(db, store_root=store_root)
         tid = str(th["id"])
     else:
-        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (BOT_THREAD_META_PREFIX + tid, "1"))
-        if not preserve_active_thread:
+        if not is_matter_th:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (BOT_THREAD_META_PREFIX + tid, "1"))
+        if not preserve_active_thread and not is_matter_th:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (BOT_ACTIVE_THREAD_KEY, tid))
 
     item_id = str(task_id or candidate_id or "").strip()
     if not item_id:
         raise Problem("缺少任务或候选 ID")
+    try:
+        from . import bot_group as _bg_rec
+        _bg_rec.stamp_task_owner_from_thread(db, item_id, tid, explicit_bot_id=bot_id, overwrite=False)
+    except Exception:
+        pass
     line_names = _line_name_map(db)
     line_lbl = line_names.get(target_line, target_line or "当前工作台")
     title = ""
@@ -2291,8 +2320,15 @@ def record_task_in_bot_thread(
     rt_level = str((effective_routing or {}).get("level") or "").strip().lower()
     rt_reason = str((effective_routing or {}).get("reason") or "").strip()
     rt_cue = line_routing.format_colloquial_routing_cue(effective_routing, line_lbl)
+    cur_line_binding = ""
+    if target_line:
+        from . import secretary_scope as _ss_rt
+        proj_st = _ss_rt._projects(db, target_line).get(target_line)
+        if proj_st:
+            cur_line_binding = _ss_rt._fingerprint(target_line, *proj_st, _ss_rt._directory(proj_st[1]))
     card_rt_meta = {
         "line_name": line_lbl,
+        **({"binding": cur_line_binding} if cur_line_binding else {}),
         **({"routing_level": rt_level} if rt_level else {}),
         **({"routing_reason": rt_reason} if rt_reason else {}),
     }
@@ -2433,13 +2469,9 @@ def record_task_in_bot_thread(
             asst_body = plain_variants[v_idx % len(plain_variants)]
         cards = [{"kind": "bot_task", "id": item_id, "line": target_line, **card_rt_meta, "note": "在 Bot 对话内跟进进度与结果"}]
     else:
-        if rt_level == "low":
-            asst_body = f"这次不太确定归哪个项目，我先在 **{line_lbl}** 里帮你理了份任务草案（不对的话点下面标签就能换）～ 你看下没问题点个确认我就马上开跑。"
-        elif rt_cue:
-            asst_body = f"好哒，{rt_cue}，我已经先帮你把任务草案理好啦～ 你核对一下下面的卡片，没问题点一下确认我就马上安排开跑。"
-        else:
-            asst_body = f"好哒，已经先帮你在 **{line_lbl}** 把任务草案理好啦～ 你核对一下下面的卡片，没问题点一下确认我就马上安排开跑。"
-        cards = [{"kind": "candidate", "id": item_id, "line": target_line, **card_rt_meta, "note": "确认后留在 Bot 对话内跟进"}]
+        from . import task_receipts
+        asst_body, cards = task_receipts.receipt(item_id, line_lbl, confirmed=False)
+        cards[0].update(line=target_line, **card_rt_meta)
 
     asst_id = uid()
     db.execute(
@@ -2451,10 +2483,13 @@ def record_task_in_bot_thread(
 
 
 def _find_bot_thread_and_msg_for_task(db, task_id: str) -> tuple[str, str, int]:
-    """Return `(thread_id, message_id, rowid)` for the most recent Bot thread message referencing `task_id`."""
+    """Return `(thread_id, message_id, rowid)` for the most recent Bot chat thread message referencing `task_id`."""
     clean_tid = str(task_id or "").strip()
     if not clean_tid:
         return ("", "", 0)
+    has_matters_tbl = bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'").fetchone()
+    )
     msg_rows = db.execute(
         """SELECT m.rowid AS rowid, m.id, m.thread, m.cards
            FROM agent_messages m
@@ -2467,10 +2502,14 @@ def _find_bot_thread_and_msg_for_task(db, task_id: str) -> tuple[str, str, int]:
         th_id = str(row["thread"] or "").strip()
         if not th_id:
             continue
+        if has_matters_tbl and db.execute("SELECT 1 FROM bot_matters WHERE thread_id=?", (th_id,)).fetchone():
+            continue
         is_bot_th = db.execute(
-            "SELECT 1 FROM meta WHERE key=? OR (key=? AND value=?)",
-            (BOT_THREAD_META_PREFIX + th_id, BOT_ACTIVE_THREAD_KEY, th_id),
+            "SELECT 1 FROM meta WHERE key=? OR key=? OR (key=? AND value=?)",
+            (BOT_THREAD_META_PREFIX + th_id, BOT_THREAD_OWNER_META_PREFIX + th_id, BOT_ACTIVE_THREAD_KEY, th_id),
         ).fetchone()
+        if not is_bot_th:
+            is_bot_th = db.execute("SELECT 1 FROM bot_group_members WHERE thread_id=?", (th_id,)).fetchone()
         if not is_bot_th:
             continue
         try:
@@ -2480,9 +2519,34 @@ def _find_bot_thread_and_msg_for_task(db, task_id: str) -> tuple[str, str, int]:
         if not isinstance(cards, list):
             continue
         for c in cards:
-            if isinstance(c, dict) and str(c.get("id") or "").strip() == clean_tid and str(c.get("kind") or "") in ("bot_task", "task", "candidate"):
+            if isinstance(c, dict) and str(c.get("id") or "").strip() == clean_tid and str(c.get("kind") or "") in ("bot_task", "candidate"):
                 return (th_id, str(row["id"] or ""), int(row["rowid"] or 0))
     return ("", "", 0)
+
+
+def _resolve_task_reply_bot_target(db, task_id: str) -> tuple[str, str, int]:
+    """Resolve `(target_active_bot_thread_id, orig_chat_thread_id, orig_msg_rowid)` for single-track task reply routing.
+
+    - Classic non-Bot Workbench/Schedule tasks (`raw_owner == ''` and `orig_tid == ''`) return `('', '', 0)` so Bot chats are never spammed.
+    - Tasks initiated in Bot X (including Goal milestones inheriting `bot:goal_owner:*` or rotated `⌘N` sessions)
+      always route replies to Bot X's current active chat thread (falling back to master only if Bot X was deleted).
+    """
+    from . import bot_group as _bg_rep
+
+    clean_tid = str(task_id or "").strip()
+    if not clean_tid:
+        return ("", "", 0)
+    orig_tid, _orig_mid, orig_rowid = _find_bot_thread_and_msg_for_task(db, clean_tid)
+    ownership = _bg_rep.collect_bot_source_ownership(db)
+    raw_owner = str((ownership.get("raw_task_owners") or {}).get(clean_tid) or "").strip()
+    if not raw_owner and not orig_tid:
+        return ("", "", 0)
+    if raw_owner:
+        eff_owner = str((ownership.get("effective_task_owners") or {}).get(clean_tid) or "master")
+    else:
+        eff_owner = str((ownership.get("thread_to_effective_member") or {}).get(orig_tid) or "master")
+    active_tid = _bg_rep.resolve_active_thread_for_bot(db, eff_owner) or orig_tid
+    return (active_tid, orig_tid, orig_rowid)
 
 
 def _find_bot_thread_for_task(db, task_id: str) -> str:
@@ -2566,21 +2630,22 @@ def notify_bot_thread_task_attention(
         except Exception:
             pass
 
-        bot_tid, _orig_mid, orig_rowid = _find_bot_thread_and_msg_for_task(db, clean_tid)
-        if not bot_tid or orig_rowid <= 0:
+        bot_tid, orig_tid, orig_rowid = _resolve_task_reply_bot_target(db, clean_tid)
+        if not bot_tid or not orig_tid or orig_rowid <= 0:
             return False
         dedup_done_key = f"bot_done_notified:{clean_tid}:{round_no}"
         if db.execute("SELECT 1 FROM meta WHERE key=?", (dedup_done_key,)).fetchone():
             return False
-        newer_row = db.execute(
-            "SELECT COUNT(*) AS c FROM agent_messages WHERE thread=? AND rowid>?",
-            (bot_tid, orig_rowid),
-        ).fetchone()
-        newer_cnt = int((newer_row["c"] if newer_row else 0) or 0)
-        if newer_cnt <= 0:
-            # Original capsule is still the latest item in view -> expand in-place without extra chat message.
-            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (dedup_done_key, f"inline:{now()}"))
-            return False
+        if bot_tid == orig_tid:
+            newer_row = db.execute(
+                "SELECT COUNT(*) AS c FROM agent_messages WHERE thread=? AND rowid>?",
+                (orig_tid, orig_rowid),
+            ).fetchone()
+            newer_cnt = int((newer_row["c"] if newer_row else 0) or 0)
+            if newer_cnt <= 0:
+                # Original capsule is still the latest item in view -> expand in-place without extra chat message.
+                db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (dedup_done_key, f"inline:{now()}"))
+                return False
         extracted = extract_task_inline_summary(delivery_body, max_lines=4, max_chars=320)
         headline = str(extracted.get("headline") or "").strip()
         bullets = [str(b).strip() for b in (extracted.get("bullets") or []) if str(b).strip()]
@@ -2633,7 +2698,7 @@ def notify_bot_thread_task_attention(
     if db.execute("SELECT 1 FROM meta WHERE key=?", (dedup_key,)).fetchone():
         return False
 
-    bot_tid = _find_bot_thread_for_task(db, clean_tid)
+    bot_tid, _orig_tid_attn, _orig_rowid_attn = _resolve_task_reply_bot_target(db, clean_tid)
     if not bot_tid:
         return False
 
@@ -2807,9 +2872,33 @@ def build_bot_prompt_summary(
     focused_context: dict[str, Any] | None = None,
     user_text: str = "",
     thread_id: str = "",
+    allowed_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> str:
     """Concise live Bot context + dual-layer Bot Group P0/P1 context + bounded habits & lessons."""
-    ov = _build_buckets(db, store_root=store_root, line=line, include_feishu_status=False)
+    allowed_set = (
+        {str(x).strip() for x in allowed_lines if str(x or "").strip()}
+        if allowed_lines is not None else None
+    )
+    eff_ov_line = str(line or "").strip()
+    if allowed_set is not None:
+        if eff_ov_line and eff_ov_line not in allowed_set:
+            eff_ov_line = sorted(allowed_set)[0] if len(allowed_set) == 1 else ""
+        elif not eff_ov_line and len(allowed_set) == 1:
+            eff_ov_line = next(iter(allowed_set))
+    ov = _build_buckets(db, store_root=store_root, line=eff_ov_line, include_feishu_status=False)
+    if allowed_set is not None:
+        for bkt_key in ("action_required", "in_progress", "inbox_digest", "completed"):
+            ov["buckets"][bkt_key] = [
+                it for it in (ov["buckets"].get(bkt_key) or [])
+                if isinstance(it, dict) and str(it.get("line") or "") in allowed_set
+            ]
+        ov["counts"] = {
+            **ov["counts"],
+            "action_required": len(ov["buckets"]["action_required"]),
+            "in_progress": len(ov["buckets"]["in_progress"]),
+            "inbox_digest": len(ov["buckets"]["inbox_digest"]),
+            "completed": len(ov["buckets"]["completed"]),
+        }
     c = ov["counts"]
     ps = ov["config"]["policy_slot"]
     group_prefix = ""
@@ -2820,23 +2909,30 @@ def build_bot_prompt_summary(
             m_hit = bot_group.find_member_by_thread(db, thread_id)
             if m_hit and m_hit.get("id"):
                 active_bot_id = str(m_hit["id"])
-        if not active_bot_id:
+        if allowed_set is not None and (not active_bot_id or active_bot_id == "master"):
+            active_bot_id = ""
+        elif not active_bot_id:
             active_bot_id = "master"
         group_prefix = bot_group.build_group_prompt_block(
-            db, thread_id=thread_id, bot_id=active_bot_id, line=line, focused_context=focused_context
+            db, thread_id=thread_id, bot_id=active_bot_id, line=eff_ov_line, focused_context=focused_context, allowed_lines=allowed_lines
         )
     except Exception:
         group_prefix = ""
-        if not active_bot_id:
+        if allowed_set is not None and (not active_bot_id or active_bot_id == "master"):
+            active_bot_id = ""
+        elif not active_bot_id:
             active_bot_id = "master"
     focused_prefix = format_focused_context_block(focused_context)
+    scope_header = (
+        "工作线代理状态" if allowed_set is not None else "Veeco Bot 全局状态"
+    )
     lines_out = [
-        f"Veeco Bot 全局状态（策略预设：{ps['preset_meta']['short']} · 自定义规则 {len(ps['rules'])} 条 · 自治等级：{ov['config']['autonomy_level']}）：",
+        f"{scope_header}（策略预设：{ps['preset_meta']['short']} · 自定义规则 {len(ps['rules'])} 条 · 自治等级：{ov['config']['autonomy_level']}）：",
         f"- 待拍板 {c['action_required']} 项 · 进行中 {c['in_progress']} 项 · 归并信息摘要 {c['inbox_digest']} 组 · 近期已完成 {c['completed']} 项（策略静默降噪 {c['filtered_by_policy']} 条）。",
     ]
     try:
         from . import secretary_autonomy
-        tone_rules = secretary_autonomy.get_active_tone_instructions(db, line=line, bot_id=active_bot_id, limit=5)
+        tone_rules = secretary_autonomy.get_active_tone_instructions(db, line=eff_ov_line, bot_id=active_bot_id, limit=5)
         if tone_rules:
             lines_out.append("- 用户已学习的表达与汇报习惯（请严格遵循）：")
             for tr in tone_rules:
@@ -2848,7 +2944,7 @@ def build_bot_prompt_summary(
             str(user_text or ""),
         ]).strip()
         lesson_rules = secretary_autonomy.get_active_lesson_instructions(
-            db, line=line, bot_id=active_bot_id, query_text=fc_q, limit=5
+            db, line=eff_ov_line, bot_id=active_bot_id, query_text=fc_q, limit=5
         )
         if lesson_rules:
             lines_out.append("- 历史修正与避坑经验（严禁复发）：")
@@ -3063,7 +3159,7 @@ def legacy_dispatch_result(db, store_root, result, mode):
     thread = result["thread"]["id"]
     from .secretary_scope import TurnScope
     scope = TurnScope.current_receipt(db, thread, message["id"])
-    if result.get("superseded") or not scope or (scope["bot"]=="legacy" and not scope["line"]):
+    if result.get("superseded") or not scope or (scope["bot"] in ("legacy", "matter") and not scope["line"]):
         return {"route":"thread", "title":"会话已更新", "line":"", "line_name":"", "thread_id":thread,
                 "superseded":True, "overview":{}, "cards":[], "line_routing":{},
                 "reply":"会话已更新，请刷新后再试。", "prompt":""}
@@ -3139,7 +3235,7 @@ def dispatch_message(
 
     # 2. Task proposal route (A1 boundary: create pending candidate for 1-click confirmation)
     if mode == "task":
-        clean_title = _clean_text(text.splitlines()[0], 80)
+        clean_title = compact_title(text.splitlines()[0], routing_decision.get("suggested_title"))
         cand_payload: dict[str, Any] = {
             "line": target_line or "personal",
             "title": clean_title,
@@ -3164,6 +3260,16 @@ def dispatch_message(
                 cand_payload["flow"] = rt_flow
                 cand_payload["_auto_flow_inferred"] = True
         cid = create_candidate(db, cand_payload, "veeco-bot", f"bot:{now()}:{len(text)}")
+        try:
+            from . import bot_group as _bg_disp
+            _bg_disp.stamp_task_owner_from_thread(
+                db,
+                cid,
+                str(payload.get("thread_id") or "").strip(),
+                explicit_bot_id=payload.get("owner_bot_id") or payload.get("bot_member_id") or "",
+            )
+        except Exception:
+            pass
         if raw_att_ids:
             clean_att_ids = [str(a).strip() for a in raw_att_ids if str(a or "").strip()]
             cand_line = str(cand_payload["line"] or "personal")

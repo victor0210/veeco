@@ -57,12 +57,26 @@ enum class AppAppearance(val label: String) {
 
 @Serializable
 data class HostProfile(
+    val hostId: String = "",
     val hostname: String = "Veeco Mac",
     val lanURL: String = "",
     val tailscaleURL: String = "",
     val certSHA256: String = "",
     val preference: EndpointPreference = EndpointPreference.AUTO
 ) {
+    val stableId: String
+        get() {
+            val clean = hostId.trim()
+            if (clean.isNotEmpty()) return clean
+            val fp = normalizedFingerprint
+            if (fp.length >= 16) return "fp_${fp.take(24)}"
+            val raw = "${lanURL.lowercase(Locale.ROOT)}|${tailscaleURL.lowercase(Locale.ROOT)}|${hostname.lowercase(Locale.ROOT)}"
+            val sanitized = raw.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+            return sanitized.ifEmpty { "host_default" }.take(48)
+        }
+
     val hasAnyEndpoint: Boolean
         get() = lanURL.trim().isNotEmpty() || tailscaleURL.trim().isNotEmpty()
 
@@ -79,6 +93,19 @@ data class HostProfile(
                 else -> ActiveChannel.CLOUDFLARE
             }
         }
+}
+
+data class CrossHostAttentionItem(
+    val hostId: String,
+    val hostName: String,
+    val kind: String,
+    val itemId: String,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val updatedAt: Long
+) {
+    val id: String get() = "$hostId:$kind:$itemId"
 }
 
 object RelayEndpoint {
@@ -309,12 +336,28 @@ data class CandidateItem(
 @Serializable
 data class PendingQuestion(
     val id: String = "",
+    val kind: String = "",
+    val domain: String = "",
     val prompt: String = "",
     val question: String = "",
-    val options: List<String> = emptyList(),
+    val context: String = "",
+    @SerialName("options") val optionsRaw: JsonArray? = null,
     val created: Long = 0
 ) {
     val effectivePrompt: String get() = prompt.ifBlank { question }
+    val options: List<String>
+        get() = optionsRaw?.mapNotNull { elem ->
+            when (elem) {
+                is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> {
+                    val lbl = elem["label"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                        ?: elem["title"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                        ?: elem["value"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                    lbl?.takeIf { it.isNotBlank() }
+                }
+                else -> null
+            }
+        } ?: emptyList()
 }
 
 @Serializable
@@ -857,11 +900,11 @@ data class GoalItem(
 
     val statusDisplayText: String
         get() = when (status.lowercase(Locale.ROOT)) {
+            "planning", "draft" -> "方案共创中"
             "active", "running", "in_progress" -> "推进中"
             "done", "completed", "achieved" -> "已达成"
             "paused", "on_hold" -> "已暂停"
             "archived" -> "已归档"
-            "draft" -> "规划中"
             else -> status.ifBlank { "推进中" }
         }
 

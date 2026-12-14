@@ -14,8 +14,8 @@ bash scripts/setup-dev.sh
 ## 2. 多人协作与产品硬红线
 
 - **PC 端统一本地开发测试分支（`dev/pc`）与 Worktree 隔离双模式（硬规则）**：`master` 永远受保护且随时可发版（`.githooks/pre-commit` 与 `.githooks/pre-push` 默认拦截直接提交/推送 `master`）。日常 PC 端开发支持两种模式：
-  1. **PC 统一本地测试分支 `dev/pc`（纯本地，不直推远端）**：主仓日常可常驻 `dev/pc` 运行 `127.0.0.1:8765` 与 `Veeco.app` 做真实数据联测；当用户明确指定「统一在 `dev/pc` 开发」或单线连续迭代时，可直接在主仓 `dev/pc` 分支上开发并记录原子 Conventional Commit；各功能 Worktree 验毕后也可用 `make wt-land BRANCH=<branch>` 汇入 `dev/pc` 统一体验（**不强制删除 Worktree**，按需保留或手动 `make wt-clean APPLY=1` 清理）；仅在准备发版时由用户手动将 `dev/pc` 审查合入 `master` 并打 Tag 发布（`.githooks/pre-push` 默认拦截误推 `dev/pc`，仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）。
-  2. **多 Agent / 并行任务默认独立 Worktree 隔离**：多人或多 Agent 并行开发、或未显式指定直接改 `dev/pc` 时，仍默认使用 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 中开发（存在本地 `dev/pc` 时自动基于 `dev/pc` 切出，否则基于 `origin/master`；`/tmp/veeco-*` 仅用于自动化测试与一次性实验），避免多 Agent 并发改写同一目录互相踩踏。
+  1. **PC 统一本地测试分支 `dev/pc`（纯本地，不直推远端）**：主仓日常可常驻 `dev/pc` 运行 `127.0.0.1:8765` 与 `Veeco.app` 做真实数据联测；当用户明确指定「统一在 `dev/pc` 开发」时，可直接在主仓 `dev/pc` 分支上开发并记录原子 Conventional Commit；各功能 Worktree 验毕后也可用 `make wt-land BRANCH=<branch>` 汇入 `dev/pc` 统一体验（**不强制删除 Worktree**，按需保留或手动 `make wt-clean APPLY=1` 清理）；仅在准备发版时由用户手动将 `dev/pc` 审查合入 `master` 并打 Tag 发布（`.githooks/pre-push` 默认拦截误推 `dev/pc`，仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）。
+  2. **默认开发分支与并行隔离（`VEECO-COLLAB-005`）**：遵循用户明确指定的开发分支。未指定时运行 `bash scripts/wt.sh default-base`，选取当前最高版本 `feat/veeco-vX.Y.Z` 并复用对应 Worktree。并行任务按选定基线新建独立 Worktree。无版本分支时的回退和目标核对见 [协作规范 §2.2](.agents/skills/veeco-dev-skill/references/collaboration-workflow.md)。
   3. **真实库安全护栏**：主仓在 `dev/pc` 运行时共用真实 `.runtime/workbench.sqlite3`，因此所有改动必须严格遵守 `VEECO-COLLAB-003`（SQLite 仅增量向后兼容迁移），确保随时切回 `master` 也能无损启动。
 - **多 Worktree 并行运行时隔离**：非主仓调试必须避开 `8765`/`8766`、`.runtime/` 与默认浏览器池端口（`9300–9304`），使用 `make wt-env` 生成的独立 `--port`、`--data` 与 `APLIOT_BROWSER_PORT_OFFSET`。
 - **按商业产品维护与零冲突工程日志**：产品范围或业务流程变更更新《产品与技术设计》；关键取舍、真实踩坑、恢复办法和发布证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（[docs/产品工程记录.md](docs/产品工程记录.md) 为索引，历史全文归档于 `docs/engineering-logs/archive-2026-11-12.md` 只读）；双向学习策略改动同步更新 `docs/双向学习.md`。

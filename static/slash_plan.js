@@ -670,9 +670,12 @@
     if (typeof ensureAgentReadyForAction === 'function') {
       if (!ensureAgentReadyForAction('执行此指令前，请先开启至少 1 个本机 Agent')) return;
     }
+    const onBotView = typeof page !== 'undefined' && (page === 'bot' || page === 'today') && typeof botState !== 'undefined';
+    const slashOwnerBotId = onBotView ? (String(botState.activeBotId || 'master').trim() || 'master') : '';
     const submitted = await api('/api/candidate/run', {
       ...payload,
       line: targetLine,
+      ...(slashOwnerBotId ? { owner_bot_id: slashOwnerBotId } : {}),
       target: '',
       request_id: crypto.randomUUID(),
     });
@@ -1391,6 +1394,7 @@
 
   function _goalStatusMeta(st) {
     return {
+      planning: { label: '方案共创中', tone: 'run' },
       active: { label: '推进中', tone: 'run' },
       blocked: { label: '待拍板', tone: 'warn' },
       review: { label: '待终验', tone: 'run' },
@@ -1404,14 +1408,14 @@
     const allGoals = typeof scoped === 'function' ? scoped(data?.goals || []) : (data?.goals || []);
     const counts = {
       all: allGoals.filter(g => g.status !== 'archived').length,
-      active: allGoals.filter(g => g.status === 'active').length,
+      active: allGoals.filter(g => g.status === 'active' || g.status === 'planning').length,
       blocked: allGoals.filter(g => g.status === 'blocked' || g.status === 'review').length,
       done: allGoals.filter(g => g.status === 'done').length,
       archived: allGoals.filter(g => g.status === 'archived').length,
     };
     const filtered = allGoals.filter(g => {
       if (_goalFilter === 'all') return g.status !== 'archived';
-      if (_goalFilter === 'active') return g.status === 'active';
+      if (_goalFilter === 'active') return g.status === 'active' || g.status === 'planning';
       if (_goalFilter === 'blocked') return g.status === 'blocked' || g.status === 'review';
       if (_goalFilter === 'done') return g.status === 'done';
       if (_goalFilter === 'archived') return g.status === 'archived';
@@ -1441,22 +1445,25 @@
         : (g.active_task_id
           ? `<button type="button" class="goal-live-chip" data-cmd="session" data-key="task:${_esc(g.active_task_id)}">推进中：${_esc(g.active_task_title || '查看子任务')}</button>`
           : '');
-      const mainBtn = g.status === 'review'
-        ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-           <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>
-           <button type="button" class="btn-ghost btn-sm" data-cmd="goalreopen" data-key="${_esc(g.id)}">补充返工</button>`
-        : (g.status === 'blocked' && g.blocked_task_id
-          ? `<button type="button" class="primary btn-sm" data-cmd="session" data-key="task:${_esc(g.blocked_task_id)}">处理卡点</button>
-             <button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-             <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
-          : (g.status === 'paused'
-            ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="resume:${_esc(g.id)}">恢复推进</button>
+      const mainBtn = g.status === 'planning'
+        ? `<button type="button" class="primary btn-sm" data-cmd="botgoalopen" data-key="${_esc(g.id)}">在树图定稿</button>
+           <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+        : (g.status === 'review'
+          ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
+             <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>
+             <button type="button" class="btn-ghost btn-sm" data-cmd="goalreopen" data-key="${_esc(g.id)}">补充返工</button>`
+          : (g.status === 'blocked' && g.blocked_task_id
+            ? `<button type="button" class="primary btn-sm" data-cmd="session" data-key="task:${_esc(g.blocked_task_id)}">处理卡点</button>
+               <button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
                <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
-            : (g.status === 'done'
-              ? `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>
+            : (g.status === 'paused'
+              ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="resume:${_esc(g.id)}">恢复推进</button>
                  <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
-              : `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-                 <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`)));
+              : (g.status === 'done'
+                ? `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>
+                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+                : `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
+                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`))));
 
       return `<article class="block goal-card is-${_esc(g.status)}" data-goal-id="${_esc(g.id)}">
         <div class="goal-card-top">
@@ -1483,7 +1490,7 @@
           <span class="hint">${g.due ? `复盘 ${ _esc(g.due) }` : '无复盘日'} · ${Number(g.task_done_count || 0)}/${Number(g.task_total_count || 0)} 项交付</span>
           <div class="goal-card-acts">
             ${mainBtn}
-            <button type="button" class="btn-ghost btn-sm" data-cmd="newgoal" data-key="${_esc(g.id)}">＋ 子任务</button>
+            ${g.status === 'planning' ? '' : `<button type="button" class="btn-ghost btn-sm" data-cmd="newgoal" data-key="${_esc(g.id)}">＋ 子任务</button>`}
           </div>
         </div>
       </article>`;
@@ -1680,11 +1687,13 @@
         </div>` : ''}
         <div class="modal-actions">
           <button type="button" class="btn-ghost" data-cmd="goaledit" data-key="${_esc(g.id)}">编辑目标</button>
-          ${g.status === 'done'
-            ? `<button type="button" class="btn-ghost" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>`
-            : (g.status !== 'archived'
-              ? `<button type="button" class="${g.status === 'review' ? 'primary' : 'btn-ghost'}" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>`
-              : '')}
+          ${g.status === 'planning'
+            ? `<button type="button" class="primary" data-cmd="botgoalopen" data-key="${_esc(g.id)}">去专项工作区聊方案并定稿</button>`
+            : (g.status === 'done'
+              ? `<button type="button" class="btn-ghost" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>`
+              : (g.status !== 'archived'
+                ? `<button type="button" class="${g.status === 'review' ? 'primary' : 'btn-ghost'}" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>`
+                : ''))}
         </div>
       </div>`;
       show('目标详情', html);
@@ -1949,7 +1958,7 @@
     const hasRecText = recRe.test(rawLabel);
     const isRec = Boolean(opt?.recommended || hasRecText);
     const cleanLabel = rawLabel.replace(recRe, '').trim() || rawLabel;
-    const rawDetail = String(opt?.detail || '').trim();
+    const rawDetail = String(opt?.detail || opt?.description || '').trim();
     const detail = rawDetail && rawDetail !== cleanLabel && rawDetail !== rawLabel ? rawDetail : '';
     return { rawLabel, cleanLabel, detail, isRec };
   }
@@ -2004,7 +2013,8 @@
     const triage = (q.triage && typeof q.triage === 'object') ? q.triage : {};
     const cat = String(triage.category || q.category || '').toLowerCase();
     const isHighRisk = cat === 'high_risk' || q.kind === 'guard_block' || triage.risk === 'high';
-    const cardTone = isHighRisk ? ' is-high-risk' : '';
+    const isBrowserAuth = q.kind === 'browser_auth';
+    const cardTone = isHighRisk ? ' is-high-risk' : (isBrowserAuth ? ' is-browser-auth' : '');
     const qMarkIco = isHighRisk
       ? '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9.5" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
       : '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.5a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 3.7"/><line x1="12" y1="17.2" x2="12.01" y2="17.2"/></svg>';
@@ -2032,7 +2042,9 @@
       : '';
     const riskBadgeHtml = isHighRisk
       ? `<span class="ap-qa-risk-tag">${_esc(triage.badge || (q.kind === 'guard_block' ? '安全确认' : '高风险确认'))}</span>`
-      : '';
+      : (isBrowserAuth
+        ? `<span class="ap-qa-auth-tag">${_esc(triage.badge || '浏览器登录态授权')}${q.domain ? ' · ' + _esc(q.domain) : ''}</span>`
+        : '');
     return `<section class="ap-qa-card ap-qa-dock${cardTone}${isCollapsed ? ' is-collapsed' : ''}" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}" data-qa-collapsed="${isCollapsed ? '1' : '0'}">
       <header class="ap-qa-dock-head">
         <div class="ap-qa-dock-head-l">
@@ -2047,12 +2059,12 @@
         </div>
       </header>
       ${subCtx ? `<p class="ap-qa-subctx">${_esc(subCtx)}</p>` : ''}
-      <form id="apQaDockForm" class="ap-qa-form" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}">
+      <form id="apQaDockForm" class="ap-qa-form" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}" data-qa-kind="${_esc(q.kind || '')}">
         ${opts.length ? `<div class="ap-qa-opt-list">
           ${opts.map((opt, idx) => {
             const { cleanLabel, detail, isRec } = _qaFormatOption(opt);
             const isSel = !curAns.custom && curAns.answer === opt.label;
-            return `<button type="button" class="ap-qa-opt-row${isSel ? ' is-selected' : ''}${isRec ? ' is-rec' : ''}" data-qa-opt="${idx}" data-qa-label="${_esc(opt.label)}">
+            return `<button type="button" class="ap-qa-opt-row${isSel ? ' is-selected' : ''}${isRec ? ' is-rec' : ''}" data-qa-opt="${idx}" data-qa-opt-id="${_esc(opt.option_id || '')}" data-qa-label="${_esc(opt.label)}">
               <span class="ap-qa-opt-num" aria-hidden="true">${idx + 1}</span>
               <span class="ap-qa-opt-main">${isRec ? '<span class="ap-qa-opt-rec">推荐</span>' : ''}<span class="ap-qa-opt-lbl">${_esc(cleanLabel)}</span>${detail ? `<span class="ap-qa-opt-sep" aria-hidden="true">·</span><span class="ap-qa-opt-detail">${_esc(detail)}</span>` : ''}</span>
               <span class="ap-qa-opt-arrow" aria-hidden="true">${arrowIco}</span>
@@ -2327,10 +2339,14 @@
           const key = form.dataset.qaKey || '';
           const st = _qaWizardStore.get(key);
           const lbl = qaOptBtn.dataset.qaLabel || '';
+          const optIdxNum = Number(qaOptBtn.dataset.qaOpt || 0);
+          const optIdStr = String(qaOptBtn.dataset.qaOptId || '').trim();
           const idx = Number(form.dataset.qaIdx || 0);
           const total = Number(form.dataset.qaTotal || 1);
           if (st && st.items[idx]) {
             st.items[idx].answer = lbl;
+            st.items[idx].optionIndex = optIdxNum;
+            st.items[idx].optionId = optIdStr;
             st.items[idx].custom = '';
             st.items[idx].skipped = false;
             if (idx < total - 1) {
@@ -2346,6 +2362,9 @@
           if (inp) inp.value = '';
           const sendBtn = form.querySelector('.ap-qa-send-btn');
           if (sendBtn) sendBtn.classList.add('is-ready');
+          if (form.dataset.qaKind === 'browser_auth' && total === 1 && optIdStr) {
+            form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          }
         }
       }
     });
@@ -2459,7 +2478,8 @@
           if (!hasAny) payload.dismissed = true;
         } else {
           const customTxt = String(f.elements.answer?.value || '').trim();
-          const picked = st?.items?.[0]?.answer || '';
+          const pickedItem = st?.items?.[0];
+          const picked = pickedItem?.answer || '';
           const ans = customTxt || picked;
           if (!ans && !isForceSubmit) {
             toast('请选择一个选项或输入回复，或点「跳过」');
@@ -2467,6 +2487,10 @@
             return;
           }
           payload.answer = ans;
+          if (!customTxt && pickedItem) {
+            if (Number.isInteger(pickedItem.optionIndex)) payload.option_index = pickedItem.optionIndex;
+            if (pickedItem.optionId) payload.option_id = pickedItem.optionId;
+          }
           if (!ans) payload.dismissed = true;
         }
 
@@ -2585,6 +2609,7 @@
   }
 
   window.AP_SLASH_COMMANDS = AP_SLASH_COMMANDS;
+  window.slashTokenAtCursor = _slashTokenAtCursor;
   window.isSlashPopoverOpen = isSlashPopoverOpen;
   window.isSlashMenuSelectable = isSlashMenuSelectable;
   window.closeSlashPopover = closeSlashPopover;

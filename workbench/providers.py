@@ -1097,6 +1097,95 @@ def compact_model_params(raw: dict | None = None) -> dict[str, str]:
     return {k: v for k, v in norm.items() if v}
 
 
+_OPENAI_O_SERIES_RE = re.compile(r"^o[134](?:$|[-._])", re.I)
+_CODEX_DISALLOWED_MODEL_PREFIXES = (
+    "gemini-", "gemini/", "google/",
+    "claude-", "claude/", "anthropic/",
+    "qwen-", "qwen/", "glm-", "kimi-", "minimax-",
+)
+_CLAUDE_DISALLOWED_MODEL_PREFIXES = (
+    "gemini-", "gemini/", "google/",
+    "gpt-", "openai/", "codex-",
+    "deepseek-", "deepseek/",
+    "qwen-", "qwen/", "glm-", "kimi-", "minimax-",
+)
+_GEMINI_DISALLOWED_MODEL_PREFIXES = (
+    "gpt-", "openai/", "codex-",
+    "claude-", "claude/", "anthropic/",
+    "deepseek-", "deepseek/",
+    "qwen-", "qwen/", "glm-", "kimi-", "minimax-",
+)
+
+
+def is_model_compatible_with_cli(
+    executor: str,
+    model: str,
+    *,
+    allow_deepseek: bool | None = None,
+    allow_external: bool | None = None,
+) -> bool:
+    """Return False when *model* clearly belongs to another vendor for a single-vendor CLI."""
+    aid = str(executor or "").strip().lower()
+    m = str(model or "").strip().lower()
+    if not m or aid not in ("codex", "claude", "gemini"):
+        return True
+    if allow_deepseek is None:
+        allow_deepseek = (
+            os.getenv("APLIOT_CODEX_PROVIDER", "openai").strip().lower() == "deepseek"
+            and bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
+        )
+    if allow_external is None:
+        if aid == "claude":
+            allow_external = bool(
+                (os.getenv("APLIOT_CLAUDE_EXTERNAL_PROVIDER") or "").strip()
+                or (os.getenv("ANTHROPIC_BASE_URL") or "").strip()
+            )
+        elif aid == "codex":
+            codex_prov = os.getenv("APLIOT_CODEX_PROVIDER", "openai").strip().lower()
+            allow_external = codex_prov not in ("", "openai", "deepseek")
+        else:
+            allow_external = False
+    if aid == "codex":
+        if allow_external:
+            return True
+        if m.startswith(_CODEX_DISALLOWED_MODEL_PREFIXES):
+            return False
+        if not allow_deepseek and m.startswith(("deepseek-", "deepseek/")):
+            return False
+        return True
+    if aid == "claude":
+        if allow_external:
+            return True
+        if _OPENAI_O_SERIES_RE.match(m) or m.startswith(_CLAUDE_DISALLOWED_MODEL_PREFIXES):
+            return False
+        return True
+    if _OPENAI_O_SERIES_RE.match(m) or m.startswith(_GEMINI_DISALLOWED_MODEL_PREFIXES):
+        return False
+    return True
+
+
+def sanitize_cli_model_params(
+    executor: str,
+    params: dict | None,
+    *,
+    allow_deepseek: bool | None = None,
+    allow_external: bool | None = None,
+) -> dict:
+    """Return a shallow copy of *params* dropping an incompatible foreign CLI model name."""
+    if not isinstance(params, dict):
+        return {}
+    out = dict(params)
+    raw_model = str(out.get("model") or "").strip()
+    if raw_model and not is_model_compatible_with_cli(
+        executor,
+        raw_model,
+        allow_deepseek=allow_deepseek,
+        allow_external=allow_external,
+    ):
+        out.pop("model", None)
+    return out
+
+
 def is_model_agent_core_enabled(prov_cfg: dict | None = None, model_params: dict | None = None) -> bool:
     """Return True only when Agent Core orchestration is explicitly enabled for a standalone model."""
     mp_val = _normalize_agent_core_flag((model_params or {}).get("agent_core") if isinstance(model_params, dict) else None, strict=False)

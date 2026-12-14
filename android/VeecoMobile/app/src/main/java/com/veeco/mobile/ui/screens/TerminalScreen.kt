@@ -174,6 +174,60 @@ fun TerminalScreen(
                 }
             }
 
+            if (conn.savedHosts.size > 1) {
+                item(key = "multi_hosts_hdr") {
+                    Text("多台电脑快速切换 (${conn.savedHosts.size})", color = c.secondaryInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                item(key = "multi_hosts_card") {
+                    VeecoCard {
+                        conn.savedHosts.forEachIndexed { idx, host ->
+                            if (idx > 0) HorizontalDivider(color = c.separator, thickness = 0.6.dp)
+                            val isCur = conn.profile?.stableId == host.stableId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                                    .clickable { store.connection.switchHost(host.stableId) },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        host.hostname,
+                                        color = c.ink,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        host.lanURL.ifBlank { host.tailscaleURL },
+                                        color = c.secondaryInk,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isCur) {
+                                    StatusPill(text = "当前", tone = SemanticTone.OK, showDot = true)
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("切换", color = c.secondaryInk, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                        IconButton(
+                                            onClick = { store.connection.removeHost(host.stableId) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, "移除该电脑", tint = c.tertiaryInk, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 2. Core Workbench Modules (定时任务 / 目标与里程碑 / 产物文件库 / 我的流程)
             item(key = "modules_hdr") {
                 Text("核心能力", color = c.secondaryInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
@@ -326,7 +380,7 @@ fun TerminalScreen(
                         onOpenSubPage(TerminalSubPage.DEVICES)
                     }
                     HorizontalDivider(color = c.separator, thickness = 0.6.dp)
-                    TerminalNavRow(Icons.Rounded.QrCodeScanner, "重新扫码绑定", "") { launchScan() }
+                    TerminalNavRow(Icons.Rounded.QrCodeScanner, "扫码添加或切换电脑（保留已绑定）", "") { launchScan() }
                     HorizontalDivider(color = c.separator, thickness = 0.6.dp)
                     TerminalNavRow(Icons.Rounded.Link, "编辑连接地址", "") { onOpenManualConfig() }
                     HorizontalDivider(color = c.separator, thickness = 0.6.dp)
@@ -344,7 +398,7 @@ fun TerminalScreen(
                             Text("应用版本", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                         }
                         Text(
-                            text = "Veeco Mobile v0.1.2",
+                            text = "Veeco Mobile v0.5.0",
                             color = c.tertiaryInk,
                             fontSize = 12.5.sp,
                             fontFamily = FontFamily.Monospace

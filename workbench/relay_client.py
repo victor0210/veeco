@@ -59,6 +59,10 @@ _BLOCKED_RELAY_PREFIXES = (
     "/api/browser/ws/",
     "/api/browser/frame/",
     "/api/remote-screen/",
+    "/api/peers/pair",
+    "/api/peers/remove",
+    "/api/peers/update",
+    "/api/peers/discover",
 )
 
 _HOP_BY_HOP = frozenset(
@@ -99,6 +103,11 @@ def is_blocked_relay_path(path: str) -> bool:
         return True
     if any(clean.startswith(prefix) for prefix in _BLOCKED_RELAY_PREFIXES):
         return True
+    if clean.startswith("/api/peers/") and "/proxy/" in clean:
+        _, sub = clean.split("/proxy/", 1)
+        sub_path = "/" + sub.lstrip("/")
+        if sub_path.startswith("/api/peers/") or any(sub_path.startswith(p) for p in _BLOCKED_RELAY_PREFIXES):
+            return True
     if clean == "/health" or clean.startswith("/api/"):
         return False
     return True
@@ -657,7 +666,10 @@ class RelayTunnelClient:
                 )
                 return
 
-            is_stream_path = pathname.startswith("/api/task/") and pathname.endswith("/stream")
+            is_stream_path = (
+                (pathname.startswith("/api/task/") and pathname.endswith("/stream"))
+                or (pathname.startswith("/api/bot/matters/") and pathname.endswith("/graph-stream"))
+            )
             req_timeout = (
                 300.0
                 if (
@@ -668,6 +680,7 @@ class RelayTunnelClient:
                     or pathname.startswith("/api/providers/")
                     or pathname.startswith("/api/mcp/probe")
                     or pathname.startswith("/api/goal/propose")
+                    or pathname.startswith("/api/goal/pm-chat")
                 )
                 else 60.0
             )

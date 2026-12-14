@@ -41,7 +41,7 @@ def _seed_store(store: Store) -> None:
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('design_sys', 'design-system')")
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('growth_ops', 'growth-analytics')")
         db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-group-ui"), now() + 3600))
-        ss.upsert_matter(
+        m_urgent = ss.upsert_matter(
             db,
             line="vmeg",
             bucket="todo",
@@ -49,7 +49,7 @@ def _seed_store(store: Store) -> None:
             title="Airwallex 预拒付争议处理（658.35 BRL）",
             digest_md="有 2 笔新增预拒付争议需要决定接受还是申诉。",
         )
-        ss.upsert_matter(
+        m_vmeg_run = ss.upsert_matter(
             db,
             line="vmeg",
             bucket="tracking",
@@ -57,7 +57,7 @@ def _seed_store(store: Store) -> None:
             title="墨西哥站退款挽留全链路回归",
             digest_md="正在执行灰度回归与单测检查。",
         )
-        ss.upsert_matter(
+        m_hd_run = ss.upsert_matter(
             db,
             line="heardraft",
             bucket="tracking",
@@ -89,6 +89,9 @@ def _seed_store(store: Store) -> None:
             },
             store_root=store.root,
         )
+        bot_group.stamp_matter_owner_bot(db, m_vmeg_run["id"], b1["id"])
+        bot_group.stamp_matter_owner_bot(db, m_hd_run["id"], b2["id"])
+        bot_group.stamp_matter_owner_bot(db, m_urgent["id"], b1["id"])
         bot_group.add_private_context(db, b1["id"], "优先处理 Airwallex 争议截止倒计时订单", update_focus=True)
         bot_group.add_shared_memory(
             db,
@@ -132,9 +135,17 @@ def _expect_window_centered(page) -> None:
 def run_verify(out_dir: Path | None = None) -> None:
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"APLIOT_AGENT_MODE": "local"}), patch(
+    def _fake_light_qa(_store, *, user_text="", **_kw):
+        if "简报" in str(user_text or ""):
+            return ('{"intent":"status"}', "codex-cli", "gpt-5.4")
+        return ('{"intent":"chat","answer":"收到。"}', "codex-cli", "gpt-5.4")
+
+    with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto"}), patch(
         "workbench.providers._find_cli_binary",
         side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe == "codex" else None,
+    ), patch(
+        "workbench.secretary_pulse.run_cli_light_qa_turn",
+        side_effect=_fake_light_qa,
     ):
         store = Store(Path(td))
         _seed_store(store)
@@ -160,7 +171,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.goto(f"{base}/#bot", wait_until="networkidle")
                 page.wait_for_selector(".bot-v4-shell.is-bot-group-layout", timeout=10000)
                 page.wait_for_selector(".bot-group-rail .bot-avatar-btn", timeout=8000)
-                page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+                page.evaluate("if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.setAttribute('data-theme', 'dark'); if (typeof render === 'function') render();")
                 page.wait_for_timeout(250)
                 titlebar = page.locator("#appTitlebar")
                 expect(titlebar.get_by_role("button", name="今日简报")).to_have_count(0)
@@ -279,8 +290,28 @@ def run_verify(out_dir: Path | None = None) -> None:
                         break
                 else:
                     raise AssertionError("Selected rail avatar stayed on a single frame")
+                # Seek the artwork to peak tilt and verify its outer frame stays put.
+                for avatar in (master_rail_pic, page.locator('.bot-msg-mascot').first):
+                    motion = avatar.evaluate("""pic => {
+                      const img = pic.querySelector('img');
+                      const anim = img.getAnimations().find(a => a.animationName === 'bot-closeup-peek');
+                      const { delay, duration } = anim.effect.getTiming();
+                      const sample = fraction => {
+                        // Use the second loop so staggered negative delays never seek before zero.
+                        anim.currentTime = delay + duration * (1 + fraction);
+                        const rect = pic.getBoundingClientRect();
+                        return { box: [rect.x, rect.y, rect.width, rect.height],
+                                 tilt: parseFloat(getComputedStyle(img).rotate) };
+                      };
+                      const start = sample(0), peak = sample(.17);
+                      return { start, peak };
+                    }""")
+                    assert motion["start"]["box"] == motion["peak"]["box"], motion
+                    assert abs(motion["peak"]["tilt"] - motion["start"]["tilt"]) >= 4, motion
                 page.emulate_media(reduced_motion="reduce")
-                expect(master_rail_pic.locator("img")).to_have_js_property("currentSrc", f"{base}/icons/bot-avatars/closeup-rabbit.webp")
+                for avatar in (master_rail_pic, page.locator('.bot-msg-mascot').first):
+                    expect(avatar.locator('img')).to_have_js_property("currentSrc", f"{base}/icons/bot-avatars/closeup-rabbit.webp")
+                    expect(avatar.locator('img')).to_have_css("animation-name", "none")
                 page.emulate_media(reduced_motion="no-preference")
                 expect(master_rail_pic.locator("img")).to_have_js_property("currentSrc", f"{base}/icons/bot-avatars/closeup-rabbit-motion.webp")
                 rail_style = page.evaluate("""() => {
@@ -290,7 +321,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const activeBtnRect = activeBtn?.getBoundingClientRect();
                   const activePic = activeBtn?.querySelector('.bot-mascot-svg');
                   const activePicRect = activePic?.getBoundingClientRect();
-                  const activePip = activeBtn?.querySelector('.bot-status-pip');
+                  const activePip = activeBtn?.querySelector('.bot-status-pip.is-urgent');
+                  const activeStarBadge = activeBtn?.querySelector('.bot-master-badge');
                   const activeBefore = activeBtn ? getComputedStyle(activeBtn, '::before') : null;
                   const inactiveBtn = document.querySelector('.bot-group-list .bot-avatar-btn:not(.is-active)');
                   const inactiveBtnRect = inactiveBtn?.getBoundingClientRect();
@@ -301,6 +333,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     railLeft: rail?.left || 0,
                     pillLeftAbs: activeBtnRect && activeBefore ? activeBtnRect.left + parseFloat(activeBefore.left) : 0,
                     hasMasterPip: Boolean(activePip),
+                    hasMasterStarBadge: Boolean(activeStarBadge),
                     isMasterBtn: Boolean(activeBtn?.classList.contains('is-master')),
                     activeBtnBg: activeBtn ? getComputedStyle(activeBtn).backgroundColor : '',
                     activeBtnW: activeBtnRect?.width || 0,
@@ -313,7 +346,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 }""")
                 assert abs(rail_style["tbBottom"] - rail_style["railTop"]) <= 0.5, f"Bot rail must sit flush below titlebar without covering bottom border: {rail_style}"
                 assert rail_style["pillLeftAbs"] >= rail_style["railLeft"] - 0.5, f"Active rail pill must not bleed across left sidebar divider: {rail_style}"
-                assert rail_style["isMasterBtn"] and not rail_style["hasMasterPip"], f"Master bot should omit obstructing corner badge: {rail_style}"
+                assert rail_style["isMasterBtn"] and not rail_style["hasMasterPip"] and not rail_style["hasMasterStarBadge"], f"Idle master bot should omit corner pip and star badge even when sub-bots have urgent/running work: {rail_style}"
                 assert rail_style["activeBtnBg"] == "rgba(0, 0, 0, 0)", f"Active rail button must have no gray frame: {rail_style}"
                 assert abs(rail_style["activePicW"] - rail_style["activeBtnW"]) <= 0.6, f"Active avatar must fill rail tile: {rail_style}"
                 assert "3.5px" in rail_style["activeShadow"], f"Active avatar must keep outer selection ring in dark mode: {rail_style}"
@@ -331,6 +364,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(scope_foot).to_be_visible()
                 expect(scope_foot.locator('[data-cmd="botgroupscope"][data-key="all"]')).to_have_attribute("aria-selected", "true")
                 expect(scope_foot.locator(".ap-popover-scope-hint")).to_have_text("全组视角")
+                expect(line_trig).to_contain_text("全组")
+                expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
+                expect(page.locator("#botTaskPanel")).to_contain_text("iOS 音频转写流式延迟优化")
                 page.wait_for_timeout(180)
                 line_pop_geom = page.evaluate("""() => {
                   const shell = document.querySelector('.bot-v4-line-shell')?.getBoundingClientRect();
@@ -378,34 +414,35 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.screenshot(path=str(out_dir / "bot_group_light_line_scope_popover.png"), scale="css")
                 page.keyboard.press("Escape")
                 line_pop.wait_for(state="detached", timeout=5000)
-                page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+                page.evaluate("if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.setAttribute('data-theme', 'dark'); if (typeof render === 'function') render();")
                 page.wait_for_timeout(120)
 
-                # Switch to Tracking filter + sub-bot "VMEG 客诉" and verify scope toggle filters matters live (stays flat, no level-2 filter bar or pulse strip)
+                # Switch to Tracking filter + sub-bot "VMEG 客诉" and verify single-track default ('current') + live toggle to 'all'
+                page.get_by_role("button", name="VMEG 客诉", exact=True).click()
                 page.locator("#botTaskPanel .bot-v4-filter-btn").click()
                 page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"]').first.click()
                 page.wait_for_function("() => botState.tab === 'tracking' && !botState.loading", timeout=5000)
-                page.get_by_role("button", name="VMEG 客诉", exact=True).click()
                 expect(page.locator("#botTaskPanel .bot-v4-filter-bar")).to_have_count(0)
                 expect(page.locator("#botTaskPanel .bot-rp-pulse-grp")).to_have_count(0)
                 assert page.locator("#botTaskPanel .bot-v4-filter-btn").get_attribute("data-active-filter") in ("仅进行中", "执行中")
-                expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
-                expect(page.locator("#botTaskPanel")).to_contain_text("iOS 音频转写流式延迟优化")
-                line_trig.click()
-                line_pop.wait_for(state="visible", timeout=5000)
-                line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
-                expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]')).to_have_attribute("aria-selected", "true")
-                expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("仅 VMEG 客诉")
-                expect(line_trig).to_contain_text("仅当前")
-                expect(page.locator(".bot-rp-pulse-grp")).to_have_count(0)
+                expect(line_trig).not_to_contain_text("全组")
                 expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
                 expect(page.locator("#botTaskPanel")).not_to_contain_text("iOS 音频转写流式延迟优化")
+                line_trig.click()
+                line_pop.wait_for(state="visible", timeout=5000)
+                expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]')).to_have_attribute("aria-selected", "true")
+                expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("仅 VMEG 客诉")
                 line_pop.locator('[data-cmd="botgroupscope"][data-key="all"]').click()
                 expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="all"]')).to_have_attribute("aria-selected", "true")
                 expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("全组视角")
-                expect(line_trig).not_to_contain_text("仅当前")
+                expect(line_trig).to_contain_text("全组")
                 expect(page.locator(".bot-rp-pulse-grp")).to_have_count(0)
+                expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
                 expect(page.locator("#botTaskPanel")).to_contain_text("iOS 音频转写流式延迟优化")
+                line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
+                expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]')).to_have_attribute("aria-selected", "true")
+                expect(line_trig).not_to_contain_text("全组")
+                expect(page.locator("#botTaskPanel")).not_to_contain_text("iOS 音频转写流式延迟优化")
                 page.keyboard.press("Escape")
                 line_pop.wait_for(state="detached", timeout=5000)
                 page.locator("#botTaskPanel .bot-v4-filter-btn").click()
@@ -587,7 +624,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
                     modal.screenshot(path=str(out_dir / "Bot头像-工作台-窄屏.png"), animations="disabled", scale="css")
                     page.set_viewport_size({"width": 1440, "height": 900})
-                    page.evaluate("document.documentElement.dataset.theme = 'light'")
+                    page.evaluate("if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.dataset.theme = 'dark'; if (typeof render === 'function') render();")
                 modal.locator('[data-cmd="botgroupsave"]').click()
                 page.wait_for_selector(".bot-create-modal", state="detached", timeout=8000)
                 page.wait_for_timeout(300)
@@ -808,7 +845,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(250)
                 expect(master_rail_pic).to_have_css("background-color", "rgb(255, 82, 99)")
                 expect(master_rail_pic.locator("img")).to_have_js_property("currentSrc", f"{base}/icons/bot-avatars/closeup-redpanda-motion.webp")
-                # Opening a matter briefing must also show the master bot's live mascot avatar (never legacy "V" circle)
+                # Opening a matter briefing (via All-Bots scope from master) must show the master bot's live mascot avatar (never legacy "V" circle)
+                line_trig.click()
+                line_pop.wait_for(state="visible", timeout=5000)
+                line_pop.locator('[data-cmd="botgroupscope"][data-key="all"]').click()
+                page.keyboard.press("Escape")
+                line_pop.wait_for(state="detached", timeout=5000)
                 page.wait_for_timeout(150)
                 page.locator('.bot-matter-row', has_text='Airwallex 预拒付争议处理').first.click()
                 page.wait_for_selector('.bot-back-chat-btn', timeout=5000)
@@ -826,6 +868,11 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.screenshot(path=str(out_dir / "bot_group_matter_avatar_dark.png"), scale="css")
                 page.locator('.bot-back-chat-btn').first.click()
                 page.wait_for_selector('.bot-tb-pill', timeout=5000)
+                line_trig.click()
+                line_pop.wait_for(state="visible", timeout=5000)
+                line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
+                page.keyboard.press("Escape")
+                line_pop.wait_for(state="detached", timeout=5000)
                 page.wait_for_timeout(150)
                 # Right-click master in left rail restores 立耳兔 + 莓紫
                 page.locator('.bot-group-pinned .bot-avatar-btn').click(button="right")
@@ -888,23 +935,25 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(80)
 
                 # 3. Open compact Bot settings, then follow the habits shortcut.
-                page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+                page.evaluate("if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.setAttribute('data-theme', 'dark'); if (typeof render === 'function') render();")
+                profile_dlg = page.locator("#modal")
                 page.locator(".bot-tb-pill").first.click()
-                expect(dialog.locator(".bot-profile-habits")).to_be_visible()
-                expect(dialog.locator("#botModalContextHost")).to_have_count(0)
+                expect(profile_dlg.locator(".bot-profile-habits")).to_be_visible()
+                expect(profile_dlg.locator("#botModalContextHost")).to_have_count(0)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "bot_group_dark_settings.png"), scale="css")
-                dialog.locator(".bot-profile-habits").click()
-                expect(dialog).to_be_hidden()
+                profile_dlg.locator(".bot-profile-habits").click()
+                expect(profile_dlg).to_be_hidden()
                 expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_contain_text("发布观察")
                 page.locator(".bot-back-chat-btn:visible").first.click()
-                page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
+                page.evaluate("if (typeof applyTheme === 'function') applyTheme('light'); else document.documentElement.setAttribute('data-theme', 'light'); if (typeof render === 'function') render();")
                 page.locator(".bot-tb-pill").first.click()
                 if out_dir:
                     page.screenshot(path=str(out_dir / "bot_group_light_settings.png"), scale="css")
                 expect(page.locator('#modal #renameform [data-close-modal]')).to_have_count(0)
                 page.click("#modal #close")
-                expect(dialog).to_be_hidden()
+                expect(profile_dlg).to_be_hidden()
+                page.wait_for_timeout(240)
                 light_rail_style = page.evaluate("""() => {
                   const activeBtn = document.querySelector('.bot-group-list .bot-avatar-btn.is-active');
                   const activePic = activeBtn?.querySelector('.bot-mascot-svg');
@@ -971,7 +1020,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.mouse.move(10, 10)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "bot_group_light_desktop.png"), scale="css")
-                    page.get_by_role("button", name="发布盯盘", exact=True).hover()
+                    # Move off the last click point, where hover is intentionally suppressed.
+                    sub_btn.hover(position={"x": 10, "y": 10})
                     page.wait_for_selector("#apBotHoverCard.is-open", timeout=3000)
                     page.screenshot(path=str(out_dir / "bot_group_light_idle_hover_card.png"), scale="css")
                     page.get_by_role("button", name="VMEG 客诉", exact=True).hover()
@@ -1038,67 +1088,37 @@ def run_verify(out_dir: Path | None = None) -> None:
                 _expect_window_centered(p_narrow)
                 ctx_narrow.close()
 
-                # 6. Mobile 390x844 layout & slide-over right drawer
+                # 6. Mobile 390x844 Grok layout, single-track topbar pips & slide-over right drawer
                 page.click('[data-cmd="botselectmember"][data-key="master"]')
                 page.wait_for_timeout(200)
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.wait_for_timeout(250)
-                mob_light_pill = page.evaluate("""() => {
-                  const host = document.querySelector('.bot-v4-topbar.is-bot-chat-topbar .bot-v4-top-left');
-                  const pill = host?.querySelector('.bot-tb-pill');
-                  const halo = host ? getComputedStyle(host, '::before') : null;
-                  return {
-                    pillBg: pill ? getComputedStyle(pill).backgroundImage : '',
-                    haloBg: halo?.backgroundImage || '',
-                    haloContent: halo?.content || '',
-                  };
-                }""")
-                assert mob_light_pill["pillBg"] == "none" and mob_light_pill["haloBg"] == "none" and mob_light_pill["haloContent"] == "none", (
-                    f"Mobile light theme header bot pill must not render glow lighting: {mob_light_pill}"
-                )
+                page.evaluate("if (typeof render === 'function') render();")
+                page.wait_for_selector(".bot-v4-shell.is-mobile-grok-shell .bot-grok-topbar", timeout=5000)
+                page.wait_for_timeout(200)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "bot_group_mobile_light.png"), scale="css")
-                page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+                page.evaluate("if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.setAttribute('data-theme', 'dark'); if (typeof render === 'function') render();")
                 page.wait_for_timeout(250)
-                mob_dark_pill = page.evaluate("""() => {
-                  const host = document.querySelector('.bot-v4-topbar.is-bot-chat-topbar .bot-v4-top-left');
-                  const pill = host?.querySelector('.bot-tb-pill');
-                  const halo = host ? getComputedStyle(host, '::before') : null;
-                  return {
-                    pillBg: pill ? getComputedStyle(pill).backgroundImage : '',
-                    haloBg: halo?.backgroundImage || '',
-                  };
-                }""")
-                assert "radial-gradient(" in mob_dark_pill["pillBg"] and "radial-gradient(" in mob_dark_pill["haloBg"], (
-                    f"Mobile dark theme header bot pill must preserve glow lighting: {mob_dark_pill}"
-                )
                 mob_check = page.evaluate("""() => {
-                  const activeBtn = document.querySelector('.bot-group-pinned .bot-avatar-btn.is-active');
-                  const activePic = activeBtn?.querySelector('.bot-mascot-svg');
-                  const activeBtnRect = activeBtn?.getBoundingClientRect();
-                  const subBtnRect = document.querySelector('.bot-group-list .bot-avatar-btn')?.getBoundingClientRect();
+                  const topbar = document.querySelector('.bot-v4-topbar.bot-grok-topbar');
+                  const moreBtn = topbar?.querySelector('[data-cmd="botmobmore"]');
                   return {
                     scrollW: document.documentElement.scrollWidth,
                     clientW: document.documentElement.clientWidth,
-                    grpW: document.querySelector('.bot-group-rail')?.getBoundingClientRect().width || 0,
-                    activeShadow: activePic ? getComputedStyle(activePic).boxShadow : '',
-                    hasMasterPip: Boolean(activeBtn?.querySelector('.bot-status-pip')),
-                    masterBtnW: activeBtnRect?.width || 0,
-                    subBtnW: subBtnRect?.width || 0,
+                    hasGrokTopbar: Boolean(topbar),
+                    nameTxt: topbar?.querySelector('.bot-grok-name-txt')?.textContent?.trim() || '',
+                    hasOtherUrgentPip: Boolean(topbar?.querySelector('.bot-grok-name-pip.is-urgent')),
+                    hasOwnMorePip: Boolean(moreBtn?.querySelector('.bot-grok-btn-pip')),
                   };
                 }""")
                 assert mob_check["scrollW"] <= mob_check["clientW"] + 2, f"Mobile horizontal overflow: {mob_check}"
-                assert 46 <= mob_check["grpW"] <= 58, f"Mobile left bot rail width unexpected: {mob_check}"
-                assert "3px" in mob_check["activeShadow"], f"Mobile active avatar missing outer focus ring: {mob_check}"
-                assert not mob_check["hasMasterPip"], f"Mobile master bot must not render obstructing corner badge: {mob_check}"
-                assert mob_check["masterBtnW"] >= mob_check["subBtnW"] + 4, f"Mobile master bot should stay larger than sub-bots: {mob_check}"
-                assert page.locator(".bot-ctx-panel, .is-bot-chat-topbar .bot-top-pill").count() == 0
-                expect(page.locator(".is-bot-chat-topbar").get_by_role("button", name="今日简报")).to_have_count(0)
-                expect(page.locator(".is-bot-chat-topbar").get_by_role("button", name="编辑 Bot", exact=True)).to_have_count(0)
+                assert mob_check["hasGrokTopbar"] and mob_check["nameTxt"] == "统筹助手", f"Mobile Grok topbar missing active master name: {mob_check}"
+                assert mob_check["hasOtherUrgentPip"] and not mob_check["hasOwnMorePip"], f"Mobile idle master must keep own drawer pip off while surfacing other-Bot urgent pip on switcher: {mob_check}"
+                assert page.locator(".bot-ctx-panel").count() == 0
                 page.locator('[data-cmd="botmobmore"]').click()
                 page.locator('.bot-mob-sheet [data-cmd="botgrouprename"]').click()
-                expect(dialog.locator(".bot-profile-habits")).to_be_visible()
-                expect(dialog.locator('[data-close-modal]')).to_have_count(0)
+                expect(profile_dlg.locator(".bot-profile-habits")).to_be_visible()
+                expect(profile_dlg.locator('[data-close-modal]')).to_have_count(0)
                 mob_modal_ok = page.evaluate("""() => {
                   const dlg = document.getElementById('modal');
                   return dlg ? dlg.scrollWidth <= dlg.clientWidth + 2 : false;
@@ -1108,12 +1128,13 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.screenshot(path=str(out_dir / "bot_group_mobile_settings.png"), scale="css")
                 dialog.locator('[name="title"]').fill("不保存的名称")
                 page.locator("#modal #close").click()
-                dialog.wait_for(state="hidden", timeout=5000)
-                assert page.locator(".is-bot-chat-topbar .bot-tb-pill").inner_text() == "统筹助手"
+                expect(profile_dlg).to_be_hidden()
+                assert page.locator(".bot-grok-topbar .bot-grok-name-txt").inner_text().strip() == "统筹助手"
                 if out_dir:
                     expect(page.locator("#toast")).to_be_hidden()
                     page.screenshot(path=str(out_dir / "bot_group_mobile.png"), scale="css")
-                page.click('[data-cmd="botmobrail"]')
+                page.locator('[data-cmd="botmobmore"]').click()
+                page.locator('.bot-mob-sheet [data-cmd="botmobrail"]').click()
                 page.wait_for_timeout(280)
                 assert page.locator(".bot-v4-rail.is-right-panel.is-mobile-open").count() == 1
                 if out_dir:

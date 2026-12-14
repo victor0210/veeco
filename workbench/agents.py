@@ -18,7 +18,7 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import acp_client, agy_core, artifacts, browser_pool, claude_client, code_changes, codex_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
+from . import acp_client, agy_core, artifacts, browser_pool, claude_client, code_changes, codex_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, task_background, uploads
 
 _REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
 _REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
@@ -461,6 +461,13 @@ def _recovery_note(job, context):
     return note
 
 
+_BACKGROUND_NOTE = (
+    "若已获授权且确需在回复后持续运行本机后台作业，请让作业在本任务产物目录预先创建 progress.json，"
+    "运行时至少每30秒原子更新一次，包含 status=running、heartbeat_at（当前 Unix 秒）和实际进度，"
+    "结束时将 status 改为 done 或 failed。不得用静态报告模拟心跳。"
+)
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     proj_ctx = job.get("project_context")
     raw_criteria = str(job.get("criteria") or "").strip()
@@ -690,6 +697,8 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         )
     want_browser = _needs_browser_hint(job)
     plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
+    if ws_note and full_local and not last and not plan_readonly:
+        ws_note += _BACKGROUND_NOTE
     is_explicit_cu = str(job.get("exec_mode") or "").strip().lower() == "computer_use"
     want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job)))
     cua_hint = (
@@ -711,18 +720,46 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         if is_shared_embedded
         else f"Veeco 后台无头隔离浏览器槽位 `{slot_info['slot']}`（默认 `--headless=new` 后台静默运行，不弹外部桌面窗口、不抢用户焦点，画面实时投屏至 Veeco 右栏「浏览器」画布；环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`，专属 Tab 组 `$APLIOT_BROWSER_TAB_GROUP` = `{tab_group_name}`）"
     )
+    auth_b_info = job.get("authorized_local_browser") if isinstance(job.get("authorized_local_browser"), dict) else {}
+    auth_b_domains = [
+        str(d.get("domain") or "").strip()
+        for d in (auth_b_info.get("domains") or [])
+        if isinstance(d, dict) and str(d.get("domain") or "").strip()
+    ]
+    auth_b_mode = str(auth_b_info.get("default_mode") or "ask_on_auth_wall")
+    if full_local and not plan_readonly and auth_b_domains:
+        dom_csv = "、".join(f"`{d}`" for d in auth_b_domains)
+        local_auth_note = (
+            f"【已获用户授权：受控本机浏览器登录态桥接（仅限域名：{dom_csv}）】"
+            f"当前任务已获准通过 Veeco Tab Group Bridge 复用用户本机已登录浏览器的后台「Veeco · {job.get('line') or 'personal'}」标签组访问上述域名（零弹窗、不抢焦点、不读钥匙串或磁盘 Cookies）："
+            "可直接执行 `apliot-browser ext-status` 查看已连接浏览器与授权标签页，"
+            "`apliot-browser ext-open \"https://<已授权域名路径>\"` 在后台标签组打开页面，"
+            "`apliot-browser ext-read <tab_id>` 读取页面正文与交互元素 CSS 选择器，"
+            "`apliot-browser ext-click <tab_id> \"<selector>\"` / `apliot-browser ext-fill <tab_id> \"<selector>\" \"<value>\" [--submit]` / "
+            "`apliot-browser ext-wait <tab_id> \"<selector>\"` / `apliot-browser ext-scroll <tab_id> 600` / `apliot-browser ext-key <tab_id> Enter` / `apliot-browser ext-close <tab_id>`"
+            "（或调用 MCP 工具 `veeco_local_browser_open` / `veeco_local_browser_act`）。"
+            "对不在上述已授权列表中的其他网站，仍必须使用内置隔离浏览器槽位；如其他域名也遇到 401/未登录墙，调用 `apliot-browser request-auth \"<url>\" --reason \"...\"` 发起一键授权。"
+        )
+    elif full_local and not plan_readonly and not last and auth_b_mode != "isolated_only":
+        local_auth_note = (
+            "【外部网站/CLI 登录态缺失智能求助】若任务在内置隔离浏览器或本地 CLI（如 `gh`、云控制台、协作后台）遇到 `401/403`、未登录或缺少认证凭据，"
+            "且该站点用户很可能已在本机日常浏览器登录，请调用 `apliot-browser request-auth \"<目标https网址>\" --reason \"<简短原因>\"`（或 MCP 工具 `veeco_request_browser_auth`）"
+            "登记结构化授权请求后简明说明当前阻塞点结束本轮，工作台将自动向用户弹出「一键授权使用本机已登录浏览器继续」卡片（严禁猜密码或直接读取钥匙串/Cookies 文件）。"
+        )
+    else:
+        local_auth_note = ""
     browser_note = (
         f"【浏览器强隔离规则（必守 · 优先内置无弹窗）】纯文档、API 或检索类调研优先使用 `search_web` / `curl` / Python HTTP（无需启动浏览器）。"
-        f"需要浏览器渲染时，除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
-        f"否则严禁连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
+        f"需要浏览器渲染时，除当前任务已获显式授权的受控桥接域名（仅限通过 `apliot-browser ext-*` / `veeco_local_browser_*` 访问）或用户正文明指操作日常浏览器外，"
+        f"严禁直接连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
         f"禁止对 `cua-driver` `browser_prepare` 传入 `existing_profile` 或个人 Chrome 的 `pid`，亦禁止 `open -a \"Google Chrome\"` 或用 `osascript` 控制个人 Chrome（以免触发系统「Allow remote debugging?」弹窗）。"
         f"常规网页调研严禁调用 `cua-driver` `browser_prepare` 另开外部可见 Chrome 窗口抢占用户焦点；必须优先使用 {slot_mode_desc}："
         f"执行 `apliot-browser ensure {slot_info['slot']}` 按需复用内置/后台槽位，再用 `apliot-browser group-open {slot_info['slot']} \"{tab_group_name}\" <url> --agent {runner}` 在自己的彩色 Tab 组内打开或复用标签页（多 Agent 并发不互相踩页面），并配合 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}` 与 `lease-acquire/heartbeat/release` 维护租约；"
         f"（仅在遇强反爬必须桌面可见窗口的极少数兜底场景才可改用 `cua-driver` `browser_prepare`，且必须传 `allow_launch: true` 与 `profile: {{\"mode\": \"isolated_named\", \"name\": \"apliot-{slot_info['slot']}\"}}`，绝不附着个人 Chrome）。"
         f"该浏览器画面支持在 Veeco 右栏（`⇧⌘B` → 浏览器）与「💻 浏览器 → 实时接管」随时查看。"
-        "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控，直接停下并告知用户可在 Veeco 右栏「浏览器」或「💻 浏览器 → 实时接管」完成操作后交回。"
+        "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控：可调用 `apliot-browser request-auth \"<url>\" --reason \"需要登录态\"` 申请一键复用本机已登录浏览器，或停下告知用户在 Veeco 右栏「浏览器」完成操作后交回。"
         if (full_local and (want_browser or (want_cu and is_explicit_cu))) else ""
-    )
+    ) + local_auth_note
     cu_note = (
         f"【已获用户明确授权：本机电脑操作模式（Computer-Use）】允许你在用户当前任务明确授权的范围内直接操作本机桌面与应用程序："
         f"{cua_hint}调用 osascript（AppleScript/UI 脚本）、open、pbcopy/pbpaste、screencapture 及本机 CLI 检查窗口/网页/桌面状态并执行请求的操作。"
@@ -858,7 +895,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             )
         )
         head = ("你正在用户授权的本机 macOS 环境中处理工作台任务，可直接运行本地 shell 命令、检查本机文件、使用已安装命令行工具与访问网络查询实时信息。"
-                "严格在任务范围内行事，不得擅自操作用户个人浏览器、替用户向外发送消息、对外发布或修改第三方账号。"
+                "严格在任务范围内行事，不得未经授权操作用户个人浏览器（已获授权域名仅限通过受控桥接指令访问）、替用户向外发送消息、对外发布或修改第三方账号。"
                 "若任务涉及实时信息或默认参数（如城市/时区）未明确指定，请主动从本机环境、网络或工具实际查询并简要注明地点、时间与依据；区分实际查得的证据与推断，不得声称未执行的测试或上线。"
                 + cu_note
                 + proj_note
@@ -999,6 +1036,21 @@ def _build_continuation_prompt(
         ),
     }
     head = header_map.get(reason, "【续接当前会话】请直接基于当前会话进度继续推进。")
+    cont_auth_b = job.get("authorized_local_browser") if isinstance(job.get("authorized_local_browser"), dict) else {}
+    cont_domains = [
+        str(d.get("domain") or "").strip()
+        for d in (cont_auth_b.get("domains") or [])
+        if isinstance(d, dict) and str(d.get("domain") or "").strip()
+    ]
+    if full_local and not plan_readonly and cont_domains:
+        dom_csv = "、".join(f"`{d}`" for d in cont_domains)
+        head += (
+            f" 【已获用户授权：受控本机浏览器登录态桥接（仅限域名：{dom_csv}）】"
+            f"用户已授权本任务通过 Veeco Tab Group Bridge 复用本机已登录浏览器的后台「Veeco · {job.get('line') or 'personal'}」标签组访问上述域名（零弹窗、不抢焦点）："
+            "请直接使用 `apliot-browser ext-status`、`apliot-browser ext-open \"https://<域名路径>\"`、`apliot-browser ext-read <tab_id>`、"
+            "`apliot-browser ext-click <tab_id> \"<selector>\"`、`apliot-browser ext-fill <tab_id> \"<selector>\" \"<value>\" [--submit]`、"
+            "`apliot-browser ext-wait <tab_id> \"<selector>\"`、`apliot-browser ext-close <tab_id>`（或 MCP 工具 `veeco_local_browser_open` / `veeco_local_browser_act`）继续完成目标操作。"
+        )
     if last:
         head += (
             ' 请独立核验最新改动并仅返回 JSON 对象 '
@@ -1058,6 +1110,9 @@ def _build_continuation_prompt(
             {"id": it.get("id"), "title": it.get("title"), "status": it.get("status"), "stage": it.get("stage")}
             for it in todo_ctx["items"]
         ]
+    if full_local and not last and not plan_readonly and job.get("workspace_dir"):
+        head += _BACKGROUND_NOTE
+        payload["workspace_dir"] = job["workspace_dir"]
     return head + _recovery_note(job, payload) + "\n" + pack(payload)
 
 
@@ -1086,7 +1141,7 @@ _LIVE_NOISE_RE = re.compile(
 )
 _PROMPT_ECHO_RE = re.compile(
     r"(?:"
-    r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权"
+    r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权|【已获用户授权：受控本机浏览器登录态桥接|【外部网站/CLI 登录态缺失智能求助】"
     r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式|【自治预检与输出契约】|【用户显式 @ 引用的前置任务上下文"
     r"|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中"
     r"|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)"
@@ -1483,6 +1538,9 @@ def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None)
     """Merge agent/provider default parameters with per-task model_params overrides."""
     task_raw = job.get("model_params") if isinstance(job.get("model_params"), dict) else {}
     task_p = providers.normalize_model_params(task_raw, strict=False)
+    if runner in ("codex", "claude", "gemini") and task_p.get("model"):
+        if not providers.is_model_compatible_with_cli(runner, task_p["model"]):
+            task_p["model"] = ""
     if runner.startswith("model:") and isinstance(prov_cfg, dict):
         base_p = providers.normalize_model_params(prov_cfg, strict=False)
     elif runner in ("codex", "claude", "antigravity", "gemini") or runner.startswith("cli:"):
@@ -1664,9 +1722,51 @@ def run_agent(job, still_owned, *, on_live_lines=None):
     tid = str(job.get("id") or "")
     phase = str(job.get("phase") or "")
     runner = str(job.get("runner") or "")
+    stage_store_root = str(job.get("_store_root") or "").strip()
+    stage_ws_raw = str(job.get("workspace_dir") or "").strip()
+    stage_proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+    stage_proj_root = str((stage_proj_ctx or {}).get("root_path") or "").strip()
+    bridge_cap_token = ""
+    bridge_api_url = ""
     if tid:
         stream_bus.start_stage(tid, phase=phase, runner=runner, transport="cli")
-        set_live_activity(tid, phase=phase, runner=runner, model_params=job.get("model_params") or {})
+        set_live_activity(
+            tid,
+            phase=phase,
+            runner=runner,
+            model_params=providers.sanitize_cli_model_params(runner, job.get("model_params") or {}),
+        )
+    if tid and stage_store_root and job.get("lease") and effective_mode in ("full", "computer_use") and not plan_readonly:
+        from . import browser_auth
+        bridge_api_url = browser_auth.get_runtime_local_api_url()
+        bridge_cap_token = browser_auth.issue_task_bridge_capability(
+            Path(stage_store_root),
+            task_id=tid,
+            line=str(job.get("line") or "personal"),
+            lease=str(job.get("lease") or ""),
+        )
+        browser_auth.ensure_local_browser_cli_shim(Path(stage_store_root))
+        cwd_cands: list[str | Path] = []
+        if stage_ws_raw:
+            Path(stage_ws_raw).mkdir(mode=0o700, parents=True, exist_ok=True)
+            cwd_cands.append(stage_ws_raw)
+            browser_auth.write_workspace_bridge_context(
+                stage_ws_raw,
+                api_url=bridge_api_url,
+                task_id=tid,
+                line=str(job.get("line") or "personal"),
+                token=bridge_cap_token,
+            )
+        if stage_proj_root and (stage_proj_ctx or {}).get("path_exists"):
+            cwd_cands.append(stage_proj_root)
+        browser_auth.write_runtime_bridge_lease(
+            stage_store_root,
+            api_url=bridge_api_url,
+            task_id=tid,
+            line=str(job.get("line") or "personal"),
+            token=bridge_cap_token,
+            cwd_paths=cwd_cands,
+        )
     try:
         if runner.startswith("cli:"):
             if not still_owned():
@@ -2047,6 +2147,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             if full_local:
                 env = {k:v for k,v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
                 bin_dirs = []
+                if stage_store_root:
+                    rt_bin = str((Path(stage_store_root) / "bin").resolve())
+                    if Path(rt_bin).is_dir():
+                        bin_dirs.append(rt_bin)
                 cua_path = cua.driver_bin()
                 if cua_path:
                     bin_dirs.append(str(Path(cua_path).parent))
@@ -2054,11 +2158,19 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 if Path(local_bin).is_dir():
                     bin_dirs.append(local_bin)
                 cur_path = env.get("PATH", "")
-                for bd in bin_dirs:
+                for bd in reversed(bin_dirs):
                     if bd and bd not in cur_path.split(os.pathsep):
                         cur_path = f"{bd}{os.pathsep}{cur_path}" if cur_path else bd
                 if cur_path:
                     env["PATH"] = cur_path
+                if stage_store_root:
+                    env["VEECO_RUNTIME_ROOT"] = str(Path(stage_store_root).resolve())
+                if bridge_api_url:
+                    env["VEECO_LOCAL_API_URL"] = bridge_api_url
+                if bridge_cap_token:
+                    env["VEECO_TASK_ID"] = tid
+                    env["VEECO_TASK_LINE"] = str(job.get("line") or "personal")
+                    env["VEECO_BRIDGE_CAP_TOKEN"] = bridge_cap_token
                 explicit_slot = str(job.get("browser_slot") or "").strip().lower()
                 bp_root_raw = str(job.get("browser_pool_root") or "").strip()
                 bp_root = Path(bp_root_raw) if bp_root_raw else None
@@ -2093,12 +2205,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 codex_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
                 codex_bin = _resolve_binary(codex_raw) or codex_raw
                 codex_provider = os.getenv("APLIOT_CODEX_PROVIDER", "openai").strip().lower()
-                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                raw_task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 use_deepseek = (
                     codex_provider == "deepseek"
                     and bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
-                    and (not task_model or task_model.lower().startswith("deepseek"))
+                    and (not raw_task_model or raw_task_model.lower().startswith("deepseek"))
                 )
+                if raw_task_model and not providers.is_model_compatible_with_cli("codex", raw_task_model, allow_deepseek=use_deepseek):
+                    print(f"[agents] dropped incompatible model {raw_task_model!r} for codex", file=sys.stderr, flush=True)
+                    task_model = ""
+                else:
+                    task_model = raw_task_model
                 if use_deepseek:
                     model = task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
                     bridge = DeepSeekResponsesBridge()
@@ -2378,7 +2495,12 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             elif executor == "claude":
                 claude_raw = (os.getenv("APLIOT_CLAUDE_BIN") or providers.cli_override_bin("claude") or "claude").strip() or "claude"
                 claude_bin = _resolve_binary(claude_raw) or claude_raw
-                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                raw_task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                if raw_task_model and not providers.is_model_compatible_with_cli("claude", raw_task_model):
+                    print(f"[agents] dropped incompatible model {raw_task_model!r} for claude", file=sys.stderr, flush=True)
+                    task_model = ""
+                else:
+                    task_model = raw_task_model
                 claude_model = (task_model or os.getenv("APLIOT_CLAUDE_MODEL") or providers.cli_agent_model("claude") or "").strip()
                 mcp_cfg_file = ""
                 if full_local and isolate_cli_mcp and job_store_root:
@@ -2653,7 +2775,12 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             elif executor == "gemini":
                 gemini_raw = (os.getenv("APLIOT_GEMINI_BIN") or providers.cli_override_bin("gemini") or "gemini").strip() or "gemini"
                 gemini_bin = _resolve_binary(gemini_raw) or gemini_raw
-                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                raw_task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                if raw_task_model and not providers.is_model_compatible_with_cli("gemini", raw_task_model):
+                    print(f"[agents] dropped incompatible model {raw_task_model!r} for gemini", file=sys.stderr, flush=True)
+                    task_model = ""
+                else:
+                    task_model = raw_task_model
                 gemini_model = (task_model or os.getenv("APLIOT_GEMINI_MODEL") or providers.cli_agent_model("gemini") or "").strip()
                 args = [gemini_bin, "-p", prompt]
                 if gemini_model:
@@ -2812,6 +2939,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         except subprocess.TimeoutExpired:
                             os.killpg(proc.pid,signal.SIGKILL)
                             proc.wait()
+                if full_local:
+                    task_background.track_after_exit(env, proc_pid)
         finalized = _finalize_stage_result(result, last)
         if cli_usage and isinstance(finalized, dict):
             finalized["usage"] = cli_usage
@@ -2843,6 +2972,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             }
         return finalized
     finally:
+        if bridge_cap_token:
+            from . import browser_auth
+            browser_auth.cleanup_runtime_bridge_lease(stage_store_root, tid)
+            browser_auth.cleanup_workspace_bridge_context(stage_ws_raw)
         clear_live_activity(tid)
 
 

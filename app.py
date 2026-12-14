@@ -19,10 +19,10 @@ DEFAULT_DATA = ROOT/".runtime"
 
 
 def issue_pair(store, lifetime):
+    from workbench import device_identity
     code = secrets.token_urlsafe(18)
     with store.tx() as db:
-        db.execute("DELETE FROM meta WHERE key LIKE 'pair:%' AND CAST(value AS INTEGER)<=?",(now(),))
-        db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+lifetime))
+        device_identity.issue_scoped_pair_code(db, lifetime=lifetime, code=code)
     return code
 
 
@@ -132,8 +132,9 @@ def main():
     secure = bool(args.cert and args.key)
     if not secure and not ipaddress.ip_address(args.host).is_loopback:
         p.error("非回环地址必须指定 --cert 和 --key")
-    from workbench import mcp_hub, providers
+    from workbench import browser_auth, ext_bridge, mcp_hub, providers
     from workbench.store import recover_orphaned_leases
+    ext_bridge.configure_store_root(store.root)
     with store.tx() as db:
         providers.sync_runtime_overrides(db)
         if not args.no_worker:
@@ -144,6 +145,14 @@ def main():
     if not secure and ipaddress.ip_address(args.host).is_loopback:
         hub_tok = mcp_hub.ensure_runtime_hub_token()
         mcp_hub.set_runtime_hub_endpoint(f"http://127.0.0.1:{server.server_port}/api/internal/mcp-hub", hub_tok)
+        local_api_url = f"http://127.0.0.1:{server.server_port}"
+        browser_auth.set_runtime_local_api_url(local_api_url)
+        shim_bin = str(browser_auth.ensure_local_browser_cli_shim(store.root))
+        cur_path = os.environ.get("PATH", "")
+        if shim_bin and shim_bin not in cur_path.split(os.pathsep):
+            os.environ["PATH"] = f"{shim_bin}{os.pathsep}{cur_path}" if cur_path else shim_bin
+        os.environ["VEECO_RUNTIME_ROOT"] = str(store.root.resolve())
+        os.environ["VEECO_LOCAL_API_URL"] = local_api_url
     if secure:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(args.cert,args.key)
@@ -248,8 +257,13 @@ def main():
                     lan_state["ip"] = lan_ip if lan_srv else ""
                     set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err, cert_sha256=_fp if lan_srv else "")
                     if lan_srv:
+                        from workbench import device_identity
+                        ident = device_identity.get_device_identity(store.root)
                         lan_state["bonjour"] = start_bonjour_advertiser(
-                            _sock.gethostname().removesuffix(".local"), 8766, fp=_fp
+                            ident["display_name"] or _sock.gethostname().removesuffix(".local"),
+                            8766,
+                            fp=_fp,
+                            device_id=ident["device_id"],
                         )
                         set_subsystem_health("lan_https", "ok", lan_url)
                         verb = f"reloaded ({prev_ip} -> {lan_ip})" if prev_ip else "listening"

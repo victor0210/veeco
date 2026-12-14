@@ -4,6 +4,26 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.0] - 2026-12-14
+
+### Highlights (English)
+
+- Pair two computers to check tasks, follow progress and respond to decisions from either one. Share selected project lines with a colleague. The mobile board can switch hosts and collect pending decisions across computers.
+- When a site needs sign-in, choose whether to continue in the isolated browser or grant the browser bridge access to that domain for this task or project line.
+- Discuss a goal with Vixi before starting work. Edit milestones and dependencies as plans change and review risk alerts during execution.
+- Vixi keeps drafts separate when you switch Bots and uses screenshots and recent messages to identify the project. Review the draft and click to start it directly in chat. Changing projects invalidates the previous confirmation button.
+- Pinned tasks keep their running indicators. Shorter titles make the list easier to scan, and task details show the full request. Background work can show progress after the main result arrives.
+
+### 更新摘要（简体中文）
+
+- 两台电脑配对后，可互看任务进度、处理待拍板事项，也能只向同事开放指定项目。手机看板可切换电脑，集中查看多台电脑上的待拍板事项。
+- 网站需要登录时，可继续使用隔离浏览器，或通过扩展授权使用本机登录态。授权可仅限本次任务，也可在当前工作线记住该域名。
+- 发起专项时可先和 Vixi 讨论方案，再启动执行。过程中可调整里程碑和依赖关系，查看风险提醒。
+- 切换 Bot 时分别保留草稿。Vixi 结合多张截图和前文识别项目，可直接在会话中核对草稿并点击「确认启动」。改派项目后，旧版确认按钮失效。
+- 置顶任务保留运行标记，列表显示简短标题，详情可看完整要求。主结果交付后，仍在运行的后台任务可继续显示进度。
+
+---
+
 ## [v0.4.1] - 2026-12-13
 
 ### Highlights (English)

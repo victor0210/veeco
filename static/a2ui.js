@@ -42,7 +42,18 @@ async function _a2uiDispatchFollowup(tid, promptTxt, triggerEl, toastOk) {
     if ('disabled' in triggerEl) triggerEl.disabled = true;
   }
   try {
-    await api('/api/task/followup', { id: cleanId, prompt: cleanPrompt });
+    let curRev = null;
+    if (typeof sessionTaskDetail !== 'undefined' && sessionTaskDetail?.id === cleanId && sessionTaskDetail.revision !== undefined) {
+      curRev = Number(sessionTaskDetail.revision);
+    } else if (typeof data !== 'undefined' && Array.isArray(data?.tasks)) {
+      const hitT = data.tasks.find(x => x && x.id === cleanId);
+      if (hitT && hitT.revision !== undefined) curRev = Number(hitT.revision);
+    }
+    await api('/api/task/followup', {
+      id: cleanId,
+      prompt: cleanPrompt,
+      ...(Number.isFinite(curRev) ? { revision: curRev } : {}),
+    });
     if (typeof data !== 'undefined') data = await api('/api/state');
     const fresh = await api('/api/task/' + encodeURIComponent(cleanId));
     if (typeof sessionTaskDetail !== 'undefined' && typeof sessionTarget !== 'undefined' && sessionTarget?.id === cleanId) {

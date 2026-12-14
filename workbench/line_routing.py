@@ -36,7 +36,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from . import line_context
+from . import line_context, task_titles
 from .store import Problem, event, now, one, pack, rows
 
 TASK_LINE_ROUTING_META_PREFIX = "task_line_routing:"
@@ -1275,7 +1275,24 @@ def extract_image_ocr_text(
             engines.append(eng)
         if txt:
             combined_parts.append(txt)
-    full_text = "\n".join(combined_parts).strip()
+    if len(combined_parts) >= 2 and sum(len(p) for p in combined_parts) + len(combined_parts) - 1 > _MAX_OCR_CHARS_TOTAL:
+        avail = max(0, _MAX_OCR_CHARS_TOTAL - (len(combined_parts) - 1))
+        allocs = [0] * len(combined_parts)
+        rem_budget = avail
+        ordered_idxs = sorted(range(len(combined_parts)), key=lambda i: len(combined_parts[i]))
+        for pos, pidx in enumerate(ordered_idxs):
+            rem_count = len(combined_parts) - pos
+            share = rem_budget // rem_count
+            keep = min(len(combined_parts[pidx]), share)
+            allocs[pidx] = keep
+            rem_budget -= keep
+        full_text = "\n".join(
+            part[:allocs[i]].rstrip()
+            for i, part in enumerate(combined_parts)
+            if allocs[i] > 0 and part[:allocs[i]].rstrip()
+        ).strip()
+    else:
+        full_text = "\n".join(combined_parts).strip()
     if len(full_text) > _MAX_OCR_CHARS_TOTAL:
         full_text = full_text[:_MAX_OCR_CHARS_TOTAL].rstrip()
     return {
@@ -1571,10 +1588,15 @@ def _api_lowest_effort(provider_cfg: dict | None) -> str:
 
 
 def _rebase_cli_low_model(cli_id: str, model: str) -> str:
-    """Map a selected CLI model variant (e.g. `gemini-4-neon-high`) to its `-low` sibling when applicable."""
+    """Map a selected CLI model variant (e.g. `gemini-4-neon-high` or `gemini-pro-orchestrator`) to its `-low` sibling for quick-lane routing."""
     clean = str(model or "").strip()
     if not clean or cli_id != "antigravity":
         return clean
+    low_cf = clean.lower()
+    if "orchestrator" in low_cf:
+        if low_cf.endswith("-neon"):
+            return "gemini-4-neon-low"
+        return "gemini-4-carbon-low"
     for suf in _CLI_LOW_SUFFIXES:
         if clean.endswith(suf):
             return clean[: -len(suf)] + "-low"
@@ -1808,8 +1830,9 @@ def _build_routing_prompts(
         "2) flow：\"quick\"(无图简短问答/寒暄/只读查进展/查状态/轻量信息查问)、\"build\"(改代码/修Bug/调样式/写脚本/构建排查)、\"research\"(多源调研/竞品对比/分析报告)、\"brief\"(一般方案讨论/撰写文稿/带图提问)。\n"
         "3) tier：\"L0\"(极速直出，含只读查进展/状态与简短问答)、\"L1\"(单体快跑)、\"L2\"(执行+独立验收)、\"L3\"(复杂多阶段编排)。\n"
         "4) domain：\"code\"(代码/调试/构建)、\"browser\"(浏览器/桌面GUI操作)、\"vision\"(纯视觉/截图识别)、\"analysis\"(方案/调研/长文)、\"quick\"(轻问答/查状态)。\n"
+        f"5) title：仅依据当前用户输入，{task_titles.TITLE_INSTRUCTION}。\n"
         "只返回严格单行 JSON，禁止任何额外文字或 Markdown：\n"
-        "{\"line\":\"<项目id|personal|uncertain>\",\"confidence\":0.0到1.0,\"reason\":\"不超过18字中文依据\",\"flow\":\"quick|brief|build|research\",\"tier\":\"L0|L1|L2|L3\",\"domain\":\"code|browser|vision|analysis|quick\",\"flow_reason\":\"不超过14字中文依据\"}"
+        "{\"line\":\"<项目id|personal|uncertain>\",\"confidence\":0.0到1.0,\"reason\":\"不超过18字中文依据\",\"flow\":\"quick|brief|build|research\",\"tier\":\"L0|L1|L2|L3\",\"domain\":\"code|browser|vision|analysis|quick\",\"flow_reason\":\"不超过14字中文依据\",\"title\":\"任务短标题\"}"
     )
 
     prompt_parts = [f"【已录入项目上下文】\n{cat_lines}"]
@@ -1908,7 +1931,7 @@ def _run_cli_line_routing(
                         work_dir=td,
                         full_local=False,
                         env=clean_env,
-                        model=model,
+                        model=_rebase_cli_low_model(cli_id, model) or model,
                         effort="low",
                         lane="quick",
                         prefer_fast_model=False,
@@ -2381,6 +2404,7 @@ def _run_llm_line_routing(
         "line": raw_line,
         "confidence": conf,
         "reason": reason,
+        "suggested_title": task_titles.model_title(parsed.get("title")),
         "suggested_flow": suggested_flow,
         "suggested_tier": suggested_tier,
         "suggested_domain": suggested_domain,
@@ -2421,6 +2445,7 @@ def _score_bundle_and_decide(
     cli_runner_fn: Any = None,
     recent_thread: tuple[str, str] = ("", ""),
     recent_active: tuple[str, str] = ("", ""),
+    excluded_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Pure in-memory + optional multimodal model/OCR routing scorer (requires zero active DB locks)."""
     line_ids: list[str] = bundle["line_ids"]
@@ -2431,6 +2456,7 @@ def _score_bundle_and_decide(
     idf: dict[str, float] = bundle["idf"]
     habits: list[dict[str, Any]] = bundle["habits"]
     corrections: dict[str, Any] = bundle["corrections"]
+    excl_set = {str(x).strip() for x in (excluded_lines or ()) if str(x or "").strip() and str(x).strip() != "personal"}
 
     clean_exp = str(explicit_line or "").strip()
     if clean_exp and clean_exp in line_names and line_locked:
@@ -2495,7 +2521,7 @@ def _score_bundle_and_decide(
     ambiguous_names: set[str] = set()
 
     def _add_signal(lid: str, kind: str, label: str, pts: float) -> None:
-        if lid not in scores or pts <= 0:
+        if lid not in scores or pts <= 0 or lid in excl_set:
             return
         scores[lid] += pts
         evidences[lid].append({"kind": kind, "label": label, "score": round(pts, 2)})
@@ -2541,11 +2567,15 @@ def _score_bundle_and_decide(
             # exact project hit, regardless of the order of the project IDs.
             owners = token_owners[best_tok.casefold()]
             if len(owners) > 1:
-                ambiguous_names.update(owners)
-                for owner in owners:
-                    _add_signal(owner, "ambiguous_name", f"{prefix}项目名存在重名", 1.0)
+                non_excl_owners = owners - excl_set
+                if len(non_excl_owners) > 1:
+                    ambiguous_names.update(non_excl_owners)
+                    for owner in non_excl_owners:
+                        _add_signal(owner, "ambiguous_name", f"{prefix}项目名存在重名", 1.0)
                 continue
             step1_hit_lines.add(lid)
+            if lid in excl_set:
+                continue
             if is_ocr and lid in direct_hit_lines:
                 continue
             pts = (11.5 if is_ocr else 12.0) + min(2.0, len(best_tok) * 0.08)
@@ -2567,14 +2597,14 @@ def _score_bundle_and_decide(
                 continue
             if len(owners) == 1:
                 lid = next(iter(owners))
-                if lid not in direct_hit_lines:
+                if lid not in direct_hit_lines and lid not in excl_set:
                     lbl = f"{prefix}命中项目标识 `{seg}`" if is_ocr else f"命中项目标识 `{seg}`"
                     _add_signal(lid, "ocr_alias" if is_ocr else "alias_segment", lbl, 8.2 if is_ocr else 8.6)
                     direct_hit_lines.add(lid)
                     src_direct.add(lid)
             elif len(owners) <= 3:
                 for lid in owners:
-                    if lid not in direct_hit_lines and lid not in src_direct:
+                    if lid not in direct_hit_lines and lid not in src_direct and lid not in excl_set:
                         lbl = f"{prefix}命中前缀标识 `{seg}`" if is_ocr else f"命中前缀标识 `{seg}`"
                         _add_signal(lid, "ocr_alias" if is_ocr else "shared_segment", lbl, 3.6 if is_ocr else 2.8)
 
@@ -2587,7 +2617,7 @@ def _score_bundle_and_decide(
                     continue
                 for lid, prof in profiles.items():
                     rp = prof["root_path"]
-                    if not rp:
+                    if not rp or lid in excl_set:
                         continue
                     try:
                         root_obj = Path(rp).resolve()
@@ -2603,7 +2633,7 @@ def _score_bundle_and_decide(
             base_f = clean_f.rsplit("/", 1)[-1]
             matched_rel = False
             for lid, prof in profiles.items():
-                if not prof["root_path"]:
+                if not prof["root_path"] or lid in excl_set:
                     continue
                 if "/" in clean_f and (clean_f in prof["rel_files"] or (Path(prof["root_path"]) / clean_f).exists()):
                     lbl = f"{prefix}命中仓库文件 `{clean_f}`" if is_ocr else f"命中仓库文件 `{clean_f}`"
@@ -2614,18 +2644,20 @@ def _score_bundle_and_decide(
                 owners = basename_owners.get(base_f) or set()
                 if len(owners) == 1:
                     lid = next(iter(owners))
-                    lbl = f"{prefix}命中仓库文件 `{base_f}`" if is_ocr else f"命中仓库文件 `{base_f}`"
-                    _add_signal(lid, "ocr_file" if is_ocr else "file_match", lbl, 6.2 if is_ocr else 6.5)
-                    direct_hit_lines.add(lid)
+                    if lid not in excl_set:
+                        lbl = f"{prefix}命中仓库文件 `{base_f}`" if is_ocr else f"命中仓库文件 `{base_f}`"
+                        _add_signal(lid, "ocr_file" if is_ocr else "file_match", lbl, 6.2 if is_ocr else 6.5)
+                        direct_hit_lines.add(lid)
                 elif 1 < len(owners) <= 3:
                     for lid in owners:
-                        lbl = f"{prefix}匹配文件 `{base_f}`" if is_ocr else f"匹配文件 `{base_f}`"
-                        _add_signal(lid, "ocr_file" if is_ocr else "file_match", lbl, 1.8 if is_ocr else 2.0)
+                        if lid not in excl_set:
+                            lbl = f"{prefix}匹配文件 `{base_f}`" if is_ocr else f"匹配文件 `{base_f}`"
+                            _add_signal(lid, "ocr_file" if is_ocr else "file_match", lbl, 1.8 if is_ocr else 2.0)
 
         # 4. Line-scoped routing habits & learned corrections
         for h in habits:
             hit_kws = [kw for kw in h["keywords"] if _match_token_in_text(kw, src_low)]
-            if hit_kws and h["line"] not in src_direct:
+            if hit_kws and h["line"] not in src_direct and h["line"] not in excl_set:
                 lbl = f"{prefix}命中工作习惯「{h['title'] or hit_kws[0]}」" if is_ocr else f"命中工作习惯「{h['title'] or hit_kws[0]}」"
                 _add_signal(h["line"], "ocr_habit" if is_ocr else "habit_match", lbl, 5.2 if is_ocr else 5.5)
                 direct_hit_lines.add(h["line"])
@@ -2865,6 +2897,7 @@ def _score_bundle_and_decide(
     vision_line = ""
     semantic_used = False
     llm_uncertain = False
+    suggested_title = ""
     suggested_flow = ""
     suggested_tier = ""
     suggested_domain = ""
@@ -2915,6 +2948,7 @@ def _score_bundle_and_decide(
                 vision_used = mode == "vision"
                 semantic_used = mode == "semantic"
                 dispatch_mode = "multimodal_model" if vision_used else "semantic_model"
+                suggested_title = llm_res.get("suggested_title", "")
                 suggested_flow = str(llm_res.get("suggested_flow") or "")
                 suggested_tier = str(llm_res.get("suggested_tier") or "")
                 suggested_domain = str(llm_res.get("suggested_domain") or "")
@@ -2928,7 +2962,7 @@ def _score_bundle_and_decide(
                 llm_reason = str(llm_res.get("reason") or "").strip()
                 # A weak visual guess used to score 5.5 by itself, above the 5.2
                 # high-confidence cutoff. Treat it as uncertain, preserving independent evidence.
-                if llm_line in scores and llm_conf >= (0.75 if vision_used else 0.55):
+                if llm_line in scores and llm_line not in excl_set and llm_conf >= (0.75 if vision_used else 0.55):
                     if vision_used:
                         vision_line = llm_line
                     sig_kind = "vision_llm" if vision_used else "semantic_llm"
@@ -3077,6 +3111,7 @@ def _score_bundle_and_decide(
         "vision_used": vision_used,
         "semantic_used": semantic_used,
         "dispatch_mode": dispatch_mode,
+        "suggested_title": suggested_title,
         "suggested_flow": suggested_flow,
         "suggested_tier": suggested_tier,
         "suggested_domain": suggested_domain,
@@ -3239,6 +3274,7 @@ def analyze_line_routing(
     provider_cfg: dict | None = None,
     chat_fn: Any = None,
     cli_runner_fn: Any = None,
+    excluded_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Analyze project line + flow/tier *before* dispatching.
 
@@ -3296,6 +3332,7 @@ def analyze_line_routing(
         cli_runner_fn=cli_runner_fn,
         recent_thread=recent_th,
         recent_active=recent_act,
+        excluded_lines=excluded_lines,
     )
 
 
@@ -3321,6 +3358,7 @@ def analyze_line_routing_outside_tx(
     model_params: dict | None = None,
     chat_fn: Any = None,
     cli_runner_fn: Any = None,
+    excluded_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Score outside DB locks. Reuse caller-provided OCR (even empty) and the current
     turn's optional {line, confidence, reason} vision result without a second model call.
@@ -3371,6 +3409,7 @@ def analyze_line_routing_outside_tx(
         cli_runner_fn=cli_runner_fn,
         recent_thread=recent_th,
         recent_active=recent_act,
+        excluded_lines=excluded_lines,
     )
 
 
@@ -3554,7 +3593,11 @@ def reassign_task_line(
         }
 
     stamp = now()
-    db.execute("UPDATE candidates SET line=? WHERE id=?", (new_line, clean_id))
+    # Moving a pending draft changes the scope the user is confirming.
+    db.execute("""
+        UPDATE candidates SET line=?, version=version+CASE WHEN status='pending' THEN 1 ELSE 0 END
+        WHERE id=?
+    """, (new_line, clean_id))
     if task_row:
         db.execute("UPDATE tasks SET line=?, updated=? WHERE id=?", (new_line, stamp, clean_id))
 
@@ -3689,13 +3732,17 @@ def reassign_task_line(
                     if c.get("attention"):
                         is_attention_msg = True
                     if str(c.get("kind") or "") == "candidate":
-                        is_candidate_card = True
+                        if task_row:
+                            c["kind"] = "task"
+                            c.pop("note", None)
+                        else:
+                            is_candidate_card = True
                     touched = True
             if touched:
                 new_content = str(m["content"] or "")
                 if not is_attention_msg:
                     if is_candidate_card:
-                        new_content = f"好哒，已经帮你把这份任务草案改派到 **{new_name}** 啦～ 核对没问题点下面确认我就马上开跑。"
+                        new_content = f"已将任务草案改派到 **{new_name}**。"
                     else:
                         new_content = f"好哒，已经帮你把这件事改派到 **{new_name}** 啦～ 以后遇到类似的我会记得优先归到这边，进度我继续帮你盯着。"
                 db.execute(

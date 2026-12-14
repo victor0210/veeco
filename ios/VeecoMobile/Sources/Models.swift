@@ -44,12 +44,74 @@ enum ActiveChannel: String, Codable, Sendable {
     }
 }
 
-struct HostProfile: Codable, Equatable, Sendable {
+struct HostProfile: Codable, Equatable, Identifiable, Sendable {
+    var hostID: String
     var hostname: String
     var lanURL: String
     var tailscaleURL: String
     var certSHA256: String
     var preference: EndpointPreference
+
+    var id: String { stableID }
+
+    var stableID: String {
+        let trimmed = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return Self.computeStableID(hostname: hostname, lanURL: lanURL, tailscaleURL: tailscaleURL, certSHA256: certSHA256)
+    }
+
+    static func computeStableID(hostname: String, lanURL: String, tailscaleURL: String, certSHA256: String) -> String {
+        let fp = certSHA256.lowercased().filter { $0.isHexDigit }
+        if fp.count >= 16 {
+            return "fp_\(fp.prefix(24))"
+        }
+        let raw = "\(lanURL.lowercased())|\(tailscaleURL.lowercased())|\(hostname.lowercased())"
+        let clean = raw.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
+        let compact = clean.replacingOccurrences(of: "__+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return compact.isEmpty ? "host_default" : String(compact.prefix(48))
+    }
+
+    init(
+        hostID: String = "",
+        hostname: String,
+        lanURL: String,
+        tailscaleURL: String,
+        certSHA256: String,
+        preference: EndpointPreference
+    ) {
+        self.hostname = hostname
+        self.lanURL = lanURL
+        self.tailscaleURL = tailscaleURL
+        self.certSHA256 = certSHA256
+        self.preference = preference
+        let cleanID = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostID = cleanID.isEmpty
+            ? Self.computeStableID(hostname: hostname, lanURL: lanURL, tailscaleURL: tailscaleURL, certSHA256: certSHA256)
+            : cleanID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hostID, hostname, lanURL, tailscaleURL, certSHA256, preference
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedHost = (try? c.decode(String.self, forKey: .hostname)) ?? "Veeco Mac"
+        let decodedLan = (try? c.decode(String.self, forKey: .lanURL)) ?? ""
+        let decodedTs = (try? c.decode(String.self, forKey: .tailscaleURL)) ?? ""
+        let decodedCert = (try? c.decode(String.self, forKey: .certSHA256)) ?? ""
+        let decodedPref = (try? c.decode(EndpointPreference.self, forKey: .preference)) ?? .auto
+        let decodedID = ((try? c.decode(String.self, forKey: .hostID)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.hostname = decodedHost
+        self.lanURL = decodedLan
+        self.tailscaleURL = decodedTs
+        self.certSHA256 = decodedCert
+        self.preference = decodedPref
+        self.hostID = decodedID.isEmpty
+            ? Self.computeStableID(hostname: decodedHost, lanURL: decodedLan, tailscaleURL: decodedTs, certSHA256: decodedCert)
+            : decodedID
+    }
 
     var remoteURL: String {
         get { tailscaleURL }
@@ -78,6 +140,18 @@ struct HostProfile: Codable, Equatable, Sendable {
         }
         return .cloudflare
     }
+}
+
+struct CrossHostAttentionItem: Identifiable, Equatable, Sendable {
+    var id: String { "\(hostID):\(kind):\(itemID)" }
+    var hostID: String
+    var hostName: String
+    var kind: String // "task" | "candidate"
+    var itemID: String
+    var title: String
+    var subtitle: String
+    var badge: String
+    var updatedAt: Int
 }
 
 enum RelayEndpoint {
@@ -2235,6 +2309,7 @@ struct GoalItem: Codable, Identifiable, Equatable, Hashable, Sendable {
 
     var statusDisplayLabel: String {
         switch status.lowercased() {
+        case "planning", "draft": return "方案共创中"
         case "active", "running": return "推进中"
         case "blocked": return "受阻"
         case "review": return "待审阅"

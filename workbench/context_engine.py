@@ -494,13 +494,16 @@ def load_working_state(db, thread_id: str) -> tuple[int, dict[str, Any]]:
 
 
 def _binding_valid(scope, line_id: str, saved_binding: str) -> bool:
-    if not line_id:
+    if not line_id or line_id == "personal":
         return True
     if not scope:
         return True
     if line_id not in scope.projects:
         return False
-    return not saved_binding or saved_binding == scope.binding(line_id)
+    if saved_binding:
+        return saved_binding == scope.binding(line_id)
+    _, r_path, l_gen = scope.projects[line_id]
+    return int(l_gen or 0) <= (1 if str(r_path or "").strip() else 0)
 
 
 def build_prompt_working_memory_view(
@@ -571,19 +574,26 @@ def build_prompt_working_memory_view(
             if isinstance(sh, dict) and str(sh.get("consumed_by") or "") in discarded_cids:
                 sh["consumed_by"] = ""
 
+    cur_owner = str(getattr(scope, "owner", "") or "") if scope else ""
+    cur_bot = str(getattr(scope, "bot", "") or "") if scope else ""
     visible_topics: dict[str, dict[str, Any]] = {}
     for tid, tp in topics_raw.items():
         if not isinstance(tp, dict) or tp.get("focus_state") == "cancelled":
             continue
         t_line = str(tp.get("line_id") or "")
         t_bind = str(tp.get("line_binding") or "")
+        t_owner = str(tp.get("scope_owner") or "")
         t_age = now_ts - int(tp.get("updated_at") or 0)
         if t_age < 0 or t_age > VISIBLE_THREAD_WINDOW_SEC:
             continue
         if locked_line:
             if t_line != locked_line or not _binding_valid(scope, t_line, t_bind):
                 continue
+            if cur_bot in ("", "legacy") and t_owner and cur_owner and t_owner != cur_owner:
+                continue
         else:
+            if t_owner and cur_owner and t_owner != cur_owner:
+                continue
             if t_line and (t_line not in by_id or not _binding_valid(scope, t_line, t_bind)):
                 continue
         visible_topics[tid] = tp
@@ -594,23 +604,89 @@ def build_prompt_working_memory_view(
         if newest.get("focus_state") == "active":
             active_ids = [str(newest["topic_id"])]
 
+    single_offer = None
+    visible_offers_raw: dict[str, dict[str, Any]] = {}
     visible_offers: list[dict[str, Any]] = []
     for oid, off in offers_raw.items():
         if not isinstance(off, dict) or off.get("status") != "pending":
             continue
         o_line = str(off.get("line_id") or "")
         o_bind = str(off.get("line_binding") or "")
+        o_owner = str(off.get("scope_owner") or "")
         o_age = now_ts - int(off.get("created_at") or 0)
         if o_age < 0 or o_age > VISIBLE_THREAD_WINDOW_SEC:
             continue
+        is_project_choice = off.get("kind") in ("draft_project", "inspect_project")
+        locked_choice_match = False
         if locked_line:
-            if o_line != locked_line or not _binding_valid(scope, o_line, o_bind):
+            if o_line:
+                if o_line != locked_line or not _binding_valid(scope, o_line, o_bind):
+                    continue
+                if cur_bot in ("", "legacy") and o_owner and cur_owner and o_owner != cur_owner:
+                    continue
+            elif is_project_choice:
+                if cur_bot in ("", "legacy") and o_owner and cur_owner and o_owner != cur_owner:
+                    continue
+                c_ids = set(
+                    off.get("choice_ids")
+                    or [str(op.get("option_id") or "") for op in (off.get("options") or ()) if isinstance(op, dict)]
+                )
+                if locked_line not in c_ids:
+                    continue
+                pres_mid = str(off.get("presented_in_msg") or "")
+                if pres_mid and o_owner != cur_owner:
+                    rec_r = db.execute("SELECT result FROM secretary_turns WHERE reply=?", (pres_mid,)).fetchone()
+                    if rec_r and str(rec_r[0] or "") != "ok":
+                        continue
+                off_binds = off.get("bindings")
+                if isinstance(off_binds, dict) and off_binds:
+                    if scope and (locked_line not in scope.projects or off_binds.get(locked_line) != scope.binding(locked_line)):
+                        continue
+                elif scope:
+                    if locked_line not in scope.projects:
+                        continue
+                    _, r_path, l_gen = scope.projects[locked_line]
+                    if int(l_gen or 0) > (1 if str(r_path or "").strip() else 0):
+                        continue
+                locked_choice_match = True
+            else:
                 continue
         else:
+            if o_owner and cur_owner and o_owner != cur_owner:
+                continue
             if o_line and (o_line not in by_id or not _binding_valid(scope, o_line, o_bind)):
                 continue
+        if off.get("kind") == "task_offer":
+            # Filtered history can skip a private turn. Require physical adjacency
+            # to the current question, plus a successful receipt in this Bot scope.
+            if (not scope or o_line not in by_id or o_owner != cur_owner
+                    or o_age > ACTIVE_CONTINUITY_SEC or not o_bind
+                    or o_bind != scope.binding(o_line)):
+                continue
+            previous = db.execute("""
+                SELECT s.reply FROM secretary_turns s
+                WHERE s.reply=? AND s.bot=? AND s.owner=? AND s.intent='chat' AND s.result='ok'
+                  AND s.reply=(SELECT id FROM agent_messages WHERE thread=? AND rowid <
+                      (SELECT rowid FROM agent_messages WHERE id=? AND thread=? AND role='user')
+                      ORDER BY rowid DESC LIMIT 1)
+            """, (off["presented_in_msg"], cur_bot, cur_owner, thread_id, scope.question, thread_id)).fetchone()
+            if previous:
+                visible_offers_raw[oid] = off
+                single_offer = {"offer_id": oid, "项目": by_id[o_line]["name"], "提议": off["question"]}
+            continue
+        visible_offers_raw[oid] = off
         opts = off.get("options") or []
-        if isinstance(opts, list) and opts:
+        if locked_choice_match and locked_line in by_id:
+            visible_offers.append({
+                "offer_id": oid,
+                "topic_id": str(off.get("topic_id") or ""),
+                "项目": by_id[locked_line]["name"],
+                "问题": str(off.get("question") or "")[:140],
+                "选项": [{"序号": 1, "内容": str(by_id[locked_line]["name"])[:100]}],
+            })
+        elif isinstance(opts, list) and opts:
+            pres_cnt = int(off.get("presented_count") or 0)
+            cap_n = min(6, pres_cnt) if (is_project_choice and pres_cnt > 0) else 6
             visible_offers.append({
                 "offer_id": oid,
                 "topic_id": str(off.get("topic_id") or ""),
@@ -618,24 +694,40 @@ def build_prompt_working_memory_view(
                 "问题": str(off.get("question") or "")[:140],
                 "选项": [
                     {"序号": int(op.get("idx") or i + 1), "内容": str(op.get("label") or "")[:100]}
-                    for i, op in enumerate(opts[:6]) if isinstance(op, dict)
+                    for i, op in enumerate(opts[:cap_n]) if isinstance(op, dict)
                 ],
             })
 
+    visible_shelf_raw: dict[str, dict[str, Any]] = {}
     visible_shelf: list[dict[str, Any]] = []
     for aid, sh in shelf_raw.items():
-        if not isinstance(sh, dict) or sh.get("consumed_by"):
+        if not isinstance(sh, dict):
             continue
-        s_line = str(sh.get("inferred_line") or sh.get("upload_line") or "")
+        s_inf = str(sh.get("inferred_line") or "")
+        s_up = str(sh.get("upload_line") or "")
+        s_line = s_inf or s_up
+        s_bind = str(sh.get("line_binding") or "")
+        s_owner = str(sh.get("scope_owner") or "")
         s_age = now_ts - int(sh.get("created_at") or 0)
         if s_age < 0 or s_age > VISIBLE_THREAD_WINDOW_SEC:
+            continue
+        if s_inf and s_inf != "personal" and not _binding_valid(scope, s_inf, s_bind):
             continue
         if locked_line:
             if s_line not in (locked_line,) and str(sh.get("scope_locked") or "") != locked_line:
                 continue
+            if not _binding_valid(scope, locked_line, s_bind if s_inf == locked_line else ""):
+                continue
+            if cur_bot in ("", "legacy") and s_owner and cur_owner and s_owner != cur_owner:
+                continue
         else:
+            if s_owner and cur_owner and s_owner != cur_owner:
+                continue
             if s_line and s_line != "personal" and s_line not in by_id:
                 continue
+        visible_shelf_raw[aid] = sh
+        if sh.get("consumed_by"):
+            continue
         visible_shelf.append({
             "id": str(aid),
             "kind": str(sh.get("kind") or "file"),
@@ -672,6 +764,8 @@ def build_prompt_working_memory_view(
 
     if active_frames:
         prompt_view["当前活跃话题"] = active_frames[:2]
+    if single_offer:
+        prompt_view["上一轮任务提议"] = single_offer
     if visible_offers:
         prompt_view["待用户确认选项"] = visible_offers[:2]
     if visible_shelf:
@@ -697,7 +791,13 @@ def build_prompt_working_memory_view(
         if locked_line:
             if s_line != locked_line or not _binding_valid(scope, s_line, s_bind):
                 continue
+            raw_tp_s = topics_raw.get(stid) or {}
+            if cur_bot in ("", "legacy") and raw_tp_s.get("scope_owner") and cur_owner and raw_tp_s.get("scope_owner") != cur_owner:
+                continue
         else:
+            raw_tp_s = topics_raw.get(stid) or {}
+            if raw_tp_s.get("scope_owner") and cur_owner and raw_tp_s.get("scope_owner") != cur_owner:
+                continue
             if s_line and (s_line not in by_id or not _binding_valid(scope, s_line, s_bind)):
                 continue
         # Precedence rule (MAJOR-2): if L2 has a newer revision for this topic, skip stale L3 summary
@@ -716,7 +816,15 @@ def build_prompt_working_memory_view(
         if len(summaries_out) >= 4:
             break
 
-    return state, prompt_view, summaries_out
+    filtered_state = {
+        **state,
+        "topics": visible_topics,
+        "active_topic_ids": active_ids,
+        "open_offers": visible_offers_raw,
+        "artifact_shelf": visible_shelf_raw,
+        "raw_artifact_shelf": shelf_raw,
+    }
+    return filtered_state, prompt_view, summaries_out
 
 
 def unconsumed_dialogue_segment(
@@ -793,6 +901,15 @@ def extract_structured_options_from_reply(reply_text: str, *, intent: str = "") 
         or re.search(r"①.{0,8}②", trailing_after)
     )
     if is_clarify or has_question_mark or has_ordinal_solicitation:
+        # Structured analytical findings (nested sub-bullets, heading colons, or multi-line trailing prose)
+        # are explanations rather than compact mutually-exclusive action choices.
+        if any(re.match(r"^\s*[-*•·]\s+", ln) for ln in lines[first_line_idx:]):
+            return []
+        if any(str(item.get("label") or "").rstrip("*_ \t").endswith((":", "：")) for item in found):
+            return []
+        non_empty_after = [ln.strip() for ln in lines[last_line_idx + 1:] if ln.strip()]
+        if not is_clarify and len(non_empty_after) > 1:
+            return []
         return found
     return []
 
@@ -843,6 +960,26 @@ def check_multi_option_offer_ambiguity(
             return f"当前共有 {len(opts)} 个待选方案（{opt_summary}），请确认要采用哪一项？"
         return None
 
+    all_op_bgs = [_bigrams(_norm_alnum_text(str(op.get("label") or ""))) for op in opts]
+    all_op_units = [_semantic_units(str(op.get("label") or "")) for op in opts]
+    common_bg = set.intersection(*all_op_bgs) if all_op_bgs else set()
+    common_units = set.intersection(*all_op_units) if all_op_units else set()
+    dist_profiles = [(op_bg - common_bg, op_u - common_units) for op_bg, op_u in zip(all_op_bgs, all_op_units)]
+    if (
+        latest_off.get("offer_source") == "heuristic"
+        and not any(bool(op.get("destructive")) for op in opts)
+        and draft_summary
+    ):
+        sum_bg = _bigrams(_norm_alnum_text(draft_summary))
+        sum_units = _semantic_units(draft_summary)
+        joint_ok = all(
+            (len(d_bg) >= 2 or len(d_u) >= 2)
+            and (len(sum_bg & d_bg) >= 2 or len(sum_units & d_u) >= 2)
+            for d_bg, d_u in dist_profiles
+        )
+        if joint_ok:
+            return None
+
     clean_u = str(user_text or "").strip()
     norm_u = _norm_alnum_text(clean_u)
     # 1. Pure symbol / emoji affirmation (e.g. "👍", "👌！") has zero alnum selection signal
@@ -877,8 +1014,11 @@ def check_multi_option_offer_ambiguity(
     if draft_summary:
         sum_bg = _bigrams(_norm_alnum_text(draft_summary))
         sum_units = _semantic_units(draft_summary)
-        for _, op_bg, op_units in opt_profiles:
-            if len((sum_bg & op_bg) - u_bg) >= 2 or len((sum_units & op_units) - u_units) >= 2:
+        is_heur = latest_off.get("offer_source") == "heuristic"
+        bg_thresh = 4 if is_heur else 2
+        unit_thresh = 3 if is_heur else 2
+        for d_bg, d_u in dist_profiles:
+            if len((sum_bg & d_bg) - u_bg) >= bg_thresh or len((sum_units & d_u) - u_units) >= unit_thresh:
                 return f"上轮包含多个互斥方案（{opt_summary}），请明确指定采用哪一项？"
     return None
 
@@ -922,6 +1062,8 @@ def reduce_turn_state(
     req_tid = str(td.get("topic_id") or "").strip()
     eff_line = str(resolved_line or (getattr(scope, "locked", "") if scope else "") or "").strip()
     eff_binding = scope.binding(eff_line) if (scope and eff_line and eff_line in scope.projects) else ""
+    cur_scope_owner = str(getattr(scope, "owner", "") or "") if scope else ""
+    cur_scope_locked = str(getattr(scope, "locked", "") or "") if scope else ""
 
     if isinstance(reply_lang, str) and reply_lang.strip():
         state["reply_language_pref"] = reply_lang.strip()[:24]
@@ -944,7 +1086,9 @@ def reduce_turn_state(
             "source_msg_id": user_msg_id,
             "upload_line": str(att.get("source_line") or att.get("line") or "personal"),
             "inferred_line": eff_line if eff_line not in ("", "personal") else "",
-            "scope_locked": str(getattr(scope, "locked", "") or "") if scope else "",
+            "line_binding": eff_binding if eff_line not in ("", "personal") else "",
+            "scope_locked": cur_scope_locked,
+            "scope_owner": cur_scope_owner,
             "consumed_by": card_id if (card_id and aid in consumed_set) else "",
             "created_at": stamp,
         }
@@ -952,16 +1096,27 @@ def reduce_turn_state(
         for aid in consumed_set:
             if aid in shelf and isinstance(shelf[aid], dict):
                 shelf[aid]["consumed_by"] = card_id
+                if eff_line and eff_line != "personal" and not shelf[aid].get("inferred_line"):
+                    shelf[aid]["inferred_line"] = eff_line
+                    shelf[aid]["line_binding"] = eff_binding
 
     # 2. Resolve or create target TopicFrame
     target_tid = ""
+    has_unscoped_choice_card = bool(
+        not eff_line
+        and any(isinstance(c, dict) and c.get("kind") in ("draft_project", "inspect_project") for c in (cards or ()))
+    )
     if req_tid and req_tid in topics:
         target_tid = req_tid
     elif t_op != "new":
         # Prefer active topic matching eff_line (or empty line if unlocking/continuing)
         for tid in active_ids:
             tp = topics.get(tid) or {}
-            if not eff_line or tp.get("line_id") in ("", eff_line):
+            if has_unscoped_choice_card:
+                if not tp.get("line_id"):
+                    target_tid = tid
+                    break
+            elif not eff_line or tp.get("line_id") in ("", eff_line):
                 target_tid = tid
                 break
         if not target_tid and eff_line:
@@ -991,6 +1146,8 @@ def reduce_turn_state(
                 "focus_state": "active",
                 "line_id": eff_line,
                 "line_binding": eff_binding,
+                "scope_owner": cur_scope_owner,
+                "scope_locked": cur_scope_locked,
                 "source_rev": next_rev,
                 "committed_spec": {"goal": "", "constraints": [], "draft_only": False, "updated_by_msg": ""},
                 "hypotheses": [],
@@ -1060,6 +1217,9 @@ def reduce_turn_state(
             tp["focus_state"] = "active"
             tp["source_rev"] = next_rev
             tp["updated_at"] = stamp
+            if cur_scope_owner:
+                tp["scope_owner"] = cur_scope_owner
+                tp["scope_locked"] = cur_scope_locked
             if eff_line:
                 tp["line_id"] = eff_line
                 tp["line_binding"] = eff_binding
@@ -1094,18 +1254,32 @@ def reduce_turn_state(
                         off["status"] = "accepted"
                 _upsert_deterministic_topic_summary(db, thread_id, tp, next_rev, stamp)
 
-    # 3. Register new OpenOffer when multi-option proposal or choice card is emitted
+    # A single task offer is valid only for the immediate reply, even on a topic switch.
+    for off in offers.values():
+        if isinstance(off, dict) and off.get("kind") == "task_offer" and off.get("status") == "pending":
+            off["status"] = "superseded"
+
+    # 3. Register a new OpenOffer for the visible proposal or choice card.
     choice_card = next(
         (c for c in (cards or ()) if isinstance(c, dict) and c.get("kind") in ("draft_project", "inspect_project")),
         None,
     )
-    if intent == "select":
+    if not choice_card and (intent == "select" or (eff_line and intent in ("execute", "goal", "inspect"))):
         for off in offers.values():
-            if isinstance(off, dict) and off.get("kind") in ("draft_project", "inspect_project") and off.get("status") == "pending":
+            if (
+                isinstance(off, dict)
+                and off.get("kind") in ("draft_project", "inspect_project")
+                and off.get("status") == "pending"
+                and str(off.get("line_id") or "") in ("", eff_line)
+            ):
                 off["status"] = "accepted"
     if choice_card:
-        vis = choice_card.get("presented", choice_card.get("choices") or [])
-        if isinstance(vis, list) and vis:
+        all_choices = [p for p in (choice_card.get("choices") or ()) if isinstance(p, dict) and p.get("id")]
+        raw_vis = choice_card.get("presented", all_choices)
+        vis = [p for p in (raw_vis if isinstance(raw_vis, list) else []) if isinstance(p, dict) and p.get("id")]
+        vis_ids = {str(p["id"]) for p in vis}
+        ordered_opts = [*vis, *[p for p in all_choices if str(p["id"]) not in vis_ids]]
+        if ordered_opts:
             oid = f"off_{uid()[:10]}"
             offers[oid] = {
                 "offer_id": oid,
@@ -1113,11 +1287,20 @@ def reduce_turn_state(
                 "kind": str(choice_card["kind"]),
                 "line_id": eff_line,
                 "line_binding": eff_binding,
+                "scope_owner": cur_scope_owner,
+                "scope_locked": cur_scope_locked,
                 "presented_in_msg": asst_msg_id,
+                "presented_count": len(vis),
+                "choice_ids": [str(p["id"]) for p in all_choices[:32]],
+                "bindings": {
+                    str(k): str(v)
+                    for k, v in (choice_card.get("bindings") or {}).items()
+                    if k and isinstance(v, str)
+                },
                 "question": redact_sensitive_text(reply_text)[:160],
                 "options": [
                     {"idx": i + 1, "option_id": str(p.get("id") or f"p_{i+1}"), "label": str(p.get("name") or ""), "destructive": False}
-                    for i, p in enumerate(vis[:6]) if isinstance(p, dict)
+                    for i, p in enumerate(ordered_opts[:24])
                 ],
                 "status": "pending",
                 "created_at": stamp,
@@ -1125,6 +1308,7 @@ def reduce_turn_state(
     elif intent in ("chat", "clarify"):
         parsed_opts: list[dict[str, Any]] = []
         raw_opts = offer_options if isinstance(offer_options, list) else (td.get("offer_options") if isinstance(td.get("offer_options"), list) else None)
+        offer_source = "model" if (isinstance(raw_opts, list) and len(raw_opts) >= 2) else ""
         if isinstance(raw_opts, list) and len(raw_opts) >= 2:
             for i, item in enumerate(raw_opts[:6]):
                 if isinstance(item, dict):
@@ -1140,8 +1324,25 @@ def reduce_turn_state(
                         "label": redact_sensitive_text(lbl)[:140],
                         "destructive": destr,
                     })
-        if len(parsed_opts) < 2:
+        quote = td.get("task_offer")
+        # An explicit empty list suppresses inference on ordinary explanations.
+        # A proposed action must still be checked for conflicting visible choices.
+        if raw_opts is None or (not raw_opts and quote):
             parsed_opts = extract_structured_options_from_reply(reply_text, intent=intent)
+            if len(parsed_opts) >= 2:
+                offer_source = "heuristic"
+        if (intent == "chat" and not cards and not raw_opts and len(parsed_opts) < 2
+                and t_op not in ("hypothesis", "cancel", "compare")
+                and eff_binding and eff_line != "personal" and cur_scope_owner
+                and isinstance(quote, str) and 0 < len(quote.strip()) <= 400 and quote.strip() in reply_text
+                and redact_sensitive_text(quote.strip()) == quote.strip()):
+            oid = f"off_{uid()[:10]}"
+            offers[oid] = {
+                "offer_id": oid, "topic_id": target_tid, "kind": "task_offer",
+                "line_id": eff_line, "line_binding": eff_binding, "scope_owner": cur_scope_owner,
+                "presented_in_msg": asst_msg_id, "question": quote.strip(),
+                "status": "pending", "created_at": stamp,
+            }
         if len(parsed_opts) >= 2:
             # Supersede older action_proposal offers on the same topic
             for off in offers.values():
@@ -1152,8 +1353,11 @@ def reduce_turn_state(
                 "offer_id": oid,
                 "topic_id": target_tid,
                 "kind": "action_proposal",
+                "offer_source": offer_source or "model",
                 "line_id": eff_line,
                 "line_binding": eff_binding,
+                "scope_owner": cur_scope_owner,
+                "scope_locked": cur_scope_locked,
                 "presented_in_msg": asst_msg_id,
                 "question": redact_sensitive_text(reply_text[-180:])[:180],
                 "options": parsed_opts,
@@ -1186,6 +1390,71 @@ def reduce_turn_state(
         open_offers=offers,
         artifact_shelf=shelf,
     )
+    bot_id = str(getattr(scope, "bot", "") or "") if scope else ""
+    db.execute(
+        """INSERT INTO secretary_working_state(thread_id, bot, revision, state_json, updated_at)
+           VALUES(?,?,?,?,?)
+           ON CONFLICT(thread_id) DO UPDATE SET
+             bot=excluded.bot,
+             revision=excluded.revision,
+             state_json=excluded.state_json,
+             updated_at=excluded.updated_at""",
+        (thread_id, bot_id, next_rev, pack(state), stamp),
+    )
+
+
+def settle_foreign_draft_working_state(
+    db,
+    *,
+    thread_id: str,
+    scope,
+    cards: Sequence[dict[str, Any]],
+    resolved_line: str,
+    bound_attachment_ids: Sequence[str],
+    now_ts: int | None = None,
+) -> None:
+    """Mark consumed shelf attachments and accepted offers without writing foreign text into TopicFrame."""
+    if not thread_id:
+        return
+    card_id = ""
+    for c in (cards or ()):
+        if isinstance(c, dict) and not c.get("passive") and c.get("kind") in ("task", "candidate") and c.get("id"):
+            card_id = str(c["id"])
+            break
+    if not card_id:
+        return
+    rev, state = load_working_state(db, thread_id)
+    if not rev:
+        return
+    shelf: dict[str, dict[str, Any]] = dict(state.get("artifact_shelf") or {})
+    offers: dict[str, dict[str, Any]] = dict(state.get("open_offers") or {})
+    eff_line = str(resolved_line or (getattr(scope, "locked", "") if scope else "") or "").strip()
+    eff_binding = scope.binding(eff_line) if (scope and eff_line and eff_line in scope.projects) else ""
+    changed = False
+    for aid in (bound_attachment_ids or ()):
+        clean_aid = str(aid or "")
+        if clean_aid and clean_aid in shelf and isinstance(shelf[clean_aid], dict):
+            if shelf[clean_aid].get("consumed_by") != card_id:
+                shelf[clean_aid]["consumed_by"] = card_id
+                changed = True
+            if eff_line and eff_line != "personal" and not shelf[clean_aid].get("inferred_line"):
+                shelf[clean_aid]["inferred_line"] = eff_line
+                shelf[clean_aid]["line_binding"] = eff_binding
+                changed = True
+    for off in offers.values():
+        if (
+            isinstance(off, dict)
+            and off.get("kind") in ("draft_project", "inspect_project")
+            and off.get("status") == "pending"
+            and str(off.get("line_id") or "") in ("", eff_line)
+        ):
+            off["status"] = "accepted"
+            changed = True
+    if not changed:
+        return
+    stamp = int(now_ts or now())
+    next_rev = rev + 1
+    state.update(revision=next_rev, open_offers=offers, artifact_shelf=shelf)
     bot_id = str(getattr(scope, "bot", "") or "") if scope else ""
     db.execute(
         """INSERT INTO secretary_working_state(thread_id, bot, revision, state_json, updated_at)

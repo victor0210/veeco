@@ -61,6 +61,13 @@ def run_verify(out_dir: Path | None = None) -> None:
             smart_routing.save_task_dispatch(
                 db, t_dag, {"tier": "L3", "label": "多阶段编排", "short_label": "L3 编排", "reason": "多阶段研发"}
             )
+            dag_steps = [
+                {"title": "梳理查询", "status": "done", "stage": 0},
+                {"title": "精简查询", "status": "in_progress", "stage": 2},
+                {"title": "更新上下文", "status": "pending", "stage": 2},
+                {"title": "回归验收", "status": "pending", "stage": 3},
+            ]
+            task_todolist.save_todolist(db, t_dag, {"items": dag_steps})
 
             # 2. Single running task with 1/3 shadow steps
             t_single = create_candidate(
@@ -157,6 +164,7 @@ def run_verify(out_dir: Path | None = None) -> None:
             )
 
             secretary_prep.sync_matters_from_sources(db, store_root=store.root)
+            dag_id = secretary_store.find_matter_by_link(db, "task", t_dag)["id"]
             m_done = secretary_store.find_matter_by_link(db, "task", t_done)
             assert m_done is not None
             secretary_prep.auto_verify_matter(db, m_done["id"], expected_revision=m_done["revision"])
@@ -234,16 +242,44 @@ def run_verify(out_dir: Path | None = None) -> None:
                 )
                 assert qv_geom["pinRight"] <= qv_geom["qvLeft"] - 1, f"Pin button overlaps quick-verify button: {qv_geom}"
 
-                dag_row = rail.locator(".bot-matter-row.has-tree", has_text="我在想这种东西感觉好像不需要那么复杂的查询").first
+                # Display titles can be summarized independently of the original task.
+                dag_selector = f'.bot-matter-row.has-tree[data-matter="{dag_id}"]'
+                dag_row = rail.locator(dag_selector)
+                running_group = rail.locator('[data-bot-key="grp:running"]')
+                running_color = running_group.locator(".bot-grp-glyph .bg-st-ico.is-running").evaluate(
+                    "el => getComputedStyle(el).color"
+                )
+                expect(dag_row.locator(".bg-st-ico.is-running")).to_have_count(0)
                 dag_row.hover()
                 dag_row.locator(".bot-row-pin-btn").click()
                 expect(pinned_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
                 # Expand pinned DAG row's stage tree right inside «已置顶»
-                pinned_dag = pinned_grp.locator(".bot-matter-row.has-tree", has_text="我在想这种东西感觉好像不需要那么复杂的查询").first
+                pinned_dag = pinned_grp.locator(dag_selector)
+                spinner = pinned_dag.locator(".bg-st-ico.is-running")
+                expect(spinner).to_be_visible()
+                expect(spinner).to_have_css("color", running_color)
+                expect(pinned_grp.locator(".bot-row-live-ico")).to_have_css("color", running_color)
+                pinned_title = pinned_dag.locator(".bot-row-title")
+                expect(pinned_title).to_have_css("white-space", "nowrap")
+                expect(pinned_title).to_have_css("text-overflow", "ellipsis")
+                assert pinned_title.evaluate("el => el.scrollWidth > el.clientWidth && el.clientWidth > 0")
                 caret = pinned_dag.locator(".bot-tree-caret-btn")
                 if caret.get_attribute("aria-expanded") != "true":
                     caret.click()
                 expect(pinned_grp.locator(".bot-tree-children")).to_be_visible()
+                stage = pinned_grp.locator(".bot-tree-stage-row")
+                first = pinned_grp.locator(".bot-tree-child", has_text="精简查询")
+                second = pinned_grp.locator(".bot-tree-child", has_text="更新上下文")
+                live = ".bot-row-glyph.is-live .a2ui-live-glyph"
+                expect(stage.locator(live)).to_be_visible()
+                expect(first.locator(live)).to_have_css("color", running_color)
+                expect(second.locator(".is-sem-wait")).to_be_visible()
+                expect(pinned_grp.locator(".bot-tree-child .is-live")).to_have_count(1)
+                caret.click()
+                expect(spinner).to_be_visible()
+                expect(pinned_grp.locator(".bot-tree-children")).to_have_count(0)
+                caret.click()
+                expect(first.locator(live)).to_be_visible()
 
                 # Hover pinned button to show dual-glyph unpin icon state in dark screenshot
                 pinned_single = pinned_grp.locator(".bot-matter-row", has_text="主bot聚焦以后小蓝点没有了呢").first
@@ -262,12 +298,29 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 if out_dir:
                     page.screenshot(path=str(out_dir / "task-pin-dark-pinned-group.png"), animations="disabled")
+                    page.mouse.move(0, 0)
+                    pinned_grp.screenshot(path=str(out_dir / "pinned-running.png"))
+
+                # The next normal poll must move the live marker without a click or reload.
+                with store.tx() as db:
+                    dag_steps[1]["status"] = "done"
+                    dag_steps[2]["status"] = "in_progress"
+                    task_todolist.save_todolist(db, t_dag, {"items": dag_steps})
+                expect(first.locator(".is-status-done")).to_be_visible(timeout=15000)
+                expect(second.locator(live)).to_be_visible()
+                expect(spinner).to_be_visible()
+                expect(pinned_dag.locator(".bot-row-meta")).to_have_text("2/4")
+                if out_dir:
+                    page.evaluate("applyTheme('light'); applyBubbleSkin('auto')")
+                    pinned_grp.screenshot(path=str(out_dir / "pinned-advanced.png"))
+                    page.evaluate("applyTheme('dark'); applyBubbleSkin('codex')")
 
                 # 3) Persistence across page reload
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_function("() => Boolean(data) && botState.loaded")
                 page.wait_for_selector('#botTaskPanel [data-bot-key="grp:pinned"]', timeout=10000)
                 expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("2")
+                expect(spinner).to_be_visible()
 
                 # 4) Bidirectional sync with «最近任务» tab
                 recent_tab = rail.locator('.bgt-rail-tabs [data-cmd="botrailmode"][data-key="recent"]')
@@ -291,6 +344,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(search_inp).to_be_visible()
                 search_inp.fill("查询")
                 expect(rail.locator(".bot-search-item.is-pinned .bot-search-pin")).to_have_count(1)
+                search_title = rail.locator(".bot-search-item.is-pinned .bot-search-item-title")
+                expect(search_title).to_have_css("white-space", "nowrap")
+                expect(search_title).to_have_css("text-overflow", "ellipsis")
                 rail.locator('[data-cmd="botv4searchclear"]').click()
 
                 # Right-click context menu on a task row in Light theme
@@ -317,6 +373,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 done_row.locator(".bot-row-pin-btn").click()
                 expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("3")
                 expect(rail.locator('[data-bot-key="grp:pinned"] .bot-matter-row', has_text="统一左栏与两级设置菜单收口")).to_be_visible()
+                expect(pinned_grp.locator(".is-completed-row .bg-st-ico.is-running")).to_have_count(0)
 
                 # Global UI invariants check (zero bare visible <select>, zero inline style in #botTaskPanel, composer alignment <= 1.5px)
                 desktop_invariants = page.evaluate(
@@ -361,12 +418,38 @@ def run_verify(out_dir: Path | None = None) -> None:
                 mob_rail = mob_page.locator("#botTaskPanel")
                 expect(mob_rail).to_be_visible()
                 expect(mob_rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("3")
+                expect(mob_rail.locator(dag_selector).locator(".bot-row-title")).to_have_css("white-space", "nowrap")
+                expect(mob_rail.locator(dag_selector).locator(".bg-st-ico.is-running")).to_be_visible()
+                mob_caret = mob_rail.locator(dag_selector).locator(".bot-tree-caret-btn")
+                if mob_caret.get_attribute("aria-expanded") != "true":
+                    mob_caret.click()
+                expect(mob_rail.locator(".bot-tree-child", has_text="更新上下文").locator(live)).to_be_visible()
                 overflow_px = mob_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
                 assert overflow_px <= 1, f"Mobile horizontal overflow detected: {overflow_px}px"
                 if out_dir:
                     mob_page.screenshot(path=str(out_dir / "task-pin-mobile-390x844.png"), animations="disabled")
 
                 mob_ctx.close()
+                # Parallel work must not disappear behind the four-row stage preview.
+                with store.tx() as db:
+                    parallel = [{"title": f"分支 {n}", "stage": 2, "status": "in_progress"} for n in range(5)]
+                    task_todolist.save_todolist(db, t_dag, {
+                        "items": [dag_steps[0], *parallel, {"title": "等待汇总", "stage": 2}],
+                    })
+                page.evaluate("() => loadBotWorkspace(true, {quiet: true, fresh: true})")
+                if caret.get_attribute("aria-expanded") != "true":
+                    caret.click()
+                expect(pinned_grp.locator(".bot-tree-child .is-live")).to_have_count(5)
+                expect(pinned_grp.locator(".bot-tree-more")).to_contain_text("其余 1 项")
+                with store.tx() as db:
+                    db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now(), t_dag))
+                    db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)",
+                               (t_dag, "查询已精简。", "", now()))
+                page.evaluate("() => loadBotWorkspace(true, {quiet: true, fresh: true})")
+                finished = pinned_grp.locator(f'.bot-matter-row[data-matter="{dag_id}"]')
+                expect(finished).to_be_visible()
+                expect(finished.locator(".bg-st-ico.is-running, .bot-row-live-ico")).to_have_count(0)
+                expect(pinned_grp.locator(".bot-tree-child .is-live")).to_have_count(0)
                 ctx.close()
                 browser.close()
         finally:

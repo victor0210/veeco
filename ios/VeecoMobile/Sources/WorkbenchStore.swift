@@ -15,10 +15,11 @@ struct ToastNotice: Identifiable, Equatable, Sendable {
 @Observable
 final class WorkbenchStore {
     let connection: ConnectionManager
-    let api: VeecoAPIClient
+    var api: VeecoAPIClient { connection.api }
     let liveActivity = LiveActivityManager()
 
     var state: WorkbenchState = .empty
+    var crossHostAttention: [CrossHostAttentionItem] = []
     var selectedLineID: String = "" // empty = all lines
     var isRefreshing: Bool = false
     var hasLoadedOnce: Bool = false
@@ -76,7 +77,6 @@ final class WorkbenchStore {
 
     init(connection: ConnectionManager) {
         self.connection = connection
-        self.api = connection.api
         self.hydrateFromLocalCacheIfMatching()
         self.connection.onReadyForSync = { [weak self] in
             await self?.refresh(force: false)
@@ -84,22 +84,29 @@ final class WorkbenchStore {
         self.connection.onProfileUnbound = { [weak self] in
             self?.clearLocalCacheAndResetState()
         }
+        self.connection.onHostSwitched = { [weak self] in
+            guard let self else { return }
+            self.resetInMemoryStateForHostSwitch()
+            self.hydrateFromLocalCacheIfMatching()
+        }
     }
 
     private var currentCacheHostKey: String {
         guard let p = connection.profile else { return "" }
-        return "\(p.hostname)|\(p.lanURL)|\(p.tailscaleURL)|\(p.normalizedFingerprint.prefix(16))"
+        return "\(p.stableID)|\(p.hostname)|\(p.lanURL)|\(p.tailscaleURL)|\(p.normalizedFingerprint.prefix(16))"
     }
 
-    private nonisolated static func snapshotCacheFileURL() -> URL? {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("veeco-workbench-cache-v1.json")
+    private nonisolated static func snapshotCacheFileURL(hostID: String = "default") -> URL? {
+        let safe = hostID.isEmpty ? "default" : hostID
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("veeco-workbench-cache-\(safe).json")
     }
 
     private func hydrateFromLocalCacheIfMatching() {
         let hostKey = currentCacheHostKey
+        let hid = connection.profile?.stableID ?? "default"
         guard !hostKey.isEmpty,
-              let url = Self.snapshotCacheFileURL(),
+              let url = Self.snapshotCacheFileURL(hostID: hid),
               let data = try? Data(contentsOf: url),
               let snap = try? JSONDecoder().decode(CachedWorkbenchSnapshot.self, from: data),
               snap.hostKey == hostKey else {
@@ -147,14 +154,15 @@ final class WorkbenchStore {
             botThreadETags: persistedThreadETags,
             savedAt: Int(Date().timeIntervalSince1970)
         )
+        let hid = connection.profile?.stableID ?? "default"
         Task.detached(priority: .utility) {
-            guard let url = Self.snapshotCacheFileURL(),
+            guard let url = Self.snapshotCacheFileURL(hostID: hid),
                   let encoded = try? JSONEncoder().encode(snap) else { return }
             try? encoded.write(to: url, options: [.atomic])
         }
     }
 
-    func clearLocalCacheAndResetState() {
+    private func resetInMemoryStateForHostSwitch() {
         lastETag = nil
         botThreadETags.removeAll()
         inFlightBotThreadIDs.removeAll()
@@ -163,6 +171,7 @@ final class WorkbenchStore {
         taskDetailCache.removeAll()
         taskDetailETags.removeAll()
         taskDetailCacheOrder.removeAll()
+        selectedLineID = ""
         state = .empty
         hasLoadedOnce = false
         botMembers = [.defaultMaster]
@@ -172,7 +181,13 @@ final class WorkbenchStore {
         activeThreadID = nil
         activeChatTaskID = nil
         RemoteImageCache.shared.clearAll()
-        if let url = Self.snapshotCacheFileURL() {
+    }
+
+    func clearLocalCacheAndResetState() {
+        let hid = connection.profile?.stableID ?? "default"
+        resetInMemoryStateForHostSwitch()
+        crossHostAttention.removeAll()
+        if let url = Self.snapshotCacheFileURL(hostID: hid) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -318,16 +333,26 @@ final class WorkbenchStore {
                     }
                 }
                 persistLocalCache()
-                // Sync ActivityKit off the critical path so XPC never stalls pull-to-refresh collapse.
+                // Sync ActivityKit and multi-host attention off the critical path
                 Task { [weak self] in
-                    await self?.syncLiveActivity()
+                    guard let self else { return }
+                    await self.syncLiveActivity()
+                    if self.connection.savedHosts.count > 1 {
+                        self.crossHostAttention = await self.connection.pollOtherHostsAttention()
+                    } else if !self.crossHostAttention.isEmpty {
+                        self.crossHostAttention = []
+                    }
                 }
             } else if res.notModified {
                 hasLoadedOnce = true
                 lastError = ""
                 consecutiveRefreshFailures = 0
                 Task { [weak self] in
-                    await self?.syncLiveActivity()
+                    guard let self else { return }
+                    await self.syncLiveActivity()
+                    if self.connection.savedHosts.count > 1 {
+                        self.crossHostAttention = await self.connection.pollOtherHostsAttention()
+                    }
                 }
             }
         } catch VeecoAPIError.unauthorized {

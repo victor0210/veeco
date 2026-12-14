@@ -1515,6 +1515,11 @@ def delete_line(db, line_id: str, *, force: bool = True) -> dict:
     db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"office_layout:{clean_id}", f"pin:line:{clean_id}"))
     from .store import delete_meta_prefix
     delete_meta_prefix(db, f"shared:{clean_id}:")
+    try:
+        from . import browser_auth
+        browser_auth.delete_line_policies(db, clean_id)
+    except Exception:
+        pass
 
     db.execute(
         "DELETE FROM weekly_packets WHERE source IN (SELECT id FROM sources WHERE line=?) OR candidate IN (SELECT id FROM candidates WHERE line=?)",

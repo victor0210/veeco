@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from playwright.sync_api import expect, sync_playwright
-from workbench import goals_plans, line_context, providers, secretary_prep, smart_routing
+from workbench import bot_group, goals_plans, line_context, providers, secretary_prep, smart_routing
 from workbench.server import handler, mutate
 from workbench.store import Store, confirm, create_candidate, digest, now
 
@@ -119,6 +119,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     m["task_id"] = t3_id
             db.execute("UPDATE goal_specs SET milestones_json=? WHERE goal=?", (json.dumps(ms1, ensure_ascii=False), g1_id))
 
+            member = bot_group.create_member(db, {"name": "Nova", "line": "vmeg", "shape": "cloud"}, store_root=store.root)
             # Seed Goal 2 (Personal) & Goal 3 (Org)
             mutate(
                 db,
@@ -143,6 +144,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 {
                     "line": "vmeg",
                     "scope": "org",
+                    "owner_bot_id": member["id"],
                     "title": "vmeg-core 实时翻译稳定性至 99.9%",
                     "start_date": start_d,
                     "due": due_d3,
@@ -200,8 +202,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.locator('.bgt-icon-close[data-cmd="botgoalclosecreate"]').click()
                 page.fill("#agentInput", "/goal 核对桌面安装包")
                 page.locator("#agentSend").click()
-                expect(page.locator(".bgt-proposal-card")).to_be_visible(timeout=8000)
-                page.locator('[data-cmd="botgoalproposalcancel"]').click()
+                expect(page.locator("#bgtCreateIntentInput")).to_be_visible()
+                expect(page.locator("#bgtCreateIntentInput")).to_have_value("核对桌面安装包")
+                page.locator('.bgt-icon-close[data-cmd="botgoalclosecreate"]').click()
                 page.locator('.bgt-rail-tab[data-key="matters"]').click()
 
                 # 1. Right panel Mode A -> Verify `任务` | `专项` tabs & collapsible `个人 / 团队` dimension groups (zero 2nd-layer filter bar)
@@ -215,6 +218,16 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bgt-dir-subbar")).to_have_count(0)
                 expect(page.locator(".bgt-scope-btn")).to_have_count(0)
                 expect(page.locator(".bgt-dir-card")).to_have_count(3)
+
+                # The shared scope picker must update the directory and badge together.
+                page.locator('[data-picker-trigger="botV4LinePicker"]').click()
+                page.locator('#apPopover [data-cmd="botgroupscope"][data-key="current"]').click()
+                expect(page.locator(".bgt-dir-card")).to_have_count(2)
+                expect(goals_tab.locator(".bgt-rail-tab-cnt")).to_have_text("2")
+                page.locator('#apPopover [data-cmd="botgroupscope"][data-key="all"]').click()
+                expect(page.locator(".bgt-dir-card")).to_have_count(3)
+                expect(goals_tab.locator(".bgt-rail-tab-cnt")).to_have_text("3")
+                page.keyboard.press("Escape")
 
                 personal_grp = page.locator('.bgt-dir-grp[data-goal-scope="personal"]')
                 org_grp = page.locator('.bgt-dir-grp[data-goal-scope="org"]')
@@ -325,15 +338,59 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(dp_pop).to_have_count(0)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "impl-create-modal-dark.png"))
+                # Verify selecting a project line in richPicker persists across deferred render / background poll
+                page.locator('[data-picker-trigger="bgtCreateLinePicker"]').click()
+                expect(page.locator('#apPopover')).to_be_visible()
+                page.locator('#apPopover .ap-popover-opt[data-value="veeco"]').click()
+                expect(page.locator('#apPopover')).to_have_count(0)
+                page.evaluate("() => { render({ quietPoll: true, afterInteraction: true }); render(); }")
+                assert page.locator("#bgtCreateLinePicker").input_value() == "veeco", page.locator("#bgtCreateLinePicker").input_value()
+                expect(page.locator('[data-picker-trigger="bgtCreateLinePicker"] .ap-picker-label')).to_have_text("veeco")
+                page.locator('[data-picker-trigger="bgtCreateLinePicker"]').click()
+                page.locator('#apPopover .ap-popover-opt[data-value="personal"]').click()
+                assert page.locator("#bgtCreateLinePicker").input_value() == "personal"
+
                 page.fill("#bgtCreateIntentInput", "打造团队飞书审批联动与自动周报发布目标")
                 page.locator('[data-cmd="botgoalproposesubmit"]').click()
-                expect(page.locator(".bgt-proposal-card")).to_be_visible(timeout=8000)
+                expect(page.locator('[data-bgt-backdrop="create"]')).to_have_count(0, timeout=3000)
+                expect(page.locator(".bgt-coplan-empty")).to_be_visible(timeout=5000)
+                assert page.evaluate("""() => {
+                    return Array.from(document.querySelectorAll('#botTaskPanel select, #bgtTreeViewport select')).filter(s => !s.classList.contains('sr-only') && !s.closest('.is-custom-picker') && s.offsetParent !== null).length;
+                }""") == 0
+                expect(page.locator('#botTaskPanel [style], #bgtTreeViewport [style]')).to_have_count(0)
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "impl-4a-coplan-empty-dark.png"))
+
+                # Draft structured plan from co-planning chat, then test node edit modal + finalize
+                page.locator('.bgt-coplan-empty [data-cmd="botgoaldraftplan"]').click()
+                expect(page.locator("#bgtTreeBoard")).to_be_visible(timeout=5000)
+                expect(page.locator(".bgt-plan-banner")).to_be_visible(timeout=5000)
+                expect(page.locator(".bgt-node-task").first).to_be_visible(timeout=5000)
+                assert page.locator(".bgt-node-task").count() >= 2, "Expected >=2 drafted nodes"
                 page.wait_for_timeout(350)
-                mini_paths = page.locator("#bgtMiniTreeSvg path").count()
-                assert mini_paths >= 3, f"Expected >=3 SVG edges in mini tree, got {mini_paths}"
+                drafted_paths = page.locator("#bgtTreeSvg path").count()
+                assert drafted_paths >= 3, f"Expected >=3 SVG edges in drafted tree, got {drafted_paths}"
                 if out_dir:
                     page.screenshot(path=str(out_dir / "impl-4-chat-directory-mini-tree.png"))
-                page.locator('[data-cmd="botgoalproposalcancel"]').click()
+
+                page.locator(".bgt-node-task").first.click()
+                expect(page.locator('[data-cmd="botgoaleditnodeopen"]')).to_be_visible()
+                page.locator('[data-cmd="botgoaleditnodeopen"]').click()
+                expect(page.locator('[data-bgt-backdrop="addnode"]')).to_be_visible()
+                expect(page.locator('[data-bgt-backdrop="addnode"] .bgt-dep-chips')).to_be_visible()
+                assert page.evaluate("""() => {
+                    return Array.from(document.querySelectorAll('[data-bgt-backdrop="addnode"] select')).filter(s => !s.classList.contains('sr-only') && !s.closest('.is-custom-picker') && s.offsetParent !== null).length;
+                }""") == 0
+                expect(page.locator('[data-bgt-backdrop="addnode"] [style]')).to_have_count(0)
+                page.fill("#bgtAddNodeBodyInput", "补充交付格式与风险排查步骤")
+                page.locator('[data-cmd="botgoaladdnodesubmit"]').click()
+                expect(page.locator('[data-bgt-backdrop="addnode"]')).to_have_count(0, timeout=5000)
+                expect(page.locator(".bgt-ins-body")).to_contain_text("补充交付格式与风险排查步骤")
+
+                page.locator('[data-cmd="botgoalact"][data-act="finalize"]').click()
+                expect(page.locator(".bgt-plan-banner")).to_have_count(0, timeout=5000)
+                page.locator('[data-cmd="botgoalback"]').click()
+                expect(page.locator(f'.bgt-dir-card[data-key="{g1_id}"]')).to_be_visible(timeout=5000)
 
                 # 2. Click Goal 1 -> Center Goal Progress Tree + Right Panel Mode B (Serene `推进` tab)
                 page.locator(f'.bgt-dir-card[data-key="{g1_id}"]').click()
@@ -342,6 +399,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bgt-node-branch")).to_have_count(3)
                 expect(page.locator(".bgt-node-task")).to_have_count(7)
                 expect(page.locator(".bgt-v4-approval")).to_have_count(1)
+                expect(page.locator(".bgt-risk-strip")).to_be_visible()
                 page.wait_for_timeout(350)
                 tree_paths = page.locator("#bgtTreeSvg path").count()
                 assert tree_paths >= 10, f"Expected >=10 SVG edges in full tree, got {tree_paths}"

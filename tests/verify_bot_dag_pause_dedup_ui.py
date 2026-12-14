@@ -1,4 +1,4 @@
-"""Playwright verification: deduplicate topbar pause button in multi-node DAG embedded view."""
+"""Playwright verification of graph preferences and pause controls in multi-node DAGs."""
 from __future__ import annotations
 
 import argparse
@@ -100,6 +100,41 @@ def _seed(store: Store) -> tuple[str, str]:
         return mat["id"], tid
 
 
+def _check_graph_preference(page, mid: str, out_dir: Path | None) -> None:
+    graph = page.locator(f'[data-graph-host][data-matter="{mid}"]')
+    row = page.locator(f'.bot-matter-main[data-key="{mid}"]')
+    expect(graph).to_have_attribute("data-graph-host", "compact")
+    page.get_by_role("button", name="收起关系图", exact=True).click()
+    expect(graph).to_have_attribute("data-graph-host", "collapsed")
+    page.locator('.bot-tree-child[data-node="nd_ver"]').click()
+    expect(graph.locator('.bg-crumb.is-selected')).to_have_attribute("data-node", "nd_ver")
+    page.locator('#appTitlebar [data-cmd="botbacktochat"]').click()
+    expect(graph).to_have_count(0)
+    row.click()
+    expect(graph).to_have_attribute("data-graph-host", "collapsed")
+
+    page.reload(wait_until="domcontentloaded")
+    row.click()
+    expect(graph).to_have_attribute("data-graph-host", "collapsed")
+    if out_dir:
+        page.screenshot(path=str(out_dir / "graph-reloaded.png"), animations="disabled", scale="css")
+    page.get_by_role("button", name="全景大图", exact=True).click()
+    page.get_by_role("button", name="退出全景", exact=True).click()
+    expect(graph).to_have_attribute("data-graph-host", "collapsed")
+    # Leaving via navigation should dismiss the temporary panorama too.
+    page.get_by_role("button", name="全景大图", exact=True).click()
+    expect(graph).to_have_attribute("data-graph-host", "panoramic")
+    page.locator('#appTitlebar [data-cmd="botbacktochat"]').click()
+    expect(graph).to_have_count(0)
+    row.click()
+    expect(graph).to_have_attribute("data-graph-host", "collapsed")
+    page.get_by_role("button", name="展开关系图", exact=True).click()
+    expect(graph).to_have_attribute("data-graph-host", "compact")
+    page.reload(wait_until="domcontentloaded")
+    row.click()
+    expect(graph).to_have_attribute("data-graph-host", "compact")
+
+
 def run_verify(out_dir: Path | None = None) -> None:
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -147,6 +182,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(200)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "dag_embedded_light.png"))
+
+                _check_graph_preference(page, mid, out_dir)
 
                 # 2. Switch to global Bot dispatch -> bottom stop disappears, topbar pause button returns
                 page.locator('[data-cmd="botdagswitchglobal"]').click()

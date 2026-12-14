@@ -42,6 +42,10 @@ _BLOCKED_REMOTE_PREFIXES = (
     "/api/browser/ext/",
     "/api/desktop/",
     "/api/notch/",
+    "/api/peers/pair",
+    "/api/peers/remove",
+    "/api/peers/update",
+    "/api/peers/discover",
 )
 
 _BLOCKED_REMOTE_EXACT = frozenset(
@@ -56,7 +60,15 @@ def is_blocked_remote_path(path: str) -> bool:
     clean = str(path or "")
     if clean in _BLOCKED_REMOTE_EXACT:
         return True
-    return any(clean.startswith(prefix) for prefix in _BLOCKED_REMOTE_PREFIXES)
+    if any(clean.startswith(prefix) for prefix in _BLOCKED_REMOTE_PREFIXES):
+        return True
+    # Block multi-hop or desktop-only subpaths nested inside `/api/peers/<id>/proxy/<subpath>`
+    if clean.startswith("/api/peers/") and "/proxy/" in clean:
+        _, sub = clean.split("/proxy/", 1)
+        sub_path = "/" + sub.lstrip("/")
+        if sub_path.startswith("/api/peers/") or any(sub_path.startswith(p) for p in _BLOCKED_REMOTE_PREFIXES) or sub_path in _BLOCKED_REMOTE_EXACT:
+            return True
+    return False
 
 
 def _parse_upstream(upstream_url: str) -> tuple[str, int]:
@@ -238,6 +250,7 @@ def proxy_request(
 
     is_stream_path = (
         (path.startswith("/api/task/") and path.endswith("/stream"))
+        or (path.startswith("/api/bot/matters/") and path.endswith("/graph-stream"))
         or path.startswith("/api/browser/stream/")
     )
     req_timeout = (
@@ -250,6 +263,7 @@ def proxy_request(
             or path.startswith("/api/providers/")
             or path.startswith("/api/mcp/probe")
             or path.startswith("/api/goal/propose")
+            or path.startswith("/api/goal/pm-chat")
             or path.startswith("/api/workflow/hub/discover")
         )
         else 45.0

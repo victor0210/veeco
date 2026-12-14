@@ -29,7 +29,7 @@ description: >-
 ## 2. 拉仓默认执行的协作前提（Pre-Flight）
 
 1. **Hook 自举就绪**：提交前确认 `git config core.hooksPath` 指向 `.githooks`（未配置时自动运行 `bash scripts/setup-dev.sh`），并配置**协作者本人**真实的 `git config user.name` / `user.email`。
-2. **受保护主干 + `dev/pc` 本地集测 + Worktree 隔离**：严禁直接提交/推送 `master`（`.githooks/pre-commit` 与 `pre-push` 自动拦截）。多 Agent / 并行任务默认使用 `make wt-new BRANCH=<type>/<scope>-<slug>` 在持久化目录 `../veeco-worktrees/<branch-slug>` 中开发（存在 `dev/pc` 时自动基于 `dev/pc` 切出），验毕可用 `make wt-land BRANCH=<branch>` 汇入纯本地 PC 集测分支 `dev/pc`（不强制删除 Worktree）；当用户显式指定统一在 `dev/pc` 开发时，可直接在主仓 `dev/pc` 上单线开发并小步实名提交，仅在发版前由用户手动将 `dev/pc` 审查合入 `master`。并行运行隔离实例使用 `make wt-env`；按需清理已合入 `master` 的 Worktree 可执行 `make wt-clean APPLY=1`。
+2. **开发分支（`VEECO-COLLAB-005`）**：用户明确指定的开发分支优先。未指定时，每次开工运行 `bash scripts/wt.sh default-base`，默认挂到当前版本号最高的 `feat/veeco-vX.Y.Z`（按三段数字比较）。核对 `git worktree list`、目标目录、分支与 `git status -sb`。工作台预填的旧目录或运行中的服务不能代替用户指定。分支选择、并行隔离和无版本分支时的回退见 [协作规范](references/collaboration-workflow.md)。严禁直接提交或推送 `master`。
 3. **统一验证对等**：提交与提 PR 前跑通 `bash scripts/verify.sh --ci`（本地钩子与 GitHub Actions CI 使用同一脚本，并覆盖全仓递归 Python、前端/Electron/扩展/云中继 JS/MJS、diff 级 CSP/裸 `<select>` 与全量 Node/Python 测试）。
 4. **逐改小步实名提交（Conventional Commits）**：每次有意义的修改或阶段验证通过后立即用本人 Git 身份记录 1 个清晰原子 commit（`<type>(<scope>): <summary>`，AI 协助可附 `Co-authored-by:`），方便随时快速回溯与 `git revert`。
 
@@ -65,10 +65,10 @@ description: >-
 
 ## 5. 标准开发闭环
 
-1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> 并行/默认任务新建独立持久化 Worktree（`make wt-new BRANCH=<type>/<scope>-<slug>`），或按用户显式指令切至本地 `dev/pc` 统一开发 -> 查影响模块与风险等级（`L0–L3`）。
+1. **Pre-Flight**：确认钩子，按 `VEECO-COLLAB-005` 选定目标并复用对应 Worktree。并行任务从该目标创建独立 Worktree。核对影响模块与风险等级（`L0–L3`）。
 2. **受控实现与小步留档**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐；每完成一个独立可验证子修改即用本人身份记录 1 个小步 commit 方便回溯。
 3. **统一验证、自动重启与视觉自检**：执行 `bash scripts/verify.sh --ci`；UI 改动补跑对应 Playwright 脚本并用 `read_file` 自检真图；凡改动需要重启本地服务/桌面端/后台组件才能生效，按 `VEECO-OPS-004` **直接自动重启（免询问）** 并核验 `/health`、`PRAGMA integrity_check` 及新进程存活状态。
-4. **沉淀与合入**：重大取舍/踩坑新增碎片记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` -> 新长期规范回填 `references/project-norms.md` -> PC 端本地联测通过 `make wt-land BRANCH=<branch>` 汇入 `dev/pc`（保留 Worktree，不自动删除）；准备正式发版时由用户手动将 `dev/pc` 或功能 PR 经 `verify` / `pr-title` / `pr-governance` 审查后合入 `master`（未获授权不直接强推 `master` 或推送本地 `dev/pc`）。
+4. **沉淀与合入**：新增工程记录，长期规范登记至 `references/project-norms.md`。交付时报告目标分支、提交和实测范围。只有用户授权时才合并、推送或发布。
 
 ## 6. 参考索引
 

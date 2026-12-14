@@ -293,7 +293,7 @@
 - **适用范围**：所有新功能开发、缺陷修复、UI 调整、重构、文档规范更新与多 Agent 并发任务
 - **规则**：严禁直接在 `master` 上做未验收开发、提交或直推（由 `.githooks/pre-commit` 与 `pre-push` 强制拦截）。日常开发采用双模式：
   1. **PC 统一本地开发测试分支 `dev/pc`（纯本地）**：主仓常驻 `dev/pc` 运行 `127.0.0.1:8765` 与 `Veeco.app` 以真实数据叠加验证全部 PC 改动；当用户明确指定统一在 `dev/pc` 开发时，可直接在 `dev/pc` 做单线开发与原子 Conventional Commit；各功能 Worktree 验毕后可通过 `make wt-land BRANCH=<branch>` 合并进 `dev/pc`（**不强制删除原 Worktree**）；`.githooks/pre-push` 默认拦截意外推送 `dev/pc`（仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）；仅在准备发版时由用户手动审查并合入 `master`。因主仓共用真实 `.runtime/`，必须严守 `VEECO-COLLAB-003`（SQLite 仅增量兼容迁移）。
-  2. **多 Agent / 并行任务默认独立 Worktree 隔离**：并行或未显式指定直接改 `dev/pc` 时，通过 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 新建隔离 `git worktree`（存在 `dev/pc` 时默认基于 `dev/pc` 切出，`/tmp/veeco-*` 仅用于自动化测试与临时实验），并行运行时使用 `make wt-env` 隔离端口、数据目录与 `APLIOT_BROWSER_PORT_OFFSET`；按需清理已合入 `master` 的 Worktree 可显式执行 `make wt-clean APPLY=1`。
+  2. **并行隔离**：并行任务使用独立持久化 Worktree。原先默认从 `dev/pc` 切出的规则已由 `VEECO-COLLAB-005` 替代。
 - **验证方式**：`make wt-list`、`tests/test_collab_governance.py`、`.githooks/{pre-commit,pre-push}`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)
 
@@ -317,6 +317,13 @@
 - **规则**：所有提交消息与 PR 标题必须符合 Conventional Commits（`type(scope): summary`）并使用协作者本人真实身份；PR 必须在模板勾选 `L0–L3` 风险分级（由 CI `pr-governance` 自动拦截未勾选或低报 `L3` 安全/发版/CI 改动，超 400 行有效代码自动预警），`L2/L3` 核心与安全模块需对应域 `CODEOWNERS` 审查；提交与日志中绝不允许出现真实凭证、`.runtime/`、私有群原文或本机个人用户名路径。
 - **验证方式**：`.githooks/commit-msg`、`scripts/verify.sh --ci`、`.github/workflows/ci.yml`（`pr-title` & `pr-governance`）。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)、[CONTRIBUTING.md](../../../../CONTRIBUTING.md)
+
+### `VEECO-COLLAB-005` · 未指定开发分支时选择最高版本
+- **状态**：`active`
+- **适用范围**：日常开发、修复、文档及并行 Worktree 选基线。
+- **规则**：用户显式目标优先，未指定时选版本号最高的 `feat/veeco-vX.Y.Z`。不从旧目录推定目标，遵守 `VEECO-COLLAB-001` 的主干保护和并行隔离要求。
+- **验证方式**：`bash scripts/wt.sh default-base`、`tests/test_collab_governance.py`。
+- **权威出处**：[协作规范 §2.2](collaboration-workflow.md)
 
 ---
 

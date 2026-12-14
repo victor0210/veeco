@@ -715,6 +715,11 @@ class _AcpWorker:
                         target_model_id = cand_combined
                     elif clean_model in avail_models:
                         target_model_id = clean_model
+                    elif no_tools and clean_effort == "low" and avail_models:
+                        for fast_cand in ("gemini-4-carbon-low", "gemini-4-neon-low", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"):
+                            if fast_cand in avail_models:
+                                target_model_id = fast_cand
+                                break
                 elif prefer_fast_model and avail_models:
                     for fast_cand in ("gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-neon-low"):
                         if fast_cand in avail_models:

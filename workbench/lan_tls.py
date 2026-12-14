@@ -105,14 +105,15 @@ def _ensure_local_ca(root: Path) -> tuple[Path, Path, str]:
     return ca_cert, ca_key, ca_fp
 
 
-def ensure_lan_cert(root: Path, ip: str) -> tuple[ssl.SSLContext, str, Path, Path]:
+def ensure_lan_cert(root: Path, ip: str, *, allow_loopback: bool = False) -> tuple[ssl.SSLContext, str, Path, Path]:
     """Generate/reuse a CA-chained X.509 cert bound to *ip* in *root*.
 
     Returns ``(ctx, ca_sha256, cert_chain_path, leaf_key_path)``.
     The returned fingerprint is the persistent Root CA SHA-256 hex digest so
     mobile devices stay trusted even when DHCP assigns a new LAN IP.
     """
-    if not is_valid_lan_ip(ip):
+    is_loopback_ok = allow_loopback and str(ip or "").strip() == "127.0.0.1"
+    if not is_loopback_ok and not is_valid_lan_ip(ip):
         raise ValueError(f"无效局域网 IP: {ip}")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -235,7 +236,21 @@ def read_lan_cert_fingerprint(root: Path) -> str:
     return ""
 
 
-def start_bonjour_advertiser(hostname: str, port: int, *, fp: str = "") -> subprocess.Popen | None:
+def read_lan_ca_pem(root: Path) -> str:
+    """Return persistent LAN Root CA PEM certificate text (`lan-ca.crt`) for cryptographic pinning."""
+    root = Path(root)
+    ca_cert = root / "lan-ca.crt"
+    if ca_cert.is_file():
+        try:
+            txt = ca_cert.read_text(encoding="utf-8").strip()
+            if "-----BEGIN CERTIFICATE-----" in txt:
+                return txt + "\n"
+        except OSError:
+            pass
+    return ""
+
+
+def start_bonjour_advertiser(hostname: str, port: int, *, fp: str = "", device_id: str = "") -> subprocess.Popen | None:
     """Advertise _veeco._tcp over mDNS via macOS dns-sd (best-effort, shell=False)."""
     if os.getenv("APLIOT_DISABLE_BONJOUR", "").strip() == "1":
         return None
@@ -246,10 +261,13 @@ def start_bonjour_advertiser(hostname: str, port: int, *, fp: str = "") -> subpr
         return None
     safe_host = re.sub(r"[^A-Za-z0-9._-]+", "-", str(hostname or "mac").strip()).strip("-.")[:36] or "mac"
     service_name = f"Veeco-{safe_host}"
-    clean_fp = re.sub(r"[^0-9a-fA-F]", "", str(fp or "")).lower()[:32]
+    clean_fp = re.sub(r"[^0-9a-fA-F]", "", str(fp or "")).lower()[:64]
+    clean_id = re.sub(r"[^A-Za-z0-9_-]", "", str(device_id or "")).strip()[:40]
     txt = ["proto=https", f"port={int(port)}"]
     if clean_fp:
         txt.append(f"fp={clean_fp}")
+    if clean_id:
+        txt.append(f"id={clean_id}")
     try:
         return subprocess.Popen(
             [str(dns_sd), "-R", service_name, "_veeco._tcp", "local", str(int(port)), *txt],

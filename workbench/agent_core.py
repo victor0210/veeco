@@ -322,6 +322,8 @@ def get_thread(db, thread_id: str) -> dict:
     msgs = rows(db, "SELECT * FROM agent_messages WHERE thread=? ORDER BY created ASC,rowid ASC", (thread_id,))
     from . import uploads
     msg_att_map = uploads.message_attachments_map(db, "agent_msg_attachments", [m["id"] for m in msgs if m.get("role") == "user"])
+    from . import task_receipts
+    task_receipts.project(db, msgs)
     decoded = []
     for m in msgs:
         item = _decode_message(m)
@@ -505,6 +507,7 @@ def _system_prompt(
     thread_id: str = "",
     focused_context: dict | None = None,
     referenced_tasks: list[dict] | None = None,
+    allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> str:
     brief = ScopedToolbox(store, line=line).call("get_workspace_briefing", {})
     counts = brief["counts"]
@@ -528,7 +531,15 @@ def _system_prompt(
             from contextlib import closing
             from . import bot_hub
             with closing(store.connect()) as bdb:
-                bot_block = bot_hub.build_bot_prompt_summary(bdb, store.root, line=line, focused_context=focused_context, user_text=user_text, thread_id=thread_id)
+                bot_block = bot_hub.build_bot_prompt_summary(
+                    bdb,
+                    store.root,
+                    line=line,
+                    focused_context=focused_context,
+                    user_text=user_text,
+                    thread_id=thread_id,
+                    allowed_lines=allowed_lines,
+                )
         except Exception:
             bot_block = ""
     rt = str(runtime_label or "").strip()
@@ -711,7 +722,7 @@ def _invoke_react_tool_bounded(
     return result, ok, int((time.monotonic() - t0) * 1000)
 
 
-def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = "", page_context: str = "agent", thread_id: str = "", use_agent_core: bool = False, focused_context: dict | None = None, referenced_tasks: list[dict] | None = None):
+def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = "", page_context: str = "agent", thread_id: str = "", use_agent_core: bool = False, focused_context: dict | None = None, referenced_tasks: list[dict] | None = None, allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None):
     """Execute pluggable AI provider turn: pure direct I/O by default, or ScopedToolbox Agent Core when enabled."""
     caller = chat_fn or (lambda p: providers.call_provider_chat(provider_cfg, p))
     if not use_agent_core:
@@ -722,7 +733,15 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
                 from contextlib import closing
                 from . import bot_hub
                 with closing(store.connect()) as bdb:
-                    bot_ctx = bot_hub.build_bot_prompt_summary(bdb, store.root, line=line, focused_context=focused_context, user_text=user_text, thread_id=thread_id)
+                    bot_ctx = bot_hub.build_bot_prompt_summary(
+                        bdb,
+                        store.root,
+                        line=line,
+                        focused_context=focused_context,
+                        user_text=user_text,
+                        thread_id=thread_id,
+                        allowed_lines=allowed_lines,
+                    )
                 if bot_ctx:
                     sys_parts.append(
                         "你是 Veeco Bot（用户的本地个人总代理），请结合以下实时工作台与消息策略上下文，"
@@ -761,7 +780,7 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
 
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     prov_label = str((provider_cfg or {}).get("label") or (provider_cfg or {}).get("id") or "").strip()
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks, allowed_lines=allowed_lines)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -809,11 +828,11 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
     return final_text, traces, toolbox.emitted_cards
 
 
-def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, referenced_tasks: list[dict] | None = None):
+def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, referenced_tasks: list[dict] | None = None, allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None):
     """Execute multi-round DeepSeek Chat Completions tool calling using ScopedToolbox."""
     caller = chat_fn or call_deepseek_chat
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks, allowed_lines=allowed_lines)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -885,7 +904,8 @@ def _infer_draft_fields(user_text: str):
     if cleaned and cleaned != text and len(cleaned) >= 4:
         body = cleaned
     first_line = (body or text).splitlines()[0].strip() if (body or text) else ""
-    title = re.sub(r"[。！？!?]+$", "", first_line)[:36] or "新建待确认交办"
+    from .task_titles import compact_title
+    title = compact_title(re.sub(r"[。！？!?]+$", "", first_line)) or "新建待确认交办"
     final_body = (body + att_suffix) if (body and att_suffix) else (raw_full or title)
     return title, final_body, flow
 
@@ -908,11 +928,15 @@ def _schedule_list_text(db, line):
     return "\n".join(lines)
 
 
-def _workspace_reply(db, root, request, *, thread_id, message_id, line, text, has_context):
+def _workspace_reply(db, root, request, *, thread_id, message_id, line, text, has_context, allowed_lines=None):
     """Resolve a validated intent against local data in the same transaction as its reply."""
     from . import bot_group, secretary_prep, secretary_pulse, secretary_schedule
     from .mcp_server import save_proposal
 
+    allowed_set = (
+        {str(x).strip() for x in allowed_lines if str(x or "").strip()}
+        if allowed_lines is not None else None
+    )
     if not secretary_pulse.valid_workspace_slots(request.slots):
         return "请说明要查看哪些工作台信息。", []
     member = bot_group.find_member_by_thread(db, thread_id)
@@ -927,14 +951,22 @@ def _workspace_reply(db, root, request, *, thread_id, message_id, line, text, ha
         return "项目已变更，请重新选择。", []
     if request.slots == ("group",):
         visible = []
-        for bot in bot_group.list_members(db, store_root=root):
+        for bot in bot_group.list_members(db, store_root=root, ensure_master=(allowed_set is None)):
+            if allowed_set is not None:
+                if bot.get("is_master") or bot.get("id") == "master":
+                    continue
+                b_ln = str(bot.get("line") or "")
+                if b_ln not in allowed_set or (scope and b_ln != scope):
+                    continue
+                visible.append(f"- **{bot['name']}** · {bot.get('status_label') or '就绪'}")
+                continue
             if bot.get("is_master"):
                 visible.append(f"- **{bot['name']}**（主 Bot）")
             elif (scope and bot.get("line") == scope) or (
                 not scope and (not member or member.get("is_master") or member["id"] == bot["id"])
             ):
                 visible.append(f"- **{bot['name']}** · {bot.get('status_label') or '就绪'}")
-        return "当前 Bot 进度\n" + "\n".join(visible), []
+        return ("当前 Bot 进度\n" + "\n".join(visible)) if visible else "当前工作线暂无其他分身 Bot。", []
     if request.slots == ("briefing",):
         secretary_prep.sync_matters_from_sources(db, store_root=root)
         briefing = secretary_prep.build_on_demand_briefing(db, line=scope)
@@ -1380,6 +1412,7 @@ def chat_turn(
     referenced_task_ids: list | None = None,
     include_state: bool = True,
     remember_selection: bool = True,
+    allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """Execute one Agent conversation turn without holding any SQLite write lock during LLM/CLI calls."""
     raw_clean = str(user_text or "").strip()
@@ -1445,6 +1478,13 @@ def chat_turn(
         if is_bot_th:
             if member and not member.get("is_master") and member.get("line"):
                 target_line = member["line"]
+            elif not member and is_registered_bot and not target_line:
+                matter_row = db.execute(
+                    "SELECT id, line FROM bot_matters WHERE thread_id=? ORDER BY updated_at DESC LIMIT 1",
+                    (thread_id,),
+                ).fetchone()
+                if matter_row and str(matter_row["line"] or "").strip():
+                    target_line = str(matter_row["line"]).strip()
             elif not member and not is_registered_bot and not target_line:
                 target_line = thread["line"]
         if target_line:
@@ -1481,10 +1521,10 @@ def chat_turn(
                 raise Problem("不支持的 DeepSeek 模型")
         if not chosen_model:
             raise Problem("请指定有效的模型名称")
-        history = [
-            _decode_message(r)
-            for r in rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 16", (thread_id,))
-        ][::-1]
+        from . import task_receipts
+        recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 16", (thread_id,))
+        task_receipts.project(db, recent)
+        history = [_decode_message(r) for r in reversed(recent)]
         user_msg_id = uid()
         scope = None
         burst_env = None
@@ -1682,6 +1722,7 @@ def chat_turn(
                 use_agent_core=use_ac,
                 focused_context=clean_focused,
                 referenced_tasks=referenced_tasks,
+                allowed_lines=allowed_lines,
             )
             live_verified = True
         except Problem as exc:
@@ -1706,14 +1747,14 @@ def chat_turn(
                 fallback_note = f"Codex CLI 调用未通过（{exc}），已自动切换 DeepSeek 直连工具引擎。\n\n"
                 actual_runtime = "deepseek-direct"
                 reply_text, traces, cards = run_deepseek_direct_turn(
-                    store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks,
+                    store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks, allowed_lines=allowed_lines,
                 )
                 live_verified = True
             else:
                 raise
     elif preferred == "deepseek-direct":
         reply_text, traces, cards = run_deepseek_direct_turn(
-            store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks,
+            store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks, allowed_lines=allowed_lines,
         )
         live_verified = True
     else:
@@ -1821,6 +1862,7 @@ def chat_turn(
             reply_text, cards = _workspace_reply(
                 db, store.root, reply_text, thread_id=thread_id, message_id=user_msg_id,
                 line=target_line, text=clean_text, has_context=has_context,
+                allowed_lines=allowed_lines,
             )
         if (not is_bot_th and (actual_runtime != "provider-direct" or use_ac)
                 and _CONFIRM_INTENT_RE.search(clean_text) and not any(c.get("kind") == "candidate" for c in cards)):
@@ -1855,12 +1897,19 @@ def chat_turn(
                 or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line)
             )
             record_line = decision_line
-            if foreign and outcome == "ok":
+            if intent_trace.get("isolate_rejected_turn") and not any(
+                card.get("kind") in ("draft_project", "inspect_project") for card in cards
+            ):
+                if outcome != "ok":
+                    intent_trace.setdefault("trace_detail", {})["conflict_reason"] = outcome
+                outcome = "private"
+            elif foreign and outcome not in ("unavailable", "private"):
                 offered = any(card.get("kind") in ("draft_project", "inspect_project") for card in cards)
-                if offered:
+                if offered and not intent_trace.get("private"):
                     outcome = "offer"
                 elif (
-                    not decision_line
+                    outcome == "ok"
+                    and not decision_line
                     and not scope.locked
                     and not intent_trace.get("private")
                     and not intent_trace.get("reference_only")
@@ -1877,11 +1926,24 @@ def chat_turn(
                     else:
                         outcome = "private"
                 else:
+                    if outcome != "ok":
+                        intent_trace.setdefault("trace_detail", {})["conflict_reason"] = outcome
                     outcome = "private"
             scope.record(db, asst_id, intent_trace, record_line, outcome)
             from . import context_engine
             if intent_trace.get("private") or foreign or outcome == "private":
                 context_engine.mark_user_turn_private(db, user_msg_id)
+                if live_verified and cards and not intent_trace.get("private"):
+                    draft_meta = intent_trace.get("draft_meta") or {}
+                    context_engine.settle_foreign_draft_working_state(
+                        db,
+                        thread_id=thread_id,
+                        scope=scope,
+                        cards=cards,
+                        resolved_line=str(decision_line or intent_trace.get("topic_line") or ""),
+                        bound_attachment_ids=draft_meta.get("bound_atts") or (),
+                        now_ts=done_stamp,
+                    )
             elif live_verified and outcome in ("ok", "offer"):
                 draft_meta = intent_trace.get("draft_meta") or {}
                 context_engine.reduce_turn_state(

@@ -87,10 +87,10 @@ const botState = {
   activeBotId: 'master',
   rightPanelOpen: null,     // null = auto (>1120px open, <=1120px collapsed); true/false = explicit
   _autoYieldedRightPanel: false, // true when #botTaskPanel was auto-collapsed for Diff/Browser/File #contextSidePanel
-  rightScope: 'all',        // 'all' | 'current'
+  rightScope: 'auto',       // 'auto' | 'current' | 'all' (explicit picker choice per Bot)
   softLinePrefDismissed: false, // true when user clicked × to dismiss soft default project hint on Bot composer
   followupTaskId: '',       // explicitly pinned task ID for quick follow-up from Bot chat card
-  memberViewPrefs: {},      // botId -> { line, softLinePrefDismissed, followupTaskId }
+  memberViewPrefs: {},      // botId -> { line, rightScope, softLinePrefDismissed, followupTaskId }
   createModalOpen: false,
   editingBotId: '',
   createDraft: { name: '', shape: 'heart', color: 'amber', ctxMode: 'rw', line: '', role: '' },
@@ -225,7 +225,8 @@ let _botWsPromise = null;
 let _botWsSeq = 0;
 let _botDetailPromise = null;
 let _botDetailSeq = 0;
-let _botThreadPromise = null;
+const _botThreadPromises = Object.create(null);
+const _botInlineConfirmingIds = new Set();
 let _botGraphEs = null;
 let _botGraphEsMatter = '';
 let _botNodeEs = null;
@@ -987,16 +988,72 @@ function _botKindToWorkMode(kind) {
   return 'code';
 }
 
+function _botEffectiveOwnerId(item) {
+  const eff = String(item?.effective_owner_bot_id || item?.owner_bot_id || '').trim();
+  return eff || 'master';
+}
+
+function _isItemOwnedByBot(item, bot) {
+  if (!item || !bot) return false;
+  const bid = (bot.is_master || bot.id === 'master') ? 'master' : String(bot.id || '').trim();
+  if (!bid) return false;
+  if (item.effective_owner_bot_id || item.owner_bot_id) {
+    return _botEffectiveOwnerId(item) === bid;
+  }
+  const ownedMatterIds = Array.isArray(bot.owned_matter_ids) ? bot.owned_matter_ids.map(x => String(x || '')) : [];
+  const ownedTaskIds = Array.isArray(bot.owned_task_ids) ? bot.owned_task_ids.map(x => String(x || '')) : [];
+  const fp = String(item.source_fingerprint || '');
+  const tid = String(item.task_id || (fp.startsWith('task:') ? fp.slice(5) : (fp.startsWith('cand:') ? fp.slice(5) : '')) || item.id || '');
+  if (ownedMatterIds.includes(String(item.id || '')) || (tid && ownedTaskIds.includes(tid))) {
+    return true;
+  }
+  return Boolean(bot.is_master || bid === 'master');
+}
+
+// The master overview aggregates the session's visible items. Keep ownership
+// itself unchanged for the titlebar, avatar status, conversations and actions.
+function _botRailScope(bot, hasSubBots = _getBotGroupMembers().some(b => !b.is_master)) {
+  if (!hasSubBots) return 'all';
+  if (botState.rightScope !== 'auto') return botState.rightScope;
+  return (bot?.is_master || bot?.id === 'master') && !botState.line ? 'all' : 'current';
+}
+
+function _computeScopedMatterCounts(matters = [], archivedMatters = []) {
+  const active = Array.isArray(matters) ? matters : [];
+  const archived = Array.isArray(archivedMatters) ? archivedMatters : [];
+  const todoAll = active.filter(m => m && m.bucket === 'todo');
+  const todoActionable = todoAll.filter(m => m.sub_bucket !== 'recent_done');
+  const todoRecent = todoAll.filter(m => m.sub_bucket === 'recent_done');
+  const trackingAll = active.filter(m => m && m.bucket === 'tracking');
+  const infoAll = active.filter(m => m && m.bucket === 'info');
+  return {
+    all: todoActionable.length + trackingAll.length,
+    todo: todoActionable.length,
+    todo_urgent: todoAll.filter(m => m.sub_bucket === 'urgent').length,
+    todo_decision: todoAll.filter(m => m.sub_bucket === 'decision').length,
+    todo_verify: todoAll.filter(m => m.sub_bucket === 'verify').length,
+    todo_recent_done: todoRecent.length,
+    todo_recent_done_unread: todoRecent.filter(m => !m.is_seen).length,
+    tracking: trackingAll.length,
+    tracking_blocked: trackingAll.filter(m => m.sub_bucket === 'blocked' || Number(m.node_stats?.blocked || 0) > 0).length,
+    tracking_running: trackingAll.filter(m => m.sub_bucket === 'running').length,
+    tracking_followup: trackingAll.filter(m => m.sub_bucket === 'followup').length,
+    tracking_waiting_ext: trackingAll.filter(m => m.sub_bucket === 'waiting_ext').length,
+    info: infoAll.length,
+    info_digest: infoAll.filter(m => m.sub_bucket === 'digest').length,
+    info_muted: infoAll.filter(m => m.sub_bucket === 'muted').length,
+    archived: archived.length,
+    archived_matched: archived.length,
+  };
+}
+
 function _resolveBotWorkMotionState(bot) {
   const isMaster = Boolean(bot?.is_master || !bot || bot.id === 'master');
-  const botId = String(bot?.id || 'master');
-  const botLine = isMaster ? '' : String(bot?.line || '').trim();
-  const ownedMatterIds = new Set(Array.isArray(bot?.owned_matter_ids) ? bot.owned_matter_ids.map(x => String(x || '')) : []);
-  const ownedTaskIds = new Set(Array.isArray(bot?.owned_task_ids) ? bot.owned_task_ids.map(x => String(x || '')) : []);
+  const botId = isMaster ? 'master' : String(bot?.id || 'master');
 
-  // 1. Active direct chat thinking takes highest priority (distinct per thinking phase)
+  // 1. Active direct chat thinking takes highest priority (strictly per target Bot)
   const thinkingActive = _isBotThinkingMatch({ botId })
-    || (isMaster && typeof isChatSending !== 'undefined' && Boolean(isChatSending) && Boolean(botState.thinking?.active));
+    || (isMaster && !botState.thinking?.targetBotId && typeof isChatSending !== 'undefined' && Boolean(isChatSending) && Boolean(botState.thinking?.active));
   if (thinkingActive) {
     const ph = String(botState.thinking?.phase || '').trim().toLowerCase();
     let mode = 'think';
@@ -1007,13 +1064,21 @@ function _resolveBotWorkMotionState(bot) {
     return { mode, modes: [mode], activeCount: 1, label: _BOT_WORK_MODE_LABELS[mode] || '处理中' };
   }
 
-  // 2. Fresh delivery celebration shimmer (T3 ok flash)
+  // 2. Fresh delivery celebration shimmer (T3 ok flash) scoped to owning Bot
   const flash = (typeof _taskIslandFlash !== 'undefined' && _taskIslandFlash && _taskIslandFlash.text) ? _taskIslandFlash : null;
-  if (flash && flash.tone !== 'warn' && isMaster) {
-    return { mode: 'celebrate', modes: ['celebrate'], activeCount: 1, label: _BOT_WORK_MODE_LABELS.celebrate };
+  if (flash && flash.tone !== 'warn') {
+    let flashOwner = String(flash.ownerBotId || '').trim();
+    if (!flashOwner && flash.taskId && typeof data !== 'undefined') {
+      const fTask = (Array.isArray(data?.tasks) ? data.tasks : []).find(x => x && String(x.id) === String(flash.taskId));
+      const fCand = !fTask ? (Array.isArray(data?.candidates) ? data.candidates : []).find(x => x && String(x.id) === String(flash.taskId)) : null;
+      if (fTask || fCand) flashOwner = _botEffectiveOwnerId(fTask || fCand);
+    }
+    if ((flashOwner && flashOwner === botId) || (!flashOwner && isMaster)) {
+      return { mode: 'celebrate', modes: ['celebrate'], activeCount: 1, label: _BOT_WORK_MODE_LABELS.celebrate };
+    }
   }
 
-  // 3. Running background tasks / matters scoped to this bot
+  // 3. Running background tasks / matters strictly owned by this Bot
   const modes = [];
   const seenModes = new Set();
   const pushMode = (m) => {
@@ -1028,25 +1093,18 @@ function _resolveBotWorkMotionState(bot) {
   for (const m of wsMatters) {
     if (!m || m.bucket !== 'tracking') continue;
     if (m.sub_bucket === 'blocked' || m.sub_bucket === 'waiting_ext') continue;
-    if (!isMaster) {
-      const mLineOk = Boolean(botLine) && String(m.line || '') === botLine;
-      const mOwned = ownedMatterIds.has(String(m.id || ''))
-        || (m.task_id && ownedTaskIds.has(String(m.task_id)));
-      if (!mLineOk && !mOwned) continue;
-    }
+    if (!_isItemOwnedByBot(m, bot)) continue;
     activeCount++;
-    if (m.task_id) seenTaskIds.add(String(m.task_id));
+    const fp = String(m.source_fingerprint || '');
+    const mTid = String(m.task_id || (fp.startsWith('task:') ? fp.slice(5) : '') || '');
+    if (mTid) seenTaskIds.add(mTid);
     pushMode(_botKindToWorkMode(_botResolveMatterGlyphKind(m)));
   }
 
   const stateTasks = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks : [];
   for (const t of stateTasks) {
     if (!t || t.archived_at || t.status !== 'running') continue;
-    if (!isMaster) {
-      const tLineOk = Boolean(botLine) && String(t.line || '') === botLine;
-      const tOwned = ownedTaskIds.has(String(t.id || ''));
-      if (!tLineOk && !tOwned) continue;
-    }
+    if (!_isItemOwnedByBot(t, bot)) continue;
     if (t.id && seenTaskIds.has(String(t.id))) continue;
     activeCount++;
     const tk = _botMatchTextTaskKind(`${t.current_title || ''} ${t.title || ''}`)
@@ -1071,9 +1129,9 @@ function _resolveBotWorkMotionState(bot) {
     };
   }
 
-  // 4. Gentle infrequent peek nudge when waiting on user attention (and nothing running)
-  const islandSnap = (isMaster && typeof getInAppTaskIslandSnapshot === 'function' && typeof data !== 'undefined')
-    ? getInAppTaskIslandSnapshot(data)
+  // 4. Gentle infrequent peek nudge when waiting on user attention for this Bot (and nothing running)
+  const islandSnap = (typeof getInAppTaskIslandSnapshot === 'function' && typeof data !== 'undefined')
+    ? getInAppTaskIslandSnapshot(data, { botId })
     : null;
   if (islandSnap && islandSnap.attnCount > 0) {
     return { mode: 'attention', modes: ['attention'], activeCount: 0, label: _BOT_WORK_MODE_LABELS.attention };
@@ -1545,9 +1603,11 @@ function _patchBotNodeLiveOutputInPlace(mid, nid) {
 }
 
 async function _fetchBotWorkspacePayload(qsStr, { useEtag = false } = {}) {
-  const url = '/api/bot/v4/workspace?' + qsStr;
+  const rawUrl = '/api/bot/v4/workspace?' + qsStr;
+  const url = typeof peerApiPath === 'function' ? peerApiPath(rawUrl) : rawUrl;
+  const effEtagKey = ((typeof activePeerId !== 'undefined' && activePeerId) ? activePeerId : '__local__') + '::' + qsStr;
   const headers = {};
-  if (useEtag && _botWsEtag && _botWsEtagKey === qsStr) {
+  if (useEtag && _botWsEtag && _botWsEtagKey === effEtagKey) {
     headers['If-None-Match'] = _botWsEtag;
   }
   const config = { headers };
@@ -1559,7 +1619,7 @@ async function _fetchBotWorkspacePayload(qsStr, { useEtag = false } = {}) {
     const etag304 = res.headers.get('ETag');
     if (etag304) {
       _botWsEtag = etag304;
-      _botWsEtagKey = qsStr;
+      _botWsEtagKey = effEtagKey;
     }
     return null;
   }
@@ -1586,8 +1646,8 @@ async function _fetchBotWorkspacePayload(qsStr, { useEtag = false } = {}) {
   const etag = res.headers.get('ETag');
   if (etag) {
     _botWsEtag = etag;
-    _botWsEtagKey = qsStr;
-  } else if (_botWsEtagKey === qsStr) {
+    _botWsEtagKey = effEtagKey;
+  } else if (_botWsEtagKey === effEtagKey) {
     _botWsEtag = '';
   }
   return result;
@@ -1663,9 +1723,12 @@ async function loadBotWorkspace(force = false, opts = {}) {
           const sameTabActiveAdvance = !activeBucket
             || (reqTab === 'all' && (activeBucket === 'todo' || activeBucket === 'tracking'))
             || activeBucket === reqTab;
-          if (sameTabActiveAdvance && flat.length) {
+          const scopedFlat = (_botRailScope(curActiveBot) === 'current' && curActiveBot?.id)
+            ? flat.filter(m => _isItemOwnedByBot(m, curActiveBot))
+            : flat;
+          if (sameTabActiveAdvance && scopedFlat.length) {
             // After explicitly accepting/archiving an item in the active view, advance to the next item
-            const pick = (botState.tab === 'tracking' ? flat.find(m => m.is_multi_task) : null) || flat[0];
+            const pick = (botState.tab === 'tracking' ? scopedFlat.find(m => m.is_multi_task) : null) || scopedFlat[0];
             botState.selectedMatterId = pick.id;
             botState.selectedNodeId = '';
             if (pick.is_multi_task && botState.expandedMatterTrees[pick.id] === undefined) {
@@ -1923,32 +1986,89 @@ async function _loadBotHistoryPage(botId, { initial = false, fromButton = false 
   }
 }
 
+function _resetBotPeerState() {
+  for (const k of Object.keys(_botThreadPromises)) delete _botThreadPromises[k];
+  _botWsEtag = '';
+  _botWsEtagKey = '';
+  botState.loaded = false;
+  botState.loading = false;
+  botState.thread = null;
+  botState.threadLoaded = false;
+  botState.threadLoading = false;
+  botState.memberThreads = {};
+  botState.memberHistory = {};
+  botState.memberViewPrefs = {};
+  botState.rightScope = 'auto';
+  botState.activeBotId = 'master';
+  botState.line = '';
+  botState.selectedMatterId = '';
+  botState.selectedNodeId = '';
+  botState.selectedTaskId = '';
+  botState.activeDetail = null;
+  botState.workspace = null;
+  botState.rightMode = 'chat';
+}
+
 async function ensureBotThread(force = false, targetBotId = '') {
-  const bid = String(targetBotId || botState.activeBotId || 'master').trim() || 'master';
-  if (_botThreadPromise && !force) {
-    await _botThreadPromise;
-    if (botState.thread?.id && (botState.thread._botMemberId || 'master') === bid) return botState.thread;
+  let bid = String(targetBotId || botState.activeBotId || 'master').trim() || 'master';
+  const isLineScopedPeer = typeof data !== 'undefined' && data?.access_scope === 'lines';
+  if (isLineScopedPeer && bid === 'master') {
+    const members = Array.isArray(data?.bot_group?.members) ? data.bot_group.members : [];
+    const firstSpec = members.find(m => m && !m.is_master && m.id && m.id !== 'master');
+    if (firstSpec) {
+      bid = String(firstSpec.id);
+      botState.activeBotId = bid;
+    } else {
+      const fallbackLine = String(botState.line || data?.allowed_lines?.[0] || data?.lines?.[0]?.id || '').trim();
+      if (!fallbackLine) return null;
+      botState.threadLoading = true;
+      try {
+        const res = await api('/api/agent/thread', { ensure: true, line: fallbackLine });
+        if (res?.thread) {
+          const th = { ...res.thread, _botMemberId: `line:${fallbackLine}` };
+          botState.thread = th;
+          botState.threadLoaded = true;
+          botState.memberThreads[bid] = th;
+          if (typeof activeThread !== 'undefined' && (page === 'bot' || page === 'today')) activeThread = th;
+          if (typeof render === 'function' && (page === 'bot' || page === 'today')) render({ quietPoll: true });
+          return th;
+        }
+      } catch (_) {
+      } finally {
+        botState.threadLoading = false;
+      }
+      return null;
+    }
+  }
+  if (_botThreadPromises[bid] && !force) {
+    await _botThreadPromises[bid];
+    if (botState.memberThreads[bid]?.id) return botState.memberThreads[bid];
   }
   if (!force && botState.memberThreads[bid]?.id) {
-    botState.thread = botState.memberThreads[bid];
-    botState.threadLoaded = true;
-    if (typeof activeThread !== 'undefined' && (page === 'bot' || page === 'today') && !botState.activeDetail?.thread?.id) {
-      activeThread = botState.thread;
+    const cachedTh = botState.memberThreads[bid];
+    if ((botState.activeBotId || 'master') === bid) {
+      botState.thread = cachedTh;
+      botState.threadLoaded = true;
+      if (typeof activeThread !== 'undefined' && (page === 'bot' || page === 'today') && !botState.activeDetail?.thread?.id) {
+        activeThread = cachedTh;
+      }
     }
     const hist = _getBotHistoryState(bid);
-    if (!hist.loading && ((hist.hasMore && !hist.initialLoaded) || (!hist.metaLoaded && botState.thread?.id))) {
+    if (!hist.loading && ((hist.hasMore && !hist.initialLoaded) || (!hist.metaLoaded && cachedTh?.id))) {
       _loadBotHistoryPage(bid, { initial: true });
     }
-    return botState.thread;
+    return cachedTh;
   }
   if (botState.threadLoaded && botState.thread?.id && !force && (botState.thread._botMemberId || 'master') === bid) {
     return botState.thread;
   }
-  botState.threadLoading = true;
+  if ((botState.activeBotId || 'master') === bid) {
+    botState.threadLoading = true;
+  }
   const endpoint = bid === 'master'
     ? '/api/bot/thread'
     : `/api/bot/group/members/${encodeURIComponent(bid)}/thread`;
-  _botThreadPromise = api(endpoint)
+  const reqPromise = api(endpoint)
     .then(res => {
       if (res?.thread) {
         let nextMsgs = Array.isArray(res.thread.messages) ? [...res.thread.messages] : [];
@@ -1979,15 +2099,21 @@ async function ensureBotThread(force = false, targetBotId = '') {
             render({ quietPoll: true });
           }
         }
+        return th;
       }
-      return botState.thread;
+      return botState.memberThreads[bid] || null;
     })
     .catch(() => null)
     .finally(() => {
-      botState.threadLoading = false;
-      _botThreadPromise = null;
+      if ((botState.activeBotId || 'master') === bid) {
+        botState.threadLoading = false;
+      }
+      if (_botThreadPromises[bid] === reqPromise) {
+        delete _botThreadPromises[bid];
+      }
     });
-  return _botThreadPromise;
+  _botThreadPromises[bid] = reqPromise;
+  return reqPromise;
 }
 
 async function loadBotMatterDetail(matterId, focusNodeId = '', silent = false, opts = {}) {
@@ -2003,6 +2129,10 @@ async function loadBotMatterDetail(matterId, focusNodeId = '', silent = false, o
     .then(det => {
       if (seq !== _botDetailSeq || (opts.acceptDetail && !opts.acceptDetail(det))) return null;
       const nextFp = _botPayloadFingerprint(det);
+      // Re-entering a matter restores its preference. Refreshes within the same view keep panorama open.
+      if ((opts.openPanorama || prevMid !== mid || botState.rightMode !== 'tracking') && typeof setBotGraphMode === 'function') {
+        setBotGraphMode(mid, opts.openPanorama ? 'panoramic' : 'restore');
+      }
       botState.activeDetail = det;
       botState.selectedMatterId = mid;
       const g = det?.graph;
@@ -2092,7 +2222,8 @@ function _syncBotStreams() {
       if (_botGraphEs) { try { _botGraphEs.close(); } catch {} }
       _botGraphEsMatter = mid;
       try {
-        const es = new EventSource(`/api/bot/matters/${encodeURIComponent(mid)}/graph-stream`);
+        const gsRaw = `/api/bot/matters/${encodeURIComponent(mid)}/graph-stream`;
+        const es = new EventSource(typeof peerApiPath === 'function' ? peerApiPath(gsRaw) : gsRaw);
         es.addEventListener('node_update', () => {
           if (_botGraphUpdateTimer) clearTimeout(_botGraphUpdateTimer);
           _botGraphUpdateTimer = setTimeout(() => {
@@ -2145,7 +2276,8 @@ function _syncBotStreams() {
       if (_botNodeEs) { try { _botNodeEs.close(); } catch {} }
       _botNodeEsTask = linkedTid;
       try {
-        const nes = new EventSource(`/api/task/${encodeURIComponent(linkedTid)}/stream`);
+        const tsRaw = `/api/task/${encodeURIComponent(linkedTid)}/stream`;
+        const nes = new EventSource(typeof peerApiPath === 'function' ? peerApiPath(tsRaw) : tsRaw);
         const appendLine = (kind, txt, isTextDelta = false) => {
           const raw = String(txt || '');
           const hasLeadingNewline = /^\r?\n/.test(raw);
@@ -2267,7 +2399,7 @@ function buildBotFocusedContextPayload() {
     bucket: m.bucket,
     sub_bucket: m.sub_bucket,
     title: m.title,
-    summary: (m.digest_md || '').slice(0, 400),
+    summary: (m.digest_md || '').slice(0, 2000),
     line: m.line || '',
     line_name: m.line_name || '',
   };
@@ -2306,24 +2438,39 @@ function _renderBotGroupRailButtonHtml(bot, shortcutIndex = 0, { sortable = fals
   const isMaster = Boolean(bot.is_master);
   let effTone = _botStatusTone(bot.status);
   let showPip = false;
-  if (isMaster) {
+  if (bot.matter_stats && typeof bot.matter_stats === 'object') {
+    const ms = bot.matter_stats;
+    const urgCnt = Number(ms.urgent || 0) + Number(ms.blocked || 0);
+    const runCnt = Number(ms.tracking || 0) + Number(ms.todo || 0) + (Array.isArray(bot.owned_task_ids) ? bot.owned_task_ids.length : 0);
+    if (effTone === 'urgent' || urgCnt > 0) {
+      effTone = 'urgent';
+      showPip = true;
+    } else if (effTone === 'running' && runCnt > 0) {
+      effTone = 'running';
+      showPip = true;
+    } else if (runCnt > 0) {
+      effTone = 'running';
+      showPip = true;
+    }
+  } else if (isMaster) {
     const hasHydratedWorkspace = Boolean(botState.loaded && Array.isArray(botState.workspace?.bot_group?.members));
-    const hasCounts = Boolean(
+    const hasSubBots = _getBotGroupMembers().some(m => m && !m.is_master && m.id !== 'master');
+    const hasCounts = !hasSubBots && Boolean(
       (hasHydratedWorkspace && botState.workspace?.counts)
       || (typeof data !== 'undefined' && data?.bot?.counts)
     );
-    const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
+    const bCounts = hasSubBots ? {} : ((typeof data !== 'undefined' && data?.bot?.counts)
       ? data.bot.counts
-      : (botState.workspace?.counts || {});
+      : (botState.workspace?.counts || {}));
     const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
     const inProg = Number(bCounts.in_progress ?? bCounts.tracking ?? 0);
     const runningTasksN = (typeof data !== 'undefined' && Array.isArray(data?.tasks))
-      ? data.tasks.filter(t => t && !t.archived_at && t.status === 'running').length
+      ? data.tasks.filter(t => t && !t.archived_at && t.status === 'running' && _isItemOwnedByBot(t, bot)).length
       : 0;
     if ((hasHydratedWorkspace && effTone === 'urgent') || actReq > 0) {
       effTone = 'urgent';
       showPip = true;
-    } else if ((hasHydratedWorkspace && effTone === 'running') || inProg > 0 || runningTasksN > 0 || (!hasCounts && effTone === 'running')) {
+    } else if ((hasHydratedWorkspace && effTone === 'running') || inProg > 0 || runningTasksN > 0 || (!hasCounts && !hasSubBots && effTone === 'running' && !(typeof data !== 'undefined' && data?.bot?.counts))) {
       effTone = 'running';
       showPip = true;
     }
@@ -2460,17 +2607,14 @@ function hideBotHoverCard(force = false) {
 
 function _fallbackBotSummaryPanel(bot) {
   const ws = botState.workspace || {};
-  const counts = ws.counts || {};
   const isMaster = Boolean(bot.is_master);
-  const botLine = String(bot.line || '').trim();
-  const stats = bot.matter_stats || (isMaster
-    ? {
-        todo: Number(counts.todo ?? counts.action_required ?? 0),
-        urgent: Number(counts.todo_urgent ?? 0),
-        tracking: Number(counts.tracking ?? counts.in_progress ?? 0),
-        blocked: Number(counts.tracking_blocked ?? 0),
-      }
-    : { todo: 0, urgent: 0, tracking: 0, blocked: 0 });
+  const ownedMatters = (Array.isArray(ws.matters) ? ws.matters : []).filter(m => _isItemOwnedByBot(m, bot));
+  const stats = bot.matter_stats || {
+    todo: ownedMatters.filter(m => m.bucket === 'todo' && m.sub_bucket !== 'recent_done').length,
+    urgent: ownedMatters.filter(m => m.bucket === 'todo' && m.sub_bucket === 'urgent').length,
+    tracking: ownedMatters.filter(m => m.bucket === 'tracking').length,
+    blocked: ownedMatters.filter(m => m.bucket === 'tracking' && m.sub_bucket === 'blocked').length,
+  };
   const sharedMems = _getBotSharedMemories().filter(m => isMaster || m.bot_id === bot.id);
   const privItems = (Array.isArray(bot.private_context) ? bot.private_context : [])
     .filter(it => it && it.kind !== 'system' && String(it.text || '').trim());
@@ -2513,14 +2657,7 @@ function _fallbackBotSummaryPanel(bot) {
     seen.add(clean.toLowerCase());
     highlights.push({ tag, tone, text: clean });
   };
-  const ownedMatterIds = new Set(Array.isArray(bot.owned_matter_ids) ? bot.owned_matter_ids.map(x => String(x || '')) : []);
-  const ownedTaskIds = new Set(Array.isArray(bot.owned_task_ids) ? bot.owned_task_ids.map(x => String(x || '')) : []);
-  const matters = (Array.isArray(ws.matters) ? ws.matters : []).filter(m => {
-    if (isMaster) return true;
-    if (botLine && m.line === botLine) return true;
-    return ownedMatterIds.has(String(m.id || '')) || (m.task_id && ownedTaskIds.has(String(m.task_id)));
-  });
-  for (const m of matters.slice(0, 2)) {
+  for (const m of ownedMatters.slice(0, 2)) {
     const tag = m.sub_bucket === 'urgent' ? '急件'
       : (m.sub_bucket === 'blocked' ? '阻塞' : (m.sub_bucket === 'followup' ? '追踪中' : (m.bucket === 'tracking' ? '进行中' : '待处理')));
     const tone = (m.sub_bucket === 'urgent' || m.sub_bucket === 'blocked') ? 'urgent'
@@ -2886,7 +3023,7 @@ function buildBotLinePickerFooterHtml() {
   const subBots = _getBotGroupMembers().filter(b => !b.is_master);
   if (!subBots.length) return '';
   const activeBot = _getActiveBotMember();
-  const isCurrent = botState.rightScope === 'current';
+  const isCurrent = _botRailScope(activeBot, true) === 'current';
   const scopeHint = isCurrent ? `仅 ${activeBot.name}` : '全组视角';
   return `<div class="ap-popover-sep" role="separator" data-bot-scope-sep="1"></div>
     <div class="ap-popover-scope-foot" data-bot-scope-foot="1">
@@ -2895,8 +3032,8 @@ function buildBotLinePickerFooterHtml() {
         <span class="ap-popover-scope-hint" title="${_botEsc(scopeHint)}">${_botEsc(scopeHint)}</span>
       </div>
       <div class="ap-popover-scope-seg" role="tablist" aria-label="任务视角过滤">
-        <button type="button" role="tab" class="ap-popover-scope-btn${!isCurrent ? ' is-active' : ''}" aria-selected="${!isCurrent}" data-cmd="botgroupscope" data-key="all">全部 Bot</button>
         <button type="button" role="tab" class="ap-popover-scope-btn${isCurrent ? ' is-active' : ''}" aria-selected="${isCurrent}" data-cmd="botgroupscope" data-key="current">仅当前 Bot</button>
+        <button type="button" role="tab" class="ap-popover-scope-btn${!isCurrent ? ' is-active' : ''}" aria-selected="${!isCurrent}" data-cmd="botgroupscope" data-key="all">全部 Bot</button>
       </div>
     </div>`;
 }
@@ -2919,8 +3056,8 @@ function _syncBotLinePickerPopoverScope() {
     return;
   }
   if (oldFoot) {
-    const isCurrent = botState.rightScope === 'current';
     const activeBot = _getActiveBotMember();
+    const isCurrent = _botRailScope(activeBot, true) === 'current';
     const scopeHint = isCurrent ? `仅 ${activeBot.name}` : '全组视角';
     const hintEl = oldFoot.querySelector('.ap-popover-scope-hint');
     if (hintEl) {
@@ -3020,7 +3157,30 @@ function _botFallbackSearchItems(ws, query, terms) {
   return out;
 }
 
+// Use the live task snapshot even when the matter response is cached (304).
+let _backgroundTasksSource, _backgroundByTask, _backgroundByMatter;
+function _botBackgroundTask(m, taskId = '') {
+  const tasks = typeof data !== 'undefined' && data?.tasks;
+  if (!Array.isArray(tasks)) return null;
+  if (tasks !== _backgroundTasksSource) {
+    _backgroundTasksSource = tasks;
+    _backgroundByTask = new Map();
+    _backgroundByMatter = new Map();
+    for (const t of tasks) {
+      if (!t.background_activity) continue;
+      _backgroundByTask.set(t.id, t);
+      for (const mid of t.background_activity.matter_ids || []) _backgroundByMatter.set(mid, t);
+    }
+  }
+  const fp = String(m?.source_fingerprint || '');
+  const directId = m?.task_id || (fp.startsWith('task:') || fp.startsWith('cand:') ? fp.slice(5) : '');
+  const task = _backgroundByTask.get(taskId) || _backgroundByTask.get(directId) || _backgroundByMatter.get(m?.id);
+  return task && (!m?.line || task.line === m.line) ? task : null;
+}
+
 function _botSearchStatusMeta(m) {
+  const background = _botBackgroundTask(m);
+  if (background) return { label: backgroundLabel(background.background_activity), tone: 'active', time: '' };
   const sm = m?.search_match;
   if (sm && sm.status_label) {
     return {
@@ -3077,7 +3237,7 @@ function _botGoalMarkedTitleHtml(titleHtml, goalTitle) {
   return `<span class="bot-goal-marked-title">${titleHtml}<span class="bot-row-goal-mark" role="img" aria-label="所属专项：${_botEsc(goalTitle)}">${ICONS.target}</span></span>`;
 }
 
-function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
+function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
   const cleanQ = String(query || '').trim();
   const terms = _botSearchTerms(cleanQ);
   const serverMatch = ws?.search && String(ws.search.query || '').trim() === cleanQ;
@@ -3085,8 +3245,8 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
   const rawItems = serverMatch
     ? (Array.isArray(ws.search.items) ? ws.search.items : [])
     : _botFallbackSearchItems(ws, cleanQ, terms);
-  const scopedItems = filterByBotLine
-    ? rawItems.filter(m => !m.line || m.line === activeBot.line)
+  const scopedItems = filterByBotOwner
+    ? rawItems.filter(m => _isItemOwnedByBot(m, activeBot))
     : rawItems;
 
   const bucketOrder = [
@@ -3101,7 +3261,7 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
     if (byBucket[b]) byBucket[b].push(m);
     else byBucket.archived.push(m);
   }
-  const serverCounts = (!filterByBotLine && serverMatch && ws.search.counts) ? ws.search.counts : null;
+  const serverCounts = (!filterByBotOwner && serverMatch && ws.search.counts) ? ws.search.counts : null;
   const bucketCounts = {
     all: serverCounts ? Number(serverCounts.all || scopedItems.length) : scopedItems.length,
     tracking: serverCounts ? Number(serverCounts.tracking || byBucket.tracking.length) : byBucket.tracking.length,
@@ -3122,7 +3282,7 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
 
   const lineList = Array.isArray(ws?.lines) ? ws.lines : [];
   const curLineObj = botState.line ? lineList.find(l => l.id === botState.line) : null;
-  const scopeLabel = filterByBotLine
+  const scopeLabel = filterByBotOwner
     ? `仅 ${activeBot.name}`
     : (curLineObj ? `仅 ${curLineObj.name}` : '');
 
@@ -3144,7 +3304,7 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
   </div>`;
 
   if (bucketCounts.all === 0) {
-    const canBroaden = Boolean(botState.line || filterByBotLine);
+    const canBroaden = Boolean(botState.line || filterByBotOwner);
     const emptyHtml = `<div class="bot-search-empty" data-bot-key="search-empty">
       <div class="bot-search-empty-title">${isPending ? '正在搜索相关任务…' : `未找到「${_botEsc(cleanQ)}」相关任务`}</div>
       <div class="bot-search-empty-hint">${isPending ? '请稍候' : '可尝试更换关键词，或用空格分隔多个词同时匹配标题与摘要'}</div>
@@ -3192,7 +3352,7 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
         })()
       : '';
     const statusText = progressTxt ? `${st.label} ${progressTxt}` : st.label;
-    const verifyTagHtml = (isArchived && m.verify_label)
+    const verifyTagHtml = (isArchived && m.verify_label && !_botBackgroundTask(m))
       ? `<span class="bot-verify-tag is-${_botVerifyTagClass(m.verify_source)}">${_botHighlightSearchHtml(m.verify_label, terms)}</span>`
       : '';
     const showProj = Boolean(m.line_name && m.line_name !== '全局');
@@ -3347,6 +3507,127 @@ function _renderBotRecentGroup(verifyItems, recentItems, reserveCaretSlot) {
   return `<section class="bot-v4-grp is-recent-done-grp${fallbackOnly ? ' is-fallback-only' : ' has-pending-recent'}${unread ? ' has-unread-recent' : ''}${collapsed ? ' is-collapsed' : ''}${reserveCaretSlot ? ' has-tree-rows' : ''}" data-bot-key="grp:recent_done">${head}${body}</section>`;
 }
 
+let _lastBotRailActiveCountCache = { key: '', countsTotal: -1, value: 0 };
+
+function _isBotActiveActionableMatter(m) {
+  if (!m || typeof m !== 'object') return false;
+  if (m.bucket === 'tracking') return true;
+  if (m.bucket === 'todo' && m.sub_bucket !== 'recent_done') return true;
+  return false;
+}
+
+function _countActiveMattersInGroups(groups, pred = null) {
+  if (!Array.isArray(groups)) return 0;
+  const seen = new Set();
+  for (const grp of groups) {
+    if (!grp || grp.id === 'recent_done' || grp.id === 'digest' || grp.id === 'muted') continue;
+    const items = Array.isArray(grp.items) ? grp.items : [];
+    for (const m of items) {
+      if (!m || !m.id || seen.has(m.id)) continue;
+      if (!_isBotActiveActionableMatter(m)) continue;
+      if (pred && !pred(m)) continue;
+      seen.add(m.id);
+    }
+  }
+  return seen.size;
+}
+
+function _resolveBotRailActiveMattersCount({
+  ws,
+  counts,
+  effCounts,
+  lines,
+  activeBot,
+  effectiveScope,
+  rawGroups,
+  scopedGroups,
+  isMatterFiltered,
+} = {}) {
+  const safeCounts = (effCounts && typeof effCounts === 'object')
+    ? effCounts
+    : ((counts && typeof counts === 'object') ? counts : {});
+  const countsAll = safeCounts.all !== undefined
+    ? Number(safeCounts.all || 0)
+    : (Number(safeCounts.todo ?? safeCounts.action_required ?? 0) + Number(safeCounts.tracking ?? safeCounts.in_progress ?? 0));
+  const curLine = String(botState.line || '').trim();
+  const hasWsCounts = Boolean(ws && ws.counts && typeof ws.counts === 'object');
+  const wsLine = hasWsCounts ? String(ws.line || '').trim() : '';
+  const wsLineAligned = hasWsCounts && wsLine === curLine;
+  const hasUnfilteredGroups = !isMatterFiltered && !String(botState.query || '').trim();
+
+  // Single-track per-Bot ownership mode (`_isItemOwnedByBot`):
+  // prefer `ws.matters` (unfiltered active pool) or `scopedGroups` (when `ws.matters` is omitted).
+  if (typeof _isItemOwnedByBot === 'function' && effectiveScope === 'current' && activeBot?.id) {
+    const botKey = activeBot.is_master ? 'master' : String(activeBot.id || 'master');
+    const cacheKey = `owner:${botKey}:${curLine}`;
+    const hasWsMatters = Array.isArray(ws?.matters) && ws.matters.length > 0;
+    if (wsLineAligned && (hasWsMatters || hasUnfilteredGroups)) {
+      const val = hasWsMatters
+        ? Number(effCounts?.all ?? ws.matters.filter(m => _isBotActiveActionableMatter(m) && _isItemOwnedByBot(m, activeBot)).length)
+        : _countActiveMattersInGroups(scopedGroups);
+      _lastBotRailActiveCountCache = { key: cacheKey, countsTotal: countsAll, value: val };
+      return val;
+    }
+    if (wsLineAligned) {
+      const filteredVal = _countActiveMattersInGroups(scopedGroups);
+      if (_lastBotRailActiveCountCache.key === cacheKey) {
+        return Math.max(filteredVal, _lastBotRailActiveCountCache.value);
+      }
+      return filteredVal;
+    }
+    if (hasWsCounts && !wsLine && curLine && hasUnfilteredGroups) {
+      return _countActiveMattersInGroups(rawGroups, m => m.line === curLine && _isItemOwnedByBot(m, activeBot));
+    }
+    return 0;
+  }
+
+  // Sub-bot bound line scope
+  const filterBySubBotLine = effectiveScope === 'current' && Boolean(activeBot && !activeBot.is_master && activeBot.line);
+  if (filterBySubBotLine) {
+    const botLine = String(activeBot.line || '').trim();
+    const cacheKey = `botline:${botLine}:${curLine}`;
+    if (wsLineAligned) {
+      if (curLine && curLine === botLine) {
+        _lastBotRailActiveCountCache = { key: cacheKey, countsTotal: countsAll, value: countsAll };
+        return countsAll;
+      }
+      if (hasUnfilteredGroups) {
+        const val = _countActiveMattersInGroups(scopedGroups);
+        _lastBotRailActiveCountCache = { key: cacheKey, countsTotal: countsAll, value: val };
+        return val;
+      }
+      if (!curLine) {
+        const lineEntry = Array.isArray(lines) ? lines.find(l => l && l.id === botLine) : null;
+        const est = Number(lineEntry?.todo_count || 0) + Number(activeBot?.matter_stats?.tracking || 0);
+        if (_lastBotRailActiveCountCache.key === cacheKey && _lastBotRailActiveCountCache.countsTotal === countsAll) {
+          return _lastBotRailActiveCountCache.value;
+        }
+        return est;
+      }
+      return _countActiveMattersInGroups(scopedGroups);
+    }
+    if (hasWsCounts && !wsLine && curLine && hasUnfilteredGroups) {
+      return _countActiveMattersInGroups(rawGroups, m => m.line === curLine && (!m.line || m.line === botLine));
+    }
+    return 0;
+  }
+
+  // Global / workline-scoped view
+  if (wsLineAligned) {
+    return countsAll;
+  }
+  if (hasWsCounts && !wsLine && curLine && hasUnfilteredGroups) {
+    return _countActiveMattersInGroups(rawGroups, m => m.line === curLine);
+  }
+  if (!hasWsCounts && !curLine && typeof data !== 'undefined' && data?.bot?.counts) {
+    const bc = data.bot.counts;
+    return bc.all !== undefined
+      ? Number(bc.all || 0)
+      : (Number(bc.todo ?? bc.action_required ?? 0) + Number(bc.tracking ?? bc.in_progress ?? 0));
+  }
+  return 0;
+}
+
 function _renderBotLeftRailHtml() {
   const ws = botState.workspace || {};
   const counts = ws.counts || {};
@@ -3358,21 +3639,53 @@ function _renderBotLeftRailHtml() {
   const activeBot = _getActiveBotMember();
   const subBots = _getBotGroupMembers().filter(b => !b.is_master);
   const hasSubBots = subBots.length > 0;
-  const effectiveScope = hasSubBots ? botState.rightScope : 'all';
-  const scopeTag = effectiveScope === 'current' ? ' · 仅当前' : '';
+  const effectiveScope = _botRailScope(activeBot, hasSubBots);
+  const filterByBotOwner = effectiveScope === 'current' && Boolean(activeBot?.id);
+  const activeOwnerBotId = filterByBotOwner ? (activeBot.is_master ? 'master' : String(activeBot.id || 'master')) : '';
+  const showAllBotsTag = hasSubBots && effectiveScope === 'all';
   const panelOpen = _isBotRightPanelOpen();
   const isNarrow = _botIsNarrow();
 
+  const rawMattersAll = Array.isArray(ws.matters) ? ws.matters : [];
+  const rawArchivedAll = Array.isArray(ws.archived_matters) ? ws.archived_matters : [];
+  const scopedMattersAll = filterByBotOwner
+    ? rawMattersAll.filter(m => _isItemOwnedByBot(m, activeBot))
+    : rawMattersAll;
+  const scopedArchived = filterByBotOwner
+    ? rawArchivedAll.filter(m => _isItemOwnedByBot(m, activeBot))
+    : rawArchivedAll;
+  const effCounts = filterByBotOwner
+    ? _computeScopedMatterCounts(scopedMattersAll, scopedArchived)
+    : counts;
+  const scopedTodoByLine = {};
+  if (filterByBotOwner) {
+    for (const m of scopedMattersAll) {
+      if (m && m.bucket === 'todo' && m.sub_bucket !== 'recent_done') {
+        const lid = String(m.line || '');
+        scopedTodoByLine[lid] = (scopedTodoByLine[lid] || 0) + 1;
+      }
+    }
+  }
+
   const lineOpts = [
-    { value: '', label: `全部工作线 (${totalLines})`, shortLabel: `全部工作线 ${totalLines}${scopeTag}`, icon: 'layers', selected: !botState.line },
-    ...lines.map(l => ({
-      value: l.id,
-      label: l.todo_count > 0 ? `${l.name} (${l.todo_count})` : l.name,
-      shortLabel: `${l.name}${scopeTag}`,
-      badge: l.todo_count > 0 ? String(l.todo_count) : '',
-      icon: _botWorklineIconKey(l),
-      selected: botState.line === l.id,
-    })),
+    {
+      value: '',
+      label: `全部工作线 (${totalLines})`,
+      shortLabel: showAllBotsTag ? `全组 · ${totalLines} 线` : `全部工作线 ${totalLines}`,
+      icon: 'layers',
+      selected: !botState.line,
+    },
+    ...lines.map(l => {
+      const lTodo = filterByBotOwner ? Number(scopedTodoByLine[l.id] || 0) : Number(l.todo_count || 0);
+      return {
+        value: l.id,
+        label: lTodo > 0 ? `${l.name} (${lTodo})` : l.name,
+        shortLabel: showAllBotsTag ? `全组 · ${l.name}` : l.name,
+        badge: lTodo > 0 ? String(lTodo) : '',
+        icon: _botWorklineIconKey(l),
+        selected: botState.line === l.id,
+      };
+    }),
   ];
 
   const linePickerHtml = typeof richPicker === 'function'
@@ -3424,9 +3737,9 @@ function _renderBotLeftRailHtml() {
   const isGoalsTab = botState.tab === 'goals' && !isInbox && !showHistory;
   const isMatterFiltered = _botIsFilterActive();
   const isFiltered = isMatterFiltered || showHistory;
-  const infoCount = Number(counts.info || 0);
+  const infoCount = Number(effCounts.info || 0);
   const activeFilterLbl = showHistory ? '最近会话' : _botActiveFilterLabel(botState.tab, botState.sub);
-  const goalsSummary = typeof getBotGoalsSummary === 'function' ? getBotGoalsSummary(botState.line) : { count: 0, hasWarn: false };
+  const goalsSummary = typeof getBotGoalsSummary === 'function' ? getBotGoalsSummary(botState.line, activeOwnerBotId) : { count: 0, hasWarn: false };
 
   // Optional search bar
   const hasQueryText = Boolean(String(botState.query || '').length);
@@ -3442,19 +3755,14 @@ function _renderBotLeftRailHtml() {
       </div>`
     : '';
 
-  // Grouped cardless one-line matter list (with optional 'current Bot' line scope filter)
+  // Keep task rows, search, archived items and counts in the same scope.
   const rawGroups = Array.isArray(ws.groups) ? ws.groups : [];
-  const filterByBotLine = effectiveScope === 'current' && activeBot && !activeBot.is_master && Boolean(activeBot.line);
-  const scopedGroups = filterByBotLine
+  const scopedGroups = filterByBotOwner
     ? rawGroups.map(g => ({
       ...g,
-      items: (Array.isArray(g.items) ? g.items : []).filter(m => !m.line || m.line === activeBot.line),
+      items: (Array.isArray(g.items) ? g.items : []).filter(m => _isItemOwnedByBot(m, activeBot)),
     }))
     : rawGroups;
-  const rawArchived = Array.isArray(ws.archived_matters) ? ws.archived_matters : [];
-  const scopedArchived = filterByBotLine
-    ? rawArchived.filter(m => !m.line || m.line === activeBot.line)
-    : rawArchived;
 
   const canShowPinnedGrp = !isInbox && !isGoalsTab && !showHistory;
   const includeArchivedInPinned = canShowPinnedGrp && botState.tab === 'all' && (!botState.sub || botState.sub === 'all');
@@ -3485,9 +3793,22 @@ function _renderBotLeftRailHtml() {
       })),
     ]
     : scopedGroups.map(g => ({ ...g, items: Array.isArray(g.items) ? [...g.items] : [] }));
-  const archivedItems = (includeArchivedInPinned && pinnedIds.size > 0)
+  let archivedItems = (includeArchivedInPinned && pinnedIds.size > 0)
     ? scopedArchived.filter(m => !pinnedIds.has(m.id))
     : scopedArchived;
+  // Show continuing work outside the collapsed archive and bulk-archive buffer.
+  if (canShowPinnedGrp) {
+    const continuing = [];
+    const keep = m => {
+      if (!_botBackgroundTask(m)) return true;
+      continuing.push(m);
+      return false;
+    };
+    baseGroups = baseGroups.map(g => g.id === 'recent_done' ? { ...g, items: g.items.filter(keep) } : g);
+    if (includeArchivedInPinned) archivedItems = archivedItems.filter(keep);
+    if (continuing.length) baseGroups.splice(pinnedItems.length ? 1 : 0, 0,
+      { id: 'background', label: '后台任务', items: continuing });
+  }
   const completedOpenNow = Boolean(botState.completedOpen || botState.query);
   // Active-selection fallback: if the user is viewing an older/archived unpinned completed task while
   // «已完成» is collapsed, keep that 1 active item visible in «近期完成» so the rail never loses context.
@@ -3502,7 +3823,7 @@ function _renderBotLeftRailHtml() {
     if (!fallbackArchived) {
       const detMat = botState.activeDetail?.matter;
       const lineOk = (!botState.line || !detMat?.line || detMat.line === botState.line)
-        && (!filterByBotLine || !detMat?.line || detMat.line === activeBot.line);
+        && (!filterByBotOwner || _isItemOwnedByBot(detMat, activeBot));
       if (detMat && detMat.bucket === 'archived' && lineOk && !pinnedIds.has(detMat.id) && !activeVisibleIds.has(detMat.id) && _isBotMatterSelected(detMat)) {
         fallbackArchived = detMat;
       }
@@ -3527,18 +3848,19 @@ function _renderBotLeftRailHtml() {
 
   let listHtml = '';
   if (isGoalsTab && typeof renderBotGoalDirectoryHtml === 'function') {
-    listHtml = renderBotGoalDirectoryHtml(botState.line);
+    listHtml = renderBotGoalDirectoryHtml(botState.line, activeOwnerBotId);
   } else if (showHistory) {
     listHtml = renderTaskHistory({
       scopeLine: botState.line,
-      botLine: filterByBotLine ? activeBot.line : '',
+      botLine: '',
+      ownerBotId: activeOwnerBotId,
       selectedId: getBotEmbeddedTaskId(),
       selectedCandidateId: (botState.rightMode === 'task' && botState.selectedTaskKind === 'candidate') ? String(botState.selectedTaskId || '') : '',
       selectedThreadId: (typeof page !== 'undefined' && page === 'agent' && typeof activeThread !== 'undefined' && activeThread?.id) ? String(activeThread.id) : '',
     });
   } else if (!nonEmptyGroups.length) {
-    const emptyMsg = filterByBotLine
-      ? `「${_botEsc(activeBot.name)}」所属工作线暂无任务`
+    const emptyMsg = (filterByBotOwner && !isInbox && (!botState.sub || botState.sub === 'all') && botState.tab === 'all')
+      ? `「${_botEsc(activeBot.name)}」暂无待处理或进行中任务`
       : (isInbox
         ? '信息箱暂无低优先信息'
         : (botState.sub && botState.sub !== 'all'
@@ -3586,7 +3908,7 @@ function _renderBotLeftRailHtml() {
         <span class="bot-v4-mode-title">
           <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
           <span>信息箱</span>
-          <span class="bot-v4-mode-cnt">${filterByBotLine ? visibleItemsCount : infoCount}</span>
+          <span class="bot-v4-mode-cnt">${filterByBotOwner ? visibleItemsCount : infoCount}</span>
         </span>
         <button type="button" class="bot-v4-mode-reset is-inbox-exit" data-cmd="botv4toggleinbox" aria-label="退出信息箱，返回任务列表"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>返回任务</span></button>
       </div>`
@@ -3627,9 +3949,9 @@ function _renderBotLeftRailHtml() {
           ? '<button type="button" class="bot-completed-more" data-cmd="botcollapsecompletedall">收起历史</button>'
           : ''))
       : '';
-    const totalArchivedCnt = filterByBotLine
+    const totalArchivedCnt = filterByBotOwner
       ? scopedArchived.length
-      : (botState.query ? scopedArchived.length : Math.max(scopedArchived.length, Number(counts.archived || 0)));
+      : (botState.query ? scopedArchived.length : Math.max(scopedArchived.length, Number(effCounts.archived || 0)));
     completedHtml = `<section class="bot-v4-grp bot-completed-grp${completedOpen ? ' is-open' : ' is-collapsed'}${nonEmptyGroups.length ? '' : ' is-leading'}" data-bot-key="grp:completed">
       <div class="bot-v4-grp-head is-completed">
         <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglecompleted" aria-expanded="${completedOpen}">
@@ -3669,13 +3991,25 @@ function _renderBotLeftRailHtml() {
   ].filter(Boolean).join(' ');
 
   const searchView = hasActiveSearch
-    ? _renderBotSearchMode({ ws, query: botState.query, filterByBotLine, activeBot })
+    ? _renderBotSearchMode({ ws, query: botState.query, filterByBotOwner, activeBot })
     : null;
 
+  const activeMattersCount = _resolveBotRailActiveMattersCount({
+    ws,
+    counts,
+    effCounts,
+    lines,
+    activeBot,
+    effectiveScope,
+    rawGroups,
+    scopedGroups,
+    isMatterFiltered,
+  });
   const railModeTabsHtml = (!hasActiveSearch && !isInbox)
     ? `<div class="bgt-rail-tabs" data-bot-key="rail-mode-tabs" role="tablist" aria-label="右侧视图切换">
         <button type="button" class="bgt-rail-tab${!isGoalsTab && !showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="matters" role="tab" aria-selected="${!isGoalsTab && !showHistory}">
           <span>任务</span>
+          ${activeMattersCount > 0 ? `<span class="bgt-rail-tab-cnt">${activeMattersCount}</span>` : ''}
         </button>
         <button type="button" class="bgt-rail-tab${isGoalsTab ? ' is-active' : ''}" data-cmd="botrailmode" data-key="goals" role="tab" aria-selected="${isGoalsTab}">
           <span>专项</span>
@@ -3775,7 +4109,7 @@ function _botGroupGlyphHtml(grpId) {
   if (grpId === 'recent_done') {
     return `<span class="bot-grp-glyph is-ok" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
   }
-  if (grpId === 'running') {
+  if (grpId === 'running' || grpId === 'background') {
     return `<span class="bot-grp-glyph is-active" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('running'))}</span>`;
   }
   if (grpId === 'followup') {
@@ -3911,6 +4245,12 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
   } else if (sb === 'muted') {
     tipStatus = '已静默';
     tipTone = 'archived';
+  }
+
+  const background = _botBackgroundTask(m);
+  if (background) {
+    tipStatus = backgroundLabel(background.background_activity) + ' · ' + backgroundSummary(background.background_activity);
+    tipTone = 'spin';
   }
 
   // Only surface concise step/stage progress inline inside the status row while active (never on finished/verify rows, and never append L0/L1/L2/L3 tier jargon)
@@ -4182,7 +4522,7 @@ function _botTreeGlyphHtml(kind, status, seedId) {
   if (status === 'running') {
     const phase = _botHashPhase(seedId || safeKind);
     const svg = _botLiveSvgByKind(safeKind);
-    return `<span class="bot-row-glyph is-live is-kind-${_botEsc(safeKind)} is-phase-${phase}" data-glyph-kind="${_botEsc(safeKind)}" title="${_botEsc(tip)}">${svg}</span>`;
+    return `<span class="bot-row-glyph is-live is-kind-${_botEsc(safeKind)} is-phase-${phase}" data-glyph-kind="${_botEsc(safeKind)}" role="img" aria-label="${_botEsc(statusLbl)}" title="${_botEsc(tip)}">${svg}</span>`;
   }
   const stCls = status === 'paused' ? 'is-sem-paused' : 'is-sem-wait';
   return `<span class="bot-row-glyph ${stCls} is-kind-${_botEsc(safeKind)}" data-glyph-kind="${_botEsc(safeKind)}" title="${_botEsc(tip)}">${_botStaticSvgByKind(safeKind)}</span>`;
@@ -4235,8 +4575,9 @@ function _isBotMatterSeen(m) {
 
 function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const isSel = _isBotMatterSelected(m);
+  const background = _botBackgroundTask(m);
   const isFallbackActive = Boolean(m._recentFallbackActive);
-  const isArchived = !isFallbackActive && (m.bucket === 'archived' || grpId === 'completed');
+  const isArchived = !background && !isFallbackActive && (m.bucket === 'archived' || grpId === 'completed');
   const isDanger = !isArchived && (m.sub_bucket === 'urgent' || m.sub_bucket === 'blocked');
   const treeStages = Array.isArray(m.tree_stages) ? m.tree_stages : [];
   const flatPreview = Array.isArray(m.preview_nodes) ? m.preview_nodes : [];
@@ -4308,6 +4649,8 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
           if (!showAll) {
             const rank = n => (n.id === botState.selectedNodeId ? 0 : ((n.status === 'blocked' || n.status === 'failed') ? 1 : (n.status === 'running' ? 2 : (n.status === 'paused' ? 3 : (n.status === 'waiting' ? 4 : 5)))));
             const picked = new Set([...sNodes].sort((a, b) => rank(a) - rank(b)).slice(0, 4).map(n => n.id));
+            // Never fold a running node behind the stage's four-row preview.
+            for (const n of sNodes) if (n.status === 'running') picked.add(n.id);
             visibleNodes = sNodes.filter(n => picked.has(n.id));
             hiddenNodes = sNodes.filter(n => !picked.has(n.id));
           }
@@ -4347,12 +4690,18 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   }
 
   const isPinned = Number(m.pinned_at || 0) > 0;
-  const isRecentDone = !isArchived && (isFallbackActive || m.sub_bucket === 'recent_done' || grpId === 'recent_done');
+  const isRecentDone = !background && !isArchived && (isFallbackActive || m.sub_bucket === 'recent_done' || grpId === 'recent_done');
   const isRecentSeen = isRecentDone && (isFallbackActive || _isBotMatterSeen(m));
-  const hasLiveIco = !isArchived && !hasTree && (grpId === 'running' || m.sub_bucket === 'running');
+  const isRunning = !isArchived && (grpId === 'running' || m.sub_bucket === 'running');
+  const hasLiveIco = !hasTree && isRunning;
+  // A pinned tree loses the running section's spinner. Keep its disclosure button independent.
+  const pinnedTreeStatus = hasTree && grpId === 'pinned' && isRunning
+    ? `<span class="bot-grp-glyph is-active" role="img" aria-label="执行中">${_botStatusGlyphHtml('running')}</span>`
+    : '';
   const hasOkDot = isRecentDone && !hasTree && !hasLiveIco;
   const rowCls = [
     'bot-matter-row',
+    background ? 'has-background' : '',
     isSel ? 'is-active' : '',
     isPinned ? 'is-pinned' : '',
     isArchived ? 'is-completed-row' : '',
@@ -4368,7 +4717,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
     isExpanded ? 'is-expanded' : '',
   ].filter(Boolean).join(' ');
   const metaDanger = isDanger && !hasTree;
-  const visibleMeta = grpId === 'verify' ? '' : _botVisibleRowMeta(m, grpId);
+  const visibleMeta = background || grpId === 'verify' ? '' : _botVisibleRowMeta(m, grpId);
   const metaWarnPill = !metaDanger && !isArchived && visibleMeta === '高风险';
   const metaCls = metaDanger ? ' is-danger' : (metaWarnPill ? ' is-warn-pill' : '');
   const verifyTagHtml = ((isArchived || isFallbackActive) && m.verify_label)
@@ -4406,12 +4755,14 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const rowElHtml = hasTree
     ? `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
         <button type="button" class="bot-tree-caret-btn${isExpanded ? ' is-open' : ''}" data-cmd="bottogglemattertree" data-key="${_botEsc(m.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? '收起子任务' : '展开子任务'}" title="${isExpanded ? '收起子任务' : '展开子任务'}">${_botChevronSvg()}</button>
-        <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${rowInnerHtml}</button>
+        <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${pinnedTreeStatus}${rowInnerHtml}</button>
+        ${background ? backgroundButton(background, true) : ''}
         ${pinBtnHtml}
         ${quickVerifyBtnHtml}
       </div>`
     : `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
         <button type="button" class="bot-matter-main is-flat-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${liveIcoHtml}${okDotHtml}${rowInnerHtml}</button>
+        ${background ? backgroundButton(background, true) : ''}
         ${pinBtnHtml}
         ${quickVerifyBtnHtml}
       </div>`;
@@ -4431,7 +4782,9 @@ function _botVerifyTagClass(source) {
   return 'manual';
 }
 
-function _renderBotDetailVerifyBadgeHtml(mat) {
+function _renderBotDetailVerifyBadgeHtml(mat, taskId = '') {
+  const background = _botBackgroundTask(mat, taskId);
+  if (background) return backgroundButton(background);
   if (!mat) return '';
   if (mat.bucket === 'archived') {
     return `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`;
@@ -4479,6 +4832,7 @@ function _botSaveMemberViewPref(botId) {
     botState.memberViewPrefs = {};
   }
   botState.memberViewPrefs[bid] = {
+    rightScope: botState.rightScope,
     line: String(botState.line || '').trim(),
     softLinePrefDismissed: Boolean(botState.softLinePrefDismissed),
     followupTaskId: String(botState.followupTaskId || '').trim(),
@@ -4494,6 +4848,7 @@ function _botRestoreMemberViewPref(botId, targetMember = null) {
   const restoredDismissed = saved ? Boolean(saved.softLinePrefDismissed) : false;
   const restoredFollowup = saved ? String(saved.followupTaskId || '').trim() : '';
   botState.line = restoredLine;
+  botState.rightScope = saved?.rightScope || 'auto';
   botState.softLinePrefDismissed = restoredDismissed;
   botState.followupTaskId = restoredFollowup;
   const member = targetMember || _getBotGroupMembers().find(m => m.id === bid) || null;
@@ -4511,9 +4866,11 @@ function _botResolveFollowupTargetTask(taskId = '') {
 function _botComposerUploadLine() {
   const task = botState.rightMode === 'chat' && botState.followupTaskId
     ? _botResolveFollowupTargetTask() : null;
+  const isMatterView = botState.rightMode !== 'chat' && botState.rightMode !== 'rules' && botState.rightMode !== 'overview';
+  const matterLine = isMatterView ? String(botState.activeDetail?.matter?.line || '').trim() : '';
   const member = _getActiveBotMember();
   if (member && !member.is_master && member.line) return member.line;
-  return task?.line || botState.dispatchLine || '';
+  return task?.line || matterLine || botState.dispatchLine || '';
 }
 
 function _botTaskFocus(task, exec, thread) {
@@ -4540,7 +4897,8 @@ async function _botTaskAttachmentIds(attachments, line, signal) {
       continue;
     }
     if (item.line !== 'personal') throw new Error('附件来自其他项目，请在目标项目重新上传');
-    const response = await fetch('/api/office/upload/' + encodeURIComponent(item.id), { signal });
+    const rawUpUrl = '/api/office/upload/' + encodeURIComponent(item.id);
+    const response = await fetch(typeof peerAssetUrl === 'function' ? peerAssetUrl(rawUpUrl) : rawUpUrl, { signal });
     if (!response.ok) throw new Error(`附件同步至目标项目失败 (HTTP ${response.status})`);
     const blob = await response.blob();
     const file = new File([blob], item.filename || 'attachment', { type: item.mime || blob.type });
@@ -4553,30 +4911,6 @@ async function _botTaskAttachmentIds(attachments, line, signal) {
 
 function _botReplyIcoSvg(cls = 'bot-task-followup-icon') {
   return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 9.9a1.6 1.6 0 0 1-1.6 1.6H5.3L2.4 13.8V3.8a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6Z"/></svg>`;
-}
-
-function _botFollowupDisplayTitle(item) {
-  const rawTitle = _botMatterDisplayTitle(item, String(item?.title || item?.id || '').trim());
-  if (!rawTitle) return '';
-  if (!/(?:\.\.\.|…)+$/.test(rawTitle)) return rawTitle;
-  const prefix = rawTitle.replace(/(?:\.\.\.|…)+$/, '').replace(/\s+/g, ' ').trim();
-  if (prefix.length < 6) return rawTitle;
-  const rawBody = String(item?.body_excerpt || item?.body || '').trim();
-  if (!rawBody) return rawTitle;
-  let firstClean = '';
-  for (const ln of rawBody.split(/\r?\n/)) {
-    const s = ln.trim();
-    if (!s || s.startsWith('---') || s.startsWith('【工作台') || s.startsWith('[system')) continue;
-    const cleaned = s.replace(/^(?:#{1,6}|>|[-*+•])\s+/, '').replace(/\s+/g, ' ').trim();
-    if (cleaned) {
-      firstClean = cleaned;
-      break;
-    }
-  }
-  if (firstClean.length > rawTitle.length && firstClean.startsWith(prefix)) {
-    return firstClean.slice(0, 160);
-  }
-  return rawTitle;
 }
 
 function setBotQuickFollowupTarget(taskId, { toggle = false, focusInput = true } = {}) {
@@ -4621,7 +4955,7 @@ function clearBotQuickFollowupTarget({ focusInput = false } = {}) {
 }
 
 function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
-  const title = _botFollowupDisplayTitle(item) || item.id;
+  const title = _botMatterDisplayTitle(item) || item.id;
   const status = isCandidate ? 'candidate' : (item.status || '');
   const needsReply = status === 'waiting' && item.reason === 'agent_question';
   const needsPlanApproval = status === 'waiting' && item.reason === 'plan_confirm';
@@ -4650,7 +4984,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       ? getTaskStatusLabel(item, status)
       : (needsReply ? '等你回答' : needsPlanApproval ? '方案待确认' : ((typeof statuses !== 'undefined' && statuses[status]) || status || '推进中')));
   const openLabel = isCandidate
-    ? '原地确认启动'
+    ? '查看或编辑任务草案'
     : (needsReply
       ? '去回答此任务问题'
       : (needsPlanApproval
@@ -4684,6 +5018,10 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
     ? `<button type="button" class="bot-task-followup-line${isFallback ? ' is-fallback' : ''}" data-cmd="botreassignlinepicker" data-key="${_botEsc(item.id)}" data-line="${_botEsc(itemLine)}" aria-label="${_botEsc(lineTip)}" title="${_botEsc(lineTip)}" aria-haspopup="listbox" aria-expanded="false">
         ${isFallback ? '<span class="bot-task-followup-line-dot" aria-hidden="true"></span>' : _botFolderIcoSvg('bot-task-followup-line-ico')}<span class="bot-task-followup-line-label">${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-task-followup-line-caret')}
       </button>`
+    : '';
+  const isInlineConfirming = isCandidate && _botInlineConfirmingIds.has(String(item.id || ''));
+  const confirmBtn = isCandidate
+    ? `<button type="button" class="bot-task-followup-confirm${isInlineConfirming ? ' is-busy' : ''}" data-cmd="botinlineconfirmcand" data-key="${_botEsc(item.id)}" data-ver="${_botEsc(item.version ?? 1)}"${isInlineConfirming ? ' disabled aria-busy="true"' : ''} aria-label="${_botEsc(`在当前会话直接确认并启动：${title}`)}" title="在当前会话直接确认并启动">${isInlineConfirming ? '启动中…' : '确认启动'}</button>`
     : '';
   const isFollowupTargeted = !isCandidate && botState.rightMode === 'chat' && botState.followupTaskId === item.id;
   const replyTip = isFollowupTargeted
@@ -4751,6 +5089,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       ${tailActionHtml}
     </button>
     ${lineBtn}
+    ${confirmBtn}
     ${replyBtn}`;
 
   if (summaryBlockHtml) {
@@ -5088,10 +5427,13 @@ function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
   const shortName = _botMobileShortName(bot);
   const pillColor = _resolveBotMascotHex(bot.shape, bot.color, isMaster);
   const ordered = _getBotRailOrderedMembers();
-  const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
-    ? data.bot.counts
-    : (botState.workspace?.counts || {});
-  const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
+  const hasSubBotsMob = ordered.some(m => m && !m.is_master && m.id !== 'master');
+  const bCounts = (!bot?.matter_stats && isMaster && !hasSubBotsMob)
+    ? ((typeof data !== 'undefined' && data?.bot?.counts) ? data.bot.counts : (botState.workspace?.counts || {}))
+    : {};
+  const actReq = bot?.matter_stats
+    ? (Number(bot.matter_stats.todo || 0) + Number(bot.matter_stats.blocked || 0))
+    : Number(bCounts.action_required ?? bCounts.todo ?? 0);
   let otherTone = '';
   for (const m of ordered) {
     if (!m || m.id === bot.id) continue;
@@ -5099,7 +5441,6 @@ function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
     if (t === 'urgent') { otherTone = 'urgent'; break; }
     if (t === 'running' && !otherTone) otherTone = 'running';
   }
-  if (!otherTone && actReq > 0) otherTone = 'urgent';
   const heroPipHtml = otherTone ? `<i class="bot-grok-name-pip is-${otherTone}" aria-hidden="true"></i>` : '';
   const rightPipHtml = actReq > 0 ? `<i class="bot-grok-btn-pip" aria-hidden="true"></i>` : '';
   const backCmd = isSubMode ? 'botbacktochat' : 'mhome';
@@ -5127,10 +5468,13 @@ function _renderMobileBotSheetsHtml() {
   if (!botState.mobileSwitcherOpen && !botState.mobileMoreOpen) return '';
   const activeBot = _getActiveBotMember();
   const ordered = _getBotRailOrderedMembers();
-  const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
-    ? data.bot.counts
-    : (botState.workspace?.counts || {});
-  const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
+  const hasSubBotsSheet = ordered.some(m => m && !m.is_master && m.id !== 'master');
+  const bCounts = (!activeBot?.matter_stats && Boolean(activeBot?.is_master) && !hasSubBotsSheet)
+    ? ((typeof data !== 'undefined' && data?.bot?.counts) ? data.bot.counts : (botState.workspace?.counts || {}))
+    : {};
+  const actReq = activeBot?.matter_stats
+    ? (Number(activeBot.matter_stats.todo || 0) + Number(activeBot.matter_stats.blocked || 0))
+    : Number(bCounts.action_required ?? bCounts.todo ?? 0);
 
   if (botState.mobileSwitcherOpen) {
     const subCount = ordered.filter(m => !m.is_master).length;
@@ -6142,6 +6486,23 @@ function _renderMatterChatRightHtml() {
   if (det?.task_live?.task_id && !(det?.graph?.is_multi_task)) {
     return _renderSingleTaskLiveViewHtml();
   }
+  const fpCandId = String(mat.source_fingerprint || '').startsWith('cand:')
+    ? String(mat.source_fingerprint).slice(5).trim()
+    : '';
+  if (fpCandId && !(det?.graph?.is_multi_task)) {
+    const linkedCand = (typeof data !== 'undefined' && Array.isArray(data?.candidates))
+      ? data.candidates.find(x => x && x.id === fpCandId)
+      : null;
+    if (linkedCand) {
+      return _renderBotCandidateDraftViewHtml(linkedCand, {
+        matter: mat,
+        isNarrow,
+        backBtnHtml: _renderBotBackToChatBtnHtml(),
+        mobileBtn,
+        skin: typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto',
+      });
+    }
+  }
 
   const isArchivedMat = mat.bucket === 'archived';
   const isDanger = !isArchivedMat && (mat.sub_bucket === 'urgent' || mat.sub_bucket === 'blocked');
@@ -6237,6 +6598,251 @@ function _renderMatterChatRightHtml() {
 
 // ── Right View B0: Embedded Agent Core Unified Task View (Single Task) ───────
 
+function _closeBalancedTitle(rawTitle) {
+  const s = String(rawTitle || '').trim();
+  if (!s) return '';
+  let prefix = s;
+  const hadEllipsis = /[…]+$/.test(prefix);
+  if (hadEllipsis) prefix = prefix.replace(/[…]+$/, '').trimEnd();
+  const pairs = [['「', '」'], ['『', '』'], ['（', '）'], ['“', '”']];
+  let closers = '';
+  for (const [op, cl] of pairs) {
+    const diff = prefix.split(op).length - prefix.split(cl).length;
+    if (diff > 0) closers += cl.repeat(Math.min(diff, 2));
+  }
+  if (!closers && !hadEllipsis) return s;
+  return `${prefix}${closers}${hadEllipsis ? '…' : ''}`;
+}
+
+function _parseBotCandidateDraftContent(cand) {
+  const rawTitle = String(cand?.title || '').trim();
+  const rawBody = String(cand?.body || '').trim();
+  const rawCriteria = String(cand?.criteria || '').trim();
+
+  let mainBody = rawBody;
+  const limits = [];
+  const limIdx = mainBody.indexOf('\n\n执行限制\n');
+  if (limIdx >= 0) {
+    const limTail = mainBody.slice(limIdx + '\n\n执行限制\n'.length).trim();
+    mainBody = mainBody.slice(0, limIdx).trim();
+    for (const ln of limTail.split('\n')) {
+      const cleaned = ln.replace(/^\s*-\s*/, '').trim();
+      if (cleaned) limits.push(cleaned);
+    }
+  }
+
+  let rawOrigin = '';
+  let specText = mainBody;
+  const ctxMarker = '\n\n结合上文：';
+  const ctxIdx = mainBody.indexOf(ctxMarker);
+  if (ctxIdx >= 0) {
+    rawOrigin = mainBody.slice(0, ctxIdx).trim();
+    specText = mainBody.slice(ctxIdx + ctxMarker.length).trim();
+  }
+  if (!specText) specText = rawBody || rawTitle;
+
+  let headingTitle = _botMatterDisplayTitle(cand, rawTitle || '任务草案') || '任务草案';
+  const flatSpec = specText.replace(/\s+/g, ' ').trim();
+  const colonLeadMatch = flatSpec.match(/^(.{10,84}?)[：:]\s*(?:1[\.、]|（1）|\(1\)|①)/);
+  if (colonLeadMatch && headingTitle.length >= 60) {
+    headingTitle = colonLeadMatch[1].trim();
+  } else if (headingTitle.length > 88) {
+    let cut = -1;
+    for (const sep of '；;。！？.!?,，') {
+      const pos = headingTitle.lastIndexOf(sep, 88);
+      if (pos >= 54 && pos > cut) cut = pos;
+    }
+    headingTitle = `${(cut >= 54 ? headingTitle.slice(0, cut) : headingTitle.slice(0, 87)).trimEnd()}…`;
+  }
+  headingTitle = _closeBalancedTitle(headingTitle);
+
+  let leadText = '';
+  let listRaw = specText;
+  const specLeadMatch = flatSpec.match(/^(.{6,140}?[：:])\s*(1[\.、]\s*[\s\S]+)$/);
+  if (specLeadMatch) {
+    leadText = specLeadMatch[1].replace(/[：:]\s*$/, '').trim();
+    listRaw = specLeadMatch[2].trim();
+  }
+  let points = [];
+  if (/^(?:1[\.、]|（1）|\(1\)|①)\s*/.test(listRaw)) {
+    const parts = listRaw
+      .split(/(?:^|\s*[；;\n]\s*)(?:(?:\d+[\.、])|(?:[（(]\d+[）)])|[①②③④⑤⑥⑦⑧⑨⑩])\s*/g)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      points = parts;
+    }
+  }
+  if (!points.length) leadText = '';
+
+  const markdownBody = points.length >= 2
+    ? ''
+    : (typeof markdown === 'function' ? markdown(specText) : `<p>${_botEsc(specText).replace(/\n/g, '<br>')}</p>`);
+
+  const criteriaList = rawCriteria
+    ? rawCriteria.split(/[；;\n]+/).map(s => s.trim()).filter(Boolean)
+    : [];
+
+  return {
+    headingTitle,
+    leadText,
+    points,
+    specText,
+    markdownBody,
+    rawOrigin,
+    limits,
+    criteriaList,
+  };
+}
+
+function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = false, backBtnHtml = '', mobileBtn = '', skin = 'auto' } = {}) {
+  const packets = (typeof data !== 'undefined' && Array.isArray(data?.weekly_packets)) ? data.weekly_packets : [];
+  if (packets.some(p => p && p.candidate === cand.id) && typeof weeklyFocus === 'function') {
+    const candTitle = _botMatterDisplayTitle(cand, cand.title || '任务草案') || '任务草案';
+    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title" title="${_botEsc(candTitle)}">${_botEsc(candTitle)}</h2>`;
+    _applyBotDesktopTitlebar({ title: candTitle, customCrumbHtml: crumbHtml });
+    const atts = typeof renderOfficeAttachments === 'function' ? renderOfficeAttachments(cand.attachments) : '';
+    const cardHtml = weeklyFocus(cand, packets.find(p => p.candidate === cand.id), typeof previousMaterial !== 'undefined' ? previousMaterial.get(cand.id) : undefined);
+    return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
+      ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}<h2 class="bot-v4-top-title">${_botEsc(candTitle)}</h2></div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
+      <div class="session-workspace is-bot-embedded">
+        <div class="session-scroll" id="sessionScroll" data-task-id="cand:${_botEsc(cand.id)}">
+          <div class="session-stream is-bot-embedded">
+            ${atts ? `<div class="session-att-card"><strong>附带材料</strong>${atts}</div>` : ''}
+            ${cardHtml}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  const parsed = _parseBotCandidateDraftContent(cand);
+  const glyph = _botStatusGlyphHtml('candidate');
+  const flowLabel = (typeof flows !== 'undefined' && flows[cand.flow]) ? flows[cand.flow] : (cand.flow || '任务');
+  const itemLine = String(cand.line || matter?.line || '').trim();
+  const lineLabel = _botLineNameById(itemLine) || (matter?.line_name && matter.line_name !== '全局' ? matter.line_name : '');
+  const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
+  const lineSwitchHtml = (lineLabel && allLines.length > 1)
+    ? `<button type="button" class="bot-core-proj-chip" data-cmd="botreassignlinepicker" data-key="${_botEsc(cand.id)}" data-line="${_botEsc(itemLine)}" title="所属项目：${_botEsc(lineLabel)} · 点击切换项目" aria-haspopup="listbox" aria-expanded="false">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-core-proj-caret')}</button>`
+    : (lineLabel ? `<span class="bot-single-proj-tag">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineLabel)}</span></span>` : '');
+
+  const crumbHtml = isNarrow
+    ? `${backBtnHtml}<span class="bot-v4-top-node" title="${_botEsc(parsed.headingTitle)}">${glyph}<span>${_botEsc(parsed.headingTitle)}</span></span>`
+    : `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-node" title="${_botEsc(parsed.headingTitle)}">${glyph}<span>${_botEsc(parsed.headingTitle)}</span></span>`;
+  _applyBotDesktopTitlebar({ title: parsed.headingTitle, customCrumbHtml: crumbHtml });
+
+  const schedStripHtml = `<div class="bot-core-sched-strip" data-bot-key="cand-sched:${_botEsc(cand.id)}">
+    <div class="bot-core-sched-left">
+      <span class="bot-node-status-pill is-waiting">${glyph}<span>待确认草案</span></span>
+      <span class="bot-core-round-pill">${_botEsc(flowLabel)}</span>
+    </div>
+    <div class="bot-core-sched-right">
+      ${lineSwitchHtml}
+    </div>
+  </div>`;
+
+  const createdStr = cand.created && typeof time === 'function' ? time(cand.created) : '';
+  const metaParts = [cand.origin || cand.source || 'Agent 起草', createdStr, cand.exec_mode === 'sandbox' ? '沙盒只读' : ''].filter(Boolean);
+  const attsList = Array.isArray(cand.attachments) ? cand.attachments : [];
+  const attsInner = attsList.length
+    ? (typeof renderCfAttachments === 'function'
+      ? renderCfAttachments(attsList)
+      : (typeof renderOfficeAttachments === 'function' ? renderOfficeAttachments(attsList) : ''))
+    : '';
+  const attsSectionHtml = attsInner
+    ? `<section class="bot-draft-sec is-atts">
+        <div class="bot-draft-sec-head"><span class="bot-draft-sec-lbl">附带材料</span><span class="bot-draft-sec-cnt">${attsList.length}</span></div>
+        <div class="bot-draft-atts">${attsInner}</div>
+      </section>`
+    : '';
+
+  const showLead = Boolean(
+    parsed.leadText
+    && parsed.leadText.replace(/[：:]\s*$/, '').trim() !== parsed.headingTitle.replace(/[：:]\s*$/, '').trim()
+  );
+  const specBodyHtml = parsed.points.length >= 2
+    ? `${showLead ? `<p class="bot-draft-lead">${_botEsc(parsed.leadText)}</p>` : ''}
+       <ol class="bot-draft-points">${parsed.points.map(pt => `<li>${_botEsc(pt)}</li>`).join('')}</ol>`
+    : `<div class="bot-draft-md reading">${parsed.markdownBody}</div>`;
+
+  const limitsHtml = parsed.limits.length
+    ? `<div class="bot-draft-limits">
+        <span class="bot-draft-limits-lbl">执行限制</span>
+        <ul>${parsed.limits.map(item => `<li>${_botEsc(item)}</li>`).join('')}</ul>
+      </div>`
+    : '';
+
+  const originFoldHtml = (parsed.rawOrigin && parsed.rawOrigin !== parsed.specText)
+    ? `<details class="bot-draft-origin">
+        <summary>查看原始交办记录</summary>
+        <div class="bot-draft-origin-body">${_botEsc(parsed.rawOrigin)}</div>
+      </details>`
+    : '';
+
+  const criteriaHtml = parsed.criteriaList.length
+    ? `<section class="bot-draft-sec is-criteria">
+        <div class="bot-draft-sec-head"><span class="bot-draft-sec-lbl">验收标准</span></div>
+        ${parsed.criteriaList.length >= 2
+          ? `<ul class="bot-draft-crit-list">${parsed.criteriaList.map(cItem => `<li>${_botEsc(cItem)}</li>`).join('')}</ul>`
+          : `<p class="bot-draft-crit-single">${_botEsc(parsed.criteriaList[0])}</p>`}
+      </section>`
+    : '';
+
+  const agentLabel = cand.flow === 'archive'
+    ? '本机校验'
+    : ((typeof agentDisplayLabel === 'function' ? agentDisplayLabel(cand.agent) : '')
+      || (typeof names !== 'undefined' && names[cand.agent])
+      || cand.agent
+      || '自动');
+  const reviewerLabel = (typeof names !== 'undefined' && names[cand.reviewer])
+    || (cand.reviewer === 'auto' ? '自动调优' : (cand.reviewer || '自动调优'));
+  const targetLabel = cand.target && typeof targetName === 'function' ? targetName(cand.target) : '';
+  const footMetaItems = [
+    `<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">执行</span><span class="bot-draft-meta-v">${_botEsc(agentLabel)}</span></span>`,
+    `<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">验收</span><span class="bot-draft-meta-v">${_botEsc(reviewerLabel)}</span></span>`,
+  ];
+  if (cand.target && targetLabel && targetLabel !== '本工作台') {
+    footMetaItems.push(`<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">交付</span><span class="bot-draft-meta-v">${_botEsc(targetLabel)}</span></span>`);
+  }
+
+  return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
+    ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${crumbHtml}</div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
+    <div class="session-workspace is-bot-embedded">
+      <div class="session-scroll" id="sessionScroll" data-task-id="cand:${_botEsc(cand.id)}">
+        <div class="session-stream is-bot-embedded">
+          ${schedStripHtml}
+          <article class="bot-draft-stage" data-bot-key="cand-stage:${_botEsc(cand.id)}">
+            <header class="bot-draft-head">
+              <div class="bot-draft-title-wrap">
+                <h2 class="bot-draft-title">${_botEsc(parsed.headingTitle)}</h2>
+                <div class="bot-draft-sub">${_botEsc(metaParts.join(' · '))}</div>
+              </div>
+              <div class="bot-draft-head-acts">
+                <button type="button" class="bot-btn-ghost bot-draft-edit-btn" data-cmd="edit" data-key="${_botEsc(cand.id)}">编辑草案</button>
+              </div>
+            </header>
+            ${attsSectionHtml}
+            <section class="bot-draft-sec is-spec">
+              <div class="bot-draft-sec-head"><span class="bot-draft-sec-lbl">任务内容与执行范围</span></div>
+              ${specBodyHtml}
+              ${limitsHtml}
+              ${originFoldHtml}
+            </section>
+            ${criteriaHtml}
+            <footer class="bot-draft-foot">
+              <div class="bot-draft-meta-chips">${footMetaItems.join('')}</div>
+              <div class="bot-draft-actions">
+                <button type="button" class="bot-btn-ghost" data-cmd="ignore" data-key="${_botEsc(cand.id)}">忽略</button>
+                <button type="button" class="primary bot-draft-confirm-btn" data-cmd="dispatch" data-key="${_botEsc(cand.id)}@${_botEsc(cand.version)}">确认并派工</button>
+              </div>
+            </footer>
+          </article>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
 function _renderBotEmbeddedCoreShellHtml({
   taskId,
   matter = null,
@@ -6265,22 +6871,7 @@ function _renderBotEmbeddedCoreShellHtml({
         <div class="bot-v4-stream-scroll" data-scroll-scope="cand-empty:${_botEsc(taskId || '')}"><div class="bot-v4-stream-inner">${typeof empty === 'function' ? empty('该任务草案已更新或确认', '可返回 Bot 对话查看最新进度。') : '<p class="hint">该任务草案已更新或确认</p>'}</div></div>
       </div>`;
     }
-    const candTitle = _botMatterDisplayTitle(cand, cand.title || '任务草案') || '任务草案';
-    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title" title="${_botEsc(candTitle)}">${_botEsc(candTitle)}</h2>`;
-    _applyBotDesktopTitlebar({ title: candTitle, customCrumbHtml: crumbHtml });
-    const atts = typeof renderOfficeAttachments === 'function' ? renderOfficeAttachments(cand.attachments) : '';
-    const cardHtml = typeof focusCard === 'function' ? focusCard(cand) : '';
-    return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
-      ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}<h2 class="bot-v4-top-title">${_botEsc(candTitle)}</h2></div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
-      <div class="session-workspace is-bot-embedded">
-        <div class="session-scroll" id="sessionScroll" data-task-id="cand:${_botEsc(cand.id)}">
-          <div class="session-stream is-bot-embedded">
-            ${atts ? `<div class="session-att-card"><strong>附带图片材料</strong>${atts}</div>` : ''}
-            ${cardHtml}
-          </div>
-        </div>
-      </div>
-    </div>`;
+    return _renderBotCandidateDraftViewHtml(cand, { matter, isNarrow, backBtnHtml, mobileBtn, skin });
   }
 
   let live = allTasks.find(x => x && x.id === taskId) || null;
@@ -6327,7 +6918,7 @@ function _renderBotEmbeddedCoreShellHtml({
   const isRunning = ['running', 'queued', 'publishing', 'remote'].includes(live.status);
   const isArchived = Boolean(mat && mat.bucket === 'archived');
   const glyph = _botStatusGlyphHtml(isBlk ? 'blocked' : (isDone ? 'done' : (isRunning ? 'running' : 'waiting')));
-  const statusLbl = (isWaiting && live.reason === 'agent_question')
+  const statusLbl = live.background_activity ? '主回合已交付' : (isWaiting && live.reason === 'agent_question')
     ? '等你回答'
     : (isWaiting && live.reason === 'plan_confirm')
       ? '方案待确认'
@@ -6346,9 +6937,10 @@ function _renderBotEmbeddedCoreShellHtml({
     : '';
   const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}`;
 
-  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat);
+  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat, taskId);
   const rawLiveTitle = String(live.current_title || live.title || mat?.title || taskId);
-  const titleText = _botMatterDisplayTitle(live.goal ? live : (mat || live), rawLiveTitle) || rawLiveTitle;
+  const titleSource = live.goal || live.display_title ? live : (mat || live);
+  const titleText = _botMatterDisplayTitle(titleSource, rawLiveTitle) || rawLiveTitle;
   const crumbHtml = isNarrow
     ? `${backBtnHtml}<span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}" title="${_botEsc(titleText)}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}`
     : `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}" title="${_botEsc(titleText)}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}`;
@@ -6496,7 +7088,7 @@ function _renderTrackingRightHtml() {
 
   const isArchivedMat = mat.bucket === 'archived';
   const isVerifyMat = mat.sub_bucket === 'verify';
-  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat);
+  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat, linkedTid);
   const dagProjMeta = [mat.line_name && mat.line_name !== '全局' ? mat.line_name : '', mat.line_short_path || ''].filter(Boolean).join(' · ');
   const topCtrlOp = isBlk ? 'retry' : (isPaused ? 'resume' : (focusNode.status === 'running' ? 'pause' : 'retry'));
   const topCtrlLabel = isBlk
@@ -6540,7 +7132,8 @@ function _renderTrackingRightHtml() {
       }).join('')}</div>` : ''}
     </div>`;
 
-    const nodeStatusLabel = _botStatusLabel(focusNode.status);
+    const activity = focusNode.status === 'done' && _botBackgroundTask(mat, linkedTid)?.background_activity;
+    const nodeStatusLabel = activity ? '本节点已交付' : _botStatusLabel(focusNode.status);
     const health = (liveSnap.health && typeof liveSnap.health === 'object')
       ? liveSnap.health
       : {
@@ -6548,9 +7141,9 @@ function _renderTrackingRightHtml() {
         label: isBlk ? '进度受阻' : (focusNode.status === 'done' ? '已正常完成' : (focusNode.status === 'waiting' ? '等待上游' : (isPaused ? '已暂停' : '进度正常'))),
         detail: [focusNode.runner || '', elapsedLabel || focusNode.progress_text || ''].filter(Boolean).join(' · '),
       };
-    const healthCode = String(health.code || 'normal');
-    const healthLabel = String(health.label || '进度正常');
-    const healthDetail = String(health.detail || '').trim();
+    const healthCode = activity ? 'normal' : String(health.code || 'normal');
+    const healthLabel = activity ? backgroundLabel(activity) : String(health.label || '进度正常');
+    const healthDetail = activity ? backgroundSummary(activity) : String(health.detail || '').trim();
 
     const imeta = (liveSnap.integration_meta && typeof liveSnap.integration_meta === 'object') ? liveSnap.integration_meta : null;
     const collabBannerHtml = imeta
@@ -7691,6 +8284,7 @@ function openBotRouteChoice(payload) {
   const totalSec = Math.max(3, Math.min(30, Number(preview.auto_confirm_sec || 10)));
   botState.pendingRouteChoice = {
     id: 'rt-' + Date.now(),
+    botId: String(payload?.botId || payload?.prevBotThread?._botMemberId || botState.activeBotId || 'master').trim() || 'master',
     rawText: String(payload?.rawText || ''),
     opts: payload?.opts || {},
     preview,
@@ -7741,21 +8335,32 @@ function cancelBotRouteChoice() {
     if (typeof render === 'function') render();
     return;
   }
+  const choiceBotId = String(cur.botId || cur.prevBotThread?._botMemberId || botState.activeBotId || 'master').trim() || 'master';
+  const onChoiceBotView = (String(botState.activeBotId || 'master').trim() || 'master') === choiceBotId
+    && (typeof page === 'undefined' || page === 'bot' || page === 'today')
+    && (cur.isBotMatterChat
+      ? (botState.activeDetail?.thread?.id === cur.prevBotThread?.id)
+      : (botState.rightMode === 'chat' && !botState.activeDetail?.thread?.id));
   if (cur.isBotMatterChat && botState.activeDetail && cur.prevBotThread) {
     botState.activeDetail = { ...botState.activeDetail, thread: cur.prevBotThread };
-    if (typeof activeThread !== 'undefined') activeThread = cur.prevBotThread;
+    if (onChoiceBotView && typeof activeThread !== 'undefined') activeThread = cur.prevBotThread;
   } else if (cur.prevBotThread) {
-    botState.thread = cur.prevBotThread;
-    if (typeof activeThread !== 'undefined') activeThread = cur.prevBotThread;
+    if (botState.memberThreads) botState.memberThreads[choiceBotId] = cur.prevBotThread;
+    if (onChoiceBotView) {
+      botState.thread = cur.prevBotThread;
+      if (typeof activeThread !== 'undefined') activeThread = cur.prevBotThread;
+    }
   }
   const liveInp = typeof document !== 'undefined' ? document.getElementById('agentInput') : null;
-  const hasNewLiveDraft = Boolean(String(liveInp?.value || '').trim());
+  const hasNewLiveDraft = onChoiceBotView && Boolean(String(liveInp?.value || '').trim());
   const restoredText = cur.rawText || cur.prevDraftText || '';
   if (!hasNewLiveDraft) {
-    botState.draftInput = restoredText;
-    if (liveInp && restoredText) {
-      liveInp.value = restoredText;
-      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(liveInp, { keepScrollPinned: false });
+    if (onChoiceBotView) {
+      botState.draftInput = restoredText;
+      if (liveInp && restoredText) {
+        liveInp.value = restoredText;
+        if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(liveInp, { keepScrollPinned: false });
+      }
     }
     if (cur.agentScopeKey && (cur.agentScopeKey.startsWith('thread:') || cur.agentScopeKey.startsWith('bot:')) && restoredText && typeof saveAgentScopeDraft === 'function') {
       saveAgentScopeDraft(cur.agentScopeKey, restoredText);
@@ -7774,14 +8379,16 @@ function cancelBotRouteChoice() {
     }
   }
   if (typeof render === 'function') render();
-  requestAnimationFrame(() => {
-    const inp = document.getElementById('agentInput');
-    if (inp) {
-      if (!hasNewLiveDraft && !inp.value && restoredText) inp.value = restoredText;
-      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(inp, { keepScrollPinned: false });
-      inp.focus();
-    }
-  });
+  if (onChoiceBotView) {
+    requestAnimationFrame(() => {
+      const inp = document.getElementById('agentInput');
+      if (inp) {
+        if (!hasNewLiveDraft && !inp.value && restoredText) inp.value = restoredText;
+        if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(inp, { keepScrollPinned: false });
+        inp.focus();
+      }
+    });
+  }
 }
 
 function resolveBotRouteChoice(chosenLine, { byCountdown = false } = {}) {
@@ -8369,6 +8976,19 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
       const nextVal = nextEl.getAttribute('value') ?? '';
       if (curEl.value !== nextVal) curEl.value = nextVal;
     }
+    return curEl;
+  }
+  if (curEl.tagName === 'TEXTAREA' && nextEl.tagName === 'TEXTAREA') {
+    const isFocused = document.activeElement === curEl;
+    _botSyncAttrsCalm(curEl, nextEl);
+    if (!isFocused && curEl.value !== nextEl.value) curEl.value = nextEl.value;
+    return curEl;
+  }
+  if (curEl.tagName === 'SELECT' && nextEl.tagName === 'SELECT') {
+    _botSyncAttrsCalm(curEl, nextEl);
+    _botPatchChildrenInPlace(curEl, nextEl, ctx);
+    if (curEl.value !== nextEl.value) curEl.value = nextEl.value;
+    if (typeof syncApPickerButton === 'function') syncApPickerButton(curEl);
     return curEl;
   }
   const canFastSkip = (
@@ -9633,9 +10253,39 @@ async function _selectBotMember(key, { focusInput = true } = {}) {
     saveAgentScopeDraft(inpBefore.dataset.draftScope, String(inpBefore.value || ''));
   }
   _botSaveMemberViewPref(prevBotId);
+  let restoredStaleScope = '';
+  let restoredStaleText = '';
   if (botState.pendingRouteChoice) {
+    const staleChoice = botState.pendingRouteChoice;
     _clearBotRouteChoiceTimer();
     botState.pendingRouteChoice = null;
+    if (!staleChoice.isBotMatterChat && staleChoice.prevBotThread && botState.memberThreads) {
+      const staleBid = String(staleChoice.botId || staleChoice.prevBotThread._botMemberId || prevBotId || 'master').trim() || 'master';
+      botState.memberThreads[staleBid] = staleChoice.prevBotThread;
+    }
+    const staleTxt = staleChoice.rawText || staleChoice.prevDraftText || '';
+    if (staleChoice.agentScopeKey && staleTxt) {
+      restoredStaleScope = staleChoice.agentScopeKey;
+      restoredStaleText = staleTxt;
+      if (typeof saveAgentScopeDraft === 'function') {
+        saveAgentScopeDraft(staleChoice.agentScopeKey, staleTxt);
+      }
+      if (inpBefore && inpBefore.dataset?.draftScope === staleChoice.agentScopeKey && !String(inpBefore.value || '').trim()) {
+        inpBefore.value = staleTxt;
+      }
+    }
+    if (Array.isArray(staleChoice.prevAgentAtts) && staleChoice.prevAgentAtts.length && typeof getComposerAttBucket === 'function') {
+      const b = getComposerAttBucket('agent', staleChoice.agentScopeKey);
+      b.items = [...staleChoice.prevAgentAtts];
+      b.updatedAt = Date.now();
+      if (typeof persistComposerAttBuckets === 'function') persistComposerAttBuckets();
+    }
+    if (Array.isArray(staleChoice.prevCtxItems) && staleChoice.prevCtxItems.length && typeof getComposerCtxBucket === 'function') {
+      const cb = getComposerCtxBucket('agent', staleChoice.agentScopeKey);
+      cb.items = [...staleChoice.prevCtxItems];
+      cb.updatedAt = Date.now();
+      if (typeof persistComposerCtxBuckets === 'function') persistComposerCtxBuckets();
+    }
   }
   _botDetailSeq += 1;
   botState.activeBotId = nextBotId;
@@ -9647,6 +10297,12 @@ async function _selectBotMember(key, { focusInput = true } = {}) {
   botState.dagComposerTarget = 'node';
   botState.activeDetail = null;
   botState.mobileRailOpen = false;
+  const cachedNextTh = botState.memberThreads[nextBotId] || null;
+  botState.thread = cachedNextTh;
+  botState.threadLoaded = Boolean(cachedNextTh?.id);
+  if (typeof activeThread !== 'undefined' && (typeof page === 'undefined' || page === 'bot' || page === 'today')) {
+    activeThread = cachedNextTh;
+  }
   const dlg = document.getElementById('modal');
   if (dlg?.open && dlg.classList.contains('dialog-bot-profile') && typeof close === 'function') close();
   _botRestoreMemberViewPref(nextBotId, target);
@@ -9654,6 +10310,9 @@ async function _selectBotMember(key, { focusInput = true } = {}) {
   _botCloseStreams();
   if (typeof closeTaskEventStream === 'function') closeTaskEventStream();
   if (typeof render === 'function') render();
+  if (restoredStaleScope && restoredStaleText && typeof saveAgentScopeDraft === 'function') {
+    saveAgentScopeDraft(restoredStaleScope, restoredStaleText);
+  }
   const tasks = [ensureBotThread(false, botState.activeBotId)];
   if (lineChanged || (wasOffBotPage && !botState.loaded)) {
     tasks.push(loadBotWorkspace(lineChanged, { keepSelection: true }));
@@ -10340,6 +10999,123 @@ async function handleBotCommand(cmd, key, el) {
     }, 20);
     return;
   }
+  if (cmd === 'botinlineconfirmcand') {
+    const itemId = String(key || '').trim();
+    if (!itemId) return;
+    if (_botInlineConfirmingIds.has(itemId)) return;
+    const allCands = (typeof data !== 'undefined' && Array.isArray(data?.candidates)) ? data.candidates : [];
+    const cand = allCands.find(x => x && x.id === itemId);
+    if (!cand) {
+      const existsTask = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) && data.tasks.some(x => x && x.id === itemId);
+      if (existsTask) {
+        if (typeof render === 'function') render({ quietPoll: true, suppressChatAutoFollow: true });
+        if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { keepSelection: true, fresh: true, quiet: true });
+        if (typeof toast === 'function') toast('该任务已在推进中');
+        return;
+      }
+      if (typeof toast === 'function') toast('草案已失效或已移除');
+      return;
+    }
+    if (cand.flow !== 'archive' && typeof ensureAgentReadyForAction === 'function') {
+      if (!ensureAgentReadyForAction('确认并派工前，请先开启至少 1 个本机 Agent', () => handleBotCommand('botinlineconfirmcand', itemId, el))) return;
+    }
+    _botInlineConfirmingIds.add(itemId);
+    if (el && el.isConnected) {
+      el.disabled = true;
+      el.classList.add('is-busy');
+      el.setAttribute('aria-busy', 'true');
+      el.textContent = '启动中…';
+    }
+    const ver = Number(el?.dataset?.ver ?? cand.version ?? 1);
+    const curBid = String(botState.activeBotId || 'master').trim() || 'master';
+    const findScrollEl = sKey => {
+      if (typeof document === 'undefined') return null;
+      if (sKey) {
+        const hit = Array.from(document.querySelectorAll('.bot-v4-stream-scroll[data-chat-scroll="1"]'))
+          .find(node => (node.dataset?.chatScrollKey || '') === sKey);
+        if (hit) return hit;
+      }
+      return _getBotChatScrollEl(curBid);
+    };
+    const scBefore = el?.closest?.('.bot-v4-stream-scroll[data-chat-scroll="1"]') || _getBotChatScrollEl(curBid);
+    const scrollKey = String(scBefore?.dataset?.chatScrollKey || '');
+    const prevScrollTop = scBefore ? scBefore.scrollTop : null;
+    const restoreScroll = () => {
+      if (prevScrollTop === null) return;
+      const scAfter = findScrollEl(scrollKey);
+      if (scAfter) {
+        if (typeof _markChatProgrammaticScroll === 'function') {
+          _markChatProgrammaticScroll(180, { el: scAfter, top: prevScrollTop, toBottom: false });
+        }
+        scAfter.scrollTop = prevScrollTop;
+      }
+    };
+    const syncInlineHistoryCard = () => {
+      if (typeof _getBotHistoryState !== 'function') return;
+      const hist = _getBotHistoryState(curBid);
+      const pages = Array.isArray(hist?.pages) ? hist.pages : [];
+      for (const pg of pages) {
+        for (const msg of (Array.isArray(pg?.messages) ? pg.messages : [])) {
+          for (const c of (Array.isArray(msg?.cards) ? msg.cards : [])) {
+            if (c && c.kind === 'candidate' && c.id === itemId) {
+              c.kind = 'task';
+            }
+          }
+        }
+      }
+    };
+    try {
+      await api('/api/confirm', { items: [{ id: itemId, version: ver }] });
+      const freshState = await api('/api/state');
+      if (freshState) data = freshState;
+      _botInlineConfirmingIds.delete(itemId);
+      syncInlineHistoryCard();
+      if (typeof render === 'function') render({ quietPoll: true, suppressChatAutoFollow: true });
+      restoreScroll();
+      if (typeof ensureBotThread === 'function') {
+        await ensureBotThread(true, curBid);
+        restoreScroll();
+      }
+      if (typeof loadBotWorkspace === 'function') {
+        await loadBotWorkspace(true, { keepSelection: true, fresh: true, quiet: true });
+        restoreScroll();
+      }
+      if (typeof bumpTaskIslandSnapshotCache === 'function') bumpTaskIslandSnapshotCache();
+      if (typeof renderAppTitlebar === 'function') renderAppTitlebar();
+      if (typeof toast === 'function') toast('已确认启动');
+    } catch (err) {
+      _botInlineConfirmingIds.delete(itemId);
+      try {
+        const freshState = await api('/api/state');
+        if (freshState) data = freshState;
+      } catch {}
+      const inTasks = Array.isArray(data?.tasks) && data.tasks.some(x => x && x.id === itemId);
+      const inCands = Array.isArray(data?.candidates) && data.candidates.some(x => x && x.id === itemId);
+      if (inTasks) syncInlineHistoryCard();
+      if (typeof render === 'function') render({ quietPoll: true, suppressChatAutoFollow: true });
+      restoreScroll();
+      if (inTasks && typeof ensureBotThread === 'function') {
+        await ensureBotThread(true, curBid);
+        restoreScroll();
+      }
+      if (typeof loadBotWorkspace === 'function') {
+        await loadBotWorkspace(true, { keepSelection: true, fresh: true, quiet: true });
+        restoreScroll();
+      }
+      if (typeof bumpTaskIslandSnapshotCache === 'function') bumpTaskIslandSnapshotCache();
+      if (typeof renderAppTitlebar === 'function') renderAppTitlebar();
+      if (inTasks) {
+        if (typeof toast === 'function') toast('该任务已确认启动');
+      } else if (err?.status === 409 || String(err?.message || '').includes('候选已变化')) {
+        if (typeof toast === 'function') toast(inCands ? '草案已更新，请核对后重试' : '草案已失效或已移除');
+      } else if (typeof toast === 'function') {
+        toast(err?.message || '确认启动失败');
+      }
+    } finally {
+      _botInlineConfirmingIds.delete(itemId);
+    }
+    return;
+  }
   if (cmd === 'botopentaskdetail') {
     const itemId = String(key || '').trim();
     if (!itemId) return;
@@ -10664,7 +11440,7 @@ async function handleBotCommand(cmd, key, el) {
         await Promise.all(tasks);
       }
       if (!_getBotGroupMembers().some(m => !m.is_master)) {
-        botState.rightScope = 'all';
+        botState.rightScope = 'auto';
       }
       if (typeof toast === 'function') toast('已移除该 Bot');
       if (typeof render === 'function') render();
@@ -10749,16 +11525,22 @@ async function handleBotCommand(cmd, key, el) {
       return;
     }
     if (typeof closeApPicker === 'function') closeApPicker();
-    const counts = botState.workspace?.counts || {};
+    const activeBot = _getActiveBotMember();
+    const filterByBotOwner = _botRailScope(activeBot) === 'current' && Boolean(activeBot?.id);
+    const activeOwnerBotId = filterByBotOwner ? (activeBot.is_master ? 'master' : String(activeBot.id || 'master')) : '';
+    const rawCounts = botState.workspace?.counts || {};
+    const counts = filterByBotOwner
+      ? _computeScopedMatterCounts(
+          (Array.isArray(botState.workspace?.matters) ? botState.workspace.matters : []).filter(m => _isItemOwnedByBot(m, activeBot)),
+          (Array.isArray(botState.workspace?.archived_matters) ? botState.workspace.archived_matters : []).filter(m => _isItemOwnedByBot(m, activeBot))
+        )
+      : rawCounts;
     const isRecentOpen = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen) && botState.tab !== 'info';
     const curTab = botState.tab === 'info' ? '' : String(botState.tab || 'all');
     const curSub = botState.tab === 'info' ? '' : String(botState.sub || 'all');
     const { primaryOpts, subCandidates } = _buildBotFilterMenuOptions(counts, curTab, curSub);
-    const activeBot = _getActiveBotMember();
-    const hasSubBots = _getBotGroupMembers().some(b => !b.is_master);
-    const filterByBotLine = hasSubBots && botState.rightScope === 'current' && activeBot && !activeBot.is_master && Boolean(activeBot.line);
     const recentCount = typeof collectRecentSessionItems === 'function'
-      ? collectRecentSessionItems({ scopeLine: botState.line, botLine: filterByBotLine ? activeBot.line : '' }).all.length
+      ? collectRecentSessionItems({ scopeLine: botState.line, botLine: '', ownerBotId: activeOwnerBotId }).all.length
       : 0;
     const checkSvg = (typeof ICONS !== 'undefined' && ICONS.check) ? ICONS.check : '✓';
     const renderFilterOpt = opt => {
@@ -10838,7 +11620,7 @@ async function handleBotCommand(cmd, key, el) {
         botState.searchCursor = -1;
         botState.searchLoading = false;
       }
-      if (wasRecent && typeof render === 'function') render();
+      if (typeof render === 'function') render();
       await loadBotWorkspace(true, { keepSelection: true });
     });
     return;
@@ -10967,9 +11749,13 @@ async function handleBotCommand(cmd, key, el) {
       if (res?.thread) {
         const th = { ...res.thread, isBotThread: true, _botMemberId: bid };
         botState.memberThreads[bid] = th;
-        botState.thread = th;
-        botState.threadLoaded = true;
-        if (typeof activeThread !== 'undefined') activeThread = th;
+        if ((botState.activeBotId || 'master') === bid) {
+          botState.thread = th;
+          botState.threadLoaded = true;
+          if (typeof activeThread !== 'undefined' && (typeof page === 'undefined' || page === 'bot' || page === 'today') && botState.rightMode === 'chat' && !botState.activeDetail?.thread?.id) {
+            activeThread = th;
+          }
+        }
 
         const hist = _getBotHistoryState(bid);
         const hadInitial = hist.initialLoaded && hist.activeThreadId === prevTh?.id;
@@ -11350,10 +12136,14 @@ async function handleBotCommand(cmd, key, el) {
           if (botState.activeDetail?.thread?.id === res.thread.id) {
             botState.activeDetail = { ...botState.activeDetail, thread: nextTh };
           } else {
-            botState.thread = nextTh;
             if (botState.memberThreads) botState.memberThreads[curBotId] = nextTh;
+            if ((botState.activeBotId || 'master') === curBotId) {
+              botState.thread = nextTh;
+            }
           }
-          if (typeof activeThread !== 'undefined' && activeThread?.id === res.thread.id) activeThread = nextTh;
+          if (typeof activeThread !== 'undefined' && activeThread?.id === res.thread.id && (botState.activeBotId || 'master') === curBotId) {
+            activeThread = nextTh;
+          }
         }
         await loadBotWorkspace(true);
         if (typeof render === 'function') render();
@@ -11596,8 +12386,7 @@ async function handleBotCommand(cmd, key, el) {
   if (cmd === 'botopenpano') {
     const mid = String(key || '').trim();
     if (!mid) return;
-    if (typeof setBotGraphMode === 'function') setBotGraphMode(mid, 'panoramic');
-    await loadBotMatterDetail(mid, '', false);
+    await loadBotMatterDetail(mid, '', false, { openPanorama: true });
     return;
   }
   if (cmd === 'botgraphmode') {

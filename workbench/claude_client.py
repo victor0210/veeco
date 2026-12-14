@@ -472,6 +472,9 @@ def run_claude_stream_turn(
                     usage_norm["context_window"] = reported_ctx_window
 
         rc = proc.wait(timeout=5)
+        if full_local:
+            from . import task_background
+            task_background.track_after_exit(env, getattr(proc, "pid", 0))
     finally:
         if tid:
             with _LOCK:

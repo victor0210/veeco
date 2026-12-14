@@ -2833,7 +2833,113 @@ def main(argv: list[str] | None = None) -> int:
     sh_p.add_argument("out")
     sh_p.add_argument("--png", action="store_true")
 
+    # Local daily browser bridge commands (`VEECO-BROW-002` — strictly domain-scoped & HMAC capability verified)
+    def _add_bridge_auth_args(parser):
+        parser.add_argument("--task-id", default="")
+        parser.add_argument("--bridge-token", default="")
+
+    exs_p = sub.add_parser("ext-status", help="Inspect authorized local daily browser bridge status & tabs")
+    _add_bridge_auth_args(exs_p)
+
+    exo_p = sub.add_parser("ext-open", help="Open an authorized URL in local browser background Veeco Tab Group")
+    exo_p.add_argument("url")
+    _add_bridge_auth_args(exo_p)
+
+    exn_p = sub.add_parser("ext-navigate", help="Navigate an authorized local browser tab to URL")
+    exn_p.add_argument("tab_id", type=int)
+    exn_p.add_argument("url")
+    _add_bridge_auth_args(exn_p)
+
+    exr_p = sub.add_parser("ext-read", help="Read structured DOM & interactive selectors from an authorized local browser tab")
+    exr_p.add_argument("tab_id", type=int)
+    _add_bridge_auth_args(exr_p)
+
+    exc_p = sub.add_parser("ext-click", help="Click a CSS selector in an authorized local browser tab")
+    exc_p.add_argument("tab_id", type=int)
+    exc_p.add_argument("selector")
+    _add_bridge_auth_args(exc_p)
+
+    exf_p = sub.add_parser("ext-fill", help="Fill value into a CSS selector in an authorized local browser tab")
+    exf_p.add_argument("tab_id", type=int)
+    exf_p.add_argument("selector")
+    exf_p.add_argument("value")
+    exf_p.add_argument("--submit", action="store_true")
+    _add_bridge_auth_args(exf_p)
+
+    exw_p = sub.add_parser("ext-wait", help="Wait for a CSS selector to appear in an authorized local browser tab")
+    exw_p.add_argument("tab_id", type=int)
+    exw_p.add_argument("selector")
+    exw_p.add_argument("--timeout-ms", type=int, default=5000)
+    _add_bridge_auth_args(exw_p)
+
+    exsc_p = sub.add_parser("ext-scroll", help="Scroll an authorized local browser tab by dy pixels")
+    exsc_p.add_argument("tab_id", type=int)
+    exsc_p.add_argument("dy", type=int, nargs="?", default=600)
+    exsc_p.add_argument("--dx", type=int, default=0)
+    _add_bridge_auth_args(exsc_p)
+
+    exk_p = sub.add_parser("ext-key", help="Press a keyboard key (e.g. Enter, Escape, Tab) in an authorized local browser tab")
+    exk_p.add_argument("tab_id", type=int)
+    exk_p.add_argument("key")
+    exk_p.add_argument("--selector", default="")
+    _add_bridge_auth_args(exk_p)
+
+    excl_p = sub.add_parser("ext-close", help="Close an authorized local browser tab opened by Veeco")
+    excl_p.add_argument("tab_id", type=int)
+    _add_bridge_auth_args(excl_p)
+
+    reqa_p = sub.add_parser("request-auth", help="Request 1-click user approval to use local logged-in browser for a domain")
+    reqa_p.add_argument("url")
+    reqa_p.add_argument("--reason", default="")
+    _add_bridge_auth_args(reqa_p)
+
     args = p.parse_args(argv)
+    if args.cmd in (
+        "ext-status", "ext-open", "ext-navigate", "ext-read", "ext-click",
+        "ext-fill", "ext-wait", "ext-scroll", "ext-key", "ext-close", "request-auth",
+    ):
+        from . import browser_auth
+        from .store import Problem
+        try:
+            if args.cmd == "request-auth":
+                res = browser_auth.call_local_bridge_api(
+                    "/api/internal/browser/request-auth",
+                    {"url": args.url, "reason": args.reason},
+                    task_id=args.task_id,
+                    token=args.bridge_token,
+                )
+            else:
+                if args.cmd == "ext-status":
+                    rpc_act, rpc_params = "list_state", {}
+                elif args.cmd == "ext-open":
+                    rpc_act, rpc_params = "open_tab", {"url": _normalize_url(args.url)}
+                elif args.cmd == "ext-navigate":
+                    rpc_act, rpc_params = "navigate", {"tab_id": args.tab_id, "url": _normalize_url(args.url)}
+                elif args.cmd == "ext-read":
+                    rpc_act, rpc_params = "read_dom", {"tab_id": args.tab_id}
+                elif args.cmd == "ext-click":
+                    rpc_act, rpc_params = "click_selector", {"tab_id": args.tab_id, "selector": args.selector}
+                elif args.cmd == "ext-fill":
+                    rpc_act, rpc_params = "fill_selector", {"tab_id": args.tab_id, "selector": args.selector, "value": args.value, "submit": bool(args.submit)}
+                elif args.cmd == "ext-wait":
+                    rpc_act, rpc_params = "wait_for_selector", {"tab_id": args.tab_id, "selector": args.selector, "timeout_ms": args.timeout_ms}
+                elif args.cmd == "ext-scroll":
+                    rpc_act, rpc_params = "scroll_page", {"tab_id": args.tab_id, "dx": args.dx, "dy": args.dy}
+                elif args.cmd == "ext-key":
+                    rpc_act, rpc_params = "press_key", {"tab_id": args.tab_id, "key": args.key, "selector": args.selector}
+                else:
+                    rpc_act, rpc_params = "close_tab", {"tab_id": args.tab_id}
+                res = browser_auth.call_local_bridge_api(
+                    "/api/internal/browser/local-action",
+                    {"action": rpc_act, "params": rpc_params},
+                    task_id=args.task_id,
+                    token=args.bridge_token,
+                )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        except Problem as exc:
+            print(json.dumps({"ok": False, "error": str(exc), "code": exc.status}, ensure_ascii=False, indent=2), file=sys.stderr)
+            return 1
     if args.cmd == "status":
         data = {"available": chrome_available(), "slots": list_slots()}
         if args.json:

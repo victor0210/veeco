@@ -114,7 +114,52 @@ struct TerminalView: View {
                 } header: {
                     Text("已连接终端")
                 } footer: {
-                    Text("所有任务执行与业务数据均保留在你的 Mac 本机，外出回连需保持 Mac 开机联网不休眠。")
+                    Text("支持同时绑定并切换多台 Mac / PC 工作台；所有任务执行与业务数据均保留在对应电脑本机。")
+                }
+
+                if store.connection.savedHosts.count > 1 {
+                    Section("多台电脑快速切换 (\(store.connection.savedHosts.count))") {
+                        ForEach(store.connection.savedHosts) { host in
+                            let isCur = store.connection.profile?.stableID == host.stableID
+                            Button {
+                                Haptics.selection()
+                                store.connection.switchHost(host.stableID)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: isCur ? "laptopcomputer.and.iphone" : "laptopcomputer")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(isCur ? .primary : .secondary)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(host.hostname)
+                                            .font(.subheadline.weight(isCur ? .semibold : .medium))
+                                            .foregroundStyle(.primary)
+                                        Text(host.lanURL.isEmpty ? host.remoteURL : host.lanURL)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if isCur {
+                                        StatusPill(text: "当前", tone: .ok, showDot: true)
+                                    } else {
+                                        Text("切换")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if !isCur {
+                                    Button(role: .destructive) {
+                                        store.connection.removeHost(host.stableID)
+                                    } label: {
+                                        Label("移除", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Section 2: Workbench Modules (定时任务 / 目标与里程碑 / 产物文件库)
@@ -288,7 +333,7 @@ struct TerminalView: View {
                         Haptics.light()
                         store.connection.showScanner = true
                     } label: {
-                        Label("扫码绑定或切换 Mac", systemImage: "qrcode.viewfinder")
+                        Label("扫码添加另一台 Mac（保留已绑定电脑）", systemImage: "qrcode.viewfinder")
                             .font(.subheadline.weight(.medium))
                     }
 
@@ -308,7 +353,7 @@ struct TerminalView: View {
                         Text("版本")
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Text("v0.1.2")
+                        Text("v0.5.0")
                             .font(.footnote.monospaced())
                             .foregroundStyle(.secondary)
                     }

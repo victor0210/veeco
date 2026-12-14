@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from .bot_avatar_assets import CLOSEUP_SHAPES
-from .store import Problem, now, one, pack, rows, uid
+from .store import Problem, meta_prefix_rows, now, one, pack, rows, uid
+
+BOT_TASK_OWNER_META_PREFIX = "bot:task_owner:"
+BOT_GOAL_OWNER_META_PREFIX = "bot:goal_owner:"
+BOT_MATTER_OWNER_META_PREFIX = "bot:matter_owner:"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bot_group_members(
@@ -155,6 +159,14 @@ def normalize_ctx_mode(val: Any, fallback: str = "rw") -> str:
 
 def _line_name_map(db) -> dict[str, str]:
     return {str(r["id"]): str(r["name"] or r["id"]) for r in rows(db, "SELECT id, name FROM lines")}
+
+
+def _unshared_lines_set(db) -> set[str]:
+    return {
+        str(r["id"])
+        for r in rows(db, "SELECT id FROM lines WHERE id<>'personal' AND COALESCE(share, 0)=0")
+        if r.get("id")
+    }
 
 
 def _line_bindings_map(db) -> dict[str, tuple[str, int]]:
@@ -431,6 +443,7 @@ def _hydrate_member(
     thread_activity: dict[str, dict[str, Any]] | None = None,
     memories_by_bot: dict[str, list[dict[str, Any]]] | None = None,
     line_bindings: dict[str, tuple[str, int]] | None = None,
+    unshared_lines: set[str] | None = None,
 ) -> dict[str, Any] | None:
     if not row:
         return None
@@ -446,105 +459,59 @@ def _hydrate_member(
     ln_map = line_names or {}
     out["line_name"] = ln_map.get(out["line"], out["line"]) if out["line"] else "全部工作线"
     p_items = _normalize_private_items(out.pop("private_context_json", "[]"))
-    if line_bindings is not None:
-        p_items = [
-            it for it in p_items
-            if str(it.get("kind") or "") == "system"
-            or _is_default_system_ctx(it.get("text") or "")
-            or _is_line_binding_valid(
-                str(it.get("line") or out["line"] or ""),
-                str(it.get("line_binding") or ""),
-                line_bindings,
-            )
-        ]
+    if line_bindings is not None or unshared_lines is not None or out["line"]:
+        def _private_item_in_scope(it: dict[str, Any]) -> bool:
+            if str(it.get("kind") or "") == "system" or _is_default_system_ctx(it.get("text") or ""):
+                return True
+            it_line = str(it.get("line") or "").strip()
+            cur_line = out["line"]
+            if cur_line:
+                if it_line and it_line != cur_line:
+                    return False
+            elif it_line and unshared_lines is not None and it_line in unshared_lines:
+                return False
+            if line_bindings is not None:
+                return _is_line_binding_valid(
+                    it_line or cur_line,
+                    str(it.get("line_binding") or ""),
+                    line_bindings,
+                )
+            return True
+
+        p_items = [it for it in p_items if _private_item_in_scope(it)]
     out["private_context"] = p_items
     out["private_count"] = len(p_items)
     out["sort_order"] = int(out.get("sort_order") or 0)
     out["created_at"] = int(out.get("created_at") or 0)
     out["updated_at"] = int(out.get("updated_at") or 0)
 
-    # Derive live operational stats & top matters strictly within this Bot's scope:
-    # - Master Bot (`is_master`): global workbench overview across all lines (`""`).
-    # - Line-bound Sub-Bot (`line != ""`): its bound line's matters (+ any cross-line matters it dispatched).
-    # - Unbound Sub-Bot (`line == ""`): ONLY matters owned/dispatched by this sub-bot (never inherit master global).
-    if is_master:
-        st = dict((matter_stats or {}).get("") or _empty_matter_stats())
-        top_m = list((top_matters_map or {}).get("") or [])
-    elif out["line"]:
-        st = dict((matter_stats or {}).get(out["line"]) or _empty_matter_stats())
-        top_m = list((top_matters_map or {}).get(out["line"]) or [])
-        extra_owned = [
-            it for it in ((member_top_matters or {}).get(mid) or [])
-            if str(it.get("line") or "").strip() != out["line"]
-        ]
-        if extra_owned:
-            seen_mids = {str(it.get("id") or "") for it in top_m if it.get("id")}
-            for it in extra_owned:
-                iid = str(it.get("id") or "")
-                if iid and iid in seen_mids:
-                    continue
-                if iid:
-                    seen_mids.add(iid)
-                upd = int(it.get("updated_at") or 0)
-                if upd > st["latest_at"]:
-                    st["latest_at"] = upd
-                bkt = str(it.get("bucket") or "")
-                sub = str(it.get("sub_bucket") or "")
-                if bkt == "todo":
-                    st["todo"] += 1
-                    if sub == "urgent":
-                        st["urgent"] += 1
-                elif bkt == "tracking":
-                    st["tracking"] += 1
-                    if sub == "blocked":
-                        st["blocked"] += 1
-                if len(top_m) < 4 and it.get("title"):
-                    top_m.append(it)
-    else:
-        st = dict((member_matter_stats or {}).get(mid) or _empty_matter_stats())
-        top_m = list((member_top_matters or {}).get(mid) or [])
+    # Derive live operational stats & top matters strictly per Bot's single-track ownership:
+    # - Every Bot (`master` and sub-bots, whether line-bound or unbound) tracks ONLY matters/tasks
+    #   whose `effective_owner_bot_id == mid` (unowned external/workbench items default to `"master"`).
+    # - A sub-bot's `line` defines its default working project when chatting/dispatching inside that Bot,
+    #   never a shared view of tasks initiated in other Bots.
+    st = dict((member_matter_stats or {}).get(mid) or _empty_matter_stats())
+    top_m = list((member_top_matters or {}).get(mid) or [])
+    owned_matter_list = list((member_owned_matter_ids or {}).get(mid) or [])
+    owned_task_list = list((member_owned_task_ids or {}).get(mid) or [])
+    owned_task_cnt = len(owned_task_list)
 
-    raw_status = str(out.get("status") or "idle").strip().lower()
-    if raw_status not in VALID_STATUSES:
-        raw_status = "idle"
-    raw_label = str(out.get("status_label") or "").strip()
-
-    live_status = raw_status
-    live_label = raw_label
-    if is_master:
-        if st["urgent"] > 0 or st["blocked"] > 0:
-            live_status = "urgent"
-            live_label = f"待关注 · {st['urgent'] + st['blocked']}"
-        elif st["tracking"] > 0:
-            live_status = "running"
-            live_label = f"推进中 · {st['tracking']}"
-        elif st["todo"] > 0:
-            live_status = "running"
-            live_label = f"待处理 · {st['todo']}"
-        else:
-            live_status = "done"
-            live_label = "主 Bot 在线"
+    if st["urgent"] > 0 or st["blocked"] > 0:
+        live_status = "urgent"
+        live_label = f"待关注 · {st['urgent'] + st['blocked']}"
+    elif st["tracking"] > 0 or owned_task_cnt > 0:
+        run_cnt = max(int(st["tracking"] or 0), owned_task_cnt)
+        live_status = "running"
+        live_label = f"推进中 · {run_cnt}"
+    elif st["todo"] > 0:
+        live_status = "running"
+        live_label = f"待处理 · {st['todo']}"
+    elif is_master:
+        live_status = "done"
+        live_label = "主 Bot 在线"
     else:
-        owned_task_cnt = len((member_owned_task_ids or {}).get(mid) or ())
-        if st["urgent"] > 0 or st["blocked"] > 0:
-            live_status = "urgent"
-            live_label = f"待关注 · {st['urgent'] + st['blocked']}"
-        elif st["tracking"] > 0 or owned_task_cnt > 0:
-            run_cnt = max(int(st["tracking"] or 0), owned_task_cnt)
-            live_status = "running"
-            live_label = f"推进中 · {run_cnt}"
-        elif st["todo"] > 0:
-            live_status = "running"
-            live_label = f"待处理 · {st['todo']}"
-        else:
-            live_status = raw_status
-            if not live_label:
-                live_label = {
-                    "running": "推进中",
-                    "urgent": "待拍板",
-                    "done": "已同步",
-                    "idle": "就绪",
-                }.get(live_status, "就绪")
+        live_status = "idle"
+        live_label = "就绪"
 
     out["status"] = live_status
     out["status_label"] = live_label
@@ -555,8 +522,8 @@ def _hydrate_member(
         "tracking": int(st.get("tracking") or 0),
         "blocked": int(st.get("blocked") or 0),
     }
-    out["owned_matter_ids"] = [] if is_master else list((member_owned_matter_ids or {}).get(mid) or [])
-    out["owned_task_ids"] = [] if is_master else list((member_owned_task_ids or {}).get(mid) or [])
+    out["owned_matter_ids"] = owned_matter_list
+    out["owned_task_ids"] = owned_task_list
     tid = str(out.get("thread_id") or "")
     t_act = (thread_activity or {}).get(tid) or {}
     out["message_count"] = int(t_act.get("count") if "count" in t_act else (msg_counts or {}).get(tid, 0))
@@ -574,95 +541,495 @@ def _hydrate_member(
     return out
 
 
-def _collect_subbot_source_ownership(
-    db,
-) -> tuple[dict[str, str], dict[tuple[str, str], set[str]], dict[str, list[str]]]:
-    """Map sub-bot threads & dispatched task/candidate sources back to their owning sub-bot ID."""
+def normalize_valid_owner_bot_id(db, raw_bot_id: Any) -> str:
+    """Validate `raw_bot_id` against active `bot_group_members`, returning `'master'`, `'bot_...'`, or `''`."""
+    clean = str(raw_bot_id or "").strip()
+    if not clean:
+        return ""
+    if clean == "master":
+        return "master"
+    try:
+        r = db.execute(
+            "SELECT id, is_master, archived FROM bot_group_members WHERE id=? LIMIT 1",
+            (clean,),
+        ).fetchone()
+    except Exception:
+        return ""
+    if not r or int(r["archived"] or 0) != 0:
+        return ""
+    return "master" if bool(r["is_master"]) else str(r["id"] or "").strip()
+
+
+def resolve_thread_owner_bot_id(db, thread_id: str) -> str:
+    """Resolve a Bot chat thread (or matter detail thread) to its active owning Bot ID (`'master'`, `'bot_...'`, or `''`)."""
     from . import bot_hub
 
-    thread_to_member: dict[str, str] = {}
-    try:
-        for r in rows(
-            db,
-            "SELECT id, thread_id FROM bot_group_members WHERE archived=0 AND is_master=0 AND thread_id != ''",
-        ):
-            tid = str(r["thread_id"] or "").strip()
-            mid = str(r["id"] or "").strip()
-            if tid and mid:
-                thread_to_member[tid] = mid
-        pref = bot_hub.BOT_THREAD_OWNER_META_PREFIX
-        hi = pref[:-1] + chr(ord(pref[-1]) + 1)
-        for r in rows(db, "SELECT key, value FROM meta WHERE key >= ? AND key < ?", (pref, hi)):
-            k = str(r["key"] or "")
-            mid = str(r["value"] or "").strip()
-            if k.startswith(pref) and mid and mid != "master":
-                tid = k[len(pref):].strip()
-                if tid:
-                    thread_to_member.setdefault(tid, mid)
-    except Exception:
-        return thread_to_member, {}, {}
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return ""
 
-    if not thread_to_member:
-        return thread_to_member, {}, {}
-
-    source_to_members: dict[tuple[str, str], set[str]] = {}
-    task_to_members: dict[str, set[str]] = {}
-    sub_tids = list(thread_to_member.keys())
+    # 1. Explicit thread owner meta (`bot:thread_member:<tid>`)
     try:
-        ph = ",".join("?" for _ in sub_tids)
-        msg_rows = rows(
-            db,
-            f"""SELECT thread, cards
-                FROM agent_messages
-                WHERE thread IN ({ph})
-                  AND cards != ''
-                  AND cards != '[]'
-                  AND (cards LIKE '%bot_task%' OR cards LIKE '%candidate%')""",
-            tuple(sub_tids),
-        )
-        for r in msg_rows:
-            mid = thread_to_member.get(str(r["thread"] or "").strip())
-            if not mid:
-                continue
-            cards = _json_loads(r["cards"], [])
-            if not isinstance(cards, list):
-                continue
-            for c in cards:
-                if not isinstance(c, dict):
-                    continue
-                kind = str(c.get("kind") or "").strip()
-                cid = str(c.get("id") or "").strip()
-                if not cid:
-                    continue
-                if kind == "bot_task":
-                    source_to_members.setdefault(("task", cid), set()).add(mid)
-                    task_to_members.setdefault(cid, set()).add(mid)
-                elif kind == "candidate":
-                    source_to_members.setdefault(("candidate", cid), set()).add(mid)
+        m_row = db.execute(
+            "SELECT value FROM meta WHERE key=?",
+            (bot_hub.BOT_THREAD_OWNER_META_PREFIX + tid,),
+        ).fetchone()
+        if m_row and m_row["value"]:
+            raw_mid = str(m_row["value"] or "").strip()
+            if raw_mid == "master":
+                return "master"
+            valid_mid = normalize_valid_owner_bot_id(db, raw_mid)
+            return valid_mid or "master"
     except Exception:
         pass
 
-    active_tasks_by_member: dict[str, list[str]] = {}
-    if task_to_members:
+    # 2. Active/archived `bot_group_members.thread_id`
+    try:
+        b_row = db.execute(
+            "SELECT id, is_master, archived FROM bot_group_members WHERE thread_id=? LIMIT 1",
+            (tid,),
+        ).fetchone()
+        if b_row:
+            if bool(b_row["is_master"]) or int(b_row["archived"] or 0) != 0:
+                return "master"
+            return str(b_row["id"] or "").strip()
+    except Exception:
+        pass
+
+    # 3. Global active master Bot thread key
+    try:
+        act = db.execute("SELECT value FROM meta WHERE key=?", (bot_hub.BOT_ACTIVE_THREAD_KEY,)).fetchone()
+        if act and str(act["value"] or "").strip() == tid:
+            return "master"
+    except Exception:
+        pass
+
+    # 4. Matter detail thread (`bot_matters.thread_id == tid`) -> inherit parent matter's Bot owner
+    try:
+        has_matters = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'"
+        ).fetchone()
+        if has_matters:
+            mat = db.execute(
+                "SELECT id, source_fingerprint FROM bot_matters WHERE thread_id=? LIMIT 1",
+                (tid,),
+            ).fetchone()
+            if mat:
+                mat_id = str(mat["id"] or "").strip()
+                mat_meta = db.execute(
+                    "SELECT value FROM meta WHERE key=?",
+                    (BOT_MATTER_OWNER_META_PREFIX + mat_id,),
+                ).fetchone()
+                if mat_meta and mat_meta["value"]:
+                    return normalize_valid_owner_bot_id(db, mat_meta["value"]) or "master"
+                ownership = collect_bot_source_ownership(db)
+                links = [
+                    (str(lr["source_kind"] or ""), str(lr["source_id"] or ""))
+                    for lr in rows(
+                        db,
+                        "SELECT source_kind, source_id FROM bot_matter_links WHERE matter_id=? AND source_kind IN ('task','candidate','research_task','research_candidate')",
+                        (mat_id,),
+                    )
+                ]
+                _raw_o, eff_o = resolve_matter_owner_from_ownership(
+                    {"id": mat_id, "thread_id": "", "source_fingerprint": str(mat["source_fingerprint"] or "")},
+                    links,
+                    ownership,
+                )
+                return eff_o or "master"
+    except Exception:
+        pass
+
+    # 5. Legacy historical Bot thread (`bot:thread:<tid>`) title fallback
+    try:
+        is_bot_th = db.execute(
+            "SELECT 1 FROM meta WHERE key=?",
+            (bot_hub.BOT_THREAD_META_PREFIX + tid,),
+        ).fetchone()
+        if is_bot_th:
+            th_row = db.execute("SELECT title FROM agent_threads WHERE id=?", (tid,)).fetchone()
+            title = str((th_row["title"] if th_row else "") or "").strip()
+            if title.startswith("Bot · "):
+                sub_name = title[len("Bot · "):].strip()
+                if sub_name:
+                    m_by_name = db.execute(
+                        "SELECT id, archived FROM bot_group_members WHERE is_master=0 AND name=? ORDER BY archived ASC, created_at ASC LIMIT 1",
+                        (sub_name,),
+                    ).fetchone()
+                    if m_by_name and int(m_by_name["archived"] or 0) == 0:
+                        return str(m_by_name["id"] or "").strip()
+            return "master"
+    except Exception:
+        pass
+
+    return ""
+
+
+def resolve_active_thread_for_bot(db, bot_id: str) -> str:
+    """Return the live active chat `thread_id` for `bot_id` (falling back to master if sub-bot was archived)."""
+    from . import bot_hub
+
+    valid_bid = normalize_valid_owner_bot_id(db, bot_id) or "master"
+    if valid_bid != "master":
         try:
-            tids = list(task_to_members.keys())
-            ph = ",".join("?" for _ in tids)
-            for r in rows(
-                db,
-                f"SELECT id FROM tasks WHERE id IN ({ph}) AND status IN ('running','queued','publishing','remote','waiting','blocked')",
-                tuple(tids),
-            ):
-                tid = str(r["id"] or "").strip()
-                if not tid:
-                    continue
-                for mid in task_to_members.get(tid) or ():
-                    lst = active_tasks_by_member.setdefault(mid, [])
-                    if tid not in lst:
-                        lst.append(tid)
+            r = db.execute(
+                "SELECT thread_id FROM bot_group_members WHERE id=? AND archived=0 LIMIT 1",
+                (valid_bid,),
+            ).fetchone()
+            sub_tid = str((r["thread_id"] if r else "") or "").strip()
+            if sub_tid and db.execute("SELECT 1 FROM agent_threads WHERE id=?", (sub_tid,)).fetchone():
+                return sub_tid
         except Exception:
             pass
 
-    return thread_to_member, source_to_members, active_tasks_by_member
+    try:
+        act = db.execute("SELECT value FROM meta WHERE key=?", (bot_hub.BOT_ACTIVE_THREAD_KEY,)).fetchone()
+        act_tid = str((act["value"] if act else "") or "").strip()
+        if act_tid and db.execute("SELECT 1 FROM agent_threads WHERE id=?", (act_tid,)).fetchone():
+            return act_tid
+    except Exception:
+        pass
+
+    try:
+        m_row = db.execute(
+            "SELECT thread_id FROM bot_group_members WHERE (id='master' OR is_master=1) LIMIT 1"
+        ).fetchone()
+        m_tid = str((m_row["thread_id"] if m_row else "") or "").strip()
+        if m_tid and db.execute("SELECT 1 FROM agent_threads WHERE id=?", (m_tid,)).fetchone():
+            return m_tid
+    except Exception:
+        pass
+    return ""
+
+
+def stamp_task_owner_bot(db, item_id: str, bot_id: Any, *, overwrite: bool = False) -> str:
+    """Persist originating Bot ID (`bot:task_owner:<item_id>`) without schema migration."""
+    clean_item = str(item_id or "").strip()
+    valid_bot = normalize_valid_owner_bot_id(db, bot_id)
+    if not clean_item or not valid_bot:
+        return ""
+    sql = (
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)"
+        if overwrite
+        else "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)"
+    )
+    db.execute(sql, (BOT_TASK_OWNER_META_PREFIX + clean_item, valid_bot))
+    row = db.execute("SELECT value FROM meta WHERE key=?", (BOT_TASK_OWNER_META_PREFIX + clean_item,)).fetchone()
+    return str((row["value"] if row else valid_bot) or valid_bot).strip()
+
+
+def stamp_task_owner_from_thread(
+    db,
+    item_id: str,
+    thread_id: str = "",
+    *,
+    explicit_bot_id: Any = "",
+    overwrite: bool = False,
+) -> str:
+    """Resolve owning Bot from `explicit_bot_id` or `thread_id` and stamp `bot:task_owner:<item_id>`."""
+    owner = normalize_valid_owner_bot_id(db, explicit_bot_id) or resolve_thread_owner_bot_id(db, thread_id)
+    if not owner:
+        return ""
+    return stamp_task_owner_bot(db, item_id, owner, overwrite=overwrite)
+
+
+def stamp_goal_owner_bot(
+    db,
+    goal_id: str,
+    bot_id: Any = "",
+    *,
+    thread_id: str = "",
+    overwrite: bool = False,
+) -> str:
+    """Persist originating Bot ID (`bot:goal_owner:<goal_id>`) for single-track Goal directory & milestone inheritance."""
+    clean_gid = str(goal_id or "").strip()
+    owner = normalize_valid_owner_bot_id(db, bot_id) or resolve_thread_owner_bot_id(db, thread_id)
+    if not clean_gid or not owner:
+        return ""
+    sql = (
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)"
+        if overwrite
+        else "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)"
+    )
+    db.execute(sql, (BOT_GOAL_OWNER_META_PREFIX + clean_gid, owner))
+    row = db.execute("SELECT value FROM meta WHERE key=?", (BOT_GOAL_OWNER_META_PREFIX + clean_gid,)).fetchone()
+    return str((row["value"] if row else owner) or owner).strip()
+
+
+def stamp_matter_owner_bot(db, matter_id: str, bot_id: Any, *, overwrite: bool = False) -> str:
+    """Persist explicit Bot ownership (`bot:matter_owner:<matter_id>`) for non-task matters when needed."""
+    clean_mid = str(matter_id or "").strip()
+    valid_bot = normalize_valid_owner_bot_id(db, bot_id)
+    if not clean_mid or not valid_bot:
+        return ""
+    sql = (
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)"
+        if overwrite
+        else "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)"
+    )
+    db.execute(sql, (BOT_MATTER_OWNER_META_PREFIX + clean_mid, valid_bot))
+    row = db.execute("SELECT value FROM meta WHERE key=?", (BOT_MATTER_OWNER_META_PREFIX + clean_mid,)).fetchone()
+    return str((row["value"] if row else valid_bot) or valid_bot).strip()
+
+
+def collect_bot_source_ownership(db) -> dict[str, Any]:
+    """Batch-resolve originating & effective Bot ownership for all threads, tasks, candidates, goals, and matters."""
+    from . import bot_hub
+
+    active_member_ids: set[str] = {"master"}
+    member_names: dict[str, str] = {"master": _DEFAULT_MASTER_NAME}
+    name_to_sub_id: dict[str, str] = {}
+    thread_to_raw_member: dict[str, str] = {}
+
+    try:
+        for r in rows(
+            db,
+            "SELECT id, name, thread_id, is_master, archived FROM bot_group_members ORDER BY is_master DESC, archived ASC, created_at ASC",
+        ):
+            rid = "master" if bool(r["is_master"]) else str(r["id"] or "").strip()
+            if not rid:
+                continue
+            rname = str(r["name"] or "").strip()
+            is_arch = int(r["archived"] or 0) != 0
+            if not is_arch:
+                active_member_ids.add(rid)
+                if rname:
+                    member_names[rid] = rname
+                    if rid != "master":
+                        name_to_sub_id.setdefault(rname, rid)
+            elif rid not in member_names and rname:
+                member_names[rid] = rname
+            tid = str(r["thread_id"] or "").strip()
+            if tid:
+                thread_to_raw_member[tid] = rid
+    except Exception:
+        pass
+
+    try:
+        for r in meta_prefix_rows(db, bot_hub.BOT_THREAD_OWNER_META_PREFIX):
+            k = str(r["key"] or "")
+            tid = k[len(bot_hub.BOT_THREAD_OWNER_META_PREFIX):].strip()
+            mid = str(r["value"] or "").strip()
+            if tid and mid:
+                thread_to_raw_member.setdefault(tid, mid)
+        act = db.execute("SELECT value FROM meta WHERE key=?", (bot_hub.BOT_ACTIVE_THREAD_KEY,)).fetchone()
+        if act and act["value"]:
+            thread_to_raw_member.setdefault(str(act["value"]).strip(), "master")
+    except Exception:
+        pass
+
+    # Exclude matter detail threads from legacy `bot:thread:*` chat-thread title fallback
+    matter_thread_ids: set[str] = set()
+    try:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'").fetchone():
+            for mr in rows(db, "SELECT thread_id FROM bot_matters WHERE thread_id != ''"):
+                mtid = str(mr["thread_id"] or "").strip()
+                if mtid:
+                    matter_thread_ids.add(mtid)
+    except Exception:
+        pass
+
+    try:
+        legacy_bot_tids = [
+            str(r["key"] or "")[len(bot_hub.BOT_THREAD_META_PREFIX):].strip()
+            for r in meta_prefix_rows(db, bot_hub.BOT_THREAD_META_PREFIX)
+        ]
+        unresolved_tids = [
+            t for t in legacy_bot_tids
+            if t and t not in thread_to_raw_member and t not in matter_thread_ids
+        ]
+        for idx in range(0, len(unresolved_tids), 400):
+            chunk = unresolved_tids[idx : idx + 400]
+            ph = ",".join("?" for _ in chunk)
+            for tr in rows(db, f"SELECT id, title FROM agent_threads WHERE id IN ({ph})", tuple(chunk)):
+                tid = str(tr["id"] or "").strip()
+                title = str(tr["title"] or "").strip()
+                if title.startswith("Bot · "):
+                    sname = title[len("Bot · "):].strip()
+                    thread_to_raw_member[tid] = name_to_sub_id.get(sname, "master")
+                else:
+                    thread_to_raw_member[tid] = "master"
+    except Exception:
+        pass
+
+    def _to_effective(raw_bid: str) -> str:
+        clean = str(raw_bid or "").strip()
+        return clean if (clean and clean in active_member_ids) else "master"
+
+    thread_to_effective_member = {
+        tid: _to_effective(raw_mid) for tid, raw_mid in thread_to_raw_member.items()
+    }
+
+    raw_task_owners: dict[str, str] = {}
+    raw_goal_owners: dict[str, str] = {}
+    raw_matter_owners: dict[str, str] = {}
+
+    try:
+        for r in meta_prefix_rows(db, BOT_TASK_OWNER_META_PREFIX):
+            iid = str(r["key"] or "")[len(BOT_TASK_OWNER_META_PREFIX):].strip()
+            bid = str(r["value"] or "").strip()
+            if iid and bid:
+                raw_task_owners[iid] = bid
+        for r in meta_prefix_rows(db, BOT_GOAL_OWNER_META_PREFIX):
+            gid = str(r["key"] or "")[len(BOT_GOAL_OWNER_META_PREFIX):].strip()
+            bid = str(r["value"] or "").strip()
+            if gid and bid:
+                raw_goal_owners[gid] = bid
+        for r in meta_prefix_rows(db, BOT_MATTER_OWNER_META_PREFIX):
+            mid_k = str(r["key"] or "")[len(BOT_MATTER_OWNER_META_PREFIX):].strip()
+            bid = str(r["value"] or "").strip()
+            if mid_k and bid:
+                raw_matter_owners[mid_k] = bid
+    except Exception:
+        pass
+
+    # Historical backfill A: `candidates.external = 'agent-' || user_msg_id` (`Draft.persist`) + goal linkage
+    cand_goals: list[tuple[str, str]] = []
+    try:
+        for cr in rows(
+            db,
+            """SELECT c.id, COALESCE(c.goal, '') AS goal, COALESCE(m.thread, '') AS msg_thread
+               FROM candidates c
+               LEFT JOIN agent_messages m ON (c.external LIKE 'agent-%' AND m.id = substr(c.external, 7))
+               WHERE (c.external LIKE 'agent-%') OR (c.goal IS NOT NULL AND c.goal != '')""",
+        ):
+            cid = str(cr["id"] or "").strip()
+            gid = str(cr["goal"] or "").strip()
+            m_th = str(cr["msg_thread"] or "").strip()
+            if cid and m_th and m_th in thread_to_raw_member:
+                raw_task_owners.setdefault(cid, thread_to_raw_member[m_th])
+            if cid and gid:
+                cand_goals.append((cid, gid))
+    except Exception:
+        pass
+
+    # Historical backfill B: earliest Bot chat message card (`bot_task` or `candidate`; NEVER passive `task` status cards)
+    bot_tids = [t for t in thread_to_raw_member if t not in matter_thread_ids]
+    if bot_tids:
+        try:
+            for idx in range(0, len(bot_tids), 400):
+                chunk = bot_tids[idx : idx + 400]
+                ph = ",".join("?" for _ in chunk)
+                msg_rows = rows(
+                    db,
+                    f"""SELECT thread, cards
+                        FROM agent_messages
+                        WHERE thread IN ({ph})
+                          AND role='assistant'
+                          AND cards != ''
+                          AND cards != '[]'
+                          AND (cards LIKE '%bot_task%' OR cards LIKE '%candidate%')
+                        ORDER BY created ASC, rowid ASC""",
+                    tuple(chunk),
+                )
+                for mr in msg_rows:
+                    mid_owner = thread_to_raw_member.get(str(mr["thread"] or "").strip(), "")
+                    if not mid_owner:
+                        continue
+                    cards = _json_loads(mr["cards"], [])
+                    if not isinstance(cards, list):
+                        continue
+                    for c in cards:
+                        if not isinstance(c, dict):
+                            continue
+                        kind = str(c.get("kind") or "").strip()
+                        cid = str(c.get("id") or "").strip()
+                        if cid and kind in ("bot_task", "candidate"):
+                            raw_task_owners.setdefault(cid, mid_owner)
+        except Exception:
+            pass
+
+    # Historical backfill C: Goal <-> Milestone task owner propagation
+    if cand_goals:
+        goal_inferred_owners: dict[str, set[str]] = {}
+        for cid, gid in cand_goals:
+            if cid in raw_task_owners and gid not in raw_goal_owners:
+                goal_inferred_owners.setdefault(gid, set()).add(raw_task_owners[cid])
+        for gid, owners_set in goal_inferred_owners.items():
+            if len(owners_set) == 1:
+                raw_goal_owners.setdefault(gid, next(iter(owners_set)))
+        for cid, gid in cand_goals:
+            if cid not in raw_task_owners and gid in raw_goal_owners:
+                raw_task_owners[cid] = raw_goal_owners[gid]
+
+    effective_task_owners = {cid: _to_effective(bid) for cid, bid in raw_task_owners.items()}
+    effective_goal_owners = {gid: _to_effective(bid) for gid, bid in raw_goal_owners.items()}
+    effective_matter_owners = {mid_k: _to_effective(bid) for mid_k, bid in raw_matter_owners.items()}
+
+    # Active non-archived tasks bucketed strictly by single-track `effective_owner_bot_id` (no 999-param IN list!)
+    active_tasks_by_member: dict[str, list[str]] = {}
+    try:
+        for tr in rows(
+            db,
+            """SELECT id FROM tasks
+               WHERE status IN ('running','queued','publishing','remote','waiting','blocked')
+                 AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:' || tasks.id)""",
+        ):
+            tid = str(tr["id"] or "").strip()
+            if not tid:
+                continue
+            eff_owner = effective_task_owners.get(tid, "master")
+            lst = active_tasks_by_member.setdefault(eff_owner, [])
+            if tid not in lst:
+                lst.append(tid)
+    except Exception:
+        pass
+
+    return {
+        "active_member_ids": active_member_ids,
+        "member_names": member_names,
+        "thread_to_raw_member": thread_to_raw_member,
+        "thread_to_effective_member": thread_to_effective_member,
+        "raw_task_owners": raw_task_owners,
+        "effective_task_owners": effective_task_owners,
+        "raw_goal_owners": raw_goal_owners,
+        "effective_goal_owners": effective_goal_owners,
+        "raw_matter_owners": raw_matter_owners,
+        "effective_matter_owners": effective_matter_owners,
+        "active_tasks_by_member": active_tasks_by_member,
+    }
+
+
+def resolve_matter_owner_from_ownership(
+    matter_row: dict[str, Any],
+    links_for_matter: list[tuple[str, str]] | None,
+    ownership: dict[str, Any],
+) -> tuple[str, str]:
+    """Return `(raw_owner_bot_id, effective_owner_bot_id)` for a `bot_matters` row.
+
+    - `raw_owner_bot_id`: `''` if external/non-Bot signal, or `'master'` / `'bot_...'` if Bot-initiated.
+    - `effective_owner_bot_id`: always an active member ID (`'master'` or active `'bot_...'`).
+    """
+    active_ids: set[str] = ownership.get("active_member_ids") or {"master"}
+    raw_task_owners: dict[str, str] = ownership.get("raw_task_owners") or {}
+    raw_matter_owners: dict[str, str] = ownership.get("raw_matter_owners") or {}
+    thread_to_raw: dict[str, str] = ownership.get("thread_to_raw_member") or {}
+
+    mat_id = str(matter_row.get("id") or "").strip()
+    raw_owner = ""
+    if mat_id and mat_id in raw_matter_owners:
+        raw_owner = raw_matter_owners[mat_id]
+
+    if not raw_owner:
+        fp = str(matter_row.get("source_fingerprint") or "").strip()
+        if fp.startswith(("task:", "cand:")):
+            sid = fp[5:].strip()
+            if sid and sid in raw_task_owners:
+                raw_owner = raw_task_owners[sid]
+
+    if not raw_owner and links_for_matter:
+        for _sk, sid in links_for_matter:
+            if sid and sid in raw_task_owners:
+                raw_owner = raw_task_owners[sid]
+                break
+
+    if not raw_owner:
+        m_tid = str(matter_row.get("thread_id") or "").strip()
+        if m_tid and m_tid in thread_to_raw:
+            raw_owner = thread_to_raw[m_tid]
+
+    eff_owner = raw_owner if (raw_owner and raw_owner in active_ids) else "master"
+    return raw_owner, eff_owner
 
 
 def _collect_matter_overview(
@@ -680,7 +1047,8 @@ def _collect_matter_overview(
     member_stats: dict[str, dict[str, int]] = {}
     member_top_matters: dict[str, list[dict[str, Any]]] = {}
     member_matter_ids: dict[str, list[str]] = {}
-    thread_to_member, source_to_members, active_tasks_by_member = _collect_subbot_source_ownership(db)
+    ownership = collect_bot_source_ownership(db)
+    active_tasks_by_member: dict[str, list[str]] = ownership["active_tasks_by_member"]
     try:
         m_rows = rows(
             db,
@@ -699,15 +1067,16 @@ def _collect_matter_overview(
         return stats, top_matters, member_stats, member_top_matters, member_matter_ids, active_tasks_by_member
 
     links_by_matter: dict[str, list[tuple[str, str]]] = {}
-    if m_rows and source_to_members:
+    if m_rows:
         try:
             mids = [str(r["id"] or "") for r in m_rows if r["id"]]
-            if mids:
-                ph = ",".join("?" for _ in mids)
+            for idx in range(0, len(mids), 400):
+                chunk = mids[idx : idx + 400]
+                ph = ",".join("?" for _ in chunk)
                 for lr in rows(
                     db,
-                    f"SELECT matter_id, source_kind, source_id FROM bot_matter_links WHERE source_kind IN ('task', 'candidate') AND matter_id IN ({ph})",
-                    tuple(mids),
+                    f"SELECT matter_id, source_kind, source_id FROM bot_matter_links WHERE source_kind IN ('task', 'candidate', 'research_task', 'research_candidate') AND matter_id IN ({ph})",
+                    tuple(chunk),
                 ):
                     mid_k = str(lr["matter_id"] or "")
                     sk = str(lr["source_kind"] or "")
@@ -724,6 +1093,7 @@ def _collect_matter_overview(
         bkt = str(r["bucket"] or "")
         sub = str(r["sub_bucket"] or "")
         upd = int(r["updated_at"] or 0)
+        _raw_owner, eff_owner = resolve_matter_owner_from_ownership(r, links_by_matter.get(mat_id), ownership)
         item = {
             "id": mat_id,
             "line": ln,
@@ -732,28 +1102,16 @@ def _collect_matter_overview(
             "sub_bucket": sub,
             "meta": _clean_text(r["one_line_meta"] or "", 64),
             "updated_at": upd,
+            "owner_bot_id": eff_owner,
         }
         for key in (("", ln) if ln else ("",)):
             _record_matter_into_bucket(stats, top_matters, key, item)
 
-        if thread_to_member or source_to_members:
-            owner_mids: set[str] = set()
-            m_tid = str(r["thread_id"] or "").strip()
-            if m_tid and m_tid in thread_to_member:
-                owner_mids.add(thread_to_member[m_tid])
-            for sk, sid in links_by_matter.get(mat_id) or ():
-                owner_mids.update(source_to_members.get((sk, sid)) or ())
-            fp = str(r["source_fingerprint"] or "").strip()
-            if fp.startswith("task:"):
-                owner_mids.update(source_to_members.get(("task", fp[5:])) or ())
-            elif fp.startswith("cand:"):
-                owner_mids.update(source_to_members.get(("candidate", fp[5:])) or ())
-            for omid in owner_mids:
-                _record_matter_into_bucket(member_stats, member_top_matters, omid, item, seen_ids=member_seen_ids)
-                if mat_id:
-                    mlist = member_matter_ids.setdefault(omid, [])
-                    if mat_id not in mlist:
-                        mlist.append(mat_id)
+        _record_matter_into_bucket(member_stats, member_top_matters, eff_owner, item, seen_ids=member_seen_ids)
+        if mat_id:
+            mlist = member_matter_ids.setdefault(eff_owner, [])
+            if mat_id not in mlist:
+                mlist.append(mat_id)
 
     return stats, top_matters, member_stats, member_top_matters, member_matter_ids, active_tasks_by_member
 
@@ -834,6 +1192,7 @@ def _collect_recent_memories_by_bot(
     db,
     *,
     line_bindings: dict[str, tuple[str, int]] | None = None,
+    member_lines: dict[str, str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     grouped: dict[str, list[dict[str, Any]]] = {"": []}
     b_map = line_bindings if line_bindings is not None else _line_bindings_map(db)
@@ -863,6 +1222,10 @@ def _collect_recent_memories_by_bot(
         }
         if len(grouped[""]) < 6:
             grouped[""].append(item)
+        if member_lines is not None and bid in member_lines:
+            bound_ln = str(member_lines.get(bid) or "").strip()
+            if bound_ln and ln != bound_ln:
+                continue
         b_list = grouped.setdefault(bid, [])
         if len(b_list) < 4:
             b_list.append(item)
@@ -1146,6 +1509,7 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
         return None
     line_names = _line_name_map(db)
     line_bindings = _line_bindings_map(db)
+    unshared_lines = _unshared_lines_set(db)
     (
         matter_stats,
         top_matters_map,
@@ -1155,7 +1519,11 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
         member_owned_task_ids,
     ) = _collect_matter_overview(db)
     thread_activity = _collect_thread_activity(db, [str(r["thread_id"] or "")])
-    memories_by_bot = _collect_recent_memories_by_bot(db, line_bindings=line_bindings)
+    memories_by_bot = _collect_recent_memories_by_bot(
+        db,
+        line_bindings=line_bindings,
+        member_lines={str(r["id"]): str(r["line"] or "").strip()},
+    )
     return _hydrate_member(
         dict(r),
         line_names=line_names,
@@ -1168,6 +1536,7 @@ def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_mas
         thread_activity=thread_activity,
         memories_by_bot=memories_by_bot,
         line_bindings=line_bindings,
+        unshared_lines=unshared_lines,
     )
 
 
@@ -1175,24 +1544,14 @@ def find_member_by_thread(db, thread_id: str) -> dict[str, Any] | None:
     tid = str(thread_id or "").strip()
     if not tid:
         return None
-    r = db.execute(
-        "SELECT * FROM bot_group_members WHERE thread_id=? AND archived=0 LIMIT 1",
-        (tid,),
-    ).fetchone()
-    if not r:
-        # Also match global active bot thread to master
-        from . import bot_hub
-        act = db.execute("SELECT value FROM meta WHERE key=?", (bot_hub.BOT_ACTIVE_THREAD_KEY,)).fetchone()
-        if act and str(act["value"] or "").strip() == tid:
-            r = db.execute("SELECT * FROM bot_group_members WHERE id='master'").fetchone()
-    if not r:
+    owner_mid = resolve_thread_owner_bot_id(db, tid)
+    if not owner_mid:
         return None
-    line_names = _line_name_map(db)
-    return _hydrate_member(dict(r), line_names=line_names, line_bindings=_line_bindings_map(db))
+    return get_member(db, owner_mid, ensure_master=False)
 
 
 def list_roster_summary(db) -> list[dict[str, Any]]:
-    """Fast read-only roster summary for `/api/state` first-paint hydration (prevents default-avatar flash)."""
+    """Fast read-only roster summary for `/api/state` first-paint hydration with single-track per-Bot status."""
     try:
         raw_rows = rows(
             db,
@@ -1205,17 +1564,44 @@ def list_roster_summary(db) -> list[dict[str, Any]]:
     if not raw_rows or not any(bool(r.get("is_master")) or str(r.get("id") or "") == "master" for r in raw_rows):
         return []
     line_names = _line_name_map(db)
+    (
+        _m_stats,
+        _top_map,
+        member_matter_stats,
+        _member_top,
+        member_owned_matter_ids,
+        member_owned_task_ids,
+    ) = _collect_matter_overview(db)
     out: list[dict[str, Any]] = []
     for r in raw_rows:
         is_master = bool(r.get("is_master")) or str(r.get("id") or "") == "master"
+        mid = "master" if is_master else str(r.get("id") or "").strip()
         line_id = "" if is_master else str(r.get("line") or "").strip()
         line_name = "全部工作线" if not line_id else line_names.get(line_id, line_id)
         shape = normalize_shape(r.get("shape"), _DEFAULT_MASTER_SHAPE if is_master else "cloud")
         color = normalize_color(r.get("color"), _DEFAULT_MASTER_COLOR if is_master else "mist")
-        status = str(r.get("status") or ("running" if is_master else "idle")).strip() or ("running" if is_master else "idle")
-        status_label = str(r.get("status_label") or (_DEFAULT_MASTER_STATUS_LABEL if is_master else "就绪")).strip()
+        st = dict(member_matter_stats.get(mid) or _empty_matter_stats())
+        owned_matter_list = list(member_owned_matter_ids.get(mid) or [])
+        owned_task_list = list(member_owned_task_ids.get(mid) or [])
+        owned_task_cnt = len(owned_task_list)
+        if st["urgent"] > 0 or st["blocked"] > 0:
+            status = "urgent"
+            status_label = f"待关注 · {st['urgent'] + st['blocked']}"
+        elif st["tracking"] > 0 or owned_task_cnt > 0:
+            run_cnt = max(int(st["tracking"] or 0), owned_task_cnt)
+            status = "running"
+            status_label = f"推进中 · {run_cnt}"
+        elif st["todo"] > 0:
+            status = "running"
+            status_label = f"待处理 · {st['todo']}"
+        elif is_master:
+            status = "done"
+            status_label = "主 Bot 在线"
+        else:
+            status = "idle"
+            status_label = "就绪"
         out.append({
-            "id": str(r.get("id") or ""),
+            "id": mid,
             "name": str(r.get("name") or (_DEFAULT_MASTER_NAME if is_master else "Bot")),
             "role": str(r.get("role") or (_DEFAULT_MASTER_ROLE if is_master else "")),
             "shape": shape,
@@ -1228,6 +1614,14 @@ def list_roster_summary(db) -> list[dict[str, Any]]:
             "status": status,
             "status_label": status_label,
             "progress_text": status_label,
+            "matter_stats": {
+                "todo": int(st.get("todo") or 0),
+                "urgent": int(st.get("urgent") or 0),
+                "tracking": int(st.get("tracking") or 0),
+                "blocked": int(st.get("blocked") or 0),
+            },
+            "owned_matter_ids": owned_matter_list,
+            "owned_task_ids": owned_task_list,
             "is_master": is_master,
             "sort_order": 0 if is_master else int(r.get("sort_order") or 0),
         })
@@ -1251,6 +1645,7 @@ def list_members(
     raw_rows = rows(db, sql)
     line_names = _line_name_map(db)
     line_bindings = _line_bindings_map(db)
+    unshared_lines = _unshared_lines_set(db)
     (
         matter_stats,
         top_matters_map,
@@ -1260,7 +1655,11 @@ def list_members(
         member_owned_task_ids,
     ) = _collect_matter_overview(db)
     thread_activity = _collect_thread_activity(db, [str(r["thread_id"] or "") for r in raw_rows])
-    memories_by_bot = _collect_recent_memories_by_bot(db, line_bindings=line_bindings)
+    memories_by_bot = _collect_recent_memories_by_bot(
+        db,
+        line_bindings=line_bindings,
+        member_lines={str(r["id"]): str(r["line"] or "").strip() for r in raw_rows},
+    )
     out: list[dict[str, Any]] = []
     for r in raw_rows:
         item = _hydrate_member(
@@ -1275,6 +1674,7 @@ def list_members(
             thread_activity=thread_activity,
             memories_by_bot=memories_by_bot,
             line_bindings=line_bindings,
+            unshared_lines=unshared_lines,
         )
         if item:
             out.append(item)
@@ -1439,6 +1839,8 @@ def update_member(db, member_id: str, patch: dict[str, Any], *, store_root: Path
         next_line = str(patch.get("line") or "").strip()[:80]
         if next_line:
             one(db, "SELECT id FROM lines WHERE id=?", (next_line,))
+        if next_line != str(row["line"] or "").strip() and "focus_title" not in patch:
+            focus_title = ""
         line = next_line
 
     status = row["status"]
@@ -1669,10 +2071,34 @@ def list_shared_memories(
     *,
     line: str = "",
     limit: int = 30,
+    allowed_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     clean_line = str(line or "").strip()
     lim = max(1, min(int(limit or 30), 80))
-    if clean_line:
+    if allowed_lines is not None:
+        allowed_set = sorted({str(x).strip() for x in allowed_lines if str(x or "").strip()})
+        if not allowed_set or (clean_line and clean_line not in allowed_set):
+            return []
+        if clean_line:
+            mem_rows = rows(
+                db,
+                """SELECT * FROM bot_shared_memories
+                   WHERE line=? AND COALESCE(bot_id, '') <> 'master'
+                   ORDER BY pinned DESC, created_at DESC
+                   LIMIT ?""",
+                (clean_line, min(lim * 2, 120)),
+            )
+        else:
+            placeholders = ",".join("?" for _ in allowed_set)
+            mem_rows = rows(
+                db,
+                f"""SELECT * FROM bot_shared_memories
+                    WHERE line IN ({placeholders}) AND COALESCE(bot_id, '') <> 'master'
+                    ORDER BY pinned DESC, created_at DESC
+                    LIMIT ?""",
+                (*allowed_set, min(lim * 2, 120)),
+            )
+    elif clean_line:
         mem_rows = rows(
             db,
             """SELECT * FROM bot_shared_memories
@@ -1922,10 +2348,9 @@ def record_turn_context_sync(
         items.insert(0, new_pc_turn)
         items = items[:MAX_PRIVATE_CONTEXT_ITEMS]
         next_focus = user_topic if update_focus else str(row["focus_title"] or "")
-        next_status = "running" if (not member["is_master"] and str(row["status"] or "") == "idle") else str(row["status"] or "idle")
         db.execute(
-            "UPDATE bot_group_members SET private_context_json=?, focus_title=?, status=?, updated_at=? WHERE id=?",
-            (pack(items), next_focus, next_status, now(), mid),
+            "UPDATE bot_group_members SET private_context_json=?, focus_title=?, updated_at=? WHERE id=?",
+            (pack(items), next_focus, now(), mid),
         )
 
     # 2. Auto-distill writeback to P1 Bot Group shared memory when ctx_mode == 'rw'
@@ -1952,8 +2377,16 @@ def build_group_prompt_block(
     bot_id: str = "",
     line: str = "",
     focused_context: dict[str, Any] | None = None,
+    allowed_lines: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> str:
     """Build dual-layer prompt context: P0 exclusive bot context FIRST, then P1 Bot Group shared layer."""
+    allowed_set = (
+        {str(x).strip() for x in allowed_lines if str(x or "").strip()}
+        if allowed_lines is not None else None
+    )
+    if allowed_set is not None and not allowed_set:
+        return ""
+
     member = None
     explicit_bid = str(bot_id or (focused_context.get("bot_id") if isinstance(focused_context, dict) else "") or "").strip()
     if explicit_bid:
@@ -1961,18 +2394,46 @@ def build_group_prompt_block(
     if not member and thread_id:
         member = find_member_by_thread(db, thread_id)
     if not member:
+        if allowed_set is not None:
+            return ""
         ensure_master_member(db)
         member = get_member(db, "master")
     if not member:
         return ""
 
-    effective_line = member["line"] or str(line or "").strip()
-    all_members = list_members(db, include_archived=False, ensure_master=True)
-    peers = [
-        m for m in all_members
-        if m["id"] != member["id"] and (not effective_line or not m["line"] or m["line"] == effective_line)
-    ]
-    shared_mems = list_shared_memories(db, line=effective_line, limit=10)
+    all_members = list_members(db, include_archived=False, ensure_master=(allowed_set is None))
+    if allowed_set is not None:
+        if member.get("is_master") or member["id"] == "master" or (member.get("line") and member["line"] not in allowed_set):
+            req_line = str(line or "").strip()
+            scoped_candidates = [
+                m for m in all_members
+                if not m.get("is_master")
+                and m["id"] != "master"
+                and str(m.get("line") or "") in allowed_set
+                and (not req_line or m.get("line") == req_line)
+            ]
+            if not scoped_candidates:
+                return ""
+            member = scoped_candidates[0]
+        effective_line = str(member.get("line") or line or "").strip()
+        if effective_line and effective_line not in allowed_set:
+            return ""
+        peers = [
+            m for m in all_members
+            if m["id"] != member["id"]
+            and not m.get("is_master")
+            and m["id"] != "master"
+            and str(m.get("line") or "") in allowed_set
+            and (not effective_line or m["line"] == effective_line)
+        ]
+        shared_mems = list_shared_memories(db, line=effective_line, limit=10, allowed_lines=allowed_set)
+    else:
+        effective_line = member["line"] or str(line or "").strip()
+        peers = [
+            m for m in all_members
+            if m["id"] != member["id"] and (not effective_line or not m["line"] or m["line"] == effective_line)
+        ]
+        shared_mems = list_shared_memories(db, line=effective_line, limit=10)
 
     out: list[str] = []
     # P0 Exclusive High-Priority Context (strictly at top)

@@ -101,7 +101,8 @@ def reassign_execution(db, cid, line):
     if not rule or rule["agent"] != row[0]:
         return
     save_task_params(db, cid, rule["params"])
-    db.execute("UPDATE candidates SET version=version+1 WHERE id=?", (cid,))
+    # Pending drafts were already versioned by the project move.
+    db.execute("UPDATE candidates SET version=version+1 WHERE id=? AND status!='pending'", (cid,))
     db.execute("UPDATE tasks SET revision=revision+1 WHERE id=?", (cid,))
 
 

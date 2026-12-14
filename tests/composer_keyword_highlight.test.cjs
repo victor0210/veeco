@@ -55,27 +55,27 @@ test('highlights leading built-in slash mode and Vixi pulse commands as semantic
   // Exact user scenario: standalone "/goal" in composer before typing trailing text
   assert.equal(
     box.formatKbMentionsHtml('/goal', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-open-right" data-hl="/goal">/goal</mark>',
+    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-open-right">/goal</mark>',
   );
 
   // Leading "/goal " with trailing space and CJK text (with or without ASCII space)
   assert.equal(
     box.formatKbMentionsHtml('/goal 本周完成 v0.3.0', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-cmd is-open-left" data-hl="/goal">/goal</mark> 本周完成 v0.3.0',
+    '<mark class="kb-mention-hl is-slash-cmd is-open-left">/goal</mark> 本周完成 v0.3.0',
   );
   assert.equal(
     box.formatKbMentionsHtml('/goal本周完成 v0.3.0', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-tight-right" data-hl="/goal">/goal</mark>本周完成 v0.3.0',
+    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-tight-right">/goal</mark>本周完成 v0.3.0',
   );
 
   // /stop uses danger tone; Vixi pulse commands (/goals, /today, /pulse) highlight too
   assert.equal(
     box.formatKbMentionsHtml('/stop', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-danger is-open-left is-open-right" data-hl="/stop">/stop</mark>',
+    '<mark class="kb-mention-hl is-slash-danger is-open-left is-open-right">/stop</mark>',
   );
   assert.equal(
     box.formatKbMentionsHtml('/goals', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-open-right" data-hl="/goals">/goals</mark>',
+    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-open-right">/goals</mark>',
   );
   assert.equal(
     box.formatKbMentionsHtml('/goals', { mode: 'pill', lineId: 'veeco' }),
@@ -94,7 +94,7 @@ test('highlights eligible global, project-line, and recent skills while scoping 
 
   assert.equal(
     box.formatKbMentionsHtml('请按 /veeco-dev-skill 与 /browser-qa 执行，顺便用 /recent-helper', { mode: 'backdrop', lineId: 'veeco' }),
-    '请按 <mark class="kb-mention-hl is-slash-skill" data-hl="/veeco-dev-skill">/veeco-dev-skill</mark> 与 <mark class="kb-mention-hl is-slash-skill" data-hl="/browser-qa">/browser-qa</mark> 执行，顺便用 <mark class="kb-mention-hl is-slash-skill is-open-right" data-hl="/recent-helper">/recent-helper</mark>',
+    '请按 <mark class="kb-mention-hl is-slash-skill">/veeco-dev-skill</mark> 与 <mark class="kb-mention-hl is-slash-skill">/browser-qa</mark> 执行，顺便用 <mark class="kb-mention-hl is-slash-skill is-open-right">/recent-helper</mark>',
   );
 
   // Project skill bound to line "other" and disabled global skill do not highlight in line "veeco" composer
@@ -110,10 +110,10 @@ test('highlights @knowledge, @file paths, @任务, and #taskN and applies adjace
   // Single-space adjacent tokens receive is-adj-right / is-adj-left so solid pills maintain clean gaps
   assert.equal(
     box.formatKbMentionsHtml('/plan @产品规范库 @static/agent.js #task1\n', { mode: 'backdrop', lineId: 'veeco' }),
-    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-adj-right" data-hl="/plan">/plan</mark> ' +
-    '<mark class="kb-mention-hl is-kb-mention is-adj-left is-adj-right" data-hl="@产品规范库">@产品规范库</mark> ' +
-    '<mark class="kb-mention-hl is-at-file is-adj-left is-adj-right" data-hl="@static/agent.js">@static/agent.js</mark> ' +
-    '<mark class="kb-mention-hl is-task-ref is-adj-left is-open-right" data-hl="#task1">#task1</mark>\n\u200b',
+    '<mark class="kb-mention-hl is-slash-cmd is-open-left is-adj-right">/plan</mark> ' +
+    '<mark class="kb-mention-hl is-kb-mention is-adj-left is-adj-right">@产品规范库</mark> ' +
+    '<mark class="kb-mention-hl is-at-file is-adj-left is-adj-right">@static/agent.js</mark> ' +
+    '<mark class="kb-mention-hl is-task-ref is-adj-left is-open-right">#task1</mark>\n\u200b',
   );
 
   // Zero false positives on URLs, filesystem paths, emails, or mid-sentence built-in mode names
