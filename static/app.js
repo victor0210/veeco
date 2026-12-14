@@ -13515,20 +13515,6 @@ function syncComposerScrollFade(el){
   host.classList.toggle('ap-ta-scroll-top',topFade);
   host.classList.toggle('ap-ta-scroll-bottom',botFade);
 }
-let _composerMeasureCtx=null;
-function _measureComposerSingleLineTextWidth(el,cs){
-  try{
-    if(!_composerMeasureCtx){
-      const c=document.createElement('canvas');
-      _composerMeasureCtx=c.getContext('2d');
-    }
-    if(!_composerMeasureCtx)return Infinity;
-    _composerMeasureCtx.font=`${cs.fontWeight||'400'} ${cs.fontSize||'13.5px'} ${cs.fontFamily||'sans-serif'}`;
-    return _composerMeasureCtx.measureText(el.value).width;
-  }catch(_){
-    return Infinity;
-  }
-}
 function syncComposerTextareaHeight(el,opts={}){
   if(!el||el.tagName!=='TEXTAREA'||!el.isConnected)return;
   if(!el.matches?.(COMPOSER_AUTOGROW_SELECTOR))return;
@@ -13536,7 +13522,6 @@ function syncComposerTextareaHeight(el,opts={}){
     syncKbMentionBackdrop(el);
   }
   if(!el.clientWidth&&!el.offsetWidth)return;
-  const pillBox=el.closest?.('.bot-pill-box')||null;
   const cs=window.getComputedStyle(el);
   const borderY=(cs.boxSizing==='border-box')
     ?((parseFloat(cs.borderTopWidth)||0)+(parseFloat(cs.borderBottomWidth)||0))
@@ -13551,7 +13536,6 @@ function syncComposerTextareaHeight(el,opts={}){
   const parsedMax=parseFloat(cs.maxHeight);
   const maxH=(Number.isFinite(parsedMax)&&parsedMax>minH)?parsedMax:268;
   if(!el.value){
-    if(pillBox)pillBox.classList.remove('is-multiline');
     el.style.height='';
     el.style.overflowY='hidden';
     if(el.scrollTop)el.scrollTop=0;
@@ -13569,12 +13553,7 @@ function syncComposerTextareaHeight(el,opts={}){
   // Fast-path: single-line typing that fits comfortably within minH skips the
   // destructive height:0px collapse->reflow->expand double layout on every keystroke.
   const hasNewlineFast=el.value.includes('\n');
-  const wasMultiFast=Boolean(pillBox&&pillBox.classList.contains('is-multiline'));
-  if(!hasNewlineFast&&!wasMultiFast&&prevH<=minH+1&&el.scrollHeight<=el.clientHeight+1){
-    if(pillBox&&!pillBox.querySelector('[data-composer-att-strip]')&&el.clientWidth>0){
-      pillBox._singleLineInputW=el.clientWidth;
-      pillBox._singleLineBoxW=pillBox.clientWidth||0;
-    }
+  if(!hasNewlineFast&&prevH<=minH+1&&el.scrollHeight<=el.clientHeight+1){
     if(el.style.overflowY!=='hidden')el.style.overflowY='hidden';
     if(el.scrollTop)el.scrollTop=0;
     syncComposerScrollFade(el);
@@ -13585,34 +13564,7 @@ function syncComposerTextareaHeight(el,opts={}){
   }
   el.style.overflowY='hidden';
   el.style.height='0px';
-  let rawH=el.scrollHeight+borderY;
-  if(pillBox){
-    const hasNewline=el.value.includes('\n');
-    const singleLineLimit=Math.ceil(lineH*1.45+padY+borderY);
-    const wasMulti=pillBox.classList.contains('is-multiline');
-    const hasAttStrip=Boolean(pillBox.querySelector('[data-composer-att-strip]'));
-    if(!wasMulti){
-      if(!hasAttStrip&&el.clientWidth>0){
-        pillBox._singleLineInputW=el.clientWidth;
-        pillBox._singleLineBoxW=pillBox.clientWidth||0;
-      }
-      if(hasNewline||rawH>singleLineLimit){
-        pillBox.classList.add('is-multiline');
-        el.style.height='0px';
-        rawH=el.scrollHeight+borderY;
-      }
-    }else if(!hasNewline&&rawH<=singleLineLimit){
-      const boxW=pillBox.clientWidth||0;
-      const validCached=pillBox._singleLineInputW&&Math.abs((pillBox._singleLineBoxW||0)-boxW)<=20;
-      const refW=validCached?pillBox._singleLineInputW:Math.max(120,boxW-260);
-      const textW=_measureComposerSingleLineTextWidth(el,cs);
-      if(textW<Math.max(40,refW-24)){
-        pillBox.classList.remove('is-multiline');
-        el.style.height='0px';
-        rawH=el.scrollHeight+borderY;
-      }
-    }
-  }
+  const rawH=el.scrollHeight+borderY;
   const targetH=Math.ceil(Math.min(maxH,Math.max(minH,rawH)));
   const overflows=rawH>maxH+1;
   el.style.height=targetH+'px';

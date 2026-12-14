@@ -866,25 +866,28 @@ function renderStandardAgentComposerHtml(opts = {}){
     const aboveChipHtml=opts.aboveFocusChipHtml||focusedChipHtml||'';
     const inlineChipHtml=opts.inlineFocusChipHtml||'';
     const attStripHtml=typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:false}):'';
-    const initMultiline=draftVal.includes('\n');
     const hasExecOverride=Boolean(botExecKey?(resolvedExec.turn||resolvedExec.saved):isTempOverride);
     return `<div class="composer-shell is-pill-variant">
       ${aboveChipHtml?`<div class="bot-pill-above-row">${aboveChipHtml}</div>`:''}
-      <form id="agentForm" class="composer-box bot-pill-box${initMultiline?' is-multiline':''}" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}">
+      <form id="agentForm" class="session-composer-box bot-pill-box" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}">
         ${attStripHtml}
         <div class="bot-pill-row">
           <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
-          <button type="button" class="bot-pill-plus-btn${hasExecOverride?' has-exec-override':''}" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文或切换执行引擎" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}${hasExecOverride?'<i class="bot-plus-override-pip" aria-hidden="true"></i>':''}</button>
-          ${inlineChipHtml}
           <div class="kb-mention-wrap bot-pill-input-wrap">
             <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
-            <textarea id="agentInput" name="message" rows="1" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="给 Veeco Bot 发消息">${esc(draftVal)}</textarea>
+            <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="给 Veeco Bot 发消息">${esc(draftVal)}</textarea>
           </div>
-          <div class="bot-pill-actions">
-            ${botExecKey?execSelectorHtml:''}
-            ${(isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
-              ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-              :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="发送消息" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+          <div class="session-composer-bar bot-pill-actions">
+            <div class="composer-meta">
+              <button type="button" class="composer-plus-btn bot-pill-plus-btn${hasExecOverride?' has-exec-override':''}" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文或切换执行引擎" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}${hasExecOverride?'<i class="bot-plus-override-pip" aria-hidden="true"></i>':''}</button>
+              ${inlineChipHtml}
+              ${botExecKey?execSelectorHtml:''}
+            </div>
+            <div class="composer-actions">
+              ${(isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
+                ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
+                :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="发送消息" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+            </div>
           </div>
         </div>
       </form>

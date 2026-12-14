@@ -16,6 +16,7 @@ const code = fs.readFileSync(process.argv[1], 'utf8');
 const scenarios = JSON.parse(process.argv[2]);
 
 function runScenario(sc) {
+  let picker;
   const ctx = {
     window: {},
     document: undefined,
@@ -25,7 +26,7 @@ function runScenario(sc) {
     taskHistoryOpen: Boolean(sc.taskHistoryOpen),
     isChatSending: false,
     ICONS: { clipboardCheck: '', list: '', chevronRight: '', palette: '' },
-    richPicker: () => '<div class="mock-picker"></div>',
+    richPicker: cfg => { if (cfg.id === 'botV4LinePicker') picker = cfg.options; return ''; },
     renderTaskHistory: () => '<div class="mock-history"></div>',
     renderBotGoalDirectoryHtml: () => '<div class="mock-goals"></div>',
     getBotGoalsSummary: () => sc.goalsSummary || { count: 0, hasWarn: false },
@@ -64,6 +65,10 @@ function runScenario(sc) {
     return m ? m[1] : null;
   };
   return {
+    ...(sc.checkPicker ? {
+      options: picker.map(o => o.value),
+      selected: picker.filter(o => o.selected).map(o => o.shortLabel),
+    } : {}),
     ...(sc.checkRows ? { rows: [...html.matchAll(/class="bot-matter-row[^"]*"[^>]*data-matter="([^"]+)"/g)].map(m => m[1]) } : {}),
     mattersCnt: extractCnt(mattersMatch ? mattersMatch[1] : ''),
     goalsCnt: extractCnt(goalsMatch ? goalsMatch[1] : ''),
@@ -118,6 +123,43 @@ class BotRailTaskTabCountTests(unittest.TestCase):
         ], strict=True):
             self.assertCountEqual(view["rows"], expected)
             self.assertEqual(view["mattersCnt"], str(len(expected)))
+
+    def test_picker_uses_binding_and_owner_even_before_workspace_refresh(self) -> None:
+        members = [
+            {"id": "master", "is_master": True, "name": "Lead"},
+            {"id": "web", "line": "a", "name": "Web"},
+            {"id": "free", "line": "", "name": "Free"},
+        ]
+        items = [
+            {"id": key, "title": key, "line": line, "effective_owner_bot_id": owner,
+             "bucket": "tracking", "sub_bucket": "running"}
+            for key, line, owner in [("mine", "a", "web"), ("other", "a", "master"), ("prior", "b", "web")]
+        ]
+
+        def scenario(bot, scope="auto"):
+            return {"checkPicker": True, "checkRows": True, "botState": {
+                "activeBotId": bot, "rightScope": scope,
+                "workspace": {
+                    "bot_group": {"members": members}, "line": "",
+                    "lines": [{"id": "b", "name": "Beta"}, {"id": "a", "name": "Alpha"}],
+                    "counts": {"all": len(items)}, "matters": items,
+                    "groups": [{"id": "running", "label": "执行中", "items": items}],
+                },
+            }}
+
+        bound, free, lead, group = _run_rail_scenarios([
+            scenario("web"), scenario("free"), scenario("master"), scenario("web", "all"),
+        ])
+        self.assertEqual(bound["options"], ["a"])
+        self.assertEqual(bound["selected"], ["Alpha"])
+        self.assertEqual(bound["rows"], ["mine"])
+        self.assertEqual(bound["mattersCnt"], "1")
+        self.assertEqual(free["selected"], ["Free · 2 线"])
+        self.assertEqual(free["rows"], [])
+        for view in (lead, group):
+            self.assertEqual(view["options"], ["", "b", "a"])
+            self.assertEqual(view["selected"], ["全组 · 2 线"])
+            self.assertCountEqual(view["rows"], ["mine", "other", "prior"])
 
     def test_count_visibility_scoping_and_filter_stability(self) -> None:
         base_bot_group = {

@@ -4,6 +4,22 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.1] - 2026-12-14
+
+### Highlights (English)
+
+- In the current Bot view, a Bot linked to a project now shows only its own tasks in that project. Switch to All Bots to see all accessible projects without changing the binding. The project menu and task counts refresh together.
+- The Tasks, Goals and Recent Tasks tabs stay on one line even when the side panel is narrowed to 220 pixels.
+- Bot chats and task details now share the same message bubbles and input layout. The toolbar stays below the text as you type, and messages remain readable at the edges of the chat and in the Codex theme.
+
+### 更新摘要（简体中文）
+
+- 选择「仅当前 Bot」时，已绑定项目的子 Bot 只显示自己在该项目中的任务。切换到「全部 Bot」可查看所有可见项目，原有绑定不变。项目菜单和待办数同步刷新。
+- 右栏缩到 220 像素时，「任务」「专项」「最近任务」仍保持单行显示。
+- Bot 对话与任务详情统一了消息气泡和输入框布局。输入时工具栏固定在文字下方，改善了首尾消息和 Codex 主题下的文字可读性。
+
+---
+
 ## [v0.5.0] - 2026-12-14
 
 ### Highlights (English)

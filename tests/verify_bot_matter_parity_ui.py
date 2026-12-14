@@ -88,6 +88,75 @@ def _assert_ui_invariants(page) -> None:
     assert align is not None and align["left"] <= 1.5 and align["right"] <= 1.5, f"Alignment mismatch: {align}"
 
 
+PROMPT = "vmeg-core live translation 这里的主题色是不是应该统一一下？麦克风下拉选中项和右侧分栏按钮的紫色看起来不一样。"
+
+
+def _chat_styles(page, view: str) -> dict:
+    """Measure the real Bot and embedded task views at identical breakpoints."""
+    bot = view == "bot"
+    bubble = ".bot-chat-msg.is-user .bot-user-bubble" if bot else "#sessionScroll .cf-user-pill"
+    form = "#agentForm" if bot else "#sessionFollowupForm"
+    stream = ".bot-v4-stream-inner" if bot else "#sessionScroll .session-stream"
+    expect(page.locator(bubble).first).to_have_text(PROMPT)
+    page.mouse.move(0, 0)
+    styles = {}
+    for mode, width, theme, skin in (
+        ("light", 1440, "light", "auto"),
+        ("dark", 1440, "dark", "auto"),
+        ("compact", 1100, "light", "auto"),
+        ("mobile", 390, "light", "auto"),
+        ("mobile-dark", 390, "dark", "auto"),
+        ("light-codex", 1440, "light", "codex"),
+        ("codex", 1440, "dark", "codex"),
+    ):
+        page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+        page.evaluate("([theme, skin]) => {applyTheme(theme); applyBubbleSkin(skin); render()}", [theme, skin])
+        page.locator(bubble).first.scroll_into_view_if_needed()
+        page.locator(form + " textarea").blur()
+        page.screenshot(path=str(OUT_DIR / f"{view}-{mode}.png"), animations="disabled")
+        styles[mode] = page.evaluate("""([bubble, form, stream]) => {
+          const pill = document.querySelector(bubble);
+          const card = document.querySelector(form);
+          const area = card.querySelector('textarea');
+          const rect = card.getBoundingClientRect();
+          const messages = document.querySelector(stream);
+          const flow = messages.getBoundingClientRect();
+          const properties = (el, keys) => {
+            const cs = getComputedStyle(el);
+            return Object.fromEntries(keys.map(k => [k, cs[k]]));
+          };
+          const text = ['fontSize', 'lineHeight', 'padding', 'color', 'overflowWrap', 'whiteSpace'];
+          const box = ['backgroundColor', 'borderRadius', 'border', 'boxShadow', 'padding'];
+          return {
+            bubble: properties(pill, [...box, ...text, 'maxWidth', 'width', 'height']),
+            attachments: properties(pill.parentElement, ['gap', 'alignItems']),
+            spacing: pill.closest('.bot-chat-msg') ? getComputedStyle(pill.parentElement).marginBottom
+                                                    : getComputedStyle(messages).rowGap,
+            canvas: properties(messages.closest('.session-workspace, .bot-v4-main'), ['backgroundColor']),
+            card: properties(card, [...box, 'gap', 'width', 'height']),
+            input: properties(area, [...text, 'minHeight', 'maxHeight']),
+            drift: Math.max(Math.abs(flow.left - rect.left), Math.abs(flow.right - rect.right),
+                            Math.abs(pill.getBoundingClientRect().right - rect.right)),
+          };
+        }""", [bubble, form, stream])
+        page.locator(form + " textarea").focus()
+        styles[mode]["focus"] = page.locator(form).evaluate("""async card => {
+          await Promise.all(card.getAnimations().map(a => a.finished));
+          const cs = getComputedStyle(card);
+          return [cs.backgroundColor, cs.borderColor, cs.boxShadow, getComputedStyle(card.querySelector('textarea')).outlineStyle];
+        }""")
+        page.locator(form + " textarea").blur()
+        drift = styles[mode].pop("drift")
+        assert drift <= 1.5, (view, mode, drift)
+        _assert_ui_invariants(page)
+    assert styles["light"]["bubble"]["backgroundColor"] == "rgb(13, 13, 13)", styles
+    assert styles["light"]["bubble"]["color"] == "rgb(255, 255, 255)", styles
+    assert styles["light-codex"] == styles["codex"], styles["light-codex"]
+    assert styles["codex"]["canvas"]["backgroundColor"] == "rgb(24, 24, 24)"
+    assert styles["codex"]["input"]["color"] == "rgb(248, 248, 250)"
+    return styles
+
+
 def run_verify() -> None:
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
         "APLIOT_DISABLE_LARK_PROBE": "1",
@@ -111,7 +180,7 @@ def run_verify() -> None:
                 tid = create_candidate(db, {
                     "line": "vmeg-core",
                     "title": "vmeg-core live translation 这里的主题色是不是应该统一一下？",
-                    "body": "vmeg-core live translation 这里的主题色是不是应该统一一下？麦克风下拉选中项和右侧分栏按钮的紫色看起来不一样。",
+                    "body": PROMPT,
                     "flow": "quick",
                     "agent": "antigravity",
                     "reviewer": "antigravity",
@@ -141,7 +210,7 @@ def run_verify() -> None:
                         stamp - 5, stamp - 5,
                     ),
                 )
-                bot_hub.record_task_in_bot_thread(db, task_id=tid, target_line="vmeg-core", confirmed=True, user_text="核查主题色", store_root=store.root)
+                bot_hub.record_task_in_bot_thread(db, task_id=tid, target_line="vmeg-core", confirmed=True, user_text=PROMPT, store_root=store.root)
 
                 # Seed a 4-stage DAG task (live translation) to verify completed DAG node rich Markdown tables & links
                 tid_dag = create_candidate(db, {
@@ -181,6 +250,7 @@ def run_verify() -> None:
                     page.wait_for_function("() => Boolean(data)")
                     page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
                     page.wait_for_function("() => botState.loaded")
+                    chat_styles = _chat_styles(page, "bot")
                     single_row = page.locator(".bot-matter-row", has_text="vmeg-core live translation")
                     if single_row.count() == 0:
                         page.locator('[data-cmd="bottogglecompleted"]').first.click()
@@ -188,6 +258,12 @@ def run_verify() -> None:
                     single_row.click()
                     page.wait_for_selector(".bot-v4-main.is-embedded-core #sessionScroll", timeout=10000)
                     page.wait_for_timeout(300)
+
+                    task_styles = _chat_styles(page, "task")
+                    for mode, parts in task_styles.items():
+                        for part, expected in parts.items():
+                            actual = chat_styles[mode][part]
+                            assert actual == expected, (mode, part, actual, expected)
 
                     # 1. Verify universal workbench components & rich Markdown rendering inside fused Agent Core stream
                     body = page.locator("#sessionScroll .theater-msg-body.reading, #sessionScroll .cf-prose.reading").last

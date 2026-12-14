@@ -26,15 +26,15 @@ def verify(page, url, store, calls):
 
     shots = os.environ.get("VEECO_SECRETARY_MODEL_SHOTS")
 
-    def check_compact_composer():
+    def check_session_composer():
         row = page.locator("#agentForm .bot-pill-row")
         expect(row.locator("[data-composer-depth]")).to_have_count(0)
         input_box = row.locator("textarea").bounding_box()
         send_box = row.locator("#agentSend").bounding_box()
-        input_center = input_box["y"] + input_box["height"] / 2
-        send_center = send_box["y"] + send_box["height"] / 2
-        assert abs(input_center - send_center) < 12
-        assert input_box["x"] < trigger.bounding_box()["x"] < send_box["x"]
+        picker_box = trigger.bounding_box()
+        assert input_box["y"] + input_box["height"] <= send_box["y"]
+        assert input_box["x"] < picker_box["x"] < send_box["x"]
+        assert abs(picker_box["y"] + picker_box["height"] / 2 - send_box["y"] - send_box["height"] / 2) <= 1.5
 
     def pick_model(model, button=trigger):
         button.click()
@@ -61,7 +61,7 @@ def verify(page, url, store, calls):
     expect(page.locator('#apAgentPlusMenu [data-cmd="botturnmodel"]')).to_have_count(0)
     page.keyboard.press('Escape')
 
-    check_compact_composer()
+    check_session_composer()
     if shots:
         page.locator("#agentForm").screenshot(path=str(Path(shots) / "输入框布局.png"), animations="disabled")
     pick_model("o3-mini")
@@ -172,7 +172,7 @@ def verify(page, url, store, calls):
 
     page.evaluate("document.getElementById('toast')?.classList.remove('show')")
     page.set_viewport_size({"width": 390, "height": 844})
-    check_compact_composer()
+    check_session_composer()
     pick_model("o3-mini")
     expect(picker).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

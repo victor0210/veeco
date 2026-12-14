@@ -529,7 +529,7 @@ function _renderBotUserMsgInnerHtml(msg) {
       ? formatUserTextWithTaskRefs(visibleText, ctxParsed.taskRefs)
       : _botUserTextHtml(visibleText))
     : '';
-  const bubbleHtml = bodyHtml ? `<div class="bot-user-bubble">${bodyHtml}</div>` : '';
+  const bubbleHtml = bodyHtml ? `<div class="bot-user-bubble cf-user-pill">${bodyHtml}</div>` : '';
   return `${attHtml}${ctxHtml}${annHtml}${bubbleHtml}`;
 }
 
@@ -1016,6 +1016,18 @@ function _botRailScope(bot, hasSubBots = _getBotGroupMembers().some(b => !b.is_m
   if (!hasSubBots) return 'all';
   if (botState.rightScope !== 'auto') return botState.rightScope;
   return (bot?.is_master || bot?.id === 'master') && !botState.line ? 'all' : 'current';
+}
+
+// Binding limits the current Bot's rail. An explicit group view uses the
+// workspace's visible projects and never changes the Bot's dispatch binding.
+function _botRailBoundLine(bot, scope = _botRailScope(bot)) {
+  return scope === 'current' && bot && !bot.is_master ? String(bot.line || '').trim() : '';
+}
+
+function _isCurrentBotRailItem(item, bot) {
+  // The previous workspace may still be on screen during a member switch.
+  const boundLine = _botRailBoundLine(bot, 'current');
+  return _isItemOwnedByBot(item, bot) && (!boundLine || item.line === boundLine);
 }
 
 function _computeScopedMatterCounts(matters = [], archivedMatters = []) {
@@ -1660,6 +1672,8 @@ async function loadBotWorkspace(force = false, opts = {}) {
   }
   if (botState.loaded && !force) return;
   const seq = ++_botWsSeq;
+  const boundLine = _botRailBoundLine(_getActiveBotMember());
+  if (boundLine) botState.line = boundLine;
   const reqLine = botState.line || '';
   const reqTab = botState.tab || 'all';
   const reqSub = (botState.sub && botState.sub !== 'all') ? botState.sub : '';
@@ -1688,6 +1702,7 @@ async function loadBotWorkspace(force = false, opts = {}) {
         if (reqQuery === (botState.query || '')) botState.searchLoading = false;
         return;
       }
+      const previousBinding = _botRailBoundLine(_getActiveBotMember());
       const nextFp = _botPayloadFingerprint(res);
       const dataChanged = !wasLoaded || !prevFp || !nextFp || nextFp !== prevFp;
       botState.workspace = res || botState.workspace;
@@ -1697,6 +1712,11 @@ async function loadBotWorkspace(force = false, opts = {}) {
       if (nextFp) _botWsLastFp = nextFp;
       botState.loaded = true;
       const curActiveBot = _getActiveBotMember();
+      const nextBinding = _botRailBoundLine(curActiveBot);
+      if (previousBinding !== nextBinding && reqLine !== nextBinding) {
+        botState.line = nextBinding;
+        return loadBotWorkspace(true, { ...opts, fresh: true, quiet: false });
+      }
       const curBotBoundLine = (curActiveBot && !curActiveBot.is_master && curActiveBot.line) ? curActiveBot.line : '';
       botState.dispatchLine = curBotBoundLine || ((botState.line && !botState.softLinePrefDismissed) ? botState.line : '');
       _botSyncDataSummary();
@@ -1724,7 +1744,7 @@ async function loadBotWorkspace(force = false, opts = {}) {
             || (reqTab === 'all' && (activeBucket === 'todo' || activeBucket === 'tracking'))
             || activeBucket === reqTab;
           const scopedFlat = (_botRailScope(curActiveBot) === 'current' && curActiveBot?.id)
-            ? flat.filter(m => _isItemOwnedByBot(m, curActiveBot))
+            ? flat.filter(m => _isCurrentBotRailItem(m, curActiveBot))
             : flat;
           if (sameTabActiveAdvance && scopedFlat.length) {
             // After explicitly accepting/archiving an item in the active view, advance to the next item
@@ -3246,7 +3266,7 @@ function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
     ? (Array.isArray(ws.search.items) ? ws.search.items : [])
     : _botFallbackSearchItems(ws, cleanQ, terms);
   const scopedItems = filterByBotOwner
-    ? rawItems.filter(m => _isItemOwnedByBot(m, activeBot))
+    ? rawItems.filter(m => _isCurrentBotRailItem(m, activeBot))
     : rawItems;
 
   const bucketOrder = [
@@ -3563,7 +3583,7 @@ function _resolveBotRailActiveMattersCount({
     const hasWsMatters = Array.isArray(ws?.matters) && ws.matters.length > 0;
     if (wsLineAligned && (hasWsMatters || hasUnfilteredGroups)) {
       const val = hasWsMatters
-        ? Number(effCounts?.all ?? ws.matters.filter(m => _isBotActiveActionableMatter(m) && _isItemOwnedByBot(m, activeBot)).length)
+        ? Number(effCounts?.all ?? ws.matters.filter(m => _isBotActiveActionableMatter(m) && _isCurrentBotRailItem(m, activeBot)).length)
         : _countActiveMattersInGroups(scopedGroups);
       _lastBotRailActiveCountCache = { key: cacheKey, countsTotal: countsAll, value: val };
       return val;
@@ -3576,7 +3596,7 @@ function _resolveBotRailActiveMattersCount({
       return filteredVal;
     }
     if (hasWsCounts && !wsLine && curLine && hasUnfilteredGroups) {
-      return _countActiveMattersInGroups(rawGroups, m => m.line === curLine && _isItemOwnedByBot(m, activeBot));
+      return _countActiveMattersInGroups(rawGroups, m => m.line === curLine && _isCurrentBotRailItem(m, activeBot));
     }
     return 0;
   }
@@ -3632,7 +3652,6 @@ function _renderBotLeftRailHtml() {
   const ws = botState.workspace || {};
   const counts = ws.counts || {};
   const lines = Array.isArray(ws.lines) ? ws.lines : [];
-  const totalLines = lines.length;
   const cd = ws.cooldown || {};
   const hasCd = Number(cd.active_count || 0) > 0 || Boolean(cd.auto_paused);
   const pendingProps = Number(ws.pending_proposals_count || 0);
@@ -3643,16 +3662,19 @@ function _renderBotLeftRailHtml() {
   const filterByBotOwner = effectiveScope === 'current' && Boolean(activeBot?.id);
   const activeOwnerBotId = filterByBotOwner ? (activeBot.is_master ? 'master' : String(activeBot.id || 'master')) : '';
   const showAllBotsTag = hasSubBots && effectiveScope === 'all';
+  const boundLine = _botRailBoundLine(activeBot, effectiveScope);
+  const pickerLines = boundLine ? lines.filter(l => l.id === boundLine) : lines;
+  const scopeName = showAllBotsTag ? '全组' : (activeBot?.name || '全部');
   const panelOpen = _isBotRightPanelOpen();
   const isNarrow = _botIsNarrow();
 
   const rawMattersAll = Array.isArray(ws.matters) ? ws.matters : [];
   const rawArchivedAll = Array.isArray(ws.archived_matters) ? ws.archived_matters : [];
   const scopedMattersAll = filterByBotOwner
-    ? rawMattersAll.filter(m => _isItemOwnedByBot(m, activeBot))
+    ? rawMattersAll.filter(m => _isCurrentBotRailItem(m, activeBot))
     : rawMattersAll;
   const scopedArchived = filterByBotOwner
-    ? rawArchivedAll.filter(m => _isItemOwnedByBot(m, activeBot))
+    ? rawArchivedAll.filter(m => _isCurrentBotRailItem(m, activeBot))
     : rawArchivedAll;
   const effCounts = filterByBotOwner
     ? _computeScopedMatterCounts(scopedMattersAll, scopedArchived)
@@ -3668,25 +3690,30 @@ function _renderBotLeftRailHtml() {
   }
 
   const lineOpts = [
-    {
+    ...(boundLine ? [] : [{
       value: '',
-      label: `全部工作线 (${totalLines})`,
-      shortLabel: showAllBotsTag ? `全组 · ${totalLines} 线` : `全部工作线 ${totalLines}`,
+      label: '全部工作线',
+      badge: `${pickerLines.length} 线`,
+      shortLabel: `${scopeName} · ${pickerLines.length} 线`,
       icon: 'layers',
       selected: !botState.line,
-    },
-    ...lines.map(l => {
+    }]),
+    ...pickerLines.map(l => {
       const lTodo = filterByBotOwner ? Number(scopedTodoByLine[l.id] || 0) : Number(l.todo_count || 0);
       return {
         value: l.id,
-        label: lTodo > 0 ? `${l.name} (${lTodo})` : l.name,
+        label: l.name,
         shortLabel: showAllBotsTag ? `全组 · ${l.name}` : l.name,
         badge: lTodo > 0 ? String(lTodo) : '',
         icon: _botWorklineIconKey(l),
-        selected: botState.line === l.id,
+        selected: (boundLine || botState.line) === l.id,
       };
     }),
   ];
+
+  if (boundLine && !lineOpts.length) {
+    lineOpts.push({ value: boundLine, label: '绑定项目不可用', icon: 'folder', selected: true, disabled: true });
+  }
 
   const linePickerHtml = typeof richPicker === 'function'
     ? richPicker({
@@ -3760,7 +3787,7 @@ function _renderBotLeftRailHtml() {
   const scopedGroups = filterByBotOwner
     ? rawGroups.map(g => ({
       ...g,
-      items: (Array.isArray(g.items) ? g.items : []).filter(m => _isItemOwnedByBot(m, activeBot)),
+      items: (Array.isArray(g.items) ? g.items : []).filter(m => _isCurrentBotRailItem(m, activeBot)),
     }))
     : rawGroups;
 
@@ -3823,7 +3850,7 @@ function _renderBotLeftRailHtml() {
     if (!fallbackArchived) {
       const detMat = botState.activeDetail?.matter;
       const lineOk = (!botState.line || !detMat?.line || detMat.line === botState.line)
-        && (!filterByBotOwner || _isItemOwnedByBot(detMat, activeBot));
+        && (!filterByBotOwner || _isCurrentBotRailItem(detMat, activeBot));
       if (detMat && detMat.bucket === 'archived' && lineOk && !pinnedIds.has(detMat.id) && !activeVisibleIds.has(detMat.id) && _isBotMatterSelected(detMat)) {
         fallbackArchived = detMat;
       }
@@ -4833,7 +4860,7 @@ function _botSaveMemberViewPref(botId) {
   }
   botState.memberViewPrefs[bid] = {
     rightScope: botState.rightScope,
-    line: String(botState.line || '').trim(),
+    line: _botRailBoundLine(_getActiveBotMember()) ? '' : String(botState.line || '').trim(),
     softLinePrefDismissed: Boolean(botState.softLinePrefDismissed),
     followupTaskId: String(botState.followupTaskId || '').trim(),
   };
@@ -4847,12 +4874,12 @@ function _botRestoreMemberViewPref(botId, targetMember = null) {
   const restoredLine = saved ? _botValidLineId(saved.line) : '';
   const restoredDismissed = saved ? Boolean(saved.softLinePrefDismissed) : false;
   const restoredFollowup = saved ? String(saved.followupTaskId || '').trim() : '';
-  botState.line = restoredLine;
   botState.rightScope = saved?.rightScope || 'auto';
   botState.softLinePrefDismissed = restoredDismissed;
   botState.followupTaskId = restoredFollowup;
   const member = targetMember || _getBotGroupMembers().find(m => m.id === bid) || null;
   const boundLine = (member && !member.is_master && member.line) ? String(member.line).trim() : '';
+  botState.line = _botRailBoundLine(member) || restoredLine;
   botState.dispatchLine = boundLine || ((botState.line && !botState.softLinePrefDismissed) ? botState.line : '');
 }
 
@@ -5558,7 +5585,7 @@ function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHi
     }
   }
   if (msg.role === 'user') {
-    return `${tsDivHtml}<div class="bot-chat-msg is-user${isMob ? ' is-grok-user' : ''}${histCls}" data-bot-key="${chatMsgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
+    return `${tsDivHtml}<div class="bot-chat-msg is-user cf-user${histCls}" data-bot-key="${chatMsgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
   }
   const cardsHtml = _renderBotMsgCardsHtml(msg);
   if (isMob) {
@@ -5739,7 +5766,8 @@ function _renderFreeChatRightHtml() {
         </header>`
       : '');
 
-  return `<div class="bot-v4-main${isMob ? ' is-grok-mobile' : ''}">
+  const skin = typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto';
+  return `<div class="bot-v4-main skin-${_botEsc(skin)}${isMob ? ' is-grok-mobile' : ''}">
     ${mobileTopbarHtml}
     <div class="bot-v4-stream-scroll${hasHistorySessions ? ' has-bot-history' : ''}" data-chat-scroll="1" data-chat-scroll-key="bot:${bidEsc}" data-scroll-scope="bot:${bidEsc}">
       <div class="bot-v4-stream-inner">${isObSim ? '' : historyTopHtml}${isObSim ? '' : historyHtml}${currentSectionHtml}</div>
@@ -6552,7 +6580,7 @@ function _renderMatterChatRightHtml() {
       const msgKey = `msg:${_botEsc(mat.id)}:${_botEsc(msg.id || idx)}`;
       const isUser = msg.role === 'user';
       if (isUser) {
-        return `<div class="bot-chat-msg is-user" data-bot-key="${msgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
+        return `<div class="bot-chat-msg is-user cf-user" data-bot-key="${msgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
       }
       const isBriefingCard = idx === 0;
       const isSecBriefing = isBriefingCard && Array.isArray(msg.cards) && msg.cards.some(c => c && c.kind === 'secretary_briefing');
@@ -6586,7 +6614,8 @@ function _renderMatterChatRightHtml() {
     ? renderTaskGoalLinkBarHtml({ id: String(mat.source_fingerprint || '').replace(/^(?:task|cand):/, '') })
     : '';
 
-  return `<div class="bot-v4-main">
+  const skin = typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto';
+  return `<div class="bot-v4-main skin-${_botEsc(skin)}">
     ${mobileTopbarHtml}
     ${goalLinkBarHtml}
     <div class="bot-v4-stream-scroll" data-chat-scroll="1" data-chat-scroll-key="matter:${_botEsc(mat.id)}" data-scroll-scope="matter:${_botEsc(mat.id)}">
@@ -8880,9 +8909,7 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
         } else if (curAbove) {
           curAbove.remove();
         }
-        const keepMultiline = Boolean(curTa.value) && (curForm.classList.contains('is-multiline') || curTa.value.includes('\n'));
         _botSyncAttrsCalm(curForm, nextForm);
-        if (keepMultiline) curForm.classList.add('is-multiline');
         const curStrip = curForm.querySelector(':scope > [data-composer-att-strip]');
         const nextStrip = nextForm.querySelector(':scope > [data-composer-att-strip]');
         if (curStrip && nextStrip) {
@@ -8895,22 +8922,6 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
         const curFileInp = curRow.querySelector(':scope > #agentImageFile');
         const nextFileInp = nextRow.querySelector(':scope > #agentImageFile');
         if (curFileInp && nextFileInp) _botSyncAttrsCalm(curFileInp, nextFileInp);
-        const curPlus = curRow.querySelector(':scope > .bot-pill-plus-btn');
-        const nextPlus = nextRow.querySelector(':scope > .bot-pill-plus-btn');
-        if (curPlus && nextPlus && !hasOpenPop) {
-          _botSyncAttrsCalm(curPlus, nextPlus);
-          if (curPlus.innerHTML !== nextPlus.innerHTML) curPlus.innerHTML = nextPlus.innerHTML;
-        }
-        const curInline = curRow.querySelector(':scope > .bot-inline-node-pill');
-        const nextInline = nextRow.querySelector(':scope > .bot-inline-node-pill');
-        if (curInline && nextInline) {
-          _botSyncAttrsCalm(curInline, nextInline);
-          if (curInline.innerHTML !== nextInline.innerHTML) curInline.innerHTML = nextInline.innerHTML;
-        } else if (nextInline) {
-          curRow.insertBefore(nextInline.cloneNode(true), curWrap);
-        } else if (curInline) {
-          curInline.remove();
-        }
         if (curTa.placeholder !== nextTa.placeholder) curTa.placeholder = nextTa.placeholder;
         const nextAria = nextTa.getAttribute('aria-label') || '';
         if ((curTa.getAttribute('aria-label') || '') !== nextAria) curTa.setAttribute('aria-label', nextAria);
@@ -11266,9 +11277,27 @@ async function handleBotCommand(cmd, key, el) {
   }
   if (cmd === 'botgroupscope') {
     const sc = String(key || 'all') === 'current' ? 'current' : 'all';
+    const member = _getActiveBotMember();
+    const wasBound = _botRailBoundLine(member);
+    const prevLine = botState.line;
     botState.rightScope = sc;
-    if (typeof render === 'function') render({ allowWhilePickerOpen: true });
-    _syncBotLinePickerPopoverScope();
+    const bound = _botRailBoundLine(member, sc);
+    if (wasBound || bound) botState.line = bound;
+    _botSaveMemberViewPref(botState.activeBotId);
+    const picker = document.querySelector('#apPopover[data-for-select="botV4LinePicker"]');
+    if (prevLine !== botState.line) {
+      await loadBotWorkspace(true, { keepSelection: true });
+      if (botState.rightScope !== sc || botState.activeBotId !== member.id) return;
+    }
+    // richPicker keeps an open list separate from the select. Rebuild it
+    // too, including the selected project and per-owner badges.
+    const refreshPicker = picker?.isConnected;
+    if (refreshPicker) closeApPicker();
+    if (typeof render === 'function') render();
+    if (refreshPicker) {
+      openApPicker(document.querySelector('[data-picker-trigger="botV4LinePicker"]'));
+      document.querySelector(`#apPopover [data-cmd="botgroupscope"][data-key="${sc}"]`)?.focus({ preventScroll: true });
+    }
     return;
   }
   if (cmd === 'botgroupopenmodal') {
@@ -11378,7 +11407,13 @@ async function handleBotCommand(cmd, key, el) {
     try {
       if (botState.editingBotId) {
         const res = await api(`/api/bot/group/members/${encodeURIComponent(botState.editingBotId)}`, payload, { method: 'PATCH' });
+        const prevBinding = _botRailBoundLine(_getActiveBotMember());
         if (res?.bot_group) _applyBotGroupUpdate(res.bot_group);
+        const nextBinding = _botRailBoundLine(_getActiveBotMember());
+        if (prevBinding !== nextBinding) {
+          botState.line = nextBinding;
+          loadBotWorkspace(true, { keepSelection: true });
+        }
         botState.createModalOpen = false;
         botState.editingBotId = '';
         if (typeof toast === 'function') toast(`已更新「${name}」配置`);
@@ -11531,8 +11566,8 @@ async function handleBotCommand(cmd, key, el) {
     const rawCounts = botState.workspace?.counts || {};
     const counts = filterByBotOwner
       ? _computeScopedMatterCounts(
-          (Array.isArray(botState.workspace?.matters) ? botState.workspace.matters : []).filter(m => _isItemOwnedByBot(m, activeBot)),
-          (Array.isArray(botState.workspace?.archived_matters) ? botState.workspace.archived_matters : []).filter(m => _isItemOwnedByBot(m, activeBot))
+          (Array.isArray(botState.workspace?.matters) ? botState.workspace.matters : []).filter(m => _isCurrentBotRailItem(m, activeBot)),
+          (Array.isArray(botState.workspace?.archived_matters) ? botState.workspace.archived_matters : []).filter(m => _isCurrentBotRailItem(m, activeBot))
         )
       : rawCounts;
     const isRecentOpen = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen) && botState.tab !== 'info';
