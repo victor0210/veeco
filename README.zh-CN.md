@@ -1,87 +1,150 @@
-[English](README.md) | **简体中文**
+[English](README.md) · **简体中文**
 
 # Veeco
 
-**本地优先的多 Agent 个人指挥台。**  
-在一个按项目隔离的本地工作台里统筹 **Claude Code、Codex、Antigravity、Gemini CLI** 与任意云端/本地模型——通过**像素办公室**、**macOS 刘海屏桌宠**、**隔离浏览器实时接管**与**手机伴侣**，让多 Agent 协作始终看得清、管得住、离桌不断流。
-
 [![CI](https://github.com/victor0210/veeco/actions/workflows/ci.yml/badge.svg)](https://github.com/victor0210/veeco/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/victor0210/veeco?display_name=tag)](https://github.com/victor0210/veeco/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/victor0210/veeco?display_name=tag)](https://github.com/victor0210/veeco/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/downloads/)
-[![Platform: macOS & Linux](https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux-black.svg)](#多端形态与手机连接)
-[![Mobile: iOS & Android](https://img.shields.io/badge/Mobile-iOS%20%7C%20Android-34C759.svg)](#多端形态与手机连接)
 
-![Veeco 工作台](docs/assets/readme-hero-zh.png)
-<sub>Veeco 工作台 —— 实时像素办公室、macOS 刘海屏桌宠、多 CLI 聚合调度与桌面/手机隔离浏览器接管。</sub>
+**Veeco 是一款 AI 任务工作台，帮你管好日常任务，持续推进目标。**
 
----
+小事直接交办，大目标拆成可验收的任务。Veeco 跟踪进度，在需要你做决定或检查结果时提醒你。
 
-## 为什么做 Veeco？
+## 核心理念
 
-同时跑多个 AI Agent，不该沦为在十几个终端和聊天窗里来回切换、人工复制上下文，或者离开电脑一会儿任务就卡死在登录弹窗里。
+**用最少的操作，做最多的事。**
 
-**Veeco** 把本机全部 CLI 与任意云端/本地模型收进按项目隔离的本地工作台：在电脑前通过**像素办公室**和 **macOS 刘海屏**一眼掌握全局进度，中途切换引擎无损交接上下文，离开电脑也能用手机审 Diff、拍板交付，甚至实时接管隔离浏览器过验证。
+- **操作从简。** 能一句话交代的事，就不用逐项填表。中途改个要求，助手接着原任务做，不用重讲背景。
+- **进度清楚。** 哪件事在跑、卡在哪里、结果放在哪，回到任务就能查。
+- **按需调度。** 简单问题直接答。一个 Agent 能做好的事就交给它，只有并行能明显省时或独立复核能降低风险时，才让多个 Agent 协作。
+- **本地优先。** 任务记录和工作文件默认保存在你的电脑上，也能用手机跟进。
 
-| 痛点场景 | 开多个终端 / 单一 CLI | 普通 AI 聊天窗 | **Veeco** |
-| --- | --- | --- | --- |
-| **多引擎协作** | 各自独立，上下文全靠手工复制 | 通常绑定单一厂商 | **统一调度全部 CLI 与模型，中途无损交接** |
-| **并行状态感知** | 翻滚动日志，切窗容易漏看阻塞 | 翻聊天列表 | **像素办公室 + macOS 刘海屏 + iOS 灵动岛** |
-| **离桌与登录验证** | 离开电脑直接原地卡死 | 无法接管本机浏览器 | **隔离 Chrome 自动停靠 + 桌面/手机实时接管** |
-| **数据与权限边界** | 权限粗放，多项目容易串线 | 历史与凭据托管云端 | **本机 SQLite + 项目强隔离 + 不可绕过按钮拍板** |
+[核心功能](#核心功能) · [模型路由](#模型智能路由) · [页面批注](#浏览器与页面批注) · [多端互联](#手机与电脑互联) · [桌宠与提醒](#桌宠陪伴与灵动岛提醒) · [团队协作](#团队工作规划与协作)
 
----
+[下载 macOS / Linux 桌面版](https://github.com/victor0210/veeco/releases/latest) · [从源码启动](#从源码启动) · [更新日志](CHANGELOG.md)
 
-## 核心亮点
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench-dark.png">
+  <img alt="正在给松叶书店写邀请函，右侧仍可看到山海图鉴的后台进度、待确认的录音任务和未读交付。" src="docs/assets/workbench-light.png" width="100%">
+</picture>
 
-- **全本机 CLI + 任意模型聚合，中途无损交接**  
-  自动发现本机 `claude`、`codex`、`agy`、`gemini` 与自定义 CLI，一键自动探测本地推理服务（`oMLX`、`Ollama`、`LM Studio`）并直连主流云端模型与中转网关。同一任务中途换引擎**无损交接上下文（Handoff）**，支持一键 `/compact` 压缩、思考深度分级调节与跨 Agent **Skills 一键同步**。
-- **反黑盒三层感知：像素办公室 × macOS 刘海屏 × iOS 灵动岛**  
-  像素办公室 1:1 映射真实任务态与「思考 / 执行 / 步间推进 / 回复」透明轨迹，内置 30 套主题皮肤并支持任意图片自动抠底转像素摆件；全屏写代码或开会时，具备崩溃与锁屏自愈能力的 **macOS 刘海屏桌宠**无打扰常驻不抢焦点；原生 iOS 端同步支持 **Live Activity 灵动岛实时计时**。
-- **离桌不断流：手机伴侣拍板 + 隔离浏览器实时接管**  
-  浏览器任务默认只跑在专属隔离 Chrome 中，绝不触碰个人日常浏览器与 Cookie（确需操作已登录标签页时，支持最小权限单标签页 MV3 扩展显式授权）。遇登录或验证码自动停靠，局域网 HTTPS 或 Tailscale 私网下可由桌面或手机实时交互接管并一键交回；外出也可搭配零依赖自托管 WSS 云中继（`relay/`），在手机端按 P0/P1/P2 拍板、看 Diff 与上传预览大图/视频。
-- **敢放权的本地底座：项目强隔离 + 不可绕过的人工确认**  
-  后端仅依赖 **Python 3.11+ 标准库 + 单机 SQLite**，数据全留本机；不同项目/组织线独立隔离工作目录、知识源、附件与凭证。新任务派工与高危动作必须**由本人在工作台或手机端点击确认按钮**（聊天气泡回复“同意”不绕过门控，带乐观锁防重），且支持运行中**原地排队追加、编辑或撤回指令**。
-- **越用越顺手：可定制流水线、多源接入与可验证自学习（不止写代码）**  
-  简单事一句话智能路由，高频事沉淀为可用自然语言改装与加护栏的定制流水线；内置飞书群周报自动去重采集（只生成候选、绝不擅自发群）、飞书/钉钉文档知识源、IMAP 邮件与 Webhook，覆盖研发、产品、运营全岗位；验收退回自动提炼防踩坑检查项（连续 3 次一次通过转正、连续 2 次返工淘汰，全程可看可关），并附带跨模型 Token / 缓存 / 成本账本。
+<sub>开发版工作台，项目、对话和进度均为虚构示例。查看[浅色](docs/assets/workbench-light.png)或[深色](docs/assets/workbench-dark.png)大图。</sub>
 
-<details>
-<summary>查看支持的 CLI、模型预设与技术细节</summary>
+## 核心功能
 
-- **本机 CLI**：`claude`（Claude Code）、`codex`、`agy`（Antigravity）、`gemini`（Gemini CLI）及自定义 CLI 注册表。
-- **模型预设与网关**：OpenAI、Anthropic、Gemini、Grok、DeepSeek、通义千问、自定义（支持 `openai` / `openai_responses` / `anthropic` / `gemini` 协议），内置 OpenRouter、硅基流动（SiliconFlow）、火山方舟（Volcengine Ark）、Ollama、oMLX、LM Studio 等预设。
-- **像素办公室与 DIY 工坊**：`24×13` 网格 7 层渲染、6 席共享工位 + CEO 行政套房、30 套内置皮肤、开放 `apliot.skin-pack.v1` 皮肤协议、任意图片自动去纯色背景转 `16×16` 像素摆件。
-- **Agent-Native 流水线**：1–12 环自由定制（`消息接收 → 加工 → 目标 → 拆解 → 执行 → 验收 → 经验沉淀`），内置 5 类高危护栏与异构模型验收。
-- **隔离浏览器池**：独立 Chrome CDP 槽位（`9301–9304`）、`2×` 实时交互接管与单标签页 MV3 桥接扩展（`extensions/veeco-tab-bridge/`）。
+| 功能 | 你可以做什么 |
+| --- | --- |
+| 桌面与移动端 | 在 macOS、Linux 或浏览器里交办任务，用手机网页（PWA）、iOS 或 Android 查看进度、答复问题、审阅交付。 |
+| 多端互联 | 电脑之间双向配对，一部手机切换多台电脑，集中查看其他电脑上等你拍板的事。 |
+| 多助手与项目 | 让主助手统筹多个项目，给专属助手绑定项目目录、知识库、工作习惯和工具。 |
+| 模型智能路由 | 接入本机 CLI、本地模型和云端 API。按任务难度和执行阶段自动选模型，也可以手动指定。 |
+| 任务与专项 | 在对话中追问、插话或排队补充要求。复杂目标可以拆成里程碑和相互依赖的子任务，逐项验收。 |
+| 浏览器与代码 | 在内置浏览器里点选元素或框选区域，批注修改要求。代码任务可用 Git worktree 隔离改动，交付后查看文件差异。 |
+| 工作流与自动化 | 用 Skills 和工作流复用常见步骤，安排定时任务，接入飞书、邮件和 Webhook。 |
+| 团队协作 | 在共享项目里向同事提问、委派任务、验收成果。按职责分工，通过 Veeco 或飞书跟进。 |
+| 用量与成本 | 按项目和模型查看 Token 用量、费用与变化趋势，统计范围取决于引擎回传的数据。 |
 
-</details>
+### 模型智能路由
 
----
+“这件事属于哪个项目”和“该用哪个模型做”分开判断。同一个项目里，问一句进度、设计方案和检查代码，可以交给不同的模型。
 
-## 60 秒快速上手
+- **聊天与识别意图。** 开启轻量优先后，支持的通道会先用轻量模型理解请求。能直接回答的就地回复，需要执行的带着目标、项目和限制交给任务模型。
+- **带图提问。** 以 Antigravity 为例，轻量模型能看图就直接读图。明确不支持图片时才切换到兼容模型，保留原图。
+- **规划、执行与复核。** 自动模式会结合任务类型、复杂度、可用引擎和速度或质量偏好来分配。你也可以为各阶段指定模型和备选执行器。
 
-### 方式一：下载桌面安装包（macOS / Linux）
+例如，输入框选了 **Neon 高**，前面可以由 **Hydrogen Low** 识别意图。接下来任务仍按你选的 Neon 高执行，聊天用的轻量设置不会把执行档位一起调低。
 
-前往 **[GitHub Releases](https://github.com/victor0210/veeco/releases/latest)** 下载对应安装包（Apple Silicon `arm64.dmg`、Intel Mac `x64.dmg`、Linux `.AppImage` / `.deb`），或运行一键高速下载脚本（自动测速优选 + SHA-256 强制校验）：
+## 更懂你的助手，跨项目调度
 
-```sh
-# 国内高速镜像（gh-proxy + 多节点测速容灾）
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash -s -- --mirror gh-proxy
+你在给植物图鉴做缩略图，突然想起周末的读书会还缺一封邀请函。对话可以这样继续。
 
-# GitHub 官方直连 / 自动测速
-curl -fsSL https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash
-```
+> **你**　图鉴的照片处理到哪儿了？<br>
+> **Lumi**　山海图鉴已完成 168 / 240 张缩略图，剩下 72 张还在后台处理。
 
-<details>
-<summary>内置更新推送与多镜像测速说明</summary>
+> **你**　帮松叶书店写一封周末读书会邀请函，主题是城市里的自然观察。<br>
+> **你**　开头换成一个问题，再提醒大家带一本笔记本。
 
-新版本发布后，Veeco 会通过**顶栏胶囊、系统托盘/桌面通知**及**设置 → 设备与安全 → 软件更新**推送提醒，支持 GitHub 直连与国内高速镜像（`gh-proxy` / `ghproxy.net` / `ghfast` 或自定义 HTTPS 镜像）并发测速、失败自动切换与 SHA-256 校验。
+- **问进度，找到原任务。** 助手结合当前这句话、项目资料和已有任务判断你在问哪件事。中间聊过别的话题，也能回头接着做。
+- **临时插入新项目，切到对应的工作区。** 邀请函交给松叶书店，沿用书店的资料和写作要求。图鉴任务留在原项目，进度仍然可见。
+- **中途改主意，只改你说的部分。** “开头换成一个问题”会接着修改原稿。读书会主题、原有约束和前面确认过的事项都保留。
 
-</details>
+## 任务有人盯，重要的事及时提醒
 
-### 方式二：源码 60 秒启动
+| 你关心的事 | 在 Veeco 里怎么看 |
+| --- | --- |
+| 哪些事在等我？ | 待拍板、执行受阻和浏览器接管会有提示。点开对应任务，就能回答问题、确认方案或接管登录。 |
+| 它真的还在跑吗？ | 可置顶重要任务。后台作业上报的进度和最近心跳挂在原任务下面，停止上报或运行失败时有单独提示。 |
+| 离开电脑后，哪些事做完了？ | 新交付带未读标记。打开任务即可查看结果、产出文件或代码改动，配对手机也能跟进。 |
+| 一个大目标还有哪些事没做？ | 用 `/goal` 生成里程碑和验收标准，确认方案后按阶段推进，在专项里查看子任务与依赖。 |
 
-核心后端仅依赖 **Python 3.11+ 标准库** 与内置 SQLite，无需安装外部数据库或注册云服务：
+**什么时候自动开始？** 自动模式下，项目、动作和范围明确的委托可以直接启动。需要补充信息或单独审批时，任务会暂停等你答复。也可以设置为每项任务都先确认。
+
+### 如何跟进一支预告片的多语言交付
+
+> `/goal` 周五前交付读书会预告片的英语版和日语版。两版都要有字幕和配音，书名和人名要逐一核对。
+
+在 Veeco 里先确认书名和人名的译法，再为每种语言分别建一个制作任务。制作时可以用 [VMEG 的 AI 视频翻译](https://www.vmeg.ai/tools/video-translator/) 和 [AI 配音](https://www.vmeg.ai/tools/ai-dubbing/) 工具。回到 Veeco，按语言记录验收结果。即使英语版已经通过，也能一眼看出日语版还在等谁校对。
+
+## 浏览器与页面批注
+
+想改页面上的某个按钮，直接点给 Agent 看。比如松叶书店的活动页有两处要调整，可以一次标完。
+
+![虚构的书店活动页。第一处框选时间和地点，第二处选中报名按钮并写下批注。](docs/assets/browser-annotate.png)
+
+1. **打开网页。** 在工作台右侧的内置浏览器打开目标网址或本地预览页。需要登录时，可以接管隔离浏览器，登录后交还给 Agent。要复用日常浏览器的登录状态，可通过[浏览器扩展](extensions/veeco-tab-bridge/)授权访问指定页面。
+2. **圈出要改的地方。** 开启「批注页面元素与区域」。拖拽框选时间和地点，写下“缩小行距”。再单击报名按钮，写下“改成『预留座位』，保留颜色”。按住 `Space` 可以临时操作网页，松开后继续批注。
+3. **交给 Agent 调整。** 选「带入对话」先核对、补充要求，或点「发送」直接提交。Veeco 会把编号、批注、元素定位信息和区域范围一起交给 Agent。项目有可编辑的源码时，可以让它修改代码，再刷新预览核对效果。
+
+## 手机与电脑互联
+
+在台式机上启动任务，回家后用笔记本打开同一条任务，路上用手机回答提问。任务继续在原电脑执行，切换设备不会把项目文件搬走。原电脑需要保持运行并可连接。
+
+<table>
+  <tr>
+    <td width="34%" align="center"><a href="docs/assets/mobile-board.png"><img src="docs/assets/mobile-board.png" width="250" alt="手机看板汇总其他电脑待拍板事项、近期交付和本机任务"></a></td>
+    <td width="66%" valign="top">
+      <strong>手机看板</strong><br>
+      在「其他电脑待拍板」里点开问题，直接切到对应电脑。用移动网页即可体验，仓库也提供 <a href="ios/VeecoMobile/">iOS</a> 和 <a href="android/VeecoMobile/">Android</a> 客户端源码。<br><br>
+      <img src="docs/assets/mobile-hosts.png" width="350" alt="手机可切换三台电脑，录音室有一项待处理"><br><br>
+      <strong>两台电脑双向互联</strong><br>
+      在「设备与安全」里生成本人设备配对码。另一台选择「连接其他电脑」，勾选双向互配。两边都能查看对方的任务、派发工作和确认方案。
+    </td>
+  </tr>
+</table>
+
+首次连接手机，在电脑端「设备与安全」选择「连接手机与配对」，按提示扫码。外出可用 Tailscale 私网直连，或部署[自建中继](relay/README.md)。中继支持任务互动，不传输实时屏幕和浏览器画面。详见[连接指南](docs/OPERATIONS.zh-CN.md)。
+
+## 桌宠陪伴与灵动岛提醒
+
+<img src="static/icons/bot-avatars/closeup-redpanda-motion.webp" width="48" alt="小熊猫"> <img src="static/icons/bot-avatars/closeup-sprout-motion.webp" width="48" alt="小芽"> <img src="static/icons/bot-avatars/closeup-teapot-motion.webp" width="48" alt="茶壶"> <img src="static/icons/bot-avatars/closeup-radio-motion.webp" width="48" alt="收音机">
+
+给不同助手挑一个会眨眼、会歪头的头像。切换项目时，看一眼就知道正在和谁说话。
+
+- **工作台内**，顶部灵动岛显示运行、待处理和新交付数量。错过了短暂提示，未读标记还在。
+- **macOS** 上，小桌宠待在屏幕顶部。悬停看进度，点击直达任务。在「外观与界面」开启自动展开，遇到方案待批、需要答复、执行受阻或新交付时，它会探出来提醒你。
+- **支持灵动岛的 iPhone** 可通过实时活动查看任务状态，点按返回对应任务。
+
+<p align="center"><img src="docs/assets/desktop-island.png" width="384" alt="macOS 桌宠展开，优先显示待审批方案、新交付和运行中的任务"></p>
+
+<sub>以上手机与桌宠界面均使用模拟数据。</sub>
+
+## 团队工作规划与协作
+
+**从一个共享目标开始。** 比如要办一场读书会，可以把「确认场地」委派给同事，让「完成邀请函」等场地验收通过后再继续。负责人能从目标树看到谁在跟进、哪些环节还在等结果。
+
+**当前可用**　团队可以通过[自托管 Org Hub](org-hub/README.md)管理成员和共享工作线，按职责向同事提问、委派任务。同事确认接单后在自己的电脑上执行，交付时回传脱敏摘要。接入飞书后，也能通过卡片跟进委派。给同事配对时可只开放选定项目，个人工作和宿主设置保持隔离。
+
+**后续规划**　把里程碑、决策和交付汇成团队进展时间线，让成员在审核共享范围后复用团队知识、Skills 和工作流模板。详见[团队协作设计](docs/v0.3.0-团队流程与消息渠道详细设计.md)。
+
+## 快速上手
+
+### 下载桌面版
+
+从 [GitHub Releases](https://github.com/victor0210/veeco/releases/latest) 选择安装包。Apple 芯片的 Mac 选 `arm64.dmg`，Intel Mac 选 `x64.dmg`。x86-64 Linux 可用 AppImage 或 Debian 软件包。各版本实际包含的功能以[发布说明](https://github.com/victor0210/veeco/releases)为准。
+
+### 从源码启动
+
+Web 工作台使用 Python 3.11+ 和 SQLite，无需单独搭建数据库或构建前端。
 
 ```sh
 git clone https://github.com/victor0210/veeco.git
@@ -89,83 +152,20 @@ cd veeco
 python3 app.py serve
 ```
 
-启动后访问 **`http://127.0.0.1:8765`** 即可（macOS 也可直接双击根目录的 `打开电脑工作台.command` 或 `打开Veeco桌面版.command`）。首次进入建议：
-1. 在引导页一键扫描本机 CLI（`claude` / `codex` / `agy` / `gemini`）与本地模型服务（`oMLX` / `Ollama` / `LM Studio`），或填入任意云端 API Key。
-2. 创建项目组织线，在 **Agent 工作台** 或 **像素办公室** 派发第一条任务——在点击**确认**前不会实际执行。
-3. 在工作台打开**连接手机端**，扫码绑定手机伴侣。
+打开 [本机工作台](http://127.0.0.1:8765)。如果页面提示配对，在同一目录另开终端运行 `python3 app.py pair`。打开终端提示的文件，在 15 分钟内点击一次性链接。
 
----
+### 试试第一个任务
 
-## 多端形态与手机连接
+1. **接入模型。** 选择已安装并登录的 Claude Code、Codex、Antigravity 或 Gemini CLI。也可以配置模型 API，或连接 Ollama、LM Studio、oMLX 等本地服务。
+2. **绑定项目。** 选一个放有示例资料的文件夹，为项目配置工作说明、知识来源和默认模型。
+3. **交办并追问。** 试着说“读一下这个目录的活动笔记，写一封五行以内的邀请函，标出缺失信息，先不要发送。”打开任务卡看初稿，再补一句“把开头缩短到一句话”。
 
-### 多端覆盖
+源码版默认将数据库和工作文件保存在本机 `.runtime/`。使用云端模型或外部集成时，请求所需的数据会发往相应服务。处理敏感资料前，请核对模型和已启用的集成。
 
-| 端形态 | 目录 | 获取方式与核心特性 |
-| --- | --- | --- |
-| **Web / PWA 工作台** | `static/` | 开箱即用（桌面浏览器 & 手机免安装 PWA）；像素办公室、30 套皮肤、实时接管、浅/暗/Codex 主题 |
-| **Electron 桌面端** | `desktop/electron/` | 提供 macOS / Linux 预编译包（源码运行 `npm install && npm start`）；`120Hz` 桌面壳、刘海屏桌宠、右侧内置浏览器 |
-| **macOS 原生壳** | `macos/ApliotApp/` | Swift 6 原生壳、物理刘海灵动岛与 QuickLook 集成（`打开Veeco桌面版.command`） |
-| **Linux 桌面支持** | `linux/` | `linux/veeco-desktop.py` 启动器与 `linux/install-systemd.sh` 用户级常驻服务 |
-| **iOS & Android 原生伴侣** | `ios/VeecoMobile/`, `android/VeecoMobile/` | 仓内含完整源码（可用 Xcode / Android Studio 自编译；免安装可先用 PWA；macOS 可双击 `打开iOS工程.command`）。支持 P0/P1/P2 待办、Diff 与图视频审阅、iOS 灵动岛 Live Activity |
-| **Chrome 单页桥接扩展** | `extensions/veeco-tab-bridge/` | 最小权限 MV3 扩展（`activeTab` + `scripting`），SHA-256 口令 + `tab_id` + `origin` 双锁 |
+## 继续了解
 
-### 手机远程连接方式
+- [桌面端](desktop/electron/) · [iOS](ios/VeecoMobile/) · [Android](android/VeecoMobile/) · [浏览器标签页扩展](extensions/veeco-tab-bridge/)
+- [手机配对、远程访问和外部集成](docs/OPERATIONS.zh-CN.md) · [自建中继](relay/README.md) · [安全说明](SECURITY.md)
+- [后端](workbench/) · [Web 界面](static/) · [产品与技术设计](产品与技术设计.md) · [贡献指南](CONTRIBUTING.md) · [MIT 许可](LICENSE)
 
-| 连接方式 | 启动命令 / 文档 | 适用场景 | 实时浏览器接管 |
-| --- | --- | --- | --- |
-| **同 Wi-Fi 局域网 HTTPS** | `python3 mobile.py` 或 `python3 app.py pair`（需 OpenSSL `-addext`；macOS 可双击 `连接工作台.command`） | 局域网 15 分钟一次性二维码/配对码秒连 | 支持 |
-| **Tailscale Serve 私网直连** | `python3 remote_access.py login` → `pair` | 外出通过本人专属 `*.ts.net` 私网加密直连 | 支持 |
-| **Cloudflare Tunnel 门户** | `cf_tunnel.py`（端口 `8768`） | 无 VPN 的本地加固远程入口 | — |
-| **自托管多租户云中继** | `node relay/server.mjs`（见 [`relay/README.md`](relay/README.md)） | 零依赖 Node.js 24+ WSS/HTTPS/SSE 中继，外出审批、对话、审 Diff 与图视频上传 | 按安全设计禁用 |
-
-> **安全边界说明**：`relay/` 云中继与桌面客户端双向硬封禁实时浏览器/控屏流端点（`/api/browser/stream/*`、`/api/remote-screen/*`），且中继节点不落盘任何聊天正文与 Cookie。外出需要交互式接管隔离浏览器时，请使用 **局域网 HTTPS** 或 **Tailscale Serve** 私网直连。
-
----
-
-## 仓库结构与本地验证
-
-```text
-veeco/
-├── app.py                 # 主入口：serve、worker、pair、revoke、target、desktop
-├── mobile.py              # 自愈局域网 HTTPS 服务与一次性配对启动器
-├── remote_access.py       # Tailscale Serve 私网手机入口管理
-├── cf_tunnel.py           # 本地加固 Cloudflare Tunnel 门户（8768 端口）
-├── relay/                 # 零依赖 Node.js 24+ 多租户 HTTPS/WSS/SSE 云中继
-├── workbench/             # Python 标准库 + SQLite 后端（agents、handoff、browser_pool、
-│                          # smart_routing、workflow_hub、knowledge、learning、relay_client、usage）
-├── static/                # 无构建 Web/PWA 前端、像素办公室与多语言资源
-├── desktop/electron/      # Electron 桌面壳与自愈 macOS 刘海屏桌宠
-├── macos/ApliotApp/       # macOS 原生 Swift 壳与灵动岛桌宠
-├── linux/                 # Linux 桌面启动器与 systemd 服务脚本
-├── ios/ & android/        # 原生 SwiftUI（iOS）与 Jetpack Compose（Android）伴侣端
-├── extensions/            # veeco-tab-bridge Chrome MV3 单页桥接扩展
-├── website/               # 官网源码（筹备中）
-├── tests/                 # 单元测试、Node 富文本单测与 Playwright UI 回归
-└── docs/                  # 运维手册、设计/研发规范、亮点母本、路线图与工程记录
-```
-
-拉取代码后先激活本地钩子，再执行与 GitHub Actions CI 同源的验证脚本：
-
-```sh
-bash scripts/setup-dev.sh
-bash scripts/verify.sh --ci
-
-# 可选：浏览器 UI 端到端冒烟回归（需 Playwright + Chromium）
-PYTHONPATH=. python3 tests/ui_smoke.py
-```
-
----
-
-## 进阶文档、参与贡献与协议
-
-- **版本更新日志**：[CHANGELOG.md](CHANGELOG.md)
-- **自托管云中继部署指南**：[relay/README.md](relay/README.md)
-- **完整运维与外部渠道手册**：[docs/OPERATIONS.zh-CN.md](docs/OPERATIONS.zh-CN.md)（飞书群周报、IMAP 邮箱、Webhook、DeepSeek、Grok、知识库回写、备份与吊销）
-- **产品与技术设计**：[产品与技术设计.md](产品与技术设计.md) · [docs/产品演进路线图.md](docs/产品演进路线图.md)
-- **产品亮点与对外叙事母本**：[docs/产品亮点与对外叙事母本.md](docs/产品亮点与对外叙事母本.md)
-- **UI 与研发规范**：[docs/设计规范.md](docs/设计规范.md) · [docs/研发规范.md](docs/研发规范.md)
-- **安全政策**：[SECURITY.md](SECURITY.md)
-
-欢迎贡献 **像素办公室皮肤包**、**新 CLI / 模型预设**、**流水线模板** 与 **中英文双语翻译优化**，请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并运行 `bash scripts/setup-dev.sh`。
-
-本项目基于 [MIT License](LICENSE) 开源。
+参与开发时，先运行一次 `bash scripts/setup-dev.sh`，再用 `bash scripts/verify.sh --ci` 执行仓库检查。
