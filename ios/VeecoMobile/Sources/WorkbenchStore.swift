@@ -360,7 +360,7 @@ final class WorkbenchStore {
         } catch is CancellationError {
             return
         } catch {
-            lastError = error.localizedDescription
+            lastError = RelayEndpoint.displayError(error.localizedDescription)
             consecutiveRefreshFailures += 1
             let isLanChannel = connection.activeChannel == .lan || connection.activeChannel == .bonjour || connection.activeChannel == .local
             if isLanChannel || consecutiveRefreshFailures >= 2 {
@@ -740,7 +740,7 @@ final class WorkbenchStore {
     func showToast(_ message: String, isError: Bool = false) {
         toastTask?.cancel()
         withAnimation(.snappy(duration: 0.25)) {
-            toast = ToastNotice(message: message, isError: isError)
+            toast = ToastNotice(message: isError ? RelayEndpoint.displayError(message) : message, isError: isError)
         }
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_600_000_000)

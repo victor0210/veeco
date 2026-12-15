@@ -345,7 +345,7 @@ function terminalInfo() {
     lan_listening: Boolean(t?.lan_listening),
     lan_cert_sha256: t?.lan_cert_sha256 || '',
     bonjour_service: t?.bonjour_service || '',
-    tailscale_url: t?.tailscale_url || '',
+    tailscale_url: ['CN','US'].includes(t?.remote_region) ? t.remote_region : (t?.remote_kind==='relay' ? mobileUiText('自定义') : t?.tailscale_url || ''),
     local_url: t?.local_url || '',
   };
   base.channel = mobileActiveChannelMeta(base);
@@ -1636,7 +1636,7 @@ function openMobilePairSheet() {
       `<div class="mc-pair-badge">${ICONS.laptop}<span>${esc(term.display_addr)}</span></div>`+
       `<p class="mc-sheet-sub">主机 ${esc(term.hostname)} · ${esc(term.channel?.label || mobileUiText('本机'))} · 引擎 ${esc(enginesTxt)}${term.computer_use_enabled ? ' · '+mobileUiText('Cua 就绪') : ''}</p>`+
       (term.lan_url ? `<p class="mc-pair-url mono">${mobileUiText('局域网')}：${esc(term.lan_url)}</p>` : '')+
-      (term.tailscale_url ? `<p class="mc-pair-url mono">远程私网：${esc(term.tailscale_url)}</p>` : '')+
+      (term.tailscale_url ? `<p class="mc-pair-url mono">${mobileUiText('远程')} · ${esc(term.tailscale_url)}</p>` : '')+
       (term.lan_cert_sha256 ? `<p class="mc-sheet-sub mono">TLS SHA-256 ${esc(term.lan_cert_sha256.slice(0, 16))}…</p>` : '')+
     `</div>`+
     `<div class="mc-pair-gen">`+

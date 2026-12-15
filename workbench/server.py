@@ -171,8 +171,7 @@ def _is_invalid_builtin_relay_url(raw_url: str) -> bool:
         parts = urlsplit(cleaned)
     except ValueError:
         return False
-    host = (parts.hostname or "").lower()
-    if host not in ("m.veeco.dev", "m.veeco.dev."):
+    if not relay_client.relay_region(cleaned):
         return False
     if (parts.scheme or "").lower() != "https":
         return True
@@ -244,11 +243,13 @@ def _terminal_info(*, agents=None, cu_enabled=None, data_root=None):
         "remote_url": effective_remote,
         "tailscale_url": effective_remote,
         "remote_kind": remote_kind,
+        "relay_region": relay_client.relay_region(relay_status.get("relay_base_url") or ""),
+        "remote_region": relay_client.relay_region(effective_remote),
         "relay_enabled": bool(relay_status.get("enabled")),
         "relay_connected": bool(relay_status.get("connected")),
         "relay_base_url": str(relay_status.get("custom_relay_url") or ""),
         "relay_url": relay_pub,
-        "relay_error": str(relay_status.get("last_error") or ""),
+        "relay_error": relay_client.format_relay_ui_status(relay_status)["last_error"],
         "local_url": "http://127.0.0.1:8765",
     }
 
@@ -7281,6 +7282,7 @@ def handler(store, secure=False, *, local_desktop=False):
                                 store.root,
                                 enabled=bool(en) if en is not None else None,
                                 relay_base_url=str(r_url) if r_url is not None else None,
+                                region=str(data["region"]) if "region" in data else None,
                             )
                         except ValueError as exc:
                             raise Problem(str(exc), 400)

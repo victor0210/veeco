@@ -113,6 +113,8 @@ struct HostProfile: Codable, Equatable, Identifiable, Sendable {
             : decodedID
     }
 
+    var displayHostname: String { RelayEndpoint.region(host: hostname) ?? hostname }
+
     var remoteURL: String {
         get { tailscaleURL }
         set { tailscaleURL = newValue }
@@ -157,20 +159,33 @@ struct CrossHostAttentionItem: Identifiable, Equatable, Sendable {
 enum RelayEndpoint {
     static let addressHelp = "云中继地址缺少有效节点。请在 Mac「连接手机端」选择「Veeco App」，复制完整链接后重新绑定。"
 
-    private static func isBuiltIn(_ parts: URLComponents) -> Bool {
-        let host = parts.host?.lowercased()
-        return host == "m.veeco.dev" || host == "m.veeco.dev."
+    private static let regions = ["m.veeco.dev": "US", "veeco-test.oneday.xin": "CN"]
+
+    static func region(host: String?) -> String? {
+        guard let host else { return nil }
+        return regions[host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))]
+    }
+
+    static func displayError(_ message: String) -> String {
+        guard let match = regions.first(where: { message.localizedCaseInsensitiveContains($0.key) }) else {
+            return message
+        }
+        return "云中继 \(match.value) 连接失败，请检查网络后重试。"
+    }
+
+    static func region(for base: String) -> String? {
+        region(host: URLComponents(string: base)?.host)
     }
 
     static func isRelay(_ base: String) -> Bool {
         guard let parts = URLComponents(string: base) else { return false }
-        return isBuiltIn(parts) || parts.percentEncodedPath.contains("/t/")
+        return region(host: parts.host) != nil || parts.percentEncodedPath.contains("/t/")
     }
 
-    // Only the built-in relay has a fixed public origin. A self-hosted proxy may add a prefix.
+    // Both official regions require a node path. Self-hosted proxies can add prefixes.
     static func isInvalid(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parts = URLComponents(string: trimmed), isBuiltIn(parts) else { return false }
+        guard let parts = URLComponents(string: trimmed), region(host: parts.host) != nil else { return false }
         return parts.scheme?.lowercased() != "https"
             || parts.user != nil || parts.password != nil || parts.query != nil || parts.fragment != nil
             || parts.percentEncodedPath.range(of: #"^/t/[a-zA-Z0-9_-]{16,64}/?$"#, options: .regularExpression) == nil

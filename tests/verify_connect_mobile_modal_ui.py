@@ -16,12 +16,7 @@ from workbench.store import Store, digest, now
 
 
 def main() -> None:
-    out_dir = Path(
-        os.environ.get(
-            "APLIOT_UI_SCREENSHOTS",
-            "/Users/humengtao/Documents/ChatGPT/apliot/.runtime/artifacts/70edacb010c5205a47ab99a3/2c3aa2c73a5f3e206f9b6ad1/ui_review_connect_mobile",
-        )
-    )
+    out_dir = Path(os.environ.get("APLIOT_UI_SCREENSHOTS") or tempfile.mkdtemp(prefix="veeco-relay-ui-"))
     out_dir.mkdir(parents=True, exist_ok=True)
     os.environ["APLIOT_DISABLE_BONJOUR"] = "1"
 
@@ -32,7 +27,8 @@ def main() -> None:
         "lan_url": "https://192.168.1.19:8766",
         "lan_listening": True,
         "remote_kind": "relay",
-        "remote_url": "https://m.veeco.dev/t/va80fd9a590ba6da9bb22f41",
+        "remote_url": "https://veeco-test.oneday.xin/t/va80fd9a590ba6da9bb22f41",
+        "remote_region": "CN",
         "relay_enabled": True,
         "relay_connected": True,
         "tls_cert_sha256": "aa" * 32,
@@ -69,6 +65,7 @@ def main() -> None:
                             device_scale_factor=2,
                         )
                         page = ctx.new_page()
+                        page.set_default_timeout(6000)
                         errs: list[str] = []
                         page.on("pageerror", lambda e: errs.append(f"pageerror: {e}"))
                         page.on(
@@ -89,10 +86,13 @@ def main() -> None:
                         return ctx, page, errs
 
                     def assert_connect_modal(page, label: str, *, is_mobile: bool = False):
+                        english = label == "03-desktop-codex-connect"
+                        page.evaluate("locale => ApliotI18n.setLocale(locale)", "en" if english else "zh-CN")
                         if is_mobile:
                             page.evaluate("openConnectMobileModal()")
                         else:
-                            page.locator('[data-cmd="connectmobile"]:visible').first.click()
+                            page.locator("#settingsTriggerBtn").click(timeout=5000)
+                            page.locator('#apSettingsQuickMenu [data-cmd="connectmobile"]').click(timeout=5000)
                         dlg = page.locator("dialog#modal.dialog-qr")
                         dlg.wait_for(state="visible", timeout=8000)
                         page.locator("#mobilePairQrCanvas").wait_for(state="visible", timeout=5000)
@@ -155,8 +155,12 @@ def main() -> None:
                         assert len(metrics["code"]) >= 6, f"{label}: missing pair code: {metrics}"
                         assert not metrics["codeClipped"], f"{label}: pair code truncated: {metrics}"
                         assert metrics["copyLink"].startswith("veeco://pair?"), f"{label}: expected app uri copyLink: {metrics}"
-                        assert "Veeco App" in metrics["caption"], f"{label}: unexpected caption: {metrics}"
+                        assert "Veeco" in metrics["caption"], f"{label}: unexpected caption: {metrics}"
 
+                        assert "CN" in dlg.inner_text()
+                        if english:
+                            assert "Relay settings" in dlg.inner_text()
+                            assert "Pairing code" in dlg.inner_text()
                         # Verify screenshot of dialog + backdrop
                         page.screenshot(path=str(out_dir / f"{label}.png"))
 
@@ -171,7 +175,7 @@ def main() -> None:
                             })"""
                         )
                         assert web_state["activeMode"] == "web", web_state
-                        assert "手机相机" in web_state["caption"], web_state
+                        assert ("camera" if english else "手机相机") in web_state["caption"], web_state
                         assert web_state["copyLink"].startswith("https://192.168.1.19:8766/#pair="), web_state
                         if label == "01-desktop-dark-connect":
                             page.screenshot(path=str(out_dir / "01b-desktop-dark-web-tab.png"))
@@ -188,7 +192,7 @@ def main() -> None:
                             new_code = page.locator("#mobilePairCodeVal").inner_text().strip()
                             assert len(new_code) >= 6 and new_code != old_code, (old_code, new_code)
 
-                        # Open relay settings modal across every viewport/theme and verify default blank UX
+                        # The managed relay field must not display the configured origin.
                         page.locator('dialog#modal.dialog-qr [data-cmd="relaytunnelcfg"]').click()
                         page.locator("#relaytunnelform").wait_for(state="visible", timeout=5000)
                         page.wait_for_timeout(160)
@@ -218,17 +222,27 @@ def main() -> None:
                         )
                         assert relay_metrics["inputVal"] == "", f"{label}: relay input should default blank: {relay_metrics}"
                         assert relay_metrics["inputRequired"] is False, f"{label}: relay input must be optional: {relay_metrics}"
-                        assert "默认云中继" in relay_metrics["inputPlaceholder"], f"{label}: missing placeholder: {relay_metrics}"
+                        relay_form = page.locator("#relaytunnelform")
+                        def choose_region(code):
+                            relay_form.locator('[data-picker-trigger="apSel_region"]').click()
+                            page.locator(f'#apPopover [role="option"][data-value="{code}"]').click()
+                            assert relay_form.locator('[name="region"]').input_value() == code
+                        assert relay_form.locator('[name="region"]').input_value() == "CN"
+                        assert relay_form.locator('[name="relay_base_url"]').is_hidden()
+                        assert "oneday.xin" not in relay_form.inner_text()
+                        assert "CN" in relay_form.inner_text()
                         assert not relay_metrics["hasDefaultDomain"], f"{label}: default domain leaked in modal: {relay_metrics}"
                         assert not relay_metrics["hasNodeUrl"], f"{label}: node url leaked in modal: {relay_metrics}"
                         assert relay_metrics["bareSelects"] == 0, f"{label}: bare select in relay modal"
                         assert relay_metrics["dlgScrollW"] <= relay_metrics["dlgClientW"] + 1, f"{label}: relay modal overflow: {relay_metrics}"
 
                         relay_shot_name = label.replace("-connect", "-relay")
+                        if label == "03-desktop-codex-connect":
+                            assert "Relay region" in relay_form.inner_text(), relay_form.inner_text()
                         page.screenshot(path=str(out_dir / f"{relay_shot_name}.png"))
 
                         if label == "01-desktop-dark-connect":
-                            # 1) Save with blank address succeeds and returns to connect modal
+                            choose_region("US")
                             page.locator('#relaytunnelform button[type="submit"]').click()
                             page.locator("dialog#modal.dialog-qr").wait_for(state="visible", timeout=5000)
                             page.wait_for_timeout(140)
@@ -236,6 +250,10 @@ def main() -> None:
                             # 2) Enter custom self-hosted URL, save, reopen and verify persisted
                             page.locator('dialog#modal.dialog-qr [data-cmd="relaytunnelcfg"]').click()
                             page.locator("#relaytunnelform").wait_for(state="visible", timeout=5000)
+                            assert relay_form.locator('[name="region"]').input_value() == "US"
+                            assert relay_form.locator('[name="relay_base_url"]').is_hidden()
+                            assert "veeco.dev" not in relay_form.inner_text()
+                            choose_region("custom")
                             page.locator('#relaytunnelform input[name="relay_base_url"]').fill("https://relay.example.com")
                             page.locator('#relaytunnelform button[type="submit"]').click()
                             page.locator("dialog#modal.dialog-qr").wait_for(state="visible", timeout=5000)
@@ -246,8 +264,8 @@ def main() -> None:
                             persisted_val = page.locator('#relaytunnelform input[name="relay_base_url"]').input_value()
                             assert persisted_val == "https://relay.example.com", persisted_val
 
-                            # 3) Clear back to blank, save, reopen and verify reset to default blank
-                            page.locator('#relaytunnelform input[name="relay_base_url"]').fill("")
+                            # Switch back to CN without submitting the hidden self-hosted URL.
+                            choose_region("CN")
                             page.locator('#relaytunnelform button[type="submit"]').click()
                             page.locator("dialog#modal.dialog-qr").wait_for(state="visible", timeout=5000)
                             page.wait_for_timeout(140)
@@ -256,6 +274,7 @@ def main() -> None:
                             page.locator("#relaytunnelform").wait_for(state="visible", timeout=5000)
                             reset_val = page.locator('#relaytunnelform input[name="relay_base_url"]').input_value()
                             assert reset_val == "", reset_val
+                            assert relay_form.locator('[name="region"]').input_value() == "CN"
 
                         page.keyboard.press("Escape")
                         page.locator("dialog#modal").wait_for(state="hidden", timeout=4000)

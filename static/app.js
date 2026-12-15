@@ -7694,41 +7694,42 @@ async function openConnectMobileModal(){
   const lanStat=isLive
     ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText('局域网')}</span>`
     :(lanUrl
-      ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>局域网待确认</span>'
-      :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>无局域网</span>');
+      ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>' + appUiText('局域网待确认') + '</span>'
+      :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>' + appUiText('无局域网') + '</span>');
+  const region=['CN','US'].includes(term.remote_region)?' · '+term.remote_region:'';
   const remoteStat=isRelayRemote
     ?(relayConnected
-      ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText('云中继')}</span>`
-      :'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>云中继连接中</span>')
+      ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText('云中继')}${region}</span>`
+      :'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>'+appUiText('连接中')+region+'</span>')
     :(hasRemote
       ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${isTsRemote?'Tailscale':appUiText('远程')}</span>`
       :(relayEnabled
-        ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>云中继待连通</span>'
-        :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>仅局域网</span>'));
+        ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>' + appUiText('云中继待连通') + '</span>'
+        :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>' + appUiText('仅局域网') + '</span>'));
   const statusBar='<div class="connect-status-bar">'
     +'<div class="connect-status-items">'+lanStat+remoteStat+'</div>'
-    +'<button type="button" class="connect-link-btn" data-cmd="relaytunnelcfg">中继设置</button>'
+    +'<button type="button" class="connect-link-btn" data-cmd="relaytunnelcfg">'+appUiText('中继设置')+'</button>'
     +'</div>';
   const preferAppQr=Boolean(appUri&&(isRelayRemote||!pairUrl));
   const defaultQrVal=preferAppQr?appUri:(pairUrl||appUri);
   const qrTabs=(pairUrl&&appUri)
-    ?'<div class="connect-qr-tabs" role="tablist" aria-label="扫码方式">'
+    ?'<div class="connect-qr-tabs" role="tablist" aria-label="' + appUiText('扫码方式') + '">'
       +`<button type="button" class="connect-qr-tab${preferAppQr?' is-active':''}" data-qr-mode="app" role="tab" aria-selected="${preferAppQr?'true':'false'}">Veeco App</button>`
-      +`<button type="button" class="connect-qr-tab${preferAppQr?'':' is-active'}" data-qr-mode="web" role="tab" aria-selected="${preferAppQr?'false':'true'}">Safari 网页</button>`
+      +`<button type="button" class="connect-qr-tab${preferAppQr?'':' is-active'}" data-qr-mode="web" role="tab" aria-selected="${preferAppQr?'false':'true'}">${appUiText('Safari 网页')}</button>`
     +'</div>'
     :'';
-  const appQrCaption='Veeco App 扫码连接 · 15 分钟有效';
-  const webQrCaption='手机相机扫码打开 · 15 分钟有效';
+  const appQrCaption=appUiText('Veeco App 扫码连接 · 15 分钟有效');
+  const webQrCaption=appUiText('手机相机扫码打开 · 15 分钟有效');
   const qrHtml=defaultQrVal
-    ?'<div class="qr-card">'+qrTabs+'<canvas id="mobilePairQrCanvas" class="qr-canvas" width="192" height="192" aria-label="手机扫码连接二维码"></canvas><span id="mobilePairQrCaption" class="qr-caption">'+(preferAppQr?appQrCaption:webQrCaption)+'</span></div>'
-    :'<div class="qr-empty">'+hint(term.lan_error||'请连接 Wi-Fi 或开启云中继')+'</div>';
+    ?'<div class="qr-card">'+qrTabs+'<canvas id="mobilePairQrCanvas" class="qr-canvas" width="192" height="192" aria-label="' + appUiText('手机扫码连接二维码') + '"></canvas><span id="mobilePairQrCaption" class="qr-caption">'+(preferAppQr?appQrCaption:webQrCaption)+'</span></div>'
+    :'<div class="qr-empty">'+hint(term.lan_error||appUiText('请连接 Wi-Fi 或开启云中继'))+'</div>';
   const codeRow='<div class="connect-code-bar">'
-    +'<span class="connect-code-label">配对码</span>'
+    +'<span class="connect-code-label">' + appUiText('配对码') + '</span>'
     +'<code id="mobilePairCodeVal" class="mono connect-code">'+esc(r.code)+'</code>'
-    +'<button type="button" class="btn-ghost btn-sm connect-copy-btn" data-copy-val="'+esc(r.code)+'">复制</button>'
+    +'<button type="button" class="btn-ghost btn-sm connect-copy-btn" data-copy-val="'+esc(r.code)+'">' + appUiText('复制') + '</button>'
     +'</div>';
   const copyLinkBtn=defaultQrVal
-    ?'<button id="mobileCopyLinkBtn" type="button" class="btn-ghost" data-copy-val="'+esc(defaultQrVal)+'">复制链接</button>'
+    ?'<button id="mobileCopyLinkBtn" type="button" class="btn-ghost" data-copy-val="'+esc(defaultQrVal)+'">' + appUiText('复制链接') + '</button>'
     :'<span></span>';
   const footer='<div class="modal-actions connect-footer">'
     +copyLinkBtn
@@ -7737,7 +7738,7 @@ async function openConnectMobileModal(){
       +`<button type="button" class="primary" data-close-modal="1">${appUiText('完成')}</button>`
     +'</div>'
     +'</div>';
-  show('连接手机端',statusBar+qrHtml+codeRow+footer,{qr:true});
+  show(appUiText('连接手机端'),statusBar+qrHtml+codeRow+footer,{qr:true});
   const cv=document.getElementById('mobilePairQrCanvas');
   const cap=document.getElementById('mobilePairQrCaption');
   const linkBtn=document.getElementById('mobileCopyLinkBtn');
@@ -11404,19 +11405,33 @@ async function command(cmd,key,triggerEl=null){
     case 'relaytunnelcfg':{
       const res=await api('/api/mobile/relay');
       const rt=res?.relay||{};
-      const stTxt=rt.connected?appUiText('已连接'):(rt.enabled?(rt.last_error?`重连中（${rt.last_error}）`:appUiText('连接中')):'已停用');
-      const rawRelayUrl=String(rt.custom_relay_url??rt.relay_base_url??'').trim().replace(/\/+$/,'');
-      const isBuiltInDefault=rt.is_custom_relay===false||!rawRelayUrl||/^https?:\/\/m\.veeco\.dev$/i.test(rawRelayUrl);
-      const customRelayUrl=isBuiltInDefault?'':rawRelayUrl;
-      const modeTxt=rt.enabled?(customRelayUrl?' · 自定义中继':' · 默认云中继'):'';
-      show('Veeco 云中继设置',form('relaytunnelform',
-        select('云中继状态','enabled',[['1','开启（推荐：外出 4G/5G 免 VPN 直连）'],['0','停用（仅局域网或自配 Tailscale）']])+
-        field('自定义中继地址（选填）','relay_base_url',customRelayUrl,false,false,'留空使用默认云中继，自托管填 https://...')+
-        hint(`当前状态：${stTxt}${modeTxt}。仅转发原生 App 的 HTTPS/SSE 请求与图文/视频附件，不开放网页入口与实时推流。`),
-        '保存并应用',{compact:true}),{compact:true});
+      const regions=(rt.regions||[]).filter(code=>['CN','US'].includes(code));
+      const custom=rt.is_custom_relay?String(rt.custom_relay_url||''):'';
+      const current=custom?'custom':rt.region;
+      const status=appUiText(!rt.enabled?'已停用':rt.connected?'已连接':rt.last_error?'重连中':'连接中');
+      const choices=regions.map(code=>[code,code]).concat([['custom',appUiText('自定义')]]);
+      const regionPicker=rt.managed?hint(appUiText('中继由环境变量管理')):
+        (regions.length?select(appUiText('中继区域'),'region',choices):'')+
+        '<div id="relayCustomField">'+field(appUiText('自托管地址'),'relay_base_url',custom,false,false,'https://…')+'</div>';
+      show(appUiText('Veeco 云中继设置'),form('relaytunnelform',
+        select(appUiText('云中继'),'enabled',[['1',appUiText('开启')],['0',appUiText('停用')]])+
+        regionPicker+
+        hint([status,regions.includes(current)?current:custom?appUiText('自定义'):''].filter(Boolean).join(' · '))+
+        hint(appUiText('切换区域后，请用手机重新扫码连接。')),
+        appUiText('保存并应用'),{compact:true}),{compact:true});
       setVal('enabled',rt.enabled?'1':'0');
       const rf=document.getElementById('relaytunnelform');
-      if(rf)rf.dataset.wasCustom=customRelayUrl?'1':'0';
+      const picker=rf.elements.namedItem('region');
+      if(picker){
+        setVal('region',current);
+        const syncCustom=()=>{
+          const showCustom=picker.value==='custom';
+          rf.querySelector('#relayCustomField').hidden=!showCustom;
+          rf.elements.namedItem('relay_base_url').disabled=!showCustom;
+        };
+        picker.addEventListener('change',syncCustom);
+        syncCustom();
+      }
       break;
     }
     case 'relaycfg':{
@@ -15235,9 +15250,13 @@ document.addEventListener('submit',async e=>{
     else if(f.id==='relaytunnelform'){
       const nextUrl=String(d.relay_base_url||'').trim();
       const payload={enabled:d.enabled==='1'};
-      if(nextUrl||f.dataset.wasCustom==='1')payload.relay_base_url=nextUrl;
+      if(d.region && d.region!=='custom')payload.region=d.region;
+      else if('relay_base_url' in d){
+        if(d.region==='custom'&&!nextUrl)throw new Error(appUiText('请填写自托管地址'));
+        payload.relay_base_url=nextUrl;
+      }
       await api('/api/mobile/relay',payload);
-      toast('已更新 Veeco 云中继设置');
+      toast(appUiText('已更新 Veeco 云中继设置'));
       setTimeout(()=>openConnectMobileModal().catch(()=>{}),120);
     }
     else if(f.id==='relaycfgform'){

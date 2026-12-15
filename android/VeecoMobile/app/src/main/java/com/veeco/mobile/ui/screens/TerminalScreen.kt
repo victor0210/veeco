@@ -106,7 +106,7 @@ fun TerminalScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    term?.hostname?.ifBlank { conn.profile?.hostname } ?: conn.profile?.hostname ?: "Veeco Mac",
+                                    term?.hostname?.ifBlank { conn.profile?.displayHostname } ?: conn.profile?.displayHostname ?: "Veeco Mac",
                                     color = c.ink,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
@@ -114,7 +114,7 @@ fun TerminalScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    conn.activeURL ?: "等待连接",
+                                    conn.activeURL?.let { RelayEndpoint.region(it) ?: it } ?: "等待连接",
                                     color = c.secondaryInk,
                                     fontSize = 11.5.sp,
                                     fontFamily = FontFamily.Monospace,
@@ -193,7 +193,7 @@ fun TerminalScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        host.hostname,
+                                        host.displayHostname,
                                         color = c.ink,
                                         fontSize = 14.5.sp,
                                         fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
@@ -201,7 +201,7 @@ fun TerminalScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        host.lanURL.ifBlank { host.tailscaleURL },
+                                        host.lanURL.ifBlank { RelayEndpoint.region(host.tailscaleURL) ?: host.tailscaleURL },
                                         color = c.secondaryInk,
                                         fontSize = 11.5.sp,
                                         fontFamily = FontFamily.Monospace,

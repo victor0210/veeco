@@ -176,7 +176,7 @@ struct ContentView: View {
                             tone: store.connection.activeChannel.isOnline ? .ok : .warn,
                             showDot: true
                         )
-                        Text("授权连接 \(store.connection.profile?.hostname ?? "Veeco Mac")")
+                        Text("授权连接 \(store.connection.profile?.displayHostname ?? "Veeco Mac")")
                             .font(.title2.weight(.bold))
                         if !store.connection.needsRelayAddress {
                             Text("请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。")
@@ -401,7 +401,7 @@ private struct ManualConfigSheet: View {
         NavigationStack {
             Form {
                 Section("方式一：粘贴一次绑定链接") {
-                    TextField("veeco://pair?code=...", text: $pairURI)
+                    SecureField("veeco://pair?code=...", text: $pairURI)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("解析并绑定") {
@@ -421,10 +421,15 @@ private struct ManualConfigSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("远程地址（云中继需含 /t/节点 ID）", text: $remoteURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                    if let region = RelayEndpoint.region(for: remoteURL) {
+                        LabeledContent("云中继", value: region)
+                        Button("更换远程地址") { remoteURL = "" }
+                    } else {
+                        TextField("远程地址（云中继需含 /t/节点 ID）", text: $remoteURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
                     TextField("局域网证书 SHA-256（可选，64 位十六进制）", text: $certSHA256)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -466,7 +471,7 @@ private struct ManualConfigSheet: View {
             }
             .onAppear {
                 if let p = store.connection.profile {
-                    hostname = p.hostname
+                    hostname = p.displayHostname
                     lanURL = p.lanURL
                     remoteURL = p.remoteURL
                     certSHA256 = p.certSHA256

@@ -199,7 +199,7 @@ final class ConnectionManager {
         } else {
             KeychainStore.clearSessionToken()
         }
-        statusMessage = "正在切换至 \(target.hostname)…"
+        statusMessage = "正在切换至 \(target.displayHostname)…"
         onHostSwitched?()
         Task { await resolveEndpoint(forceReconnect: true) }
     }
@@ -242,7 +242,7 @@ final class ConnectionManager {
                         let sub = t.pendingQuestion?.prompt ?? t.bodyExcerpt
                         items.append(CrossHostAttentionItem(
                             hostID: hid,
-                            hostName: st.terminal?.hostname ?? host.hostname,
+                            hostName: st.terminal?.hostname ?? host.displayHostname,
                             kind: "task",
                             itemID: t.id,
                             title: t.title,
@@ -254,7 +254,7 @@ final class ConnectionManager {
                     for c in st.candidates where c.archivedAt == 0 {
                         items.append(CrossHostAttentionItem(
                             hostID: hid,
-                            hostName: st.terminal?.hostname ?? host.hostname,
+                            hostName: st.terminal?.hostname ?? host.displayHostname,
                             kind: "candidate",
                             itemID: c.id,
                             title: c.title,
@@ -347,7 +347,7 @@ final class ConnectionManager {
         if previousHostID != nil && previousHostID != saved.stableID {
             onHostSwitched?()
         }
-        statusMessage = "正在连接 \(saved.hostname)…"
+        statusMessage = "正在连接 \(saved.displayHostname)…"
         Task { await resolveEndpoint(forceReconnect: true) }
         return true
     }
@@ -410,7 +410,7 @@ final class ConnectionManager {
         } catch {
             guard probeRevision == revision else { return false }
             requiresPairing = true
-            statusMessage = error.localizedDescription
+            statusMessage = RelayEndpoint.displayError(error.localizedDescription)
             return false
         }
         await onReadyForSync?()
@@ -487,7 +487,7 @@ final class ConnectionManager {
             }
             if (sessionToken ?? "").isEmpty {
                 requiresPairing = true
-                statusMessage = "已连通 \(current.hostname)，请输入桌面配对码完成授权"
+                statusMessage = "已连通 \(current.displayHostname)，请输入桌面配对码完成授权"
                 return
             }
             await onReadyForSync?()
@@ -507,7 +507,7 @@ final class ConnectionManager {
         case .timedOut:
             statusMessage = "连接超时，请重试或切换到局域网。"
         default:
-            statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+            statusMessage = "无法连回 \(current.displayHostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
         }
     }
 

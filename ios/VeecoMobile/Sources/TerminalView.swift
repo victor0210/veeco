@@ -23,7 +23,7 @@ struct TerminalView: View {
     }
 
     private var hostname: String {
-        store.state.terminal?.hostname ?? store.connection.profile?.hostname ?? "Veeco Mac"
+        store.state.terminal?.hostname ?? store.connection.profile?.displayHostname ?? "Veeco Mac"
     }
 
     private var readyAgentsList: [String] {
@@ -131,10 +131,10 @@ struct TerminalView: View {
                                         .foregroundStyle(isCur ? .primary : .secondary)
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.hostname)
+                                        Text(host.displayHostname)
                                             .font(.subheadline.weight(isCur ? .semibold : .medium))
                                             .foregroundStyle(.primary)
-                                        Text(host.lanURL.isEmpty ? host.remoteURL : host.lanURL)
+                                        Text(host.lanURL.isEmpty ? (RelayEndpoint.region(for: host.remoteURL) ?? host.remoteURL) : host.lanURL)
                                             .font(.caption2.monospaced())
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -446,8 +446,8 @@ struct TerminalView: View {
                     }
                     if !profile.remoteURL.isEmpty {
                         channelInfoRow(
-                            title: profile.remoteChannelKind == .tailscale ? "Tailscale" : "Cloudflare",
-                            value: cleanHost(profile.remoteURL)
+                            title: profile.remoteChannelKind == .relay ? "云中继" : (profile.remoteChannelKind == .tailscale ? "Tailscale" : "Cloudflare"),
+                            value: RelayEndpoint.region(for: profile.remoteURL) ?? cleanHost(profile.remoteURL)
                         )
                     }
                 }

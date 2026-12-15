@@ -1,7 +1,7 @@
 """Stdlib outbound WebSocket tunnel client for Veeco Multi-Tenant HTTPS Relay.
 
 Connects this Mac's Veeco backend to a shared or self-hosted Veeco Relay server
-(default ``https://m.veeco.dev``) over WSS without requiring any third-party
+(CN by default for new desktop nodes) over WSS without requiring any third-party
 Python packages, inbound router port forwarding, or manual VPN setup.
 
 Security invariants:
@@ -36,7 +36,17 @@ from urllib.parse import urlsplit
 
 from .gateway_proxy import is_blocked_remote_path
 
-DEFAULT_RELAY_BASE_URL = "https://m.veeco.dev"
+RELAY_REGIONS = {"CN": "https://veeco-test.oneday.xin", "US": "https://m.veeco.dev"}
+DEFAULT_RELAY_BASE_URL = RELAY_REGIONS["CN"]
+
+
+def relay_region(url: str) -> str:
+    """Match the whole host, including when passed a registered node URL."""
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    return next((k for k, origin in RELAY_REGIONS.items() if urlsplit(origin).hostname == host), "")
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _OP_CONT = 0x0
@@ -319,6 +329,16 @@ class _StdlibWSClient:
             if not self.closed and self.sock is not None:
                 self.sock.sendall(frame)
 
+    def interrupt(self) -> None:
+        # Keep the descriptor alive until the reader leaves recv(). On macOS,
+        # closing it from another thread can leave TLS blocked for the full timeout.
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def close(self) -> None:
         if self.closed:
             return
@@ -345,8 +365,16 @@ def _config_path(root: Path) -> Path:
     return Path(root) / "relay-node.json"
 
 
+_CONFIG_LOCK = threading.Lock()
+
+
 def load_or_create_node_config(root: Path) -> dict:
-    """Load or lazily generate persistent node_id & node_secret in *root*/relay-node.json."""
+    """The startup tunnel and first snapshot must share the same node identity."""
+    with _CONFIG_LOCK:
+        return _load_node_config_locked(root)
+
+
+def _load_node_config_locked(root: Path) -> dict:
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     path = _config_path(root)
@@ -361,6 +389,7 @@ def load_or_create_node_config(root: Path) -> dict:
 
     changed = False
     node_id = str(cfg.get("node_id") or "").strip()
+    legacy_node = bool(_NODE_ID_RE.fullmatch(node_id)) and "region" not in cfg
     if not _NODE_ID_RE.match(node_id):
         node_id = "v" + secrets.token_hex(12)
         cfg["node_id"] = node_id
@@ -376,25 +405,35 @@ def load_or_create_node_config(root: Path) -> dict:
         cfg["enabled"] = True
         changed = True
 
-    stored_raw = normalize_relay_base_url(str(cfg.get("relay_base_url") or ""))
-    stored_custom = "" if is_default_relay_url(stored_raw) else stored_raw
-    if "relay_base_url" not in cfg:
-        cfg["relay_base_url"] = stored_custom
+    # Old installations with a blank origin already handed US node URLs to phones.
+    # Pin them on upgrade. A new installation or explicit reset defaults to CN.
+    stored_url = normalize_relay_base_url(str(cfg.get("relay_base_url") or ""))
+    if not stored_url and legacy_node:
+        stored_url = RELAY_REGIONS["US"]
+    stored_region = relay_region(stored_url or DEFAULT_RELAY_BASE_URL)
+    if cfg.get("region") != stored_region or cfg.get("relay_base_url") != stored_url:
+        cfg.update(region=stored_region, relay_base_url=stored_url)
         changed = True
 
     if changed:
         _write_node_config(path, cfg)
 
     env_url = normalize_relay_base_url(os.getenv("APLIOT_RELAY_URL", ""))
-    effective_url = env_url or stored_custom or DEFAULT_RELAY_BASE_URL
-    custom_url = "" if is_default_relay_url(effective_url) else effective_url
+    effective_url = env_url or stored_url or DEFAULT_RELAY_BASE_URL
+    region = relay_region(effective_url)
+    if region:
+        effective_url = RELAY_REGIONS[region]
+    custom_url = "" if region else effective_url
     effective_enabled = bool(cfg.get("enabled", True)) and os.getenv("APLIOT_DISABLE_RELAY", "").strip() != "1"
     return {
         "enabled": effective_enabled,
         "stored_enabled": bool(cfg.get("enabled", True)),
         "relay_base_url": effective_url,
         "custom_relay_url": custom_url,
-        "stored_custom_relay_url": stored_custom,
+        "stored_relay_url": stored_url,
+        "stored_custom_relay_url": "" if stored_region else stored_url,
+        "region": region,
+        "managed": bool(env_url),
         "is_custom_relay": bool(custom_url),
         "node_id": node_id,
         "node_secret": node_secret,
@@ -402,17 +441,13 @@ def load_or_create_node_config(root: Path) -> dict:
 
 
 def _write_node_config(path: Path, cfg: dict) -> None:
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
     try:
-        tmp.chmod(0o600)
-    except OSError:
-        pass
-    tmp.replace(path)
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 class _InflightRequest:
@@ -461,6 +496,9 @@ class RelayTunnelClient:
     def _refresh_config_snapshot(self) -> dict:
         cfg = load_or_create_node_config(self.data_root)
         with self._lock:
+            if (cfg["relay_base_url"], cfg["enabled"]) != (self._status["relay_base_url"], self._status["enabled"]):
+                self._status.update(connected=False, connected_at=0, last_error="")
+            self._status["managed"] = cfg["managed"]
             self._status["enabled"] = bool(cfg["enabled"])
             self._status["relay_base_url"] = cfg["relay_base_url"]
             self._status["custom_relay_url"] = cfg["custom_relay_url"]
@@ -479,10 +517,10 @@ class RelayTunnelClient:
     def notify_config_changed(self) -> None:
         self._refresh_config_snapshot()
         with self._lock:
+            self._wake.set()
             ws = self._ws
         if ws is not None:
-            ws.close()
-        self._wake.set()
+            ws.interrupt()
 
     def run_forever(self, stop: threading.Event) -> None:
         backoff = 1.0
@@ -504,6 +542,8 @@ class RelayTunnelClient:
                 ws = _StdlibWSClient(ws_url, timeout=15.0, ssl_context=self.ssl_context)
                 ws.connect()
                 with self._lock:
+                    if self._wake.is_set():
+                        continue
                     self._ws = ws
 
                 hostname = socket.gethostname().removesuffix(".local")[:64]
@@ -528,6 +568,8 @@ class RelayTunnelClient:
                 connected_ok = True
                 backoff = 1.0
                 with self._lock:
+                    if self._wake.is_set() or cfg["relay_base_url"] != self._status["relay_base_url"]:
+                        continue
                     self._status["connected"] = True
                     self._status["public_url"] = public_url
                     self._status["last_error"] = ""
@@ -538,7 +580,8 @@ class RelayTunnelClient:
                 err_text = str(exc) or type(exc).__name__
                 with self._lock:
                     self._status["connected"] = False
-                    self._status["last_error"] = err_text[:180]
+                    if not self._wake.is_set():
+                        self._status["last_error"] = err_text[:180]
             finally:
                 with self._lock:
                     self._ws = None
@@ -854,6 +897,7 @@ def get_relay_tunnel_status(root: Path | None = None) -> dict:
         pub = f"{cfg['relay_base_url']}/t/{cfg['node_id']}" if (cfg["enabled"] and cfg["relay_base_url"]) else ""
         return {
             "enabled": bool(cfg["enabled"]),
+            "managed": cfg["managed"],
             "connected": False,
             "relay_base_url": cfg["relay_base_url"],
             "custom_relay_url": cfg["custom_relay_url"],
@@ -877,17 +921,21 @@ def get_relay_tunnel_status(root: Path | None = None) -> dict:
 
 
 def format_relay_ui_status(status: dict) -> dict:
-    """Return UI-safe relay status without exposing the built-in default relay domain."""
-    is_custom = bool(status.get("is_custom_relay"))
+    """Show an official region or a user-supplied origin, never an internal URL."""
+    region = relay_region(status.get("relay_base_url") or status.get("public_url") or "")
+    is_custom = not region and bool(status.get("is_custom_relay"))
     custom_url = str(status.get("custom_relay_url") or "").strip() if is_custom else ""
     return {
         "enabled": bool(status.get("enabled")),
         "connected": bool(status.get("connected")),
+        "region": region,
+        "regions": list(RELAY_REGIONS),
+        "managed": bool(status.get("managed")),
         "is_custom_relay": is_custom,
         "custom_relay_url": custom_url,
         "relay_base_url": custom_url,
         "public_url": str(status.get("public_url") or "") if is_custom else "",
-        "last_error": str(status.get("last_error") or ""),
+        "last_error": "中继连接失败" if status.get("last_error") else "",
         "connected_at": int(status.get("connected_at") or 0),
     }
 
@@ -897,10 +945,30 @@ def update_relay_tunnel_config(
     *,
     enabled: bool | None = None,
     relay_base_url: str | None = None,
+    region: str | None = None,
 ) -> dict:
-    cfg = load_or_create_node_config(root)
+    with _CONFIG_LOCK:
+        _update_config_locked(root, enabled, relay_base_url, region)
+    with _ACTIVE_CLIENT_LOCK:
+        client = _ACTIVE_CLIENT
+    if client is not None:
+        client.notify_config_changed()
+    return get_relay_tunnel_status(root)
+
+
+def _update_config_locked(
+    root: Path, enabled: bool | None, relay_base_url: str | None, region: str | None
+) -> None:
+    cfg = _load_node_config_locked(root)
     next_enabled = cfg["stored_enabled"] if enabled is None else bool(enabled)
-    next_url = str(cfg.get("stored_custom_relay_url") or "")
+    next_url = cfg["stored_relay_url"]
+    if region is not None:
+        code = region.strip().upper()
+        if code not in RELAY_REGIONS or relay_base_url is not None:
+            raise ValueError("请选择一个有效的中继区域")
+        relay_base_url = RELAY_REGIONS[code]
+    if cfg["managed"] and relay_base_url is not None:
+        raise ValueError("中继地址由环境变量管理")
     if relay_base_url is not None:
         raw_text = str(relay_base_url).strip()
         if not raw_text:
@@ -909,20 +977,25 @@ def update_relay_tunnel_config(
             clean = normalize_relay_base_url(raw_text)
             if not clean:
                 raise ValueError("请输入有效的 https:// 中继服务地址，或留空使用默认云中继")
+            builtin = relay_region(clean)
+            if builtin:
+                parts = urlsplit(raw_text)
+                if (
+                    parts.scheme != "https" or parts.username is not None or parts.password is not None
+                    or parts.port not in (None, 443) or parts.path.strip("/") or parts.query or parts.fragment
+                ):
+                    raise ValueError("内置中继请直接选择区域")
+                clean = RELAY_REGIONS[builtin]
             next_url = "" if is_default_relay_url(clean) else clean
 
     stored = {
         "enabled": next_enabled,
         "relay_base_url": next_url,
+        "region": relay_region(next_url or DEFAULT_RELAY_BASE_URL),
         "node_id": cfg["node_id"],
         "node_secret": cfg["node_secret"],
     }
     _write_node_config(_config_path(root), stored)
-    with _ACTIVE_CLIENT_LOCK:
-        client = _ACTIVE_CLIENT
-    if client is not None:
-        client.notify_config_changed()
-    return get_relay_tunnel_status(root)
 
 
 def relay_loop(store, stop: threading.Event, *, local_host: str = "127.0.0.1", local_port: int = 8765) -> None:
