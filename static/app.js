@@ -1,4 +1,5 @@
 'use strict';
+function appUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 const $ = s => document.querySelector(s);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const options = pairs => pairs.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('');
@@ -33,10 +34,10 @@ function isInfoSummaryTask(item){
 }
 function backgroundLabel(activity){
   if(!activity)return '';
-  if(activity.state==='failed')return '后台失败';
-  if(activity.state==='stale')return '心跳过期';
-  if(activity.artifact_id||activity.state==='live')return '监控中';
-  if(activity.process_groups)return '后台运行中';
+  if(activity.state==='failed')return appUiText('后台失败');
+  if(activity.state==='stale')return appUiText('心跳过期');
+  if(activity.artifact_id||activity.state==='live')return appUiText('监控中');
+  if(activity.process_groups)return appUiText('后台运行中');
   return '';
 }
 function backgroundSummary(activity){
@@ -44,7 +45,7 @@ function backgroundSummary(activity){
     const count=activity.total?activity.completed.toLocaleString()+' / '+activity.total.toLocaleString()+' · ':'';
     return count+'进度更新于 '+time(activity.updated_at);
   }
-  if(activity.process_groups)return '本机进程仍在运行';
+  if(activity.process_groups)return appUiText('本机进程仍在运行');
   return '';
 }
 function backgroundButton(task,compact=false){
@@ -53,7 +54,7 @@ function backgroundButton(task,compact=false){
   if(!label)return '';
   const failed=activity.state==='failed';
   const issue=failed||activity.state==='stale';
-  const action=issue?'查看状态':activity.process_groups&&!activity.artifact_id?'查看运行状态':'查看进度';
+  const action=issue?appUiText('查看状态'):activity.process_groups&&!activity.artifact_id?appUiText('查看运行状态'):appUiText('查看进度');
   const tip=backgroundSummary(activity);
   return `<button type="button" class="task-background${issue?' is-alert':''}${failed?' is-failed':''}${compact?' is-compact':''}" data-cmd="taskbackground" data-key="${esc(task.id)}" title="${esc(tip)}" aria-label="${label}，${action}"><span>${label}</span>${compact?'':`<span class="task-background-action">${action} ›</span>`}</button>`;
 }
@@ -75,30 +76,30 @@ async function openTaskBackground(id,artifactId="",index=-1){
   if(activity.artifact_id)return openArtifactPreviewModal(activity.artifact_id,activity);
   if(!activity.process_groups)return;
   const links=(task.artifacts||[]).filter(a=>a.previewable).map(a=>button(esc(a.name),'previewartifact',a.id,'btn-ghost btn-sm'));
-  show('后台运行中',`<strong>${esc(task.title)}</strong>${hint('检测到本机有 '+activity.process_groups+' 个进程组在运行。')}${links.join('')}`,{compact:true});
+  show(appUiText('后台运行中'),`<strong>${esc(task.title)}</strong>${hint('检测到本机有 '+activity.process_groups+' 个进程组在运行。')}${links.join('')}`,{compact:true});
 }
 function getTaskStatusLabel(item,statusOverride=''){
   const st=String(statusOverride||item?.status||'').trim().toLowerCase();
-  if(st==='candidate')return '待确认';
-  if(st==='waiting'&&item?.reason==='agent_question')return '等你回答';
-  if(st==='waiting'&&item?.reason==='plan_confirm')return '方案待确认';
+  if(st==='candidate')return appUiText('待确认');
+  if(st==='waiting'&&item?.reason==='agent_question')return appUiText('等你回答');
+  if(st==='waiting'&&item?.reason==='plan_confirm')return appUiText('方案待确认');
   const kind=getTaskSemanticKind(item);
   const flow=String(item?.flow||'').trim().toLowerCase();
   if(st==='done'){
     if(item?.background_activity||item?.background_reports?.length)return backgroundLabel(item.background_activity||item.background_reports[0]);
-    if(kind==='qa')return '已回复';
-    if(kind==='summary')return '已汇总';
-    if(kind==='research')return '已整理';
-    if(kind==='build')return '已完成';
-    return '已交付';
+    if(kind==='qa')return appUiText('已回复');
+    if(kind==='summary')return appUiText('已汇总');
+    if(kind==='research')return appUiText('已整理');
+    if(kind==='build')return appUiText('已完成');
+    return appUiText('已交付');
   }
   if(st==='running'){
-    if(flow==='archive')return '整理中';
-    if(kind==='research')return '调研中';
-    if(flow==='quick')return '查询中';
-    return '执行中';
+    if(flow==='archive')return appUiText('整理中');
+    if(kind==='research')return appUiText('调研中');
+    if(flow==='quick')return appUiText('查询中');
+    return appUiText('执行中');
   }
-  return statuses[st]||st||'推进中';
+  return appUiText(statuses[st])||st||appUiText('推进中');
 }
 function extractTaskSummaryFallback(item){
   const srv=item?.delivery_summary;
@@ -2110,14 +2111,14 @@ function openVideoLightbox(url,caption='视频预览',posterUrl=''){
         <span class="img-lb-title truncate" title="${esc(cleanCaption)}">${esc(cleanCaption)}</span>
       </div>
       <div class="img-lb-top-right">
-        <a class="img-lb-top-btn" href="${esc(cleanUrl)}" download="${esc(safeDlName)}" title="下载视频">${ICONS.download}<span>下载</span></a>
+        <a class="img-lb-top-btn" href="${esc(cleanUrl)}" download="${esc(safeDlName)}" title="下载视频">${ICONS.download}<span>${appUiText('下载')}</span></a>
         <button type="button" class="img-lb-icon-btn" data-vid-open="1" title="在右侧窗口打开（⌘/Ctrl+点击外部打开）" aria-label="在右侧窗口打开视频">${ICONS.external}</button>
         <button type="button" class="img-lb-close" data-close-modal="1" title="关闭预览 (Esc)" aria-label="关闭预览">×</button>
       </div>
     </header>
     <div class="vid-lb-stage">
       <video class="vid-lb-player" controls playsinline preload="metadata"${cleanPoster?` poster="${esc(cleanPoster)}"`:''} src="${esc(cleanUrl)}"></video>
-      <div class="vid-lb-error" data-vid-err="1" hidden>当前浏览器暂不支持在线解码此视频格式，可点击右上角「下载」或「新窗口打开」。</div>
+      <div class="vid-lb-error" data-vid-err="1" hidden>当前浏览器暂不支持在线解码此视频格式，可点击右上角「${appUiText('下载')}」或「新窗口打开」。</div>
     </div>
   </div>`;
   show(cleanCaption,studioHtml);
@@ -2237,8 +2238,8 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
       </div>
       <div class="img-lb-top-right">
         ${renderImageZoomBarHtml()}
-        <button type="button" class="img-lb-top-btn" data-lb-action="copy" title="复制图片到剪贴板 (⌘C)">${ICONS.copy}<span>复制</span></button>
-        <button type="button" class="img-lb-top-btn" data-lb-action="download" title="下载图片">${ICONS.download}<span>下载</span></button>
+        <button type="button" class="img-lb-top-btn" data-lb-action="copy" title="复制图片到剪贴板 (⌘C)">${ICONS.copy}<span>${appUiText('复制')}</span></button>
+        <button type="button" class="img-lb-top-btn" data-lb-action="download" title="下载图片">${ICONS.download}<span>${appUiText('下载')}</span></button>
         <button type="button" class="img-lb-top-btn img-lb-desktop-only" data-lb-action="sidepanel" title="在右侧面板打开，边看边聊">${ICONS.sidebar}<span>右侧打开</span></button>
         <button type="button" class="img-lb-icon-btn" data-lb-action="open" title="在右侧窗口打开原图（⌘/Ctrl+点击外部打开）" aria-label="在右侧窗口打开原图">${ICONS.external}</button>
         <button type="button" class="img-lb-close" data-close-modal="1" title="关闭预览 (Esc)" aria-label="关闭预览">×</button>
@@ -2258,10 +2259,10 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
         </div>
       </div>
       <div class="img-lb-pop" data-lb-comment-pop="1" hidden>
-        <div class="img-lb-pop-head"><span data-lb-comment-title="1">批注 #1</span><button type="button" class="img-lb-pop-del" data-lb-comment-del="1">删除</button></div>
+        <div class="img-lb-pop-head"><span data-lb-comment-title="1">批注 #1</span><button type="button" class="img-lb-pop-del" data-lb-comment-del="1">${appUiText('删除')}</button></div>
         <input type="text" class="img-lb-pop-input" data-lb-comment-input="1" placeholder="说明此处问题或修改要求…" autocomplete="off">
         <div class="img-lb-pop-foot">
-          <button type="button" class="img-lb-sub-btn" data-lb-comment-cancel="1">取消</button>
+          <button type="button" class="img-lb-sub-btn" data-lb-comment-cancel="1">${appUiText('取消')}</button>
           <button type="button" class="img-lb-sub-btn is-primary" data-lb-comment-save="1">确定</button>
         </div>
       </div>
@@ -2269,7 +2270,7 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
         <div class="img-lb-pop-head"><span>添加文字标注</span></div>
         <input type="text" class="img-lb-pop-input" data-lb-text-input="1" placeholder="输入标注文字…" autocomplete="off">
         <div class="img-lb-pop-foot">
-          <button type="button" class="img-lb-sub-btn" data-lb-text-cancel="1">取消</button>
+          <button type="button" class="img-lb-sub-btn" data-lb-text-cancel="1">${appUiText('取消')}</button>
           <button type="button" class="img-lb-sub-btn is-primary" data-lb-text-save="1">确定</button>
         </div>
       </div>
@@ -2323,8 +2324,8 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
           <button type="button" class="img-lb-sub-btn" data-lb-scale="0.5">50%</button>
         </div>
         <span class="img-lb-sub-count" data-lb-crop-out="1"></span>
-        <button type="button" class="img-lb-sub-btn is-primary" data-lb-action="apply-crop">应用</button>
-        <button type="button" class="img-lb-sub-btn" data-lb-action="cancel-crop">取消</button>
+        <button type="button" class="img-lb-sub-btn is-primary" data-lb-action="apply-crop">${appUiText('应用')}</button>
+        <button type="button" class="img-lb-sub-btn" data-lb-action="cancel-crop">${appUiText('取消')}</button>
       </div>
       <div class="img-lb-dock" role="toolbar" aria-label="图片操作工具栏">
         <button type="button" class="img-lb-dock-btn" data-lb-tool="markup" aria-pressed="false">${_LB_ICONS.markup}<span>标注</span></button>
@@ -2338,7 +2339,7 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
       </div>
       <div class="img-lb-prompt-bar">
         <input type="text" class="img-lb-prompt-input" data-lb-prompt="1" placeholder="针对此图继续追问或说明修改需求…" autocomplete="off">
-        <button type="button" class="img-lb-prompt-attach" data-lb-action="attach" title="将图片（含标注与批注）带入当前输入框">带入对话</button>
+        <button type="button" class="img-lb-prompt-attach" data-lb-action="attach" title="将图片（含标注与批注）带入当前输入框">${appUiText('带入对话')}</button>
         <button type="button" class="img-lb-prompt-send" data-lb-action="send" title="附带此图直接发送给 Agent (Enter)" aria-label="发送给 Agent">${_LB_ICONS.sendUp}</button>
       </div>
     </footer>
@@ -4172,7 +4173,7 @@ function makeDraftThread(targetLine=line,modelOverride='',opts={}){
   const models=(ac.models&&ac.models.length?ac.models:['deepseek-chat','deepseek-reasoner']);
   const chosen=(modelOverride&&models.includes(modelOverride))?modelOverride:(ac.default_model||models[0]||'deepseek-chat');
   const stamp=Math.floor(Date.now()/1000);
-  const draftTitle=typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话';
+  const draftTitle=typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):appUiText('新会话');
   const savedDraft=opts.ignoreSavedDraft?null:readNewChatDraft(cleanLine);
   const projDef=data?.project_model_rules?.[cleanLine]?.execute||getProjectDefaultExec(cleanLine);
   const lastExec=readLastExecSelection(cleanLine);
@@ -5392,12 +5393,12 @@ function triggerTaskIslandFlash(opts={}){
   const kind=String(opts.kind||'task').trim()||'task';
   const tone=opts.tone==='warn'?'warn':'ok';
   const isWarn=tone==='warn';
-  const fullTitle=isWarn?(String(opts.title||'任务').replace(/\s+/g,' ').trim()||'任务'):'';
+  const fullTitle=isWarn?(String(opts.title||appUiText('任务')).replace(/\s+/g,' ').trim()||appUiText('任务')):'';
   const ownerBotId=String(opts.ownerBotId||'').trim();
   const shortTitle=isWarn?(typeof _islandClipText==='function'?_islandClipText(fullTitle,15):fullTitle.slice(0,15)):'';
   const text=isWarn
-    ?`${String(opts.prefix||'等你回答').trim()} · ${shortTitle}`
-    :'新交付';
+    ?`${String(opts.prefix||appUiText('等你回答')).trim()} · ${shortTitle}`
+    :appUiText('新交付');
   if(_taskIslandFlashTimer){clearTimeout(_taskIslandFlashTimer);_taskIslandFlashTimer=0;}
   const seq=++_taskIslandFlashSeq;
   _taskIslandFlash={
@@ -5429,7 +5430,7 @@ function trackInAppIslandTransitions(prevState,nextState,opts={}){
     if(!t||t.archived_at)continue;
     if(activeTid&&String(t.id)===String(activeTid))continue;
     const was=prevTasks.get(t.id);
-    const title=String(t.current_title||t.title||'未命名任务');
+    const title=String(t.current_title||t.title||appUiText('未命名任务'));
     const isFreshDone=t.status==='done'&&!t.acked_at&&(
       !was
       ||was.status!=='done'
@@ -5456,19 +5457,19 @@ function trackInAppIslandTransitions(prevState,nextState,opts={}){
       ownerBotId:doneOwner,
       kind:'task',
       tone:'ok',
-      title:doneCandidate.current_title||doneCandidate.title||'任务',
+      title:doneCandidate.current_title||doneCandidate.title||appUiText('任务'),
       deferRender:Boolean(opts.deferRender),
     });
   }else if(attnCandidate){
     const attnOwner=String(attnCandidate.effective_owner_bot_id||attnCandidate.owner_bot_id||'master').trim()||'master';
     const rsn=String(attnCandidate.reason||'').trim();
-    const prefix=attnCandidate.status==='blocked'?'需接管':(rsn==='plan_confirm'?'待批准':'等你回答');
+    const prefix=attnCandidate.status==='blocked'?'需接管':(rsn==='plan_confirm'?'待批准':appUiText('等你回答'));
     triggerTaskIslandFlash({
       taskId:attnCandidate.id,
       ownerBotId:attnOwner,
       kind:'task',
       tone:'warn',
-      title:attnCandidate.current_title||attnCandidate.title||'任务',
+      title:attnCandidate.current_title||attnCandidate.title||appUiText('任务'),
       prefix,
       deferRender:Boolean(opts.deferRender),
     });
@@ -5612,10 +5613,10 @@ function renderInlineFilePreviewPane(res,keyId,opts={}){
         ${isWs?`<button type="button" class="icon-btn" data-cmd="ctxfilerefresh" data-tip="重新读取文件" data-tip-pos="bottom" aria-label="重新读取文件">${ICONS.refresh}</button>`:''}
         ${isCodeView?`<button type="button" class="icon-btn ${wrapOn?'is-active':''}" data-cmd="ctxfilewrap" data-tip="${wrapOn?'关闭自动换行':'开启自动换行'}" data-tip-pos="bottom" aria-label="切换自动换行" aria-pressed="${wrapOn?'true':'false'}">${ICONS.wrapLines}</button>`:''}
         ${!isWs?`<button type="button" class="icon-btn" data-cmd="previewartifact" data-key="${esc(m.id||keyId)}" data-tip="大窗预览" data-tip-pos="bottom" aria-label="大窗预览">${ICONS.expand}</button>`:''}
-        ${m.download_url?`<a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'file')}" data-tip="下载" data-tip-pos="bottom" aria-label="下载">${ICONS.download}</a>`:''}
+        ${m.download_url?`<a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'file')}" data-tip="${appUiText('下载')}" data-tip-pos="bottom" aria-label="${appUiText('下载')}">${ICONS.download}</a>`:''}
         ${isNative&&res.kind==='binary'?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" data-tip="系统快速查看" data-tip-pos="bottom" aria-label="系统快速查看">${ICONS.eye}</button>`:''}
         ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" data-tip="在 Finder 中显示" data-tip-pos="bottom" aria-label="在 Finder 中显示">${ICONS.external}</button>`:''}
-        ${!isWs?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" data-tip="删除" data-tip-pos="bottom" aria-label="删除">${ICONS.trash}</button>`:''}
+        ${!isWs?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" data-tip="${appUiText('删除')}" data-tip-pos="bottom" aria-label="${appUiText('删除')}">${ICONS.trash}</button>`:''}
       </div>
     </div>
     <div class="ctx-file-body${isCodeView?' is-code-viewer':''}">${viewerHtml}</div>`;
@@ -5691,7 +5692,7 @@ async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
   const acts=`<div class="art-preview-acts"><div class="art-preview-acts-right">
     ${m.download_url?`<a class="btn-sm primary art-dl-link" href="${esc(m.download_url)}" download="${esc(m.name||'file')}">${ICONS.download}<span>下载文件</span></a>`:''}
     ${isNative&&res.kind==='binary'?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">系统快速查看</button>`:''}
-    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">在 Finder 显示</button>`:''}
+    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">在 Finder ${appUiText('显示')}</button>`:''}
   </div></div>`;
   const locText=ls?(le>ls?`:${ls}-${le}`:`:${ls}`):'';
   show((m.name||cleanRel)+locText,`<div class="art-preview-shell"><div class="art-modal-sub"><span>${esc(m.rel_path||cleanRel)}</span>${m.size?' · <span>'+esc(formatBytes(m.size))+'</span>':''}</div>${viewerHtml}${acts}</div>`);
@@ -6087,7 +6088,7 @@ function taskProgressSnapshot(res,activity){
   const running=['running','monitoring','active','in_progress'].includes(state);
   const done=['done','completed','success'].includes(state);
   const failed=['failed','error'].includes(state);
-  const status=running?'运行中':done?'已完成':failed?'失败':state||'监控中';
+  const status=running?appUiText('运行中'):done?appUiText('已完成'):failed?'失败':state||appUiText('监控中');
   const stage=text(p.stage);
   const stages={downloading:'下载中',verifying:'校验中',uploading:'上传中',processing:'处理中',extracting:'解压中'};
   const stageLabel=Object.hasOwn(stages,stage)?stages[stage]:stage;
@@ -6163,9 +6164,9 @@ async function openArtifactPreviewModal(aid,activity=null){
   const acts=`<div class="art-preview-acts">${zoomBar}<div class="art-preview-acts-right">
     <a class="btn-sm primary art-dl-link" href="${esc(m.download_url)}" download="${esc(m.name||'artifact')}">${ICONS.download}<span>下载文件</span></a>
     ${isNative&&res.kind==='binary'?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">系统快速查看</button>`:''}
-    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">Finder 显示</button>`:''}
+    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">Finder ${appUiText('显示')}</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativeopen" data-key="${esc(m.abs_path)}">系统打开</button>`:''}
-    <button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">删除</button>
+    <button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">${appUiText('删除')}</button>
   </div></div>`;
   if(activity){
     const snapshot=taskProgressSnapshot(res,activity);
@@ -6278,20 +6279,20 @@ function buildTaskIslandPopoverParts(snap){
     const live=_taskIslandLiveCache.get(`${it.kind||'task'}:${it.id}`);
     const ag=_islandResolveAgentName(it);
     const actText=live?.activity||it.sub||'';
-    const timeTxt=section==='review'?_islandFmtRelTime(it.updatedAt):(section==='running'?(it.status==='queued'?'排队中':_islandFmtElapsed(it.updatedAt)):'');
+    const timeTxt=section==='review'?_islandFmtRelTime(it.updatedAt):(section==='running'?(it.status==='queued'?appUiText('排队中'):_islandFmtElapsed(it.updatedAt)):'');
     const subParts=[ag,actText,section==='review'?timeTxt:''].filter(Boolean);
     const subLine=subParts.join(' · ');
     const hasAck=section==='review';
     const rowCls=[section==='attention'?'is-warn':(hasAck?'is-unread':''),hasAck?'has-ack':''].filter(Boolean).join(' ');
     const tagCls=section==='attention'?'is-warn':(hasAck?'is-ok':'is-run');
-    const tagTxt=hasAck?'去查看':(section==='running'?timeTxt:(it.tag||'待处理'));
+    const tagTxt=hasAck?'去查看':(section==='running'?timeTxt:(it.tag||appUiText('待处理')));
     const ackBtn=hasAck
       ?`<button type="button" class="ti-row-ack" data-cmd="taskislandackone" data-key="${esc(it.id)}" data-tip="标为已读" data-tip-pos="left" aria-label="标为已读">${ICONS.check||'✓'}</button>`
       :'';
     return `<div class="ti-row ${rowCls}">
-      <button type="button" class="ti-row-main" data-cmd="taskislandjump" data-key="${esc(it.id)}" data-island-kind="${esc(it.kind||'task')}" title="${esc(it.title||'未命名任务')}">
+      <button type="button" class="ti-row-main" data-cmd="taskislandjump" data-key="${esc(it.id)}" data-island-kind="${esc(it.kind||'task')}" title="${esc(it.title||appUiText('未命名任务'))}">
         <span class="ti-row-text">
-          <span class="ti-row-title truncate">${esc(it.title||'未命名任务')}</span>
+          <span class="ti-row-title truncate">${esc(it.title||appUiText('未命名任务'))}</span>
           <span class="ti-row-sub truncate">${esc(subLine)}</span>
         </span>
         <span class="ti-tag ${tagCls}">${esc(tagTxt)}</span>
@@ -6302,7 +6303,7 @@ function buildTaskIslandPopoverParts(snap){
   const sections=[];
   if(st.attention.length){
     sections.push(`<section class="ti-sec" data-section="attention">
-      <div class="ti-sec-head"><span class="ti-sec-label"><i class="tb-island-dot is-warn" aria-hidden="true"></i><span>待处理</span></span><span class="ti-sec-cnt">${st.attnCount}</span></div>
+      <div class="ti-sec-head"><span class="ti-sec-label"><i class="tb-island-dot is-warn" aria-hidden="true"></i><span>${appUiText('待处理')}</span></span><span class="ti-sec-cnt">${st.attnCount}</span></div>
       <div class="ti-sec-list">${st.attention.slice(0,16).map(it=>renderCard(it,'attention')).join('')}</div>
     </section>`);
   }
@@ -6314,7 +6315,7 @@ function buildTaskIslandPopoverParts(snap){
   }
   if(st.running.length){
     sections.push(`<section class="ti-sec" data-section="running">
-      <div class="ti-sec-head"><span class="ti-sec-label"><i class="tb-island-dot is-run" aria-hidden="true"></i><span>进行中</span></span><span class="ti-sec-cnt">${st.runCount}</span></div>
+      <div class="ti-sec-head"><span class="ti-sec-label"><i class="tb-island-dot is-run" aria-hidden="true"></i><span>${appUiText('进行中')}</span></span><span class="ti-sec-cnt">${st.runCount}</span></div>
       <div class="ti-sec-list">${st.running.slice(0,16).map(it=>renderCard(it,'running')).join('')}</div>
     </section>`);
   }
@@ -6331,7 +6332,7 @@ function buildTaskIslandPopoverParts(snap){
   const headInner=`<div class="ti-title"><i class="tb-island-dot ${headDot}" aria-hidden="true"></i><span>任务动态中心</span></div>
       <div class="ti-head-acts">
         ${hasMarkable?'<button type="button" class="ti-link" data-cmd="taskislandmarkall">全部已读</button>':''}
-        <button type="button" class="ti-close" data-cmd="taskislandclose" aria-label="关闭">${ICONS.close||'×'}</button>
+        <button type="button" class="ti-close" data-cmd="taskislandclose" aria-label="${appUiText('关闭')}">${ICONS.close||'×'}</button>
       </div>`;
   return {st,isNative,notchOn,notchTip,headInner,bodyHtml,footSummary,footRight};
 }
@@ -6628,7 +6629,7 @@ function _buildSettingsQuickMenuModel(){
   const kbEnabled=kbAll.filter(s=>s&&s.enabled).length;
   const ws=typeof botState!=='undefined'?botState.workspace:null;
   const pending=Number(ws?.pending_proposals_count??ws?.proposals?.filter(p=>p.status==='pending').length??0);
-  const kbBadge=kbEnabled>0?`${kbEnabled} 启用`:(kbAll.length>0?`${kbAll.length} 项`:'配置');
+  const kbBadge=kbEnabled>0?`${kbEnabled} 启用`:(kbAll.length>0?`${kbAll.length} 项`:appUiText('配置'));
 
   const vuState=(typeof window!=='undefined'&&window.VeecoAppUpdate?.getState)?window.VeecoAppUpdate.getState():null;
   const vuSt=vuState?.status||null;
@@ -6651,7 +6652,7 @@ function _buildSettingsQuickMenuModel(){
         :`<span class="ap-sqm-meta">v${esc(curVer)}</span>`));
 
   const connTone=String(_connLiveState.tone||'ok');
-  const connLbl=_connLiveState.tone==='ok'?'本机服务运行中':(_connLiveState.label||'连接中');
+  const connLbl=_connLiveState.tone==='ok'?'本机服务运行中':(_connLiveState.label||appUiText('连接中'));
   const platRaw=(typeof navigator!=='undefined'&&navigator?.platform)?String(navigator.platform):'';
   const platLbl=/linux/i.test(platRaw)?'Linux Desktop':(/win/i.test(platRaw)?'Windows Desktop':'macOS Desktop');
   const flyVerTitle=`Veeco v${hasUpd?latestVer:curVer}`;
@@ -6712,7 +6713,7 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     <div class="ap-sqm-head">
       <span class="ap-sqm-brand-badge" aria-hidden="true">${ICONS.logo}</span>
       <div class="ap-sqm-head-copy">
-        <div class="ap-sqm-head-title">Veeco 工作台</div>
+        <div class="ap-sqm-head-title">Veeco ${appUiText('工作台')}</div>
         <div class="ap-sqm-head-sub"><i class="conn-dot is-${esc(m.connTone)}" data-sqm-slot="conn-dot" aria-hidden="true"></i><span data-sqm-slot="conn-lbl">${esc(m.connLbl)}</span></div>
       </div>
       <span class="ap-sqm-ver-tag" data-sqm-slot="cur-ver">v${esc(m.curVer)}</span>
@@ -6721,7 +6722,7 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     <button type="button" class="ap-sqm-usage" data-cmd="opensettings" data-key="set-sec-usage">
       <div class="ap-sqm-usage-top">
         <span class="ap-sqm-ico" aria-hidden="true">${ICONS.barChart}</span>
-        <span class="ap-sqm-lbl">用量与额度</span>
+        <span class="ap-sqm-lbl">${appUiText('用量与额度')}</span>
         <span class="ap-sqm-trail" aria-hidden="true">${ICONS.chevronRight}</span>
       </div>
       <div class="ap-sqm-usage-kv"><span>近 30 天消耗</span><strong data-sqm-slot="usage-tokens">${esc(m.tokText)}</strong></div>
@@ -6738,11 +6739,11 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     <div class="ap-sqm-ctrl-row" data-sqm-ctrl="theme">
       <div class="ap-sqm-ctrl-lead is-static">
         <span class="ap-sqm-ico" data-sqm-slot="theme-ico" data-theme-key="${m.isDark?'dark':'light'}" aria-hidden="true">${m.isDark?ICONS.moon:ICONS.sun}</span>
-        <span class="ap-sqm-lbl">外观主题</span>
+        <span class="ap-sqm-lbl">${appUiText('外观主题')}</span>
       </div>
       <div class="ap-sqm-theme-seg" role="group" aria-label="外观主题模式">
-        <button type="button" class="ap-sqm-seg-btn${!m.isDark?' is-active':''}" data-cmd="settheme" data-key="light" aria-pressed="${!m.isDark}">${ICONS.sun}<span>浅色</span></button>
-        <button type="button" class="ap-sqm-seg-btn${m.isDark?' is-active':''}" data-cmd="settheme" data-key="dark" aria-pressed="${m.isDark}">${ICONS.moon}<span>暗色</span></button>
+        <button type="button" class="ap-sqm-seg-btn${!m.isDark?' is-active':''}" data-cmd="settheme" data-key="light" aria-pressed="${!m.isDark}">${ICONS.sun}<span>${appUiText('浅色')}</span></button>
+        <button type="button" class="ap-sqm-seg-btn${m.isDark?' is-active':''}" data-cmd="settheme" data-key="dark" aria-pressed="${m.isDark}">${ICONS.moon}<span>${appUiText('暗色')}</span></button>
       </div>
     </div>
     <div class="ap-sqm-sep" role="separator"></div>
@@ -6753,7 +6754,7 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     </button>
     <button type="button" class="ap-sqm-row" data-cmd="opensettings" data-key="set-sec-knowledge">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.book}</span>
-      <span class="ap-sqm-lbl">上下文与知识库</span>
+      <span class="ap-sqm-lbl">${appUiText('上下文与知识库')}</span>
       <span class="ap-sqm-meta" data-sqm-slot="kb-badge">${esc(m.kbBadge)}</span>
     </button>
     <button type="button" class="ap-sqm-row" data-cmd="connectmobile">
@@ -6770,7 +6771,7 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     </button>
     <button type="button" class="ap-sqm-row is-strong" data-cmd="opensettings" data-key="">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.settings}</span>
-      <span class="ap-sqm-lbl">全部设置…</span>
+      <span class="ap-sqm-lbl">${appUiText('全部设置…')}</span>
       <kbd class="ap-sqm-kbd">⌘,</kbd>
     </button>
   </div><span class="ap-sqm-gap-bridge" aria-hidden="true"></span>${flyoutHtml}`;
@@ -7035,11 +7036,11 @@ function renderOverviewArtifactListHtml(scopeLine){
   return filtered.slice(0,6).map(it=>`<div class="art-ov-row">
     <button type="button" class="art-ov-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}">
       ${artifactKindIcon(it.kind)}
-      <span class="art-ov-info"><strong class="truncate">${esc(it.name)}</strong><small class="truncate">${esc(it.task_title||'任务')} · ${esc(formatBytes(it.size))}</small></span>
+      <span class="art-ov-info"><strong class="truncate">${esc(it.name)}</strong><small class="truncate">${esc(it.task_title||appUiText('任务'))} · ${esc(formatBytes(it.size))}</small></span>
     </button>
     <div class="art-ov-acts">
-      <a class="icon-btn" href="${esc(it.download_url)}" download="${esc(it.name)}" title="下载">${ICONS.download}</a>
-      ${isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="在 Finder 显示">${ICONS.external}</button>`:''}
+      <a class="icon-btn" href="${esc(it.download_url)}" download="${esc(it.name)}" title="${appUiText('下载')}">${ICONS.download}</a>
+      ${isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="在 Finder ${appUiText('显示')}">${ICONS.external}</button>`:''}
     </div>
   </div>`).join('');
 }
@@ -7066,8 +7067,8 @@ async function toggleOverviewPopover(triggerEl=null){
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
   const runningN=(data?.tasks||[]).filter(t=>!t.archived_at&&(!scopeLine||t.line===scopeLine)&&t.status!=='done').length;
   const candN=(data?.candidates||[]).filter(c=>!c.archived_at&&(!scopeLine||c.line===scopeLine)).length;
-  const kindPills=[['','全部'],['table','表格'],['markdown','文档'],['code','代码'],['image','图片']];
-  const scopeTitle=scopeLine?lineName(scopeLine):'全部项目';
+  const kindPills=[['',appUiText('全部')],['table','表格'],['markdown','文档'],['code','代码'],['image',appUiText('图片')]];
+  const scopeTitle=scopeLine?lineName(scopeLine):appUiText('全部项目');
   const branchTag=ctx.root_path&&ctx.git_branch?`<span class="ctx-pill">${ICONS.branch}<span>${esc(ctx.git_branch)}</span></span>`:'';
   const pop=document.createElement('div');
   pop.id='apOverviewPopover';
@@ -7075,7 +7076,7 @@ async function toggleOverviewPopover(triggerEl=null){
   pop.setAttribute('role','dialog');
   pop.setAttribute('aria-label','项目总览与文件产物');
   pop.innerHTML=`<div class="ov-head">
-      <div class="ov-head-left"><strong>总览</strong><span class="ctx-pill">${esc(scopeTitle)}</span>${branchTag}</div>
+      <div class="ov-head-left"><strong>${appUiText('总览')}</strong><span class="ctx-pill">${esc(scopeTitle)}</span>${branchTag}</div>
       ${scopeLine?`<button type="button" class="ov-head-btn" data-cmd="linecfg" data-key="${esc(scopeLine)}" title="项目上下文设置">${ICONS.sliders}</button>`:''}
     </div>
     <div class="ov-group">
@@ -7625,21 +7626,21 @@ function tryAcceptFollowupTabSuggestion(el,e){
 function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();_followupHintCache.clear();_followupHintInflight.clear();_followupHintResolved.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;lastChatView=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxReviewState=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();clearTaskIslandFlash(false);closeTaskIslandPopover();closeSettingsQuickMenu();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();closeMsgActionsMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}if(typeof renderMobileTabbar==='function')renderMobileTabbar();const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-file','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;const navEl=$('#nav');if(navEl)navEl.hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
   if(onMacLoopback){
     setConnectionState('warn', '本机工作台', '点击重新进入本机桌面工作台');
-    root.innerHTML='<section class="login"><h1>在这台 Mac 上打开工作台</h1>'+hint('双击「打开电脑工作台.command」即可进入。')+button('重新进入','desktoplogin')+'</section>';return;
+    root.innerHTML='<section class="login"><h1>'+appUiText('在这台 Mac 上打开工作台')+'</h1>'+hint(appUiText('双击「打开电脑工作台.command」即可进入。'))+button(appUiText('重新进入'),'desktoplogin')+'</section>';return;
   }
-  root.innerHTML='<form class="login mc-login" id="pair"><h1>手动配对</h1>'+hint('请输入桌面上显示的配对码（15 分钟有效），或扫描局域网入口打开。')+field('配对码','code')+'<button class="primary mc-login-btn">配对</button><div class="error" role="alert"></div></form>';
+  root.innerHTML='<form class="login mc-login" id="pair"><h1>'+appUiText('手动配对')+'</h1>'+hint(appUiText('请输入桌面上显示的配对码（15 分钟有效），或扫描局域网入口打开。'))+field(appUiText('配对码'),'code')+'<button class="primary mc-login-btn">'+appUiText('配对')+'</button><div class="error" role="alert"></div></form>';
 }
 async function pair(code){await api('/api/pair',{code});await refresh();}
 const kbProviders={local:'本地文件',feishu:'飞书文档',dingtalk:'钉钉文档',web:'外部网页/腾讯文档'};
 const sourceNames={'lark-weekly':'飞书周报','lark-poll':'飞书会话',feishu:'飞书',dingtalk:'钉钉',wechat:'微信桥接',imap:'邮件',webhook:'Webhook',okr:'OKR'};
 const isImSource=s=>['lark-poll','lark-weekly','feishu','dingtalk','wechat'].includes(s.kind);
 function sourceCards(sources){
-  return '<div class="list">'+sources.map(s=>'<article class="card">'+chips(lineName(s.line),sourceNames[s.kind]||s.kind,s.enabled?s.health:'已停用')+'<h3>'+esc(s.name)+'</h3><p>'+esc(s.scope)+'</p>'+button(s.enabled?'停用':'启用','toggle',s.id)+'</article>').join('')+'</div>';
+  return '<div class="list">'+sources.map(s=>'<article class="card">'+chips(lineName(s.line),sourceNames[s.kind]||s.kind,s.enabled?s.health:'已停用')+'<h3>'+esc(s.name)+'</h3><p>'+esc(s.scope)+'</p>'+button(s.enabled?appUiText('停用'):appUiText('启用'),'toggle',s.id)+'</article>').join('')+'</div>';
 }
 function kbCards(){
   const sources=scoped(data.knowledge_sources||[]);
   if(!sources.length){
-    return '<div class="kb-empty-inline"><span>暂无知识源</span><small>点击上方「添加知识源」挂载本地文档、飞书知识库或网页参考资料，或在与 Bot 对话时直接发送文档链接接入</small></div>';
+    return `<div class="kb-empty-inline"><span>${appUiText('暂无知识源')}</span><small>点击上方「${appUiText('添加知识源')}」挂载本地文档、飞书知识库或网页参考资料，或在与 Bot 对话时直接发送文档链接接入</small></div>`;
   }
   const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
   const lineBindings=data?.knowledge_bindings?.lines||{};
@@ -7667,14 +7668,14 @@ function kbCards(){
       `<div class="kb-row-acts">`+
         `<button type="button" class="kb-mode-pill ${isLineShared?'is-shared':''}" data-cmd="kbtogglelineshare" data-key="${esc(s.id)}" title="${isLineShared?'当前项目会话与任务已共享，点击切回 @ 引用':'点击开启同项目共享（或在对话中 @ 一次自动共享）'}">${esc(shareLbl)}</button>`+
         (s.enabled?button('同步','kbrefresh',s.id,'btn-ghost btn-sm'):'')+
-        button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-ghost btn-sm')+
+        button(s.enabled?appUiText('停用'):appUiText('启用'),'kbenabled',s.id,'btn-ghost btn-sm')+
         (canWrite?button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-ghost btn-sm'):'')+
-        button('移除','kbremove',s.id,'btn-danger-ghost btn-sm')+
+        button(appUiText('移除'),'kbremove',s.id,'btn-danger-ghost btn-sm')+
       `</div>`+
     `</article>`;
   }).join('')+'</div>';
 }
-function form(id,body,submit,opts={}){const acts=opts.compact?'<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button><button type="submit" class="primary">'+esc(submit)+'</button></div>':'<button class="primary">'+esc(submit)+'</button>';return '<form id="'+id+'">'+body+acts+'</form>';}
+function form(id,body,submit,opts={}){const acts=opts.compact?`<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button><button type="submit" class="primary">`+esc(submit)+'</button></div>':'<button class="primary">'+esc(submit)+'</button>';return '<form id="'+id+'">'+body+acts+'</form>';}
 async function openConnectMobileModal(){
   const r=await api('/api/device/pair',{});
   const term=r.terminal||{};
@@ -7691,16 +7692,16 @@ async function openConnectMobileModal(){
   const isLive=Boolean(term.lan_listening&&lanUrl);
   const hasRemote=Boolean(remoteUrl);
   const lanStat=isLive
-    ?'<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>局域网</span>'
+    ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText('局域网')}</span>`
     :(lanUrl
       ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>局域网待确认</span>'
       :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>无局域网</span>');
   const remoteStat=isRelayRemote
     ?(relayConnected
-      ?'<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>云中继</span>'
+      ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText('云中继')}</span>`
       :'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>云中继连接中</span>')
     :(hasRemote
-      ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${isTsRemote?'Tailscale':'远程'}</span>`
+      ?`<span class="connect-stat is-ok"><i class="connect-stat-dot" aria-hidden="true"></i>${isTsRemote?'Tailscale':appUiText('远程')}</span>`
       :(relayEnabled
         ?'<span class="connect-stat is-warn"><i class="connect-stat-dot" aria-hidden="true"></i>云中继待连通</span>'
         :'<span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>仅局域网</span>'));
@@ -7732,8 +7733,8 @@ async function openConnectMobileModal(){
   const footer='<div class="modal-actions connect-footer">'
     +copyLinkBtn
     +'<div class="connect-footer-right">'
-      +'<button type="button" class="btn-ghost" data-cmd="connectmobile">刷新</button>'
-      +'<button type="button" class="primary" data-close-modal="1">完成</button>'
+      +`<button type="button" class="btn-ghost" data-cmd="connectmobile">${appUiText('刷新')}</button>`
+      +`<button type="button" class="primary" data-close-modal="1">${appUiText('完成')}</button>`
     +'</div>'
     +'</div>';
   show('连接手机端',statusBar+qrHtml+codeRow+footer,{qr:true});
@@ -7796,31 +7797,31 @@ function toggleHostSwitcherPopover(triggerEl){
         <strong>${selfName}</strong>
         <small>本机宿主 · 全部工作线</small>
       </span>
-      <span class="host-pop-tag">${!activePeerId?'当前':'切换'}</span>
+      <span class="host-pop-tag">${!activePeerId?appUiText('当前'):appUiText('切换')}</span>
     </button>
     ${(peersList||[]).map(p=>{
       const isAct=activePeerId===p.id;
       const isOnline=p.status==='online';
       const dotCls=isOnline?'is-ok':(p.status==='unauthorized'?'is-warn':'is-off');
-      const chTxt=p.active_channel==='lan'?'局域网':(p.active_channel==='relay'?'云中继':(p.active_channel==='remote'?'Tailscale':'离线'));
-      const scopeTxt=p.access_scope==='lines'?`协作线 (${(p.allowed_lines||[]).join(', ')||'受限'})`:'全部工作线';
+      const chTxt=p.active_channel==='lan'?appUiText('局域网'):(p.active_channel==='relay'?appUiText('云中继'):(p.active_channel==='remote'?'Tailscale':appUiText('离线')));
+      const scopeTxt=p.access_scope==='lines'?`协作线 (${(p.allowed_lines||[]).join(', ')||'受限'})`:appUiText('全部工作线');
       const latTxt=isOnline&&p.last_latency_ms?` · ${p.last_latency_ms}ms`:'';
-      const runBadge=Number(p.running_count||0)>0?`<span class="host-pop-stat">${p.running_count} 运行</span>`:'';
-      const attnBadge=Number(p.attention_count||0)>0?`<span class="host-pop-stat is-warn">${p.attention_count} 待拍板</span>`:'';
+      const runBadge=Number(p.running_count||0)>0?`<span class="host-pop-stat">${p.running_count} ${appUiText('运行')}</span>`:'';
+      const attnBadge=Number(p.attention_count||0)>0?`<span class="host-pop-stat is-warn">${p.attention_count} ${appUiText('待拍板')}</span>`:'';
       return `<button type="button" class="host-pop-row ${isAct?'is-active':''}" data-cmd="switchpeer" data-key="${esc(p.id)}">
         <span class="host-pop-dot ${dotCls}" aria-hidden="true"></span>
         <span class="host-pop-main">
           <strong>${esc(p.name)}</strong>
           <small>${esc(chTxt)}${esc(latTxt)} · ${esc(scopeTxt)}</small>
         </span>
-        <span class="host-pop-badges">${attnBadge}${runBadge}<span class="host-pop-tag">${isAct?'当前':'进入'}</span></span>
+        <span class="host-pop-badges">${attnBadge}${runBadge}<span class="host-pop-tag">${isAct?appUiText('当前'):'进入'}</span></span>
       </button>`;
     }).join('')}`;
   const attnHtml=attnItems.length
     ?`<div class="host-pop-sec">跨电脑待拍板 (${attnItems.length})</div>
       <div class="host-pop-attn-list">
         ${attnItems.slice(0,6).map(it=>`<button type="button" class="host-pop-attn-item" data-cmd="peerjumpitem" data-key="${esc(it.peer_id)}:${esc(it.kind==='candidate'?'candidate':'task')}:${esc(it.id)}">
-          <span class="host-pop-attn-head"><span class="host-pop-peer-chip">${esc(it.peer_name)}</span><span class="host-pop-attn-badge">${esc(it.badge||'待处理')}</span></span>
+          <span class="host-pop-attn-head"><span class="host-pop-peer-chip">${esc(it.peer_name)}</span><span class="host-pop-attn-badge">${esc(it.badge||appUiText('待处理'))}</span></span>
           <strong class="truncate">${esc(it.title)}</strong>
           ${(it.question||it.reason)?`<small class="truncate">${esc(it.question||it.reason)}</small>`:''}
         </button>`).join('')}
@@ -7876,12 +7877,12 @@ async function openScopedPairModal(){
     :'';
   const linesChecklist=collabLines.length
     ?`<div id="scopedPairLinesWrap" class="peer-lines-box" hidden>
-        <div class="peer-lines-title">勾选允许同事访问的项目工作线（自动排除「个人工作」）</div>
+        <div class="peer-lines-title">勾选允许同事访问的项目工作线（自动排除「${appUiText('个人工作')}」）</div>
         <div class="peer-lines-grid">
           ${collabLines.map((l,i)=>`<label class="peer-line-chk"><input type="checkbox" name="pair_line" value="${esc(l.id)}" ${i===0?'checked':''}><span>${esc(l.name||l.id)}</span></label>`).join('')}
         </div>
       </div>`
-    :`<p id="scopedPairLinesWrap" class="hint" hidden>当前尚无非「个人工作」的项目工作线，请先新建项目工作线后再生成同事协作码。</p>`;
+    :`<p id="scopedPairLinesWrap" class="hint" hidden>当前尚无非「${appUiText('个人工作')}」的项目工作线，请先新建项目工作线后再生成同事协作码。</p>`;
   const bodyHtml=`
     <div class="peer-modal-body">
       <label class="field"><span>授权模式</span>${scopePicker}</label>
@@ -7927,9 +7928,9 @@ async function openScopedPairModal(){
             ${r.app_pair_uri?`<div class="connect-code-bar">
               <span class="connect-code-label">一键互联链接</span>
               <code class="mono truncate peer-uri-preview">${esc(r.app_pair_uri)}</code>
-              <button type="button" class="btn-ghost btn-sm" data-copy-val="${esc(r.app_pair_uri)}">复制链接</button>
+              <button type="button" class="btn-ghost btn-sm" data-copy-val="${esc(r.app_pair_uri)}">${appUiText('复制链接')}</button>
             </div>`:''}
-            <p class="hint">15 分钟内单次有效。对方在 Veeco「连接其他电脑」或手机 App 中粘贴链接/配对码即可连入。</p>`;
+            <p class="hint">15 分钟内单次有效。对方在 Veeco「${appUiText('连接其他电脑')}」或手机 App 中粘贴链接/配对码即可连入。</p>`;
         }
       }catch(err){
         toast(err?.message||'生成配对码失败');
@@ -7953,7 +7954,7 @@ async function openConnectPeerModal(prefillUri=''){
       ${DiscHtml}
       <label class="field">
         <span>配对链接或对端地址</span>
-        <input id="peerConnectAddrInp" name="address" value="${esc(prefillUri||'')}" placeholder="粘贴 veeco://pair?... 链接，或填局域网 IP / Tailscale 地址" autocomplete="off">
+        <input id="peerConnectAddrInp" name="address" value="${esc(prefillUri||'')}" placeholder="${appUiText('粘贴')} veeco://pair?... 链接，或填局域网 IP / Tailscale 地址" autocomplete="off">
       </label>
       <label class="field">
         <span>一次性配对码 <small class="peer-opt-hint">已粘贴完整 veeco://pair 链接可留空</small></span>
@@ -7969,7 +7970,7 @@ async function openConnectPeerModal(prefillUri=''){
         </span>
       </label>
     </div>`;
-  show('连接其他电脑',form('connectPeerForm',bodyHtml,'立即连接',{compact:true}),{peerModal:true});
+  show(appUiText('连接其他电脑'),form('connectPeerForm',bodyHtml,'立即连接',{compact:true}),{peerModal:true});
   document.querySelectorAll('[data-fill-peer-lan]').forEach(btn=>{
     btn.addEventListener('click',()=>{
       const aInp=document.getElementById('peerConnectAddrInp');
@@ -8020,7 +8021,7 @@ async function openConnectPeerModal(prefillUri=''){
 }
 
 function openRenameModal(kind,id,currentTitle,modalTitle,placeholder,maxLen=180){
-  show(modalTitle,form('renameform',field('名称','title',currentTitle||'',false,false,placeholder||'输入新名称…'),'保存',{compact:true}),{compact:true});
+  show(modalTitle,form('renameform',field(appUiText('名称'),'title',currentTitle||'',false,false,placeholder||'输入新名称…'),appUiText('保存'),{compact:true}),{compact:true});
   const f=document.getElementById('renameform');
   if(f){
     f.dataset.kind=kind;
@@ -8070,7 +8071,7 @@ function openItemMenu(itemKey,triggerEl){
   const isPinned=Boolean(item.pinned_at);
   const isLive=kind==='task'&&['running','queued','publishing','remote'].includes(item.status);
   const archivable=kind!=='task'||['done','blocked','paused','waiting'].includes(item.status);
-  const pinLabel=isPinned?'取消置顶':(kind==='thread'?'置顶会话':(kind==='candidate'?'置顶条目':'置顶任务'));
+  const pinLabel=isPinned?appUiText('取消置顶'):(kind==='thread'?'置顶会话':(kind==='candidate'?'置顶条目':'置顶任务'));
   const renameLabel=kind==='thread'?'重命名会话':(kind==='candidate'?'重命名待确认项':'重命名任务');
   const delLabel=kind==='thread'?'删除会话':(kind==='candidate'?'删除待确认项':(isArchived?'永久删除':(isLive?'中止并删除任务':'删除任务')));
   const items=[];
@@ -8140,10 +8141,10 @@ function openOrgMenu(lineId,triggerEl){
   const revealLabel=window.apliotNative?.revealInFolder?'在 Finder 中显示':'复制目录路径';
   const runningN=(data?.tasks||[]).filter(t=>!t.archived_at&&t.line===lineId&&['queued','running','waiting','remote'].includes(t.status)).length;
   menu.innerHTML=
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="line:${esc(lineId)}">${isPinned?ICONS.pinOff:ICONS.pin}<span>${isPinned?'取消置顶':'置顶项目'}</span></button>`+
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="line:${esc(lineId)}">${isPinned?ICONS.pinOff:ICONS.pin}<span>${isPinned?appUiText('取消置顶'):'置顶项目'}</span></button>`+
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameorg" data-key="${esc(lineId)}">${ICONS.compose}<span>重命名项目</span></button>`+
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copyorgname" data-key="${esc(lineId)}">${ICONS.copy}<span>复制项目名称</span></button>`+
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="linecfg" data-key="${esc(lineId)}">${ICONS.sliders}<span>项目设置</span></button>`+
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="linecfg" data-key="${esc(lineId)}">${ICONS.sliders}<span>${appUiText('项目设置')}</span></button>`+
     (dirPath?`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="revealorgdir" data-key="${esc(lineId)}">${ICONS.folder}<span>${revealLabel}</span></button>`:'')+
     (runningN?`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stopline" data-key="${esc(lineId)}">${ICONS.stopCircle}<span>停止进行中任务 (${runningN})</span></button>`:'')+
     (!isPersonal?`<div class="ap-org-menu-sep" role="separator"></div><button type="button" class="ap-org-menu-item is-danger" role="menuitem" data-cmd="deleteorg" data-key="${esc(lineId)}">${ICONS.trash||ICONS.close}<span>删除项目</span></button>`:'');
@@ -8192,11 +8193,11 @@ function openOrgViewSubmenu(subKey,rowEl){
   }else if(subKey==='projectSort'){
     html=[['default','默认顺序'],['recent','按最近活跃'],['name','按名称 A–Z']].map(([v,lbl])=>radioRow('sbviewset','projectSort:'+v,lbl,sbView.projectSort===v)).join('');
   }else if(subKey==='statusFilter'){
-    html=[['all','全部'],['attention','仅需关注'],['active','仅进行中'],['threads','仅对话会话']].map(([v,lbl])=>radioRow('sbviewset','statusFilter:'+v,lbl,sbView.statusFilter===v)).join('');
+    html=[['all',appUiText('全部')],['attention','仅需关注'],['active','仅进行中'],['threads','仅对话会话']].map(([v,lbl])=>radioRow('sbviewset','statusFilter:'+v,lbl,sbView.statusFilter===v)).join('');
   }else if(subKey==='scope'){
     const curProj=sbView.projectFilter||'';
     const linesList=(data?.lines||[]).map(l=>radioRow('sbviewset','projectFilter:'+l.id,l.name,curProj===l.id)).join('');
-    html=radioRow('sbviewset','projectFilter:','全部项目',!curProj)+(linesList?`<div class="ap-org-menu-sep" role="separator"></div>${linesList}`:'');
+    html=radioRow('sbviewset','projectFilter:',appUiText('全部项目'),!curProj)+(linesList?`<div class="ap-org-menu-sep" role="separator"></div>${linesList}`:'');
   }
   if(!html)return;
   sub.innerHTML=html;
@@ -8223,11 +8224,11 @@ function openOrgViewMenu(triggerEl){
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
   if(typeof hideApTooltip==='function')hideApTooltip();
-  const groupLabels={flat:'最近任务',project:'按项目'};
+  const groupLabels={flat:appUiText('最近任务'),project:'按项目'};
   const itemSortLabels={updated:'最近更新',status:'按状态'};
   const projSortLabels={default:'默认顺序',recent:'最近活跃',name:'按名称'};
-  const filterLabels={all:'全部',attention:'需关注',active:'进行中',threads:'仅会话'};
-  const scopeLabel=sbView.projectFilter?lineName(sbView.projectFilter):'全部项目';
+  const filterLabels={all:appUiText('全部'),attention:'需关注',active:appUiText('进行中'),threads:'仅会话'};
+  const scopeLabel=sbView.projectFilter?lineName(sbView.projectFilter):appUiText('全部项目');
   const allLines=data?.lines||[];
   const anyExpanded=allLines.some(l=>!collapsedOrgs.has(l.id));
   const isFlat=sbView.groupBy==='flat';
@@ -8238,16 +8239,16 @@ function openOrgViewMenu(triggerEl){
   menu.className='ap-org-menu ap-view-menu';
   menu.setAttribute('role','menu');
   menu.innerHTML=
-    subRow('groupBy','视图模式',groupLabels[sbView.groupBy]||'最近任务')+
+    subRow('groupBy','视图模式',groupLabels[sbView.groupBy]||appUiText('最近任务'))+
     subRow('itemSort','条目排序',itemSortLabels[sbView.itemSort]||'最近更新')+
     (isFlat?'':subRow('projectSort','项目排序',projSortLabels[sbView.projectSort]||'默认顺序'))+
     `<div class="ap-org-menu-sep" role="separator"></div>`+
-    subRow('statusFilter','状态筛选',filterLabels[sbView.statusFilter]||'全部')+
+    subRow('statusFilter','状态筛选',filterLabels[sbView.statusFilter]||appUiText('全部'))+
     subRow('scope','项目筛选',scopeLabel)+
     `<button type="button" class="ap-org-menu-item" role="menuitemcheckbox" aria-checked="${Boolean(sbView.archivedOnly)}" data-cmd="sbviewtoggle" data-key="archivedOnly"><span>仅看已归档</span><span class="ap-view-check">${sbView.archivedOnly?ICONS.check:''}</span></button>`+
     `<div class="ap-org-menu-sep" role="separator"></div>`+
     (isFlat
-      ?`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="line"><span>新建或导入项目</span></button>`
+      ?`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="line"><span>${appUiText('新建或导入项目')}</span></button>`
       :`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${anyExpanded?'sbcollapseall':'sbexpandall'}" ${!allLines.length?'disabled':''}><span>${anyExpanded?'全部折叠':'全部展开'}</span></button>`)+
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sbviewreset" ${resetDisabled?'disabled':''}><span>重置默认视图</span></button>`;
   document.body.appendChild(menu);
@@ -8296,7 +8297,7 @@ function openSessionMenu(triggerEl){
       const isPinnedTask=Boolean(task.pinned_at);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="task" data-key="${esc(task.id)}">${ICONS.external}<span>独立阅读视图</span></button>`);
       if(!task.archived_at){
-        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="task:${esc(task.id)}">${isPinnedTask?ICONS.pinOff:ICONS.pin}<span>${isPinnedTask?'取消置顶':'置顶任务'}</span></button>`);
+        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="task:${esc(task.id)}">${isPinnedTask?ICONS.pinOff:ICONS.pin}<span>${isPinnedTask?appUiText('取消置顶'):'置顶任务'}</span></button>`);
       }
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="task:${esc(task.id)}">${ICONS.compose}<span>重命名任务</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(task.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
@@ -8316,7 +8317,7 @@ function openSessionMenu(triggerEl){
       if(hasDel){
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sessiontrace" data-key="${esc(task.id)}">${ICONS.clock}<span>查看执行过程与依据校验</span></button>`);
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copy" data-key="${esc(task.id)}">${ICONS.copy}<span>复制正文</span></button>`);
-        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="">${ICONS.download}<span>下载 .md</span></button>`);
+        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="">${ICONS.download}<span>${appUiText('下载')} .md</span></button>`);
       }
       if(task.archived_at){
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="unarchive" data-key="task:${esc(task.id)}">${ICONS.restore}<span>恢复显示</span></button>`);
@@ -8328,7 +8329,7 @@ function openSessionMenu(triggerEl){
       const isPinnedCand=Boolean(cand.pinned_at);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="page" data-key="today">${ICONS.inbox}<span>我的待办</span></button>`);
       if(!cand.archived_at){
-        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="candidate:${esc(cand.id)}">${isPinnedCand?ICONS.pinOff:ICONS.pin}<span>${isPinnedCand?'取消置顶':'置顶条目'}</span></button>`);
+        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="candidate:${esc(cand.id)}">${isPinnedCand?ICONS.pinOff:ICONS.pin}<span>${isPinnedCand?appUiText('取消置顶'):'置顶条目'}</span></button>`);
       }
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="candidate:${esc(cand.id)}">${ICONS.compose}<span>重命名待确认项</span></button>`);
       if(cand.archived_at){
@@ -8343,7 +8344,7 @@ function openSessionMenu(triggerEl){
     if(activeThread?.id&&!activeThread.isDraft){
       const isPinnedThread=Boolean(activeThread.pinned_at||(data?.agent_threads||[]).find(x=>x.id===activeThread.id)?.pinned_at);
       if(!activeThread.archived_at){
-        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="thread:${esc(activeThread.id)}">${isPinnedThread?ICONS.pinOff:ICONS.pin}<span>${isPinnedThread?'取消置顶':'置顶会话'}</span></button>`);
+        items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="togglepin" data-key="thread:${esc(activeThread.id)}">${isPinnedThread?ICONS.pinOff:ICONS.pin}<span>${isPinnedThread?appUiText('取消置顶'):'置顶会话'}</span></button>`);
       }
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="thread:${esc(activeThread.id)}">${ICONS.compose}<span>重命名会话</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="thread:${esc(activeThread.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
@@ -8514,7 +8515,7 @@ function openMsgActionsMenu(rawKey,triggerEl){
   const hasTrace=Boolean(detailObj?.delivery||taskObj?.delivery||(detailObj?.steps||[]).length||(detailObj?.events||[]).length);
   const items=[
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="forkturn" data-key="${esc(taskId)}:${roundNo}">${ICONS.fork}<span>从此节点开新分支</span></button>`,
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="${esc(taskId)}">${ICONS.download}<span>下载 .md</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="${esc(taskId)}">${ICONS.download}<span>${appUiText('下载')} .md</span></button>`,
     ...(hasTrace?[`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sessiontrace" data-key="${esc(taskId)}">${ICONS.clock}<span>执行过程与依据校验</span></button>`]:[]),
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="uploadartifact" data-key="${esc(taskId)}">${ICONS.folder}<span>上传文件到任务目录</span></button>`,
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(taskId)}">${ICONS.calendarCheck}<span>关联定时任务</span></button>`,
@@ -8682,7 +8683,7 @@ function _openWebFolderContextModal(scope){
       </label>
       <div class="hint">提交消息时会随上下文附带该目录路径，供执行 Agent 直接读取分析。</div>
       <div class="form-foot">
-        <button type="button" class="btn-ghost" data-cmd="closemodal">取消</button>
+        <button type="button" class="btn-ghost" data-cmd="closemodal">${appUiText('取消')}</button>
         <button type="submit" class="primary">添加目录</button>
       </div>
     </form>
@@ -8797,7 +8798,7 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
     document.getElementById('officeOmniDock')?.classList.add('is-focused');
   }
   const activeBrowser=_activeBrowserPageInfoSync();
-  const browserBadge=activeBrowser?'当前页':'打开';
+  const browserBadge=activeBrowser?'当前页':appUiText('打开');
   const items=[];
   const isBotPlus=(page==='bot'||page==='today')&&cleanScope==='agent';
   const isMobPlus=typeof isMobileViewport==='function'&&isMobileViewport();
@@ -8810,7 +8811,7 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:actions">${ICONS.slashBox}<span>快捷指令</span><em class="ap-ctx-item-badge">/</em></button>`);
     if(isMobPlus){
       const execBtn=document.querySelector('#agentForm [data-picker-trigger="agentExecAgent"]');
-      const rawExecLbl=String(execBtn?.textContent||'').replace(/\s+/g,' ').trim()||'自动调度';
+      const rawExecLbl=String(execBtn?.textContent||'').replace(/\s+/g,' ').trim()||appUiText('自动调度');
       items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
       items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="botmobexecpicker" data-key="">${ICONS.cpu||ICONS.spark}<span>模型与推理档位</span><em class="ap-ctx-item-badge truncate">${esc(rawExecLbl.slice(0,18))}</em></button>`);
     }
@@ -8820,17 +8821,17 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
   items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:folder">${ICONS.folder}<span>文件夹</span></button>`);
   items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:mentions">${ICONS.atSign}<span>引用</span></button>`);
   items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:actions">${ICONS.slashBox}<span>快捷指令</span></button>`);
-  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:browser">${ICONS.globe}<span>浏览器</span><em class="ap-ctx-item-badge ${activeBrowser?'is-live':''}">${esc(browserBadge)}</em></button>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:browser">${ICONS.globe}<span>${appUiText('浏览器')}</span><em class="ap-ctx-item-badge ${activeBrowser?'is-live':''}">${esc(browserBadge)}</em></button>`);
   if(cleanScope==='agent'){
     const g=groups();
     const hasThread=Boolean(activeThread?.id&&!activeThread.isDraft);
     items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="new" data-key="">${ICONS.compose}<span>表单交办</span></button>`);
-    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${hasThread?'schedfromsession':'schednew'}" data-key="${hasThread?'thread:'+esc(activeThread.id):''}">${ICONS.calendarCheck}<span>${hasThread?'关联定时任务':'新建定时任务'}</span></button>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${hasThread?'schedfromsession':'schednew'}" data-key="${hasThread?'thread:'+esc(activeThread.id):''}">${ICONS.calendarCheck}<span>${hasThread?'关联定时任务':appUiText('新建定时任务')}</span></button>`);
     items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="candidates">${ICONS.inbox}<span>待我确认 (${g.candidates.length})</span></button>`);
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="blocked">${ICONS.alert}<span>例外停靠 (${g.blocked.length})</span></button>`);
-    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="done">${ICONS.check}<span>已交付 (${g.done.length})</span></button>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="done">${ICONS.check}<span>${appUiText('已交付')} (${g.done.length})</span></button>`);
     items.push(`<div class="ap-org-menu-sep desktop-only" role="separator"></div>`);
     items.push(`<button type="button" class="ap-org-menu-item desktop-only" role="menuitem" data-cmd="tbrightpanel" data-key="">${ICONS.sidebar}<span>项目上下文面板</span></button>`);
   }
@@ -8904,13 +8905,13 @@ function renderLineImportPanel(opts={}){
   }
   if(lineModalState.error){
     host.innerHTML=`<div class="line-imp-state is-err">${esc(lineModalState.error)}</div>`+
-      `<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button><span></span></div>`;
+      `<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">${appUiText('重新扫描')}</button><span></span></div>`;
     return;
   }
   const items=lineModalState.items||[];
   if(!items.length){
-    host.innerHTML='<div class="line-imp-state">暂未在本机 Claude Code、Codex 或 Antigravity 中发现可导入项目目录。<br><small>也可直接切回「新建项目」或在新会话中直接提及项目路径。</small></div>'+
-      '<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button><span></span></div>';
+    host.innerHTML=`<div class="line-imp-state">暂未在本机 Claude Code、Codex 或 Antigravity 中发现可导入项目目录。<br><small>也可直接切回「${appUiText('新建项目')}」或在新会话中直接提及项目路径。</small></div>`+
+      `<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">${appUiText('重新扫描')}</button><span></span></div>`;
     return;
   }
   const prevList=host.querySelector('.line-imp-list');
@@ -8921,7 +8922,7 @@ function renderLineImportPanel(opts={}){
         <div class="line-imp-search-wrap">
           <span class="line-imp-search-ico" aria-hidden="true">${ICONS.search}</span>
           <input id="lineImpSearch" type="text" autocomplete="off" spellcheck="false" placeholder="搜索项目名、路径、分支或来源（如 codex / claude）…" value="${esc(lineModalState.query||'')}">
-          <button type="button" class="line-imp-search-clear" data-cmd="clearimpsearch" aria-label="清空搜索" ${lineModalState.query?'':'hidden'}>×</button>
+          <button type="button" class="line-imp-search-clear" data-cmd="clearimpsearch" aria-label="${appUiText('清空搜索')}" ${lineModalState.query?'':'hidden'}>×</button>
         </div>
         <div class="line-imp-meta" id="lineImpMeta"></div>
       </div>
@@ -8947,7 +8948,7 @@ function renderLineImportPanel(opts={}){
     metaEl.innerHTML=
       `<span class="line-imp-count">${countLabel}</span>`+
       (selectableVis.length?`<button type="button" class="line-imp-meta-btn" data-cmd="toggleimpall">${allVisChecked?'取消当前':'全选当前'}</button>`:'')+
-      (selCount?`<button type="button" class="line-imp-meta-btn" data-cmd="clearimpsel">清空 (${selCount})</button>`:'');
+      (selCount?`<button type="button" class="line-imp-meta-btn" data-cmd="clearimpsel">${appUiText('清空')} (${selCount})</button>`:'');
   }
 
   const listHost=host.querySelector('#lineImpListHost');
@@ -8982,7 +8983,7 @@ function renderLineImportPanel(opts={}){
   if(footEl){
     footEl.innerHTML=
       `<div class="line-imp-foot-l">
-        <button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button>
+        <button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">${appUiText('重新扫描')}</button>
         ${selCount?`<span class="line-imp-foot-hint">已选 ${selCount} 项</span>`:''}
       </div>
       <button type="button" class="primary" data-cmd="importprojects" ${selCount?'':'disabled'}>${selCount?`导入所选项目 (${selCount})`:'请选择要导入的项目'}</button>`;
@@ -9001,7 +9002,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
     ?`<div class="line-ctx-docs">${ctx.doc_files.map(d=>`<span class="chip">${esc(d.name)}</span>`).join('')}</div>`
     :'';
   const metaHeader=isEdit
-    ?`<div class="line-ctx-meta"><div class="line-ctx-meta-top">${branchChip}<button type="button" class="btn-sm btn-ghost" data-cmd="openlinekb" data-key="${esc(existingLine.id)}">知识库</button></div>${docsChips}</div>`
+    ?`<div class="line-ctx-meta"><div class="line-ctx-meta-top">${branchChip}<button type="button" class="btn-sm btn-ghost" data-cmd="openlinekb" data-key="${esc(existingLine.id)}">${appUiText('知识库')}</button></div>${docsChips}</div>`
     :'';
   const activeTab=(!isEdit&&initialTab==='import')?'import':'manual';
   lineModalState.tab=activeTab;
@@ -9013,7 +9014,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
     :{};
   const tabBar=!isEdit
     ?`<div class="lw-wizard-tabs line-modal-tabs" role="tablist" aria-label="项目创建方式">
-        <button type="button" role="tab" aria-selected="${activeTab==='manual'?'true':'false'}" class="lw-wizard-tab ${activeTab==='manual'?'is-active':''}" data-cmd="linemodaltab" data-key="manual">新建项目</button>
+        <button type="button" role="tab" aria-selected="${activeTab==='manual'?'true':'false'}" class="lw-wizard-tab ${activeTab==='manual'?'is-active':''}" data-cmd="linemodaltab" data-key="manual">${appUiText('新建项目')}</button>
         <button type="button" role="tab" aria-selected="${activeTab==='import'?'true':'false'}" class="lw-wizard-tab ${activeTab==='import'?'is-active':''}" data-cmd="linemodaltab" data-key="import">从 Claude / Codex / Antigravity 导入</button>
       </div>`
     :'';
@@ -9036,7 +9037,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
     })
     :select('项目默认模型','default_agent',[['','跟随全局（未指定）'],...agentPairs]);
   const defModelRow=`<div class="line-default-model-field">`+
-    `<span class="line-default-model-label">默认模型</span>`+
+    `<span class="line-default-model-label">${appUiText('默认模型')}</span>`+
     `<div class="line-default-model-row">${defModelPickerHtml}`+
       `<button type="button" id="lineDefaultClearBtn" class="btn-ghost btn-sm line-default-model-clear" data-cmd="clearlinedefault"${lineModalState.defaultAgent?'':' hidden'}>恢复跟随全局</button>`+
     `</div>`+
@@ -9051,7 +9052,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
   const instField=field('项目补充规则（选填）','instructions',ctx.instructions||'',true,false,'例如：修改前先运行单元测试，回答使用中文…');
   const profileField=field('项目定位（可选，供总 Bot 区分项目）','routing_brief',ctx.routing_brief||'',false,false,'一句话说明负责的产品和业务，请勿填入隐私或凭据');
   const advHtml=`<details class="line-ctx-adv"><summary>高级规则（默认并发，按需填写）</summary><div class="line-ctx-adv-body">${modePicker}${autoDocsCheck}${instField}</div></details>`;
-  const formHtml=form('lineform',field('项目名称','name',existingLine?.name||'',false,false,'例如：veeco、产品研发（选目录可自动命名）')+dirRow+profileField+defModelRow+advHtml,isEdit?'保存设置':'创建',{compact:true});
+  const formHtml=form('lineform',field('项目名称','name',existingLine?.name||'',false,false,'例如：veeco、产品研发（选目录可自动命名）')+dirRow+profileField+defModelRow+advHtml,isEdit?appUiText('保存设置'):appUiText('创建'),{compact:true});
   const manualPane=`<div id="lineManualPane" ${activeTab==='import'?'hidden':''}>${metaHeader}${formHtml}</div>`;
   const importPane=!isEdit?`<div id="lineImportPanel" class="line-imp-panel" ${activeTab==='import'?'':'hidden'}></div>`:'';
   const title=isEdit?`项目设置 · ${existingLine.name}`:'新建或导入项目';
@@ -9076,7 +9077,7 @@ function editCandidate(c){
   show('编辑候选',form('editform',org(c.line)+field('任务名称','title',c.title)+field('交办内容或原文','body',c.body,true)+
     select('交付流程','flow',Object.entries(flows))+field('验收条件','criteria',c.criteria,true)+
     select('执行者','agent',agentPairs)+select('验收者','reviewer',agentPairs)+
-    select('授权交付目标','target',[['','本工作台'],...data.targets.filter(t=>t.line===c.line).map(t=>[t.id,t.name])]),'保存修改'));
+    select('授权交付目标','target',[['','本工作台'],...data.targets.filter(t=>t.line===c.line).map(t=>[t.id,t.name])]),appUiText('保存修改')));
   const f=$('#editform');f.dataset.key=c.id;f.dataset.version=c.version;
   for(const name of ['flow','agent','reviewer','target'])setVal(name,c[name]||'');
 }
@@ -9140,17 +9141,17 @@ function openScheduleModal(opts={}){
 
   const ruleCard=`<div class="sched-rule-card">
     ${_schedulePickerRow('重复',inlineSelect('repeat_kind','重复周期',[
-      ['once','一次性'],['hourly','每小时'],['daily','每天'],['weekly','每周'],['monthly','每月'],['custom','自定义 Cron'],
+      ['once','一次性'],['hourly','每小时'],['daily','每天'],['weekly',appUiText('每周')],['monthly',appUiText('每月')],['custom','自定义 Cron'],
     ]))}
     ${_schedulePickerRow('日期',typeof richDatePicker==='function'
       ?richDatePicker({id:'apDate_sched_once_date',name:'once_date',title:'执行日期',ariaLabel:'执行日期',value:initOnceDate,placeholder:'选择日期',align:'right',clearable:false,extraClass:'sched-inline-date',btnClass:'sched-date-btn'})
       :`<input class="sched-native-dt" type="date" name="once_date" value="${esc(initOnceDate)}">`,'once_date')}
-    ${_schedulePickerRow('时间',`<input class="sched-native-dt" type="time" name="once_time" value="${esc(initOnceTime)}">`,'once_time')}
+    ${_schedulePickerRow(appUiText('时间'),`<input class="sched-native-dt" type="time" name="once_time" value="${esc(initOnceTime)}">`,'once_time')}
     ${_schedulePickerRow('频率',inlineSelect('interval_hours','每小时间隔',[['1','每 1 小时'],['2','每 2 小时'],['3','每 3 小时'],['4','每 4 小时'],['6','每 6 小时'],['8','每 8 小时'],['12','每 12 小时']]),'hourly_iv')}
     ${_schedulePickerRow('触发分钟',inlineSelect('hourly_minute','每小时触发分钟',[['0',':00 整点'],['15',':15'],['30',':30'],['45',':45']]),'hourly_min')}
     ${_schedulePickerRow('星期',inlineSelect('weekday','每周执行日',[['1','周一'],['2','周二'],['3','周三'],['4','周四'],['5','周五'],['6','周六'],['7','周日']]),'weekly_wd')}
     ${_schedulePickerRow('每月日期',inlineSelect('day_of_month','每月执行日',Array.from({length:31},(_,i)=>[String(i+1),`每月 ${i+1} 日`])),'monthly_dom')}
-    ${_schedulePickerRow('时间',`<input class="sched-native-dt" type="time" name="time_of_day" value="${esc(initTime)}">`,'time_of_day')}
+    ${_schedulePickerRow(appUiText('时间'),`<input class="sched-native-dt" type="time" name="time_of_day" value="${esc(initTime)}">`,'time_of_day')}
     ${_schedulePickerRow('Cron 表达式',`<input class="sched-cron-inp mono" name="cron_expr" value="${esc(initCron)}" placeholder="0 9 * * 1-5">`,'cron')}
   </div>`;
 
@@ -9169,15 +9170,15 @@ function openScheduleModal(opts={}){
 
   const footerHtml=isEdit
     ?`<div class="modal-actions sched-modal-actions">
-        <button type="button" class="btn-danger-ghost modal-act-left" data-cmd="scheddelete" data-key="${esc(sched.id)}">删除</button>
+        <button type="button" class="btn-danger-ghost modal-act-left" data-cmd="scheddelete" data-key="${esc(sched.id)}">${appUiText('删除')}</button>
         <div class="sched-modal-actions-r">
-          ${sched.status!=='completed'?`<button type="button" class="btn-ghost" data-cmd="schedtoggle" data-key="${esc(sched.id)}">${sched.status==='active'?'暂停':'恢复'}</button>`:''}
-          <button type="submit" class="primary">保存</button>
+          ${sched.status!=='completed'?`<button type="button" class="btn-ghost" data-cmd="schedtoggle" data-key="${esc(sched.id)}">${sched.status==='active'?appUiText('暂停'):appUiText('恢复')}</button>`:''}
+          <button type="submit" class="primary">${appUiText('保存')}</button>
         </div>
       </div>`
     :`<div class="modal-actions">
-        <button type="button" class="btn-ghost" data-close-modal="1">取消</button>
-        <button type="submit" class="primary">创建</button>
+        <button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button>
+        <button type="submit" class="primary">${appUiText('创建')}</button>
       </div>`;
 
   const formHtml=`<form id="schedform" class="sched-form">
@@ -9189,7 +9190,7 @@ function openScheduleModal(opts={}){
     ${footerHtml}
   </form>`;
 
-  show(isEdit?'编辑定时任务':'新建定时任务',formHtml,{compact:true});
+  show(isEdit?'编辑定时任务':appUiText('新建定时任务'),formHtml,{compact:true});
   const f=$('#schedform');
   if(!f)return;
   f.dataset.key=sched?.id||'';
@@ -9652,7 +9653,7 @@ async function command(cmd,key,triggerEl=null){
       }
       if(typeof syncBotPinFromEntity==='function')syncBotPinFromEntity(pkind,pid,res.pinned_at||0);
       render();
-      toast(willPin?'已置顶':'已取消置顶');
+      toast(willPin?appUiText('已置顶'):'已取消置顶');
       break;}
     case 'itemmenu':{openItemMenu(key,triggerEl);break;}
     case 'copyitemtitle':{
@@ -10171,7 +10172,7 @@ async function command(cmd,key,triggerEl=null){
     }
     case 'setdevicename':{
       const curName=peersOverviewState.self?.display_name||localHostTerminal?.device_name||data?.terminal?.device_name||'';
-      show('修改本机互联显示名称',form('deviceNameForm',field('本机名称','display_name',curName,true,false,'如：Mengtao 的 MacBook Pro'),'保存',{compact:true}),{compact:true});
+      show('修改本机互联显示名称',form('deviceNameForm',field('本机名称','display_name',curName,true,false,'如：Mengtao 的 MacBook Pro'),appUiText('保存'),{compact:true}),{compact:true});
       const df=document.getElementById('deviceNameForm');
       if(df){
         df.addEventListener('submit',async ev=>{
@@ -10491,7 +10492,7 @@ async function command(cmd,key,triggerEl=null){
       catch(err){if(err.status!==409)throw err;close();await refresh();const fresh=data.candidates.find(x=>x.id===id);if(fresh)materialSheet(fresh);toast('材料已更新，请核对最新范围');}break;}
     case 'desktoplogin':await api('/api/desktop/session',{});await refresh();break;
     case 'reload':await refresh();break;
-    case 'mobilemenu':show('工作视图',select('当前组织线','orgMenu',[['','全部组织线'],...linePairs()])+button('新建组织线','line')+button('刷新','menurefresh'));setVal('orgMenu',page==='today'?todayScopeLine():line);modal.querySelector('[name=orgMenu]').onchange=e=>{close();command('org',e.target.value);};break;
+    case 'mobilemenu':show('工作视图',select('当前组织线','orgMenu',[['','全部组织线'],...linePairs()])+button('新建组织线','line')+button(appUiText('刷新'),'menurefresh'));setVal('orgMenu',page==='today'?todayScopeLine():line);modal.querySelector('[name=orgMenu]').onchange=e=>{close();command('org',e.target.value);};break;
     case 'menurefresh':close();await refresh();break;
     case 'focus':focusedId=key;tab='candidates';page='today';canvasTask=null;leaveDetail();if(modal.open)close();render();resetPageScroll();break;
     case 'assignnext':{const body=$('#assignform').elements.body;if(!body.value.trim()){body.reportValidity();body.focus();break;}modal.classList.add('review-step');modal.scrollTop=0;break;}
@@ -10545,7 +10546,7 @@ async function command(cmd,key,triggerEl=null){
     case 'scheddelete':{
       const sched=(data?.schedules||[]).find(x=>x.id===key);
       if(!sched)throw Error('定时任务不存在，请刷新');
-      show('删除定时任务',hint(sched.title)+hint('已触发生成的历史任务与记录将保留。')+'<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button>'+button('确认删除','scheddeleteconfirm',sched.id,'primary')+'</div>',{compact:true});
+      show('删除定时任务',hint(sched.title)+hint('已触发生成的历史任务与记录将保留。')+`<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button>`+button(appUiText('确认删除'),'scheddeleteconfirm',sched.id,'primary')+'</div>',{compact:true});
       break;}
     case 'scheddeleteconfirm':{
       await api('/api/schedule/delete',{id:key});
@@ -10844,7 +10845,7 @@ async function command(cmd,key,triggerEl=null){
       if(lineTasks.length||lineThreads)warnParts.push(`清理 ${lineTasks.length} 条任务与 ${lineThreads} 条会话记录`);
       const detailTxt=warnParts.length?warnParts.join('，')+'。':'';
       show('删除项目',hint(`确认永久删除项目「${targetLine.name}」？${detailTxt}本地硬盘目录不会被删除，此操作不可撤销。`)+
-        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button>${button('确认删除','deleteorgconfirm',targetLine.id,'btn-danger')}</div>`,{compact:true});
+        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button>${button(appUiText('确认删除'),'deleteorgconfirm',targetLine.id,'btn-danger')}</div>`,{compact:true});
       break;}
     case 'deleteorgconfirm':{
       const res=await api('/api/line/delete',{line:key,force:true});
@@ -10888,10 +10889,10 @@ async function command(cmd,key,triggerEl=null){
           :(data?.tasks||[]).find(x=>x.id===did));
       if(!item){toast('该条目不存在或已删除');break;}
       const isLive=dkind==='task'&&['running','queued','publishing','remote'].includes(item.status);
-      const labelKind=dkind==='thread'?'会话':(dkind==='candidate'?'待确认项':'任务');
+      const labelKind=dkind==='thread'?appUiText('会话'):(dkind==='candidate'?'待确认项':appUiText('任务'));
       const warnTxt=isLive?'该任务正在推进中，确认后将立即中止并永久删除，不可撤销。':'删除后将清除相关记录，不可撤销（本地项目目录文件不会被删除）。';
       show(`删除${labelKind}`,hint(`确认删除${labelKind}「${item.title||did}」？${warnTxt}`)+
-        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button>${button(isLive?'中止并删除':'确认删除','deleteitemconfirm',`${dkind}:${did}`,'btn-danger')}</div>`,{compact:true});
+        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button>${button(isLive?'中止并删除':appUiText('确认删除'),'deleteitemconfirm',`${dkind}:${did}`,'btn-danger')}</div>`,{compact:true});
       break;}
     case 'deleteitemconfirm':{
       const [dkind,...rest]=String(key||'').split(':'),did=rest.join(':');
@@ -11023,7 +11024,7 @@ async function command(cmd,key,triggerEl=null){
     case 'goalplan':await api('/api/goal/plan',{id:key});page='today';tab='candidates';await refresh();toast('已接收目标拆解请求');break;
     case 'newgoal':assignment(data.goals.find(g=>g.id===key));break;
     case 'edit':editCandidate(c);break;
-    case 'candidate':show('确认任务范围',chips(lineName(c.line),flows[c.flow])+'<h2>'+esc(c.title)+'</h2><pre>'+esc(c.body)+'</pre><h3>验收条件</h3>'+hint(c.criteria)+hint('执行 · '+(c.flow==='archive'?'本机':names[c.agent]+' / '+names[c.reviewer])+'　交付 · '+targetName(c.target))+button('确认并录入','single',c.id,'primary'));modal.dataset.version=c.version;{const past=data.patterns.find(x=>x.line===c.line&&x.flow===c.flow);if(past)modal.querySelector('[data-cmd=single]').insertAdjacentHTML('beforebegin',hint('同线同类任务近 30 天交付 '+past.total+' 项，曾返工 '+past.reworked+' 项。'));}modal.querySelector('[data-cmd=single]').insertAdjacentHTML('beforebegin','<details><summary>记录我的判断（可选）</summary>'+select('预计验收','prediction',[['','跳过'],['一次通过','一次通过'],['需要返工','需要返工']])+field('我关注的信号','signal','',false,false)+'</details>');break;
+    case 'candidate':show('确认任务范围',chips(lineName(c.line),flows[c.flow])+'<h2>'+esc(c.title)+'</h2><pre>'+esc(c.body)+'</pre><h3>验收条件</h3>'+hint(c.criteria)+hint('执行 · '+(c.flow==='archive'?appUiText('本机'):names[c.agent]+' / '+names[c.reviewer])+'　交付 · '+targetName(c.target))+button('确认并录入','single',c.id,'primary'));modal.dataset.version=c.version;{const past=data.patterns.find(x=>x.line===c.line&&x.flow===c.flow);if(past)modal.querySelector('[data-cmd=single]').insertAdjacentHTML('beforebegin',hint('同线同类任务近 30 天交付 '+past.total+' 项，曾返工 '+past.reworked+' 项。'));}modal.querySelector('[data-cmd=single]').insertAdjacentHTML('beforebegin','<details><summary>记录我的判断（可选）</summary>'+select('预计验收','prediction',[['',appUiText('跳过')],['一次通过','一次通过'],['需要返工','需要返工']])+field('我关注的信号','signal','',false,false)+'</details>');break;
     case 'single':await accepted([{id:key,version:Number(modal.dataset.version),prediction:modal.querySelector('[name=prediction]').value,signal:modal.querySelector('[name=signal]').value}]);break;
     case 'batch':{const items=data.candidates.filter(c=>selected.has(c.id));if(new Set(items.map(c=>c.line)).size!==1)throw Error('请勾选同一组织线的候选');show('确认所选范围',items.map(c=>'<div class="block"><b>'+esc(c.title)+'</b>'+hint(c.criteria)+hint('交付 · '+targetName(c.target))+'</div>').join('')+button('确认并录入 '+items.length+' 项','commitbatch','','primary'));modal.dataset.batch=JSON.stringify(items.map(c=>({id:c.id,version:c.version})));break;}
     case 'commitbatch':await accepted(JSON.parse(modal.dataset.batch));break;
@@ -11088,7 +11089,7 @@ async function command(cmd,key,triggerEl=null){
       scheduleNextRefresh();
       break;
     }
-    case 'priority':show('调整优先级',form('priorityform',select('优先级','priority',[[2,'高'],[1,'普通'],[0,'低']]),'保存',{compact:true}),{compact:true});setVal('priority',editingTask.priority);break;
+    case 'priority':show('调整优先级',form('priorityform',select(appUiText('优先级'),'priority',[[2,appUiText('高')],[1,'普通'],[0,appUiText('低')]]),appUiText('保存'),{compact:true}),{compact:true});setVal('priority',editingTask.priority);break;
     case 'wait':{
       const wt=editingTask||sessionTaskDetail;
       if(!wt)break;
@@ -11186,7 +11187,7 @@ async function command(cmd,key,triggerEl=null){
       const tObj=(sessionTaskDetail?.id===qTid&&sessionTaskDetail)||(officeState?.taskDetail?.id===qTid&&officeState.taskDetail)||data?.tasks?.find(x=>x.id===qTid);
       const item=(tObj?.queued_messages||[]).find(x=>x.id===qMsgId);
       if(!item)break;
-      show('编辑排队指令',form('queueeditform',field('追加指令正文','text',item.text,true),'保存修改',{compact:true}),{compact:true});
+      show('编辑排队指令',form('queueeditform',field('追加指令正文','text',item.text,true),appUiText('保存修改'),{compact:true}),{compact:true});
       modal.dataset.queueTarget=JSON.stringify({id:qTid,msg_id:qMsgId});
       break;
     }
@@ -11403,7 +11404,7 @@ async function command(cmd,key,triggerEl=null){
     case 'relaytunnelcfg':{
       const res=await api('/api/mobile/relay');
       const rt=res?.relay||{};
-      const stTxt=rt.connected?'已连接':(rt.enabled?(rt.last_error?`重连中（${rt.last_error}）`:'连接中'):'已停用');
+      const stTxt=rt.connected?appUiText('已连接'):(rt.enabled?(rt.last_error?`重连中（${rt.last_error}）`:appUiText('连接中')):'已停用');
       const rawRelayUrl=String(rt.custom_relay_url??rt.relay_base_url??'').trim().replace(/\/+$/,'');
       const isBuiltInDefault=rt.is_custom_relay===false||!rawRelayUrl||/^https?:\/\/m\.veeco\.dev$/i.test(rawRelayUrl);
       const customRelayUrl=isBuiltInDefault?'':rawRelayUrl;
@@ -11435,11 +11436,11 @@ async function command(cmd,key,triggerEl=null){
       toast(res?.sent?'测试推送已发送':'当前未配置有效推送地址');
       break;
     }
-    case 'learning':show('调度与反馈学习',data.lines.map(l=>'<div class="row"><span>'+esc(l.name)+'</span>'+button(l.learn?'停用':'启用','learn',l.id)+'</div>').join('')+hint('仅影响本组织线的自动调度和同类任务反馈。明确指定的执行者始终优先。'),{compact:true});break;
+    case 'learning':show('调度与反馈学习',data.lines.map(l=>'<div class="row"><span>'+esc(l.name)+'</span>'+button(l.learn?appUiText('停用'):appUiText('启用'),'learn',l.id)+'</div>').join('')+hint('仅影响本组织线的自动调度和同类任务反馈。明确指定的执行者始终优先。'),{compact:true});break;
     case 'learn':{const l=data.lines.find(x=>x.id===key);await api('/api/learn',{line:key,previous:l.learn,enabled:!l.learn});close();await refresh();break;}
     case 'sharing':show('共享技术方法',data.lines.map(l=>'<div class="row"><span>'+esc(l.name)+'</span>'+button(l.share?'停用共享':'开启共享','share',l.id)+'</div>').join('')+hint('可共享范围为通过内置验证的通用方法。项目原文和线内笔记保留在原组织线。'),{compact:true});break;
     case 'share':{const l=data.lines.find(x=>x.id===key);await api('/api/share',{line:key,previous:l.share,enabled:!l.share});close();await refresh();break;}
-    case 'kbadd':show('添加知识源',form('kbform',select('组织线','line',linePairs())+field('知识源名称','name')+
+    case 'kbadd':show(appUiText('添加知识源'),form('kbform',select('组织线','line',linePairs())+field('知识源名称','name')+
       select('文档类型','provider',Object.entries(kbProviders))+field('文件名、文档 ID 或链接','locator')+
       select('使用方式','access',[['read','只读上下文'],['append','读取并向此文档追加线内新经验']])+
       hint('本地文件来自对应组织线的知识目录。开启回写后，该文档的读者可见新增经验。'),'保存知识源'));setVal('line',line||defaultFallbackLine());break;
@@ -11449,7 +11450,7 @@ async function command(cmd,key,triggerEl=null){
       if(action==='remove'||(action==='writable'&&!s.writable)){
         show(action==='remove'?'移除知识源':'允许经验回写',hint(lineName(s.line)+' · '+s.name+' · '+s.locator)+
           hint(action==='remove'?'移除绑定并清理工作台缓存，原文保留。':'之后交付产生的线内经验将追加到此文档，所有文档读者可见。')+
-          '<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button>'+button('确认','kbcommit','','primary')+'</div>',{compact:true});modal.dataset.kb=JSON.stringify({action,change});break;
+          `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button>`+button(appUiText('确认'),'kbcommit','','primary')+'</div>',{compact:true});modal.dataset.kb=JSON.stringify({action,change});break;
       }
       await api('/api/knowledge/'+action,change);await refresh();break;}
     case 'kbcommit':{const v=JSON.parse(modal.dataset.kb);await api('/api/knowledge/'+v.action,v.change);close();await refresh();break;}
@@ -12478,7 +12479,7 @@ async function command(cmd,key,triggerEl=null){
       const stage=(st.stages||[]).find(s=>s.id===sid);
       if(stage&&['plan','execute','review'].includes(rk)){
         stage.role=rk;
-        stage.role_label=rk==='plan'?'思考':(rk==='review'?'验收':'执行');
+        stage.role_label=rk==='plan'?'思考':(rk==='review'?'验收':appUiText('执行'));
       }
       if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
       break;}
@@ -14366,13 +14367,17 @@ document.addEventListener('change',async e=>{
     }
     return;
   }
-  if(e.target.id==='uiLocalePicker'){
+  if(['uiLocalePicker','wizardLocalePicker','mobileLocalePicker'].includes(e.target.id)){
     try{
       const nextLoc=e.target.value||'zh-CN';
       const r=await api('/api/ui/prefs',{locale:nextLoc});
       if(typeof ApliotI18n!=='undefined')ApliotI18n.setLocale(nextLoc);
       data=r.state;
       render();
+      if (document.getElementById('launchWizardBody')) {
+        if (!onboardingUi.gateMode) $('#modalTitle').textContent=appUiText('欢迎使用 Veeco');
+        renderLaunchWizardBody();
+      }
       const locLabel=nextLoc==='en'?'English':'简体中文';
       toast(typeof t==='function'?t('settings.languageUpdated',{label:locLabel},`界面语言已切换为 ${locLabel}`):`界面语言已切换为 ${locLabel}`);
     }catch(err){
@@ -15665,7 +15670,7 @@ document.addEventListener('change',async e=>{
     if(sessionTaskDetail?.id===tid)sessionTaskDetail=fresh;
     if(editingTask?.id===tid)editingTask=fresh;
     if(page==='office'&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace()){}else{render();}
-    toast('优先级已切换为 '+({2:'高',1:'普通',0:'低'}[prio]||'普通'));
+    toast('优先级已切换为 '+({2:appUiText('高'),1:'普通',0:appUiText('低')}[prio]||'普通'));
   }catch(err){
     sel.value=String(prevPrio);
     if(typeof syncApPickerButton==='function')syncApPickerButton(sel);

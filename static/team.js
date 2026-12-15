@@ -1,4 +1,5 @@
 'use strict';
+function teamUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 const teamState = {
   loading: false,
@@ -105,12 +106,12 @@ function _teamStatusLabel(st) {
     routed: '等待同事回复',
     delivered_to_peer: '已送达同事',
     distilling: '同事整理中',
-    awaiting_peer_owner: '待拍板',
+    awaiting_peer_owner: teamUiText('待拍板'),
     answered: '已答复',
     closed: '已完成并唤醒',
     rejected: '已退回',
     expired: '已超时回退',
-    canceled: '已取消',
+    canceled: teamUiText('已取消'),
     failed_fallback: '已转由自己处理',
   };
   return map[st] || st || '';
@@ -199,7 +200,7 @@ function _applyTeamOverviewResponse(res) {
 
 function _renderTeamTopbarActionsHtml(org, sec) {
   if (!org) {
-    return `<button type="button" class="btn-sm" data-cmd="teamrefresh">${_teamIcon('refresh')}<span>刷新</span></button>`;
+    return `<button type="button" class="btn-sm" data-cmd="teamrefresh">${_teamIcon('refresh')}<span>${teamUiText('刷新')}</span></button>`;
   }
   const isAdmin = org.role === 'owner' || org.role === 'admin';
   const syncBtn = `<button type="button" class="btn-sm" data-cmd="teamsync" data-key="${_teamEsc(org.org_id)}" ${teamState.busy ? 'disabled' : ''}>${_teamIcon('refresh')}<span>同步</span></button>`;
@@ -238,7 +239,7 @@ function _renderTeamTopbarActionsHtml(org, sec) {
   if (sec === 'hub') {
     return (
       syncBtn +
-      `<button type="button" class="btn-sm primary" data-cmd="teamopenaddorg"><span>＋ 加入/新建团队</span></button>`
+      `<button type="button" class="btn-sm primary" data-cmd="teamopenaddorg"><span>＋ 加入/${teamUiText('新建团队')}</span></button>`
     );
   }
   return (
@@ -260,14 +261,14 @@ function _renderTeamInboundCardHtml(inq, { compact = false } = {}) {
   const isL2 = card.triage_level === 'L2_SENSITIVE_GUARD';
   const isDemo = Boolean(card.is_demo) || String(inq.id || '').startsWith('demo_inq_');
   const urgMap = { blocking: '阻塞确认', normal: '常规确认', low: '参考确认' };
-  const urgText = urgMap[inq.urgency] || '待拍板';
+  const urgText = urgMap[inq.urgency] || teamUiText('待拍板');
   const recIdx = Number.isInteger(card.recommended_option_index) ? card.recommended_option_index : 0;
 
   return `<section class="ap-qa-card team-inq-card${isL2 ? ' is-high-risk' : ' is-ready'}${compact ? ' is-compact' : ''}${isDemo ? ' is-demo' : ''}" data-team-inq="${_teamEsc(inq.id)}" data-team-rev="${_teamEsc(inq.revision || 1)}">
     <header class="ap-plan-head">
       <div class="ap-plan-head-l">
         <span class="ap-plan-pill ${isL2 ? 'is-high' : 'is-ready'}"><span>${isL2 ? '敏感拦截警示' : (isDemo ? '本地演练' : _teamEsc(urgText))}</span></span>
-        <span class="chip">${_teamEsc(inq.org_name || '团队')}</span>
+        <span class="chip">${_teamEsc(inq.org_name || teamUiText('团队'))}</span>
         <span class="chip">来自 ${_teamEsc(inq.peer_display_name || '同事')}</span>
         ${inq.target_capability_slug ? `<span class="chip">#${_teamEsc(inq.target_capability_slug)}</span>` : ''}
       </div>
@@ -292,7 +293,7 @@ function _renderTeamInboundCardHtml(inq, { compact = false } = {}) {
             <span class="ap-mcq-opt-lbl">${_teamEsc(lbl)}</span>
             ${det ? `<span class="ap-mcq-opt-detail">${_teamEsc(det)}</span>` : ''}
           </span>
-          ${opt.recommended ? '<span class="ap-rec-tag"><span>推荐</span></span>' : ''}
+          ${opt.recommended ? `<span class="ap-rec-tag"><span>${teamUiText('推荐')}</span></span>` : ''}
         </button>`;
       }).join('')}</div>` : ''}
       <div class="ap-qa-input-row">
@@ -322,7 +323,7 @@ function _renderTeamOutboundRowHtml(inq) {
     </div>
     <div class="team-out-q">${_teamEsc(inq.question)}</div>
     ${inq.context_summary ? `<div class="team-out-ctx">${_teamEsc(inq.context_summary)}</div>` : ''}
-    ${ansText ? `<div class="team-out-ans"><strong>回复：</strong>${_teamEsc(ansText)}</div>` : ''}
+    ${ansText ? `<div class="team-out-ans"><strong>${teamUiText('回复')}：</strong>${_teamEsc(ansText)}</div>` : ''}
     ${isActive ? `<div class="team-out-acts">
       ${isDraft ? `<button type="button" class="btn-sm primary" data-cmd="teamsend" data-key="${_teamEsc(inq.id)}" data-rev="${_teamEsc(inq.revision || 1)}">确认发送给同事</button>` : ''}
       <button type="button" class="btn-sm subtle" data-cmd="teamcancel" data-key="${_teamEsc(inq.id)}">取消并转为自己拍板</button>
@@ -343,7 +344,7 @@ function _renderFeishuOAuthPanelHtml() {
     <div class="team-oauth-acts">
       <button type="button" class="btn-sm primary" data-cmd="teamfeishocomplete" ${teamState.feishuBusy ? 'disabled' : ''}>${teamState.feishuBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在完成连接…</span>' : '我已完成授权，继续连接'}</button>
       <button type="button" class="btn-sm" data-cmd="teamfeishoreopen">重新打开授权页</button>
-      <button type="button" class="btn-sm subtle" data-cmd="teamfeishocancel">取消</button>
+      <button type="button" class="btn-sm subtle" data-cmd="teamfeishocancel">${teamUiText('取消')}</button>
     </div>
   </div>`;
 }
@@ -352,7 +353,7 @@ function _renderFeishuAppFormHtml({ compact = false } = {}) {
   return `<form id="teamFeishuAppForm" class="team-inline-form${compact ? ' is-compact' : ''}">
     <div class="team-inline-form-head">
       <strong>使用飞书企业应用连接</strong>
-      <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">收起</button>
+      <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">${teamUiText('收起')}</button>
     </div>
     <p class="team-inline-form-desc">填入飞书自建应用凭证后，内置 Org Hub 会自动建立飞书长连接（免公网域名/回调 URL）：在飞书后台开启「Bot」、开通消息权限并在「Events &amp; Callbacks」勾选长连接订阅 <code>card.action.trigger</code> 发布即可收发交互卡片 2.0。</p>
     <div class="team-field-grid">
@@ -381,7 +382,7 @@ function _renderSecondarySetupFormHtml(mode, { inModal = false } = {}) {
       <button type="button" class="team-tab-btn${isJoin ? ' is-active' : ''}" data-cmd="teamsetupmode" data-key="join">凭邀请码加入</button>
     </div>` : `<div class="team-inline-form-head">
       <strong>${isJoin ? '凭邀请码加入团队' : '创建团队空间'}</strong>
-      <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">收起</button>
+      <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">${teamUiText('收起')}</button>
     </div>`}
     ${isJoin
       ? `<label class="team-field">
@@ -526,7 +527,7 @@ function _renderTeamInviteBannerHtml(org) {
       <span class="hint">（${_teamEsc(_teamRoleLabel(teamState.lastInvite.preset_role))} · 可用 ${teamState.lastInvite.max_uses} 次）</span>
       <code>${_teamEsc(teamState.lastInvite.invite_code)}</code>
     </div>
-    <button type="button" class="btn-sm" data-cmd="teamcopyinvite" data-key="${_teamEsc(teamState.lastInvite.invite_code)}">${_teamIcon('copy')}<span>复制</span></button>
+    <button type="button" class="btn-sm" data-cmd="teamcopyinvite" data-key="${_teamEsc(teamState.lastInvite.invite_code)}">${_teamIcon('copy')}<span>${teamUiText('复制')}</span></button>
   </div>`;
 }
 
@@ -571,8 +572,8 @@ function _renderTeamQuickstartHtml(org, ov, dir) {
     ? `<span class="team-qs-done-txt">已开启「${_teamEsc(boundLines[0].name)}」${boundLines.length > 1 ? `等 ${boundLines.length} 条工作线` : ''}</span>`
     : (defaultSharedLine && candidateLines.length
         ? `<div class="team-qs-chips">
-            ${candidateLines.map(ln => `<button type="button" class="team-qs-chip" data-cmd="teamquickbind" data-key="${_teamEsc(ln.id)}" data-org="${_teamEsc(org.org_id)}" data-sline="${_teamEsc(defaultSharedLine.id)}">${_teamIcon('plus')}<span>开启「${_teamEsc(ln.name)}」</span></button>`).join('')}
-            <button type="button" class="team-text-btn" data-cmd="teamsection" data-key="lines">查看全部</button>
+            ${candidateLines.map(ln => `<button type="button" class="team-qs-chip" data-cmd="teamquickbind" data-key="${_teamEsc(ln.id)}" data-org="${_teamEsc(org.org_id)}" data-sline="${_teamEsc(defaultSharedLine.id)}">${_teamIcon('plus')}<span>${teamUiText('开启')}「${_teamEsc(ln.name)}」</span></button>`).join('')}
+            <button type="button" class="team-text-btn" data-cmd="teamsection" data-key="lines">${teamUiText('查看全部')}</button>
           </div>`
         : `<button type="button" class="btn-sm" data-cmd="teamsection" data-key="lines">去选择共享工作线</button>`);
 
@@ -654,8 +655,8 @@ function _teamDelegStatusLabel(st) {
     queued_outbox: '投递中',
     pending_accept: '待接单',
     accepted: '已接单',
-    running: '推进中',
-    waiting_review: '待验收',
+    running: teamUiText('推进中'),
+    waiting_review: teamUiText('待验收'),
     completed: '已验收完成',
     rejected: '已退回',
     canceled: '已撤回',
@@ -670,7 +671,7 @@ function _renderTeamInboundDelegationCardHtml(dl) {
     <header class="ap-plan-head">
       <div class="ap-plan-head-l">
         <span class="ap-plan-pill ${isPending ? 'is-ready' : ''}"><span>${_teamEsc(isPending ? '跨人委派 · 待接单' : `承接中 · ${statusLbl}`)}</span></span>
-        <span class="chip">${_teamEsc(dl.org_name || '团队')}</span>
+        <span class="chip">${_teamEsc(dl.org_name || teamUiText('团队'))}</span>
         <span class="chip">来自 ${_teamEsc(dl.peer_display_name || '同事')}</span>
         ${dl.due ? `<span class="chip">截止 ${_teamEsc(dl.due)}</span>` : ''}
       </div>
@@ -1131,7 +1132,7 @@ function _renderTeamHubSectionHtml(org, ov, conn) {
           <div class="team-row-right">
             ${o.org_id === org.org_id
               ? '<span class="chip ok">当前查看</span>'
-              : `<button type="button" class="btn-sm" data-cmd="teamselectorg" data-key="${_teamEsc(o.org_id)}">切换</button>`}
+              : `<button type="button" class="btn-sm" data-cmd="teamselectorg" data-key="${_teamEsc(o.org_id)}">${teamUiText('切换')}</button>`}
           </div>
         </div>`).join('')}
       </div>
@@ -1141,7 +1142,7 @@ function _renderTeamHubSectionHtml(org, ov, conn) {
       <summary>高级与连接详情</summary>
       <div class="team-list-surface team-tech-kv">
         <div class="team-kv-line"><span>协作服务地址</span><code>${_teamEsc(org.hub_url)}</code></div>
-        <div class="team-kv-line"><span>连接状态</span><span class="chip ${conn.connected ? 'ok' : ''}">${conn.connected ? '在线' : '重连中'}</span></div>
+        <div class="team-kv-line"><span>连接状态</span><span class="chip ${conn.connected ? 'ok' : ''}">${conn.connected ? teamUiText('在线') : '重连中'}</span></div>
         <div class="team-kv-line"><span>本机设备标识</span><code>${_teamEsc(ov.node_id || '—')}</code></div>
         <div class="team-kv-line"><span>待送达队列</span><strong>${Number(ov.outbox_pending || 0)}</strong></div>
       </div>
@@ -1208,7 +1209,7 @@ function _fproxyPriorityMeta(sr, itemKind) {
   const prio = sr?.priority || (sr?.urgent || sr?.risk === 'high' ? 'urgent' : (itemKind === 'task_proposal' || itemKind === 'reply_draft' ? 'action' : 'fyi'));
   if (prio === 'urgent') return { key: 'urgent', label: '紧急关注', cls: 'is-urgent' };
   if (itemKind === 'task_proposal') return { key: 'task', label: '待建任务', cls: 'is-task' };
-  if (itemKind === 'reply_draft') return { key: 'reply', label: '待回复', cls: 'is-reply' };
+  if (itemKind === 'reply_draft') return { key: 'reply', label: teamUiText('待回复'), cls: 'is-reply' };
   if (itemKind === 'muted_digest') return { key: 'muted', label: '免打扰摘要', cls: '' };
   return { key: 'fyi', label: '要点同步', cls: '' };
 }
@@ -1457,7 +1458,7 @@ function _renderFeishuOAuthStripHtml(feishu) {
       <div class="fp-oauth-r">
         <button type="button" class="btn-sm primary" data-cmd="fproxygrantcomplete" ${teamState.feishuBusy ? 'disabled' : ''}>${teamState.feishuBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>核验中…</span>' : '我已完成授权'}</button>
         <button type="button" class="btn-sm" data-cmd="fproxygrantreopen">重新打开</button>
-        <button type="button" class="btn-sm subtle" data-cmd="fproxygrantcancel">取消</button>
+        <button type="button" class="btn-sm subtle" data-cmd="fproxygrantcancel">${teamUiText('取消')}</button>
       </div>
     </div>`;
   }
@@ -1470,7 +1471,7 @@ function _renderFeishuOAuthStripHtml(feishu) {
     <div class="fp-oauth-r">
       <button type="button" class="btn-sm primary" data-cmd="fkbopenurl" data-key="${_teamEsc(consoleUrl)}">前往飞书后台</button>
       <button type="button" class="btn-sm" data-cmd="fproxygrantscopes" ${teamState.feishuBusy ? 'disabled' : ''}>重试授权</button>
-      <button type="button" class="btn-sm subtle" data-cmd="fproxygrantcancel">关闭</button>
+      <button type="button" class="btn-sm subtle" data-cmd="fproxygrantcancel">${teamUiText('关闭')}</button>
     </div>
   </div>`;
 }
@@ -1499,13 +1500,13 @@ function _renderProxyInboxRowHtml(item, isSelected, bucketKey) {
     else if (item.item_kind === 'reply_draft') dotCls = 'is-reply';
   }
 
-  let tagLabel = isFileOnly ? '文件' : prio.label;
+  let tagLabel = isFileOnly ? teamUiText('文件') : prio.label;
   let tagCls = prio.cls;
   if (isFiltered) {
     tagLabel = '已过滤';
     tagCls = '';
   } else if (isDone) {
-    tagLabel = item.status === 'sent' ? '已回复' : (item.status === 'approved' ? (item.linked_task_id ? '已建任务' : '已存库') : '已忽略');
+    tagLabel = item.status === 'sent' ? teamUiText('已回复') : (item.status === 'approved' ? (item.linked_task_id ? '已建任务' : '已存库') : '已忽略');
     tagCls = item.status === 'sent' || item.status === 'approved' ? 'is-reply' : '';
   } else if (item.item_kind === 'muted_digest') {
     tagLabel = '免打扰';
@@ -1612,7 +1613,7 @@ function _proxyMessageStream(item, messages) {
           <div class="fp-bubble${msg.isSelf ? ' is-self' : ''}">
             ${msg.text ? `<div class="fp-bubble-txt">${_teamEsc(folded ? msg.text.slice(0, 460) + '…' : msg.text)}</div>` : ''}
             ${msg.photos.length ? `<button type="button" class="fp-bubble-more" data-cmd="fproxyphotos" data-key="${_teamEsc(item.id)}" data-photos="${_teamEsc(JSON.stringify(msg.photos))}">查看 ${msg.photos.length} 张图片</button>` : ''}
-            ${long ? `<button type="button" class="fp-bubble-more" data-cmd="fproxymsgexpand" data-key="${_teamEsc(key)}">${folded ? '展开全文' : '收起'}</button>` : ''}
+            ${long ? `<button type="button" class="fp-bubble-more" data-cmd="fproxymsgexpand" data-key="${_teamEsc(key)}">${folded ? '展开全文' : teamUiText('收起')}</button>` : ''}
           </div>
         </div>
       </div>`;
@@ -1733,7 +1734,7 @@ function _renderProxyDetailPaneHtml(item, lines, feishu, buckets, ctx) {
         <div class="fp-thread-name-row">
           <strong class="truncate">${_teamEsc(chatName)}</strong>
           <span class="fp-row-tag ${isPending ? prio.cls : (item.status === 'sent' || item.status === 'approved' ? 'is-reply' : '')}">${_teamEsc(
-            isFiltered ? '已过滤' : (['pending','resolved','sent'].includes(item.status) && proxyIssueLabels[sr.issue_state]) || (isDone ? (item.status === 'sent' ? '已回复' : (item.status === 'approved' ? (item.linked_task_id ? '已建任务' : '已存库') : '已忽略')) : (isFileOnly ? '文件同步' : prio.label))
+            isFiltered ? '已过滤' : (['pending','resolved','sent'].includes(item.status) && proxyIssueLabels[sr.issue_state]) || (isDone ? (item.status === 'sent' ? teamUiText('已回复') : (item.status === 'approved' ? (item.linked_task_id ? '已建任务' : '已存库') : '已忽略')) : (isFileOnly ? '文件同步' : prio.label))
           )}</span>
           ${isDemo ? '<span class="fp-meta-chip">演练</span>' : ''}
         </div>
@@ -1797,7 +1798,7 @@ function _renderProxyDetailPaneHtml(item, lines, feishu, buckets, ctx) {
           <button type="button" class="fp-draft-tool fp-edit-tool" data-cmd="fproxycleardraft" data-key="${_teamEsc(item.id)}" aria-label="清空草稿" title="清空草稿">${_teamIcon('trash')}</button>
         </div>
         ${canSend
-          ? `<button type="button" class="fp-send-btn" data-cmd="fproxyreply" data-key="${_teamEsc(item.id)}" data-rev="${_teamEsc(item.revision || 1)}" title="${isDemo ? '本地演练发送' : '以本人身份发送'} (⌘/Ctrl + Enter)"${draftVal.trim() ? '' : ' disabled'}>${isDemo ? '演练发送' : '<span class="sr-only">发送</span>'}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 3-7 18-3.2-7.8L3 10l18-7Z"/><path d="m10.8 13.2 6-6"/></svg></button>`
+          ? `<button type="button" class="fp-send-btn" data-cmd="fproxyreply" data-key="${_teamEsc(item.id)}" data-rev="${_teamEsc(item.revision || 1)}" title="${isDemo ? '本地演练发送' : '以本人身份发送'} (⌘/Ctrl + Enter)"${draftVal.trim() ? '' : ' disabled'}>${isDemo ? '演练发送' : `<span class="sr-only">${teamUiText('发送')}</span>`}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 3-7 18-3.2-7.8L3 10l18-7Z"/><path d="m10.8 13.2 6-6"/></svg></button>`
           : `<button type="button" class="fp-send-btn" data-cmd="fproxygrantscopes" data-key="${_teamEsc(item.id)}">授权发送</button>`}
       </div>
     </div>
@@ -1870,9 +1871,9 @@ function _renderTeamProxySectionHtml(org, ov) {
     { key: 'done', label: '已处理', cnt: buckets.done.length, active: activeFilter === 'done' },
   ];
   const subFilters = [
-    { key: 'focus', label: '全部', cnt: buckets.focus.length },
+    { key: 'focus', label: teamUiText('全部'), cnt: buckets.focus.length },
     { key: 'urgent', label: '紧急', cnt: buckets.urgent.length, urgent: buckets.urgent.length > 0 },
-    { key: 'reply', label: '待回复', cnt: buckets.reply.length },
+    { key: 'reply', label: teamUiText('待回复'), cnt: buckets.reply.length },
     { key: 'task', label: '待建任务', cnt: buckets.task.length },
   ];
 
@@ -1889,7 +1890,7 @@ function _renderTeamProxySectionHtml(org, ov) {
         </div>
         ${totalChats > 0
           ? `<button type="button" class="fp-cov-btn" data-cmd="fproxyopenchats" title="管理飞书会话跟进范围">
-              <span>${inScopeChats}/${totalChats} 会话</span>
+              <span>${inScopeChats}/${totalChats} ${teamUiText('会话')}</span>
               <span class="fp-cov-arr">›</span>
             </button>`
           : `<button type="button" class="fp-cov-btn" data-cmd="fproxyscan" ${teamState.proxyBusy ? 'disabled' : ''}>尚未拉取会话 ›</button>`}
@@ -1928,7 +1929,7 @@ function _renderTeamProxySectionHtml(org, ov) {
             </div>
             <div class="fp-list-subacts">
               <button type="button" class="fp-mini-link" data-cmd="fproxyreclean" ${teamState.proxyBusy ? 'disabled' : ''} title="重新识别并过滤低噪与机器人消息">去噪</button>
-              <button type="button" class="fp-mini-link" data-cmd="fproxydismissall" ${teamState.proxyBusy ? 'disabled' : ''} title="忽略全部重点消息">清空</button>
+              <button type="button" class="fp-mini-link" data-cmd="fproxydismissall" ${teamState.proxyBusy ? 'disabled' : ''} title="忽略全部重点消息">${teamUiText('清空')}</button>
             </div>
           </div>` : (query ? `<div class="fp-list-subbar"><span>匹配 ${visibleItems.length} 条</span></div>` : '')}
         </div>
@@ -1937,7 +1938,7 @@ function _renderTeamProxySectionHtml(org, ov) {
           ${visibleItems.length
             ? visibleItems.map(it => _renderProxyInboxRowHtml(it, selectedItem && selectedItem.id === it.id, teamState.proxyChatOpen ? '' : activeFilter)).join('')
             : `<div class="fp-list-empty">
-                <strong>${teamState.proxyBusy ? '正在扫描…' : (query ? '无匹配结果' : (activeFilter === 'focus' ? '重点已清空' : '暂无记录'))}</strong>
+                <strong>${teamState.proxyBusy ? '正在扫描…' : (query ? '无匹配结果' : (activeFilter === 'focus' ? '重点已清空' : teamUiText('暂无记录')))}</strong>
                 <span>${teamState.proxyBusy
                   ? '正在提炼关键事项'
                   : (query
@@ -1968,7 +1969,7 @@ function _renderTeamProxySectionHtml(org, ov) {
 
 function _renderKbEntryCardHtml(entry, lines, spacesByTier) {
   const tierMeta = _fkbTierMeta(entry.tier);
-  const lineName = (lines || []).find(l => l.id === entry.line_id)?.name || '个人工作';
+  const lineName = (lines || []).find(l => l.id === entry.line_id)?.name || teamUiText('个人工作');
   const hasRemote = Boolean(entry.remote_token);
   const redactions = Array.isArray(entry.redactions) ? entry.redactions : [];
   const hasTeamSpace = Boolean(spacesByTier?.feishu_team?.root_token);
@@ -2007,7 +2008,7 @@ function _renderKbEntryCardHtml(entry, lines, spacesByTier) {
         : ''}
       <button type="button" class="btn-sm" data-cmd="fkbvalidate" data-key="${_teamEsc(entry.id)}">有效 +1</button>
       ${entry.remote_url ? `<button type="button" class="btn-sm" data-cmd="fkbopenurl" data-key="${_teamEsc(entry.remote_url)}">${_teamIcon('external')}<span>打开飞书文档</span></button>` : ''}
-      <button type="button" class="btn-sm subtle" data-cmd="fkbdelete" data-key="${_teamEsc(entry.id)}">删除</button>
+      <button type="button" class="btn-sm subtle" data-cmd="fkbdelete" data-key="${_teamEsc(entry.id)}">${teamUiText('删除')}</button>
     </div>
   </article>`;
 }
@@ -2094,13 +2095,13 @@ function teamView() {
   const secMeta = TEAM_SECTIONS.find(s => s.id === sec) || TEAM_SECTIONS[0];
 
   if (teamState.loading && !teamState.loaded) {
-    const head = typeof topbar === 'function' ? topbar('团队协作', _renderTeamTopbarActionsHtml(null, sec)) : '';
+    const head = typeof topbar === 'function' ? topbar(teamUiText('团队协作'), _renderTeamTopbarActionsHtml(null, sec)) : '';
     return `${head}<div class="team-empty-center"><span class="ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载团队协作…</span></span></div>`;
   }
 
   if (!orgs.length || !org) {
     const head = typeof topbar === 'function'
-      ? topbar('团队协作', _renderTeamTopbarActionsHtml(null, sec), '')
+      ? topbar(teamUiText('团队协作'), _renderTeamTopbarActionsHtml(null, sec), '')
       : '';
     return `${head}<div class="team-page-empty">${_renderTeamSetupHtml()}</div>`;
   }
@@ -2166,7 +2167,7 @@ function teamView() {
 
   const isMob = typeof isMobileViewport === 'function' && isMobileViewport();
   const head = typeof topbar === 'function'
-    ? topbar(isMob ? '团队配置' : `团队配置 · ${secMeta.label}`, _renderTeamTopbarActionsHtml(org, sec), `${org.name} · ${conn.connected ? '已连接' : '同步中'}`)
+    ? topbar(isMob ? '团队配置' : `团队配置 · ${secMeta.label}`, _renderTeamTopbarActionsHtml(org, sec), `${org.name} · ${conn.connected ? teamUiText('已连接') : '同步中'}`)
     : '';
 
   return `${head}<div class="team-shell">
@@ -2178,7 +2179,7 @@ function teamView() {
             ${orgHeadCtrl}
             <div class="team-side-org-meta">
               <span class="team-conn-dot${conn.connected ? ' is-ok' : ''}" aria-hidden="true"></span>
-              <span>${conn.connected ? '已连接' : '同步中'}</span>
+              <span>${conn.connected ? teamUiText('已连接') : '同步中'}</span>
               ${feishu.ready ? `<span class="team-side-feishu-pill">${_teamIcon('feishu')}<span>飞书</span></span>` : ''}
             </div>
           </div>
@@ -2239,7 +2240,7 @@ function renderPeerInquiryTodoCards(teamSummary) {
     cards.push(`<article class="todo-card team-draft-todo">
       <div class="todo-card-top">
         <span class="chip">待确认发出 · 跨人询问</span>
-        <span class="chip">${_teamEsc(d.org_name || '团队')}</span>
+        <span class="chip">${_teamEsc(d.org_name || teamUiText('团队'))}</span>
         ${d.target_capability_slug ? `<span class="chip">#${_teamEsc(d.target_capability_slug)}</span>` : ''}
       </div>
       <div class="todo-card-title">${_teamEsc(d.question)}</div>
@@ -2386,7 +2387,7 @@ async function _openFeishuContactsModal(orgId) {
     ${capOpts.length > 1 ? `<div class="team-field"><span>导入时顺带绑定职责（可选）</span>${select('', 'import_cap_slug', capOpts)}</div>` : ''}
     ${canSearch ? `<form id="teamFeishuSearchForm" class="team-contact-search">
       <input type="search" name="q" maxlength="64" placeholder="搜索飞书同事姓名或邮箱（默认显示最近常聊同事）…">
-      <button type="submit" class="btn-sm">搜索</button>
+      <button type="submit" class="btn-sm">${teamUiText('搜索')}</button>
     </form>
     <div id="teamFeishuContactList" class="team-contact-list">
       <div class="team-contact-empty"><span class="ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在读取飞书通讯录…</span></span></div>
@@ -2441,7 +2442,7 @@ async function _openFeishuContactsModal(orgId) {
         <div class="team-row-right">
           ${c.already_added
             ? '<span class="chip ok">已加入</span>'
-            : `<button type="button" class="btn-sm primary" data-team-add-oid="${_teamEsc(c.open_id)}" data-team-add-name="${_teamEsc(c.display_name)}">添加</button>`}
+            : `<button type="button" class="btn-sm primary" data-team-add-oid="${_teamEsc(c.open_id)}" data-team-add-name="${_teamEsc(c.display_name)}">${teamUiText('添加')}</button>`}
         </div>
       </div>`;
     }).join('');
@@ -2493,7 +2494,7 @@ async function _openFeishuContactsModal(orgId) {
         if (typeof toast === 'function') toast(`已将「${name}」加入团队`);
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = '添加';
+        btn.textContent = teamUiText('添加');
         const msg = String(err?.message || err || '添加失败');
         if (fbEl) fbEl.textContent = msg;
         if (typeof toast === 'function') toast(msg);
@@ -2641,7 +2642,7 @@ function _openFeishuProxyPolicyModal() {
       </div>`).join('')}
     </div>
     <form class="team-modal-form">
-      <div class="team-field"><span>作用域（优先级：会话 &gt; 工作线 &gt; 全局）</span>${select('global', 'scope_type', scopeOpts)}</div>
+      <div class="team-field"><span>作用域（优先级：${teamUiText('会话')} &gt; ${teamUiText('工作线')} &gt; 全局）</span>${select('global', 'scope_type', scopeOpts)}</div>
       <div class="team-field"><span>目标工作线或会话（仅覆写时选择）</span>${select('', 'scope_target', targetOpts)}</div>
       <div class="team-field"><span>最高自治等级</span>${select(gpol.max_level || 'research_draft', 'max_level', levelOpts)}</div>
       <label class="team-field"><span>冷静期（秒，仅 A3-lite 自动回复生效，防误发与互聊熔断）</span><input type="number" name="cooldown_seconds" min="5" max="300" value="${Number(gpol.cooldown_seconds || 15)}"></label>
@@ -2721,7 +2722,7 @@ async function _openKbInitSpaceModal(tier) {
 function _openKbNewEntryModal() {
   const ov = teamState.overview || {};
   const lines = ov.lines || [];
-  const lineOpts = lines.length ? lines.map(l => [l.id, l.name]) : [['personal', '个人工作']];
+  const lineOpts = lines.length ? lines.map(l => [l.id, l.name]) : [['personal', teamUiText('个人工作')]];
   const tierOpts = [
     ['local_private', 'L1 · 本机私密（默认，永不自动外传）'],
     ['feishu_personal', 'L2 · 个人飞书目录（仅本人可见）'],
@@ -2876,7 +2877,7 @@ async function handleTeamCommand(cmd, key, el) {
     const content = photos.map(({ message, key: imageKey }, i) => {
       const saved = item?.self_review?.evidence?.some(e => e.source === 'image' && e.id === message && e.key === imageKey);
       return `<figure class="fp-photo"><img loading="lazy" src="${_teamEsc(_proxyImageUrl(key, message, imageKey))}" alt="原图暂不可用，可回飞书查看">
-        <figcaption>图片 ${i + 1} ${saved ? ' · 已引用' : item ? `<button type="button" class="btn-sm" data-cmd="fproxycitephoto" data-key="${_teamEsc(key)}" data-rev="${item.revision}" data-message="${_teamEsc(message)}" data-image="${_teamEsc(imageKey)}">引用到这件事</button>` : ''}</figcaption></figure>`;
+        <figcaption>${teamUiText('图片')} ${i + 1} ${saved ? ' · 已引用' : item ? `<button type="button" class="btn-sm" data-cmd="fproxycitephoto" data-key="${_teamEsc(key)}" data-rev="${item.revision}" data-message="${_teamEsc(message)}" data-image="${_teamEsc(imageKey)}">引用到这件事</button>` : ''}</figcaption></figure>`;
     }).join('');
     _openTeamModal('会话图片', content);
     return true;
@@ -3464,7 +3465,7 @@ async function handleTeamCommand(cmd, key, el) {
       <label class="team-field"><span>职责名称</span><input type="text" name="title" maxlength="64" placeholder="例如：订单结算口径" required></label>
       <label class="team-field"><span>职责说明</span><input type="text" name="description" maxlength="240" placeholder="什么类型的问题由该职责承接"></label>
       <label class="team-field"><span>关键词（逗号分隔）</span><input type="text" name="keywords" maxlength="200" placeholder="GMV, 退款, 对账"></label>
-      <div class="team-field"><span>负责人</span>${select('', 'member_id', memOpts)}</div>
+      <div class="team-field"><span>${teamUiText('负责人')}</span>${select('', 'member_id', memOpts)}</div>
       <div class="team-form-foot"><button type="submit" class="btn-sm primary">保存配置</button></div>
       <div class="feedback error" role="alert"></div>
     </form>`;

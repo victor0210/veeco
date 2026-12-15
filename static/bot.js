@@ -1,4 +1,5 @@
 'use strict';
+function botUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 /**
  * Veeco Secretary (Veeco Bot v4) — Unified Local Chief-of-Staff Workspace.
@@ -635,7 +636,7 @@ function handleBotRightPanelAutoYield(ctxOpen) {
 
 function _renderBotBackToChatBtnHtml() {
   const backIco = (typeof ICONS !== 'undefined' && ICONS.back) ? ICONS.back : '←';
-  return `<button type="button" class="bot-back-chat-btn" data-cmd="botbacktochat" aria-label="返回 Bot 对话" title="返回 Bot 对话">${backIco}<span>返回 Bot 对话</span></button>`;
+  return `<button type="button" class="bot-back-chat-btn" data-cmd="botbacktochat" aria-label="${botUiText('返回 Bot 对话')}" title="${botUiText('返回 Bot 对话')}">${backIco}<span>${botUiText('返回 Bot 对话')}</span></button>`;
 }
 
 // ── Bot avatars and colors ──
@@ -952,7 +953,7 @@ function _getBotGroupMembers() {
     shape: 'closeup-rabbit',
     color: 'berry',
     line: '',
-    line_name: '全部工作线',
+    line_name: botUiText('全部工作线'),
     ctx_mode: 'rw',
     focus_title: '汇总各工作线与子 Bot 最新进度',
     private_context: [],
@@ -1138,7 +1139,7 @@ function _resolveBotWorkMotionState(bot) {
       mode: chosen,
       modes: modes.length ? modes : ['code'],
       activeCount,
-      label: _BOT_WORK_MODE_LABELS[chosen] || '推进中',
+      label: _BOT_WORK_MODE_LABELS[chosen] || botUiText('推进中'),
     };
   }
 
@@ -2679,8 +2680,8 @@ function _fallbackBotSummaryPanel(bot) {
     highlights.push({ tag, tone, text: clean });
   };
   for (const m of ownedMatters.slice(0, 2)) {
-    const tag = m.sub_bucket === 'urgent' ? '急件'
-      : (m.sub_bucket === 'blocked' ? '阻塞' : (m.sub_bucket === 'followup' ? '追踪中' : (m.bucket === 'tracking' ? '进行中' : '待处理')));
+    const tag = m.sub_bucket === 'urgent' ? botUiText('急件')
+      : (m.sub_bucket === 'blocked' ? '阻塞' : (m.sub_bucket === 'followup' ? '追踪中' : (m.bucket === 'tracking' ? botUiText('进行中') : botUiText('待处理'))));
     const tone = (m.sub_bucket === 'urgent' || m.sub_bucket === 'blocked') ? 'urgent'
       : (m.bucket === 'tracking' ? 'running' : 'todo');
     pushItem(tag, tone, m.title);
@@ -2705,11 +2706,11 @@ function _renderBotHoverCardInnerHtml(bot) {
   const onBotPage = typeof page === 'undefined' || page === 'bot' || page === 'today';
   const isActive = onBotPage && botState.rightMode === 'chat' && (botState.activeBotId || 'master') === bot.id;
   const tone = _botStatusTone(bot.status);
-  const statusLabel = bot.status_label || bot.progress_text || '就绪';
+  const statusLabel = bot.status_label || bot.progress_text || botUiText('就绪');
   const statusBadgeHtml = _botHasActiveStatusSignal(tone)
     ? `<span class="bot-hc-status is-${tone}"><i class="bot-hc-status-dot" aria-hidden="true"></i>${_botEsc(statusLabel)}</span>`
     : '';
-  const lineLabel = bot.line_name || '全部工作线';
+  const lineLabel = bot.line_name || botUiText('全部工作线');
   const roleLabel = String(bot.role || (bot.is_master ? '跨工作线全局调度' : '专项助手')).trim();
   const { stats, headline, highlights, updatedAt } = _fallbackBotSummaryPanel(bot);
   const todoN = Number(stats.todo || 0);
@@ -2742,11 +2743,11 @@ function _renderBotHoverCardInnerHtml(bot) {
   const actionBtns = isActive
     ? `<button type="button" class="bot-hc-act" data-cmd="botgroupeditmodal" data-key="${_botEsc(bot.id)}">编辑样式</button>`
     : `<button type="button" class="bot-hc-act" data-cmd="botselectmember" data-key="${_botEsc(bot.id)}">切换会话</button>
-       <button type="button" class="bot-hc-act" data-cmd="botgroupeditmodal" data-key="${_botEsc(bot.id)}">编辑</button>`;
+       <button type="button" class="bot-hc-act" data-cmd="botgroupeditmodal" data-key="${_botEsc(bot.id)}">${botUiText('编辑')}</button>`;
   const shortcutIdx = _getBotRailOrderedMembers().findIndex(m => m.id === bot.id) + 1;
   const modLbl = _botShortcutModLabel();
   const shortcutHintHtml = (shortcutIdx >= 1 && shortcutIdx <= 9)
-    ? `<span class="bot-hc-shortcut" aria-label="快捷键 ${modLbl} + ${shortcutIdx}"><kbd>${modLbl}</kbd><kbd>${shortcutIdx}</kbd><span>切换</span></span>`
+    ? `<span class="bot-hc-shortcut" aria-label="${botUiText('快捷键')} ${modLbl} + ${shortcutIdx}"><kbd>${modLbl}</kbd><kbd>${shortcutIdx}</kbd><span>${botUiText('切换')}</span></span>`
     : '';
 
   return `<div class="bot-hc-section is-basic">
@@ -2756,7 +2757,7 @@ function _renderBotHoverCardInnerHtml(bot) {
         <div class="bot-hc-title-col">
           <div class="bot-hc-name-row">
             <span class="bot-hc-name">${_botEsc(bot.name)}</span>
-            ${bot.is_master ? '<span class="bot-hc-role-badge">主 Bot</span>' : (isActive ? '<span class="bot-hc-role-badge is-current">当前</span>' : '')}
+            ${bot.is_master ? '<span class="bot-hc-role-badge">主 Bot</span>' : (isActive ? `<span class="bot-hc-role-badge is-current">${botUiText('当前')}</span>` : '')}
           </div>
           <div class="bot-hc-sub">${_botEsc(lineLabel)} · ${_botEsc(roleLabel)}</div>
         </div>
@@ -2765,11 +2766,11 @@ function _renderBotHoverCardInnerHtml(bot) {
     </div>
     <div class="bot-hc-kpis">
       <div class="bot-hc-kpi">
-        <span class="bot-hc-kpi-lbl">待处理</span>
+        <span class="bot-hc-kpi-lbl">${botUiText('待处理')}</span>
         <span class="bot-hc-kpi-val">${todoN}${todoSub}</span>
       </div>
       <div class="bot-hc-kpi">
-        <span class="bot-hc-kpi-lbl">进行中</span>
+        <span class="bot-hc-kpi-lbl">${botUiText('进行中')}</span>
         <span class="bot-hc-kpi-val">${trackingN}${trackSub}</span>
       </div>
       <div class="bot-hc-kpi">
@@ -2977,11 +2978,11 @@ function _renderBotGroupRailHtml(opts = {}) {
   const teamConnected = Boolean(teamSummary?.enabled || teamSummary?.connected || (Array.isArray(teamSummary?.orgs) && teamSummary.orgs.length > 0));
   const teamTip = teamPendingCount > 0
     ? `团队与飞书 · ${teamPendingCount} 项待处理`
-    : (teamConnected ? '团队与飞书 · 已连接' : '团队与飞书');
+    : (teamConnected ? '团队与飞书 · 已连接' : botUiText('团队与飞书'));
 
   const allSchedules = (typeof data !== 'undefined' && Array.isArray(data?.schedules)) ? data.schedules : [];
   const activeSchedulesCount = allSchedules.filter(s => s && s.status === 'active').length;
-  const schedTip = activeSchedulesCount > 0 ? `定时任务 · ${activeSchedulesCount} 项运行中` : '定时任务';
+  const schedTip = activeSchedulesCount > 0 ? `定时任务 · ${activeSchedulesCount} 项运行中` : botUiText('定时任务');
 
   const vuSt = (typeof window !== 'undefined' && window.VeecoAppUpdate?.getState) ? window.VeecoAppUpdate.getState()?.status : null;
   const vuDl = vuSt?.download || {};
@@ -3000,7 +3001,7 @@ function _renderBotGroupRailHtml(opts = {}) {
   const canSortSubs = subs.length >= 2;
   const pinnedHtml = master ? _renderBotGroupRailButtonHtml(master, 1) : '';
   const subsHtml = subs.map((b, i) => _renderBotGroupRailButtonHtml(b, i + 2 <= 9 ? i + 2 : 0, { sortable: canSortSubs })).join('');
-  const addBotHtml = `<button type="button" class="bot-avatar-add-btn" data-cmd="botgroupopenmodal" aria-label="新建 Bot" data-tip="新建 Bot" data-tip-pos="right">
+  const addBotHtml = `<button type="button" class="bot-avatar-add-btn" data-cmd="botgroupopenmodal" aria-label="${botUiText('新建')} Bot" data-tip="${botUiText('新建')} Bot" data-tip-pos="right">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
   </button>`;
 
@@ -3011,7 +3012,7 @@ function _renderBotGroupRailHtml(opts = {}) {
       <span class="vu-rail-circle" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.4v7.1M4.85 6.85 8 10l3.15-3.15M3 11.4v1.1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1.1" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
     </button>
     <div class="bot-group-foot">
-      <button type="button" class="bot-group-action${isOverview ? ' is-active' : ''}" data-cmd="botgrouptoggleoverview" aria-label="全组 Bot 进度总览" data-tip="全组 Bot 进度总览" data-tip-pos="right" aria-pressed="${isOverview}">
+      <button type="button" class="bot-group-action${isOverview ? ' is-active' : ''}" data-cmd="botgrouptoggleoverview" aria-label="${botUiText('全组')} Bot 进度总览" data-tip="${botUiText('全组')} Bot 进度总览" data-tip-pos="right" aria-pressed="${isOverview}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="3.5" y="13.7" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="13.7" width="6.8" height="6.8" rx="1.6"/></svg>
       </button>
       <button type="button" id="railTeamBtn" class="bot-group-action${isTeam ? ' is-active' : ''}" data-cmd="page" data-key="team" aria-label="${_botEsc(teamTip)}" data-tip="${_botEsc(teamTip)}" data-tip-pos="right" ${isTeam ? 'aria-current="page"' : ''}>
@@ -3022,7 +3023,7 @@ function _renderBotGroupRailHtml(opts = {}) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M16 2.8v3.4M8 2.8v3.4M3.5 9.5h17"/><path d="m9.2 14.5 2 2 3.8-3.8"/></svg>
         ${activeSchedulesCount > 0 ? '<i class="bot-foot-dot is-ok" aria-hidden="true"></i>' : ''}
       </button>
-      <button type="button" id="settingsTriggerBtn" class="bot-group-action${isSettingsActive ? ' is-active' : ''}" data-cmd="togglesettingsmenu" aria-label="快捷设置与偏好" data-tip="设置 (⌘,)" data-tip-pos="right" aria-haspopup="menu" aria-expanded="${settingsQuickOpen ? 'true' : 'false'}">
+      <button type="button" id="settingsTriggerBtn" class="bot-group-action${isSettingsActive ? ' is-active' : ''}" data-cmd="togglesettingsmenu" aria-label="快捷设置与偏好" data-tip="${botUiText('设置')} (⌘,)" data-tip-pos="right" aria-haspopup="menu" aria-expanded="${settingsQuickOpen ? 'true' : 'false'}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </button>
     </div>
@@ -3054,7 +3055,7 @@ function buildBotLinePickerFooterHtml() {
       </div>
       <div class="ap-popover-scope-seg" role="tablist" aria-label="任务视角过滤">
         <button type="button" role="tab" class="ap-popover-scope-btn${isCurrent ? ' is-active' : ''}" aria-selected="${isCurrent}" data-cmd="botgroupscope" data-key="current">仅当前 Bot</button>
-        <button type="button" role="tab" class="ap-popover-scope-btn${!isCurrent ? ' is-active' : ''}" aria-selected="${!isCurrent}" data-cmd="botgroupscope" data-key="all">全部 Bot</button>
+        <button type="button" role="tab" class="ap-popover-scope-btn${!isCurrent ? ' is-active' : ''}" aria-selected="${!isCurrent}" data-cmd="botgroupscope" data-key="all">${botUiText('全部')} Bot</button>
       </div>
     </div>`;
 }
@@ -3191,35 +3192,35 @@ function _botTaskActivityHtml(task, { inTree = false, reserveCaretSlot = false }
   const open = botState.expandedActivity.has(task.id);
   const count = job => job.total ? job.completed.toLocaleString() + ' / ' + job.total.toLocaleString() : '';
   const latest = jobs[0];
-  const latestClock = latest?.updated_at ? (latest.heartbeat ? '心跳 ' : '更新 ') + clock(latest.updated_at) : '';
+  const latestClock = latest?.updated_at ? (latest.heartbeat ? botUiText('心跳')+' ' : botUiText('更新')+' ') + clock(latest.updated_at) : '';
   const latestCount = latest ? count(latest) : '';
-  const singleStateLbl = latest?.state === 'failed' ? '后台失败' : (latest?.state === 'stale' ? '心跳过期' : '后台监控');
+  const singleStateLbl = latest?.state === 'failed' ? botUiText('后台失败') : (latest?.state === 'stale' ? botUiText('心跳过期') : botUiText('后台监控'));
   const primary = jobs.length > 1 ? jobs.length + ' 项后台作业' :
-    latest ? (latestCount ? '后台 ' + latestCount : singleStateLbl) :
-    '后台进程';
-  const meta = jobs.length > 1 ? (issue ? '有异常' : latestClock) :
+    latest ? (latestCount ? botUiText('后台')+' ' + latestCount : singleStateLbl) :
+    botUiText('后台进程');
+  const meta = jobs.length > 1 ? (issue ? botUiText('有异常') : latestClock) :
     latest ? latestClock :
-    (process > 1 ? process + ' 进程组' : '进程存活');
+    (process > 1 ? process + ' 进程组' : botUiText('进程存活'));
   const overview = [primary, meta].filter(Boolean).join(' · ');
   const details = open ? '<div class="bot-activity-details">' + (jobs.length ? jobs : [{}]).map((r, index) => {
     const last = task.background_instruction_at;
     const stamp = r.updated_at;
-    const status = r.state==='failed' ? '已报错' : r.state==='stale' ? '心跳过期' :
-      r.heartbeat ? '心跳正常' : stamp ? '文件有更新' : '进程存活';
+    const status = r.state==='failed' ? '已报错' : r.state==='stale' ? botUiText('心跳过期') :
+      r.heartbeat ? botUiText('心跳正常') : stamp ? botUiText('文件有更新') : botUiText('进程存活');
     const times = [];
     if (r.started_at) times.push('启动 '+clock(r.started_at));
     if (last) times.push('新指令 '+clock(last));
     if (r.worker_at) times.push('工作进程心跳 '+clock(r.worker_at));
     if (jobs.length > 1 && stamp) times.push('更新 '+clock(stamp));
     const relation = r.state==='failed' ? '后台报告失败，需检查原因' :
-      r.worker_at && stamp-r.worker_at>=90 ? '监控仍在上报，工作进程心跳已过期' :
-      r.state==='stale' ? '超过 90 秒未收到有效心跳' :
+      r.worker_at && stamp-r.worker_at>=90 ? botUiText('监控仍在上报，工作进程心跳已过期') :
+      r.state==='stale' ? botUiText('超过 90 秒未收到有效心跳') :
       last && stamp ? (stamp > last ? (r.started_at && r.started_at < last ? '原作业在新指令后仍有更新' : '新指令后仍有更新') : '等待新指令后的首次更新') :
       process ? '已检测到进程，暂无进度数据' : '最近一次后台上报';
     const heading = jobs.length > 1 ? ['作业 '+(index+1), status, count(r)].filter(Boolean).join(' · ') : status;
     const detCls = r.state === 'failed' ? ' is-failed' : (r.state === 'stale' ? ' is-stale' : '');
     return '<button type="button" class="bot-activity-detail'+detCls+'" data-bot-key="actdet:'+_botEsc(task.id)+':'+index+'" data-cmd="botactivityreport" data-key="'+_botEsc(task.id)+'" data-artifact="'+_botEsc(r.artifact_id || '')+'" data-report="'+index+'">'+
-      '<span class="bot-activity-detail-head"><strong>'+_botEsc(heading)+'</strong><span class="bot-activity-detail-link">查看详情 ›</span></span>'+
+      '<span class="bot-activity-detail-head"><strong>'+_botEsc(heading)+`</strong><span class="bot-activity-detail-link">${botUiText('查看详情')} ›</span></span>`+
       (times.length?'<small>'+_botEsc(times.join(' · '))+'</small>':'')+
       '<small>'+_botEsc(relation)+'</small></button>';
   }).join('') + '</div>' : '';
@@ -3275,27 +3276,27 @@ function _botSearchStatusMeta(m) {
       || (b === 'todo' && (sb === 'urgent' || sb === 'decision'))
     );
     if (fgActive) {
-      const fgLbl = sb === 'blocked' ? '卡住' : (sb === 'urgent' ? '急件' : (sb === 'decision' ? '待拍板' : '进行中'));
+      const fgLbl = sb === 'blocked' ? botUiText('卡住') : (sb === 'urgent' ? botUiText('急件') : (sb === 'decision' ? botUiText('待拍板') : botUiText('进行中')));
       const fgTone = (sb === 'blocked' || sb === 'urgent') ? 'danger' : (sb === 'decision' ? 'warn' : bgTone);
       return { label: `${fgLbl} · ${bgLbl}`, tone: fgTone, time: '' };
     }
     return { label: bgLbl, tone: bgTone, time: '' };
   }
   const sm = m?.search_match;
-  if (b === 'archived') return { label: '已完成', tone: 'muted', time: String(m?.one_line_meta || '') };
+  if (b === 'archived') return { label: botUiText('已完成'), tone: 'muted', time: String(m?.one_line_meta || '') };
   if (b === 'todo') {
-    if (sb === 'urgent') return { label: '急件', tone: 'danger', time: '' };
-    if (sb === 'decision') return { label: '待拍板', tone: 'warn', time: '' };
-    if (sb === 'verify') return { label: '待验收', tone: 'ok', time: '' };
-    if (sb === 'recent_done') return { label: '近期完成', tone: 'ok', time: '' };
-    return { label: '待处理', tone: 'warn', time: '' };
+    if (sb === 'urgent') return { label: botUiText('急件'), tone: 'danger', time: '' };
+    if (sb === 'decision') return { label: botUiText('待拍板'), tone: 'warn', time: '' };
+    if (sb === 'verify') return { label: botUiText('待验收'), tone: 'ok', time: '' };
+    if (sb === 'recent_done') return { label: botUiText('近期完成'), tone: 'ok', time: '' };
+    return { label: botUiText('待处理'), tone: 'warn', time: '' };
   }
   if (b === 'tracking') {
-    if (sb === 'blocked') return { label: '卡住', tone: 'danger', time: '' };
-    if (sb === 'running') return { label: '进行中', tone: 'active', time: '' };
+    if (sb === 'blocked') return { label: botUiText('卡住'), tone: 'danger', time: '' };
+    if (sb === 'running') return { label: botUiText('进行中'), tone: 'active', time: '' };
     if (sb === 'followup') return { label: '未竟追踪', tone: 'muted', time: '' };
     if (sb === 'waiting_ext') return { label: '等外部', tone: 'muted', time: '' };
-    return { label: '进行中', tone: 'active', time: '' };
+    return { label: botUiText('进行中'), tone: 'active', time: '' };
   }
   return { label: sb === 'muted' ? '已静默' : '信息', tone: 'muted', time: '' };
 }
@@ -3304,7 +3305,7 @@ function _botSearchSnippetSrcLabel(src) {
   if (src === 'digest') return '摘要';
   if (src === 'node') return '子节点';
   if (src === 'goal') return '所属专项';
-  if (src === 'line') return '工作线';
+  if (src === 'line') return botUiText('工作线');
   if (src === 'verify') return '验收';
   return '';
 }
@@ -3341,10 +3342,10 @@ function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
     : rawItems;
 
   const bucketOrder = [
-    { id: 'tracking', label: '进行中' },
-    { id: 'todo', label: '待处理' },
+    { id: 'tracking', label: botUiText('进行中') },
+    { id: 'todo', label: botUiText('待处理') },
     { id: 'info', label: '信息' },
-    { id: 'archived', label: '已完成' },
+    { id: 'archived', label: botUiText('已完成') },
   ];
   const byBucket = { tracking: [], todo: [], info: [], archived: [] };
   for (const m of scopedItems) {
@@ -3380,7 +3381,7 @@ function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
   const showFilterChips = bucketCounts.all > 0 && (nonEmptyBuckets.length > 1 || activeFilter !== 'all');
   const filtersHtml = showFilterChips
     ? `<div class="bot-search-filters" role="tablist" aria-label="按状态筛选搜索结果">
-        <button type="button" role="tab" class="bot-search-chip${activeFilter === 'all' ? ' is-active' : ''}" aria-selected="${activeFilter === 'all'}" data-cmd="botv4searchfilter" data-key="all">全部 <span class="bot-search-chip-n">${bucketCounts.all}</span></button>
+        <button type="button" role="tab" class="bot-search-chip${activeFilter === 'all' ? ' is-active' : ''}" aria-selected="${activeFilter === 'all'}" data-cmd="botv4searchfilter" data-key="all">${botUiText('全部')} <span class="bot-search-chip-n">${bucketCounts.all}</span></button>
         ${nonEmptyBuckets.map(b => `<button type="button" role="tab" class="bot-search-chip${activeFilter === b.id ? ' is-active' : ''}" aria-selected="${activeFilter === b.id}" data-cmd="botv4searchfilter" data-key="${b.id}">${b.label} <span class="bot-search-chip-n">${bucketCounts[b.id]}</span></button>`).join('')}
       </div>`
     : '';
@@ -3397,8 +3398,8 @@ function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
   if (bucketCounts.all === 0) {
     const canBroaden = Boolean(botState.line || filterByBotOwner);
     const emptyHtml = `<div class="bot-search-empty" data-bot-key="search-empty">
-      <div class="bot-search-empty-title">${isPending ? '正在搜索相关任务…' : `未找到「${_botEsc(cleanQ)}」相关任务`}</div>
-      <div class="bot-search-empty-hint">${isPending ? '请稍候' : '可尝试更换关键词，或用空格分隔多个词同时匹配标题与摘要'}</div>
+      <div class="bot-search-empty-title">${isPending ? botUiText('正在搜索相关任务…') : `未找到「${_botEsc(cleanQ)}」相关任务`}</div>
+      <div class="bot-search-empty-hint">${isPending ? botUiText('请稍候') : '可尝试更换关键词，或用空格分隔多个词同时匹配标题与摘要'}</div>
       ${(!isPending && canBroaden) ? '<button type="button" class="bot-search-empty-btn" data-cmd="botv4searchalllines">在全部工作线中搜索</button>' : ''}
     </div>`;
     return { metaHtml, listHtml: emptyHtml };
@@ -3453,7 +3454,7 @@ function _renderBotSearchMode({ ws, query, filterByBotOwner, activeBot }) {
     const timeHtml = st.time ? `<span class="bot-search-time">${_botEsc(st.time)}</span>` : '';
     const isPinnedSearch = Number(m.pinned_at || 0) > 0;
     const pinBadgeHtml = isPinnedSearch
-      ? `<span class="bot-search-pin" title="已置顶" aria-label="已置顶">${_botPinIcoSvg(false, 'bot-search-pin-ico')}</span>`
+      ? `<span class="bot-search-pin" title="${botUiText('已置顶')}" aria-label="${botUiText('已置顶')}">${_botPinIcoSvg(false, 'bot-search-pin-ico')}</span>`
       : '';
     const goalTitle = _botMatterGoalTitle(m);
     const previewAttrs = _botMatterPreviewAttrs(m, grpId, goalTitle);
@@ -3502,14 +3503,14 @@ function _buildBotFilterMenuOptions(counts = {}, curTab = 'all', curSub = 'all')
   const allN = counts.all !== undefined ? Number(counts.all || 0) : (todoN + trackingN);
   const blockedN = Number(counts.tracking_blocked || 0);
   const rawSubs = [
-    { tab: 'todo', sub: 'urgent', label: '急件', count: Number(counts.todo_urgent || 0), tone: 'warn' },
-    { tab: 'tracking', sub: 'blocked', label: '卡住 / 超时', count: blockedN, tone: 'warn' },
-    { tab: 'todo', sub: 'decision', label: '待拍板', count: Number(counts.todo_decision || 0), tone: '' },
-    { tab: 'todo', sub: 'verify', label: '待验收', count: Number(counts.todo_verify || 0), tone: '' },
-    { tab: 'tracking', sub: 'running', label: '执行中', count: Number(counts.tracking_running || 0), tone: '' },
+    { tab: 'todo', sub: 'urgent', label: botUiText('急件'), count: Number(counts.todo_urgent || 0), tone: 'warn' },
+    { tab: 'tracking', sub: 'blocked', label: botUiText('卡住 / 超时'), count: blockedN, tone: 'warn' },
+    { tab: 'todo', sub: 'decision', label: botUiText('待拍板'), count: Number(counts.todo_decision || 0), tone: '' },
+    { tab: 'todo', sub: 'verify', label: botUiText('待验收'), count: Number(counts.todo_verify || 0), tone: '' },
+    { tab: 'tracking', sub: 'running', label: botUiText('执行中'), count: Number(counts.tracking_running || 0), tone: '' },
     { tab: 'tracking', sub: 'followup', label: '未竟追踪', count: Number(counts.tracking_followup || 0), tone: '' },
     { tab: 'tracking', sub: 'waiting_ext', label: '等外部回复', count: Number(counts.tracking_waiting_ext || 0), tone: '' },
-    { tab: 'todo', sub: 'recent_done', label: '近期完成', count: Number(counts.todo_recent_done || 0), tone: 'ok' },
+    { tab: 'todo', sub: 'recent_done', label: botUiText('近期完成'), count: Number(counts.todo_recent_done || 0), tone: 'ok' },
   ];
   const subCandidates = rawSubs.filter(opt => opt.count > 0 || (curSub && curSub !== 'all' && curSub === opt.sub));
   const nonEmptyTodoSubs = rawSubs.filter(opt => opt.tab === 'todo' && opt.count > 0);
@@ -3536,14 +3537,14 @@ function _botActiveFilterLabel(tab, sub) {
   const t = String(tab || 'all');
   const s = String(sub || 'all');
   const subLabels = {
-    urgent: '急件',
-    blocked: '卡住 / 超时',
-    decision: '待拍板',
-    verify: '待验收',
-    running: '执行中',
+    urgent: botUiText('急件'),
+    blocked: botUiText('卡住 / 超时'),
+    decision: botUiText('待拍板'),
+    verify: botUiText('待验收'),
+    running: botUiText('执行中'),
     followup: '未竟追踪',
     waiting_ext: '等外部回复',
-    recent_done: '近期完成',
+    recent_done: botUiText('近期完成'),
   };
   if (s && s !== 'all' && subLabels[s]) return subLabels[s];
   if (t === 'todo') return '仅待处理';
@@ -3569,17 +3570,17 @@ function _renderBotRecentGroup(verifyItems, recentItems, reserveCaretSlot) {
   const unread = archivable.filter(m => !_isBotMatterSeen(m)).length;
   const fallbackOnly = !verifyItems.length && !archivable.length;
   const pendingHint = verifyItems.length ? `<span class="bot-grp-sub-hint">${verifyItems.length} 项待验收</span>` : '';
-  const unreadHint = unread ? `<span class="bot-grp-sub-hint is-unread">${unread} 未读</span>` : '';
+  const unreadHint = unread ? `<span class="bot-grp-sub-hint is-unread">${unread} ${botUiText('未读')}</span>` : '';
   const batchButton = (items, cmd, label) => {
     if (!items.length) return '';
     const revisions = Object.fromEntries(items.map(m => [m.id, m.revision]));
     return `<button type="button" class="bot-grp-act-btn" data-cmd="${cmd}" data-revisions="${_botEsc(JSON.stringify(revisions))}">${label}</button>`;
   };
   const verifyBtn = batchButton(verifyItems, 'botackallverify', '全部验收');
-  const archiveBtn = batchButton(archivable, 'botackallrecent', '全部归档');
+  const archiveBtn = batchButton(archivable, 'botackallrecent', botUiText('全部归档'));
   const total = verifyItems.length + recentItems.length;
   const head = `<div class="bot-v4-grp-head is-recent-done${fallbackOnly ? ' is-fallback-only' : ''}">
-    <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="recent_done" aria-expanded="${!collapsed}"><span class="bot-grp-caret${collapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${_botGroupGlyphHtml(verifyItems.length ? 'verify' : 'recent_done')}<span>近期完成</span>${pendingHint || unreadHint}</button>
+    <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="recent_done" aria-expanded="${!collapsed}"><span class="bot-grp-caret${collapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${_botGroupGlyphHtml(verifyItems.length ? 'verify' : 'recent_done')}<span>${botUiText('近期完成')}</span>${pendingHint || unreadHint}</button>
     <span class="bot-v4-grp-right">${collapsed ? '' : verifyBtn || archiveBtn}<span class="bot-v4-grp-cnt">${total}</span></span>
   </div>`;
   const renderRows = (items, group) => items.map(m => _renderLeftMatterRowHtml(m, group, { reserveCaretSlot })).join('');
@@ -3735,7 +3736,7 @@ function _renderBotLeftRailHtml() {
   const showAllBotsTag = hasSubBots && effectiveScope === 'all';
   const boundLine = _botRailBoundLine(activeBot, effectiveScope);
   const pickerLines = boundLine ? lines.filter(l => l.id === boundLine) : lines;
-  const scopeName = showAllBotsTag ? '全组' : (activeBot?.name || '全部');
+  const scopeName = showAllBotsTag ? botUiText('全组') : (activeBot?.name || botUiText('全部'));
   const panelOpen = _isBotRightPanelOpen();
   const isNarrow = _botIsNarrow();
 
@@ -3763,9 +3764,9 @@ function _renderBotLeftRailHtml() {
   const lineOpts = [
     ...(boundLine ? [] : [{
       value: '',
-      label: '全部工作线',
-      badge: `${pickerLines.length} 线`,
-      shortLabel: `${scopeName} · ${pickerLines.length} 线`,
+      label: botUiText('全部工作线'),
+      badge: globalThis.ApliotI18n?.getLocale()==='en' ? String(pickerLines.length) : `${pickerLines.length} 线`,
+      shortLabel: globalThis.ApliotI18n?.getLocale()==='en' ? `${scopeName} · ${pickerLines.length}` : `${scopeName} · ${pickerLines.length} 线`,
       icon: 'layers',
       selected: !botState.line,
     }]),
@@ -3773,8 +3774,8 @@ function _renderBotLeftRailHtml() {
       const lTodo = filterByBotOwner ? Number(scopedTodoByLine[l.id] || 0) : Number(l.todo_count || 0);
       return {
         value: l.id,
-        label: l.name,
-        shortLabel: showAllBotsTag ? `全组 · ${l.name}` : l.name,
+        label: l.id === 'personal' ? botUiText(l.name) : l.name,
+        shortLabel: showAllBotsTag ? `${botUiText('全组')} · ${l.id === 'personal' ? botUiText(l.name) : l.name}` : l.name,
         badge: lTodo > 0 ? String(lTodo) : '',
         icon: _botWorklineIconKey(l),
         selected: (boundLine || botState.line) === l.id,
@@ -3809,20 +3810,20 @@ function _renderBotLeftRailHtml() {
     const cdLabel = cd.auto_paused
       ? '自动执行已全局暂停'
       : `${cd.active_count} 条将自动发`;
-    const timerTxt = cd.auto_paused ? '已暂停' : _botFmtCountdown(cd.next_remaining_seconds);
+    const timerTxt = cd.auto_paused ? botUiText('已暂停') : _botFmtCountdown(cd.next_remaining_seconds);
     cooldownHtml = `<div class="bot-cd-bar${cd.auto_paused ? ' is-paused' : ''}">
       <button type="button" class="bot-cd-main" data-cmd="botcooltogglepanel" data-key="">
         <span class="bot-cd-dot" aria-hidden="true"></span>
         <span class="bot-cd-label">${_botEsc(cdLabel)}</span>
         <span class="bot-cd-timer">${_botEsc(timerTxt)}</span>
       </button>
-      <button type="button" class="bot-cd-pause-btn" data-cmd="botcoolglobalpause" data-key="${cd.auto_paused ? 'resume' : 'pause'}">${cd.auto_paused ? '恢复' : '暂停'}</button>
+      <button type="button" class="bot-cd-pause-btn" data-cmd="botcoolglobalpause" data-key="${cd.auto_paused ? 'resume' : 'pause'}">${cd.auto_paused ? botUiText('恢复') : botUiText('暂停')}</button>
     </div>`;
     if (botState.cooldownPanelOpen && cdItems.length) {
       cooldownHtml += `<div class="bot-cd-drawer">${cdItems.map(it => `<div class="bot-cd-item">
         <div class="bot-cd-item-title">${_botEsc(it.title)}</div>
         <div class="bot-cd-item-acts">
-          <span class="bot-cd-item-rem">${it.status === 'paused' ? '已暂停' : _botFmtCountdown(it.remaining_seconds)}</span>
+          <span class="bot-cd-item-rem">${it.status === 'paused' ? botUiText('已暂停') : _botFmtCountdown(it.remaining_seconds)}</span>
           <button type="button" class="bot-mini-btn" data-cmd="botcoolop" data-id="${_botEsc(it.id)}" data-op="send_now" data-rev="${it.revision}">立即发</button>
           <button type="button" class="bot-mini-btn is-danger" data-cmd="botcoolop" data-id="${_botEsc(it.id)}" data-op="cancel" data-rev="${it.revision}">撤回</button>
         </div>
@@ -3846,10 +3847,10 @@ function _renderBotLeftRailHtml() {
     ? `<div class="bot-v4-search-row">
         <div class="bot-v4-search-box${botState.searchLoading ? ' is-loading' : ''}">
           <span class="bot-v4-search-ico" aria-hidden="true"><svg class="icon icon-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>
-          <input id="botV4SearchInput" type="search" value="${_botEsc(botState.query)}" placeholder="搜索标题、摘要或项目…" aria-label="搜索任务" autocomplete="off" spellcheck="false">
+          <input id="botV4SearchInput" type="search" value="${_botEsc(botState.query)}" placeholder="搜索标题、摘要或项目…" aria-label="${botUiText('搜索任务')}" autocomplete="off" spellcheck="false">
           ${hasQueryText ? '<button type="button" class="bot-v4-search-clear-in" data-cmd="botv4searchclearinput" aria-label="清空关键词" title="清空关键词"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>' : ''}
         </div>
-        <button type="button" class="bot-v4-search-cancel" data-cmd="botv4searchclear" aria-label="关闭搜索">取消</button>
+        <button type="button" class="bot-v4-search-cancel" data-cmd="botv4searchclear" aria-label="关闭搜索">${botUiText('取消')}</button>
       </div>`
     : '';
 
@@ -3884,7 +3885,7 @@ function _renderBotLeftRailHtml() {
   const pinnedIds = new Set(pinnedItems.map(m => m.id));
   let baseGroups = pinnedIds.size > 0
     ? [
-      { id: 'pinned', label: '已置顶', tone: 'pinned', items: pinnedItems },
+      { id: 'pinned', label: botUiText('已置顶'), tone: 'pinned', items: pinnedItems },
       ...scopedGroups.map(g => ({
         ...g,
         items: (Array.isArray(g.items) ? g.items : []).filter(m => !pinnedIds.has(m.id)),
@@ -3914,7 +3915,7 @@ function _renderBotLeftRailHtml() {
       if (group) {
         group.items = [...group.items, ...Array.from(targets.values()).filter(m => !group.items.some(x => x.id === m.id))];
       } else {
-        const label = id === 'running' ? '执行中' : '卡住 / 超时';
+        const label = id === 'running' ? botUiText('执行中') : botUiText('卡住 / 超时');
         baseGroups.push({id, label, items:Array.from(targets.values())});
       }
     }
@@ -3944,7 +3945,7 @@ function _renderBotLeftRailHtml() {
       if (rdIdx >= 0) {
         baseGroups[rdIdx] = { ...baseGroups[rdIdx], items: [fbItem, ...(baseGroups[rdIdx].items || [])] };
       } else {
-        baseGroups = [...baseGroups, { id: 'recent_done', label: '近期完成', tone: 'muted', items: [fbItem] }];
+        baseGroups = [...baseGroups, { id: 'recent_done', label: botUiText('近期完成'), tone: 'muted', items: [fbItem] }];
       }
     }
   }
@@ -3976,8 +3977,8 @@ function _renderBotLeftRailHtml() {
         : (botState.sub && botState.sub !== 'all'
           ? `「${_botEsc(activeFilterLbl)}」暂无任务`
           : (botState.tab === 'todo'
-            ? '待处理已清空'
-            : (botState.tab === 'tracking' ? '暂无进行中任务' : '当前暂无待处理或进行中任务'))));
+            ? botUiText('待处理已清空')
+            : (botState.tab === 'tracking' ? botUiText('暂无进行中任务') : botUiText('当前暂无待处理或进行中任务')))));
     const compactEmpty = showCompletedSec && !isInbox && !isFiltered;
     const emptyExitHtml = isInbox
       ? '<button type="button" class="bot-v4-empty-exit" data-cmd="botv4toggleinbox">返回任务列表</button>'
@@ -4003,7 +4004,7 @@ function _renderBotLeftRailHtml() {
       const grpGlyphHtml = _botGroupGlyphHtml(grp.id);
       const headHtml = isHeadless ? '' : `
         <div class="bot-v4-grp-head${grpTone}">
-          <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="${_botEsc(grp.id)}" aria-expanded="${!grpCollapsed}"><span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${grpGlyphHtml}<span>${_botEsc(grp.label)}</span></button>
+          <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="${_botEsc(grp.id)}" aria-expanded="${!grpCollapsed}"><span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${grpGlyphHtml}<span>${_botEsc(botUiText(grp.label))}</span></button>
           <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt">${grp.items.length}</span></span>
         </div>`;
       return `<section class="bot-v4-grp${isHeadless ? ' is-headless' : ''}${isMutedGrp ? ' is-muted-grp' : ''}${grp.id === 'pinned' ? ' is-pinned-grp' : ''}${grpCollapsed ? ' is-collapsed' : ''}${listHasTree ? ' has-tree-rows' : ''}" data-bot-key="grp:${_botEsc(grp.id)}">${headHtml}
@@ -4067,7 +4068,7 @@ function _renderBotLeftRailHtml() {
         <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglecompleted" aria-expanded="${completedOpen}">
           <span class="bot-grp-caret${completedOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>
           ${_botGroupGlyphHtml('completed')}
-          <span>已完成</span>
+          <span>${botUiText('已完成')}</span>
         </button>
         <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt">${totalArchivedCnt}</span></span>
       </div>
@@ -4084,10 +4085,10 @@ function _renderBotLeftRailHtml() {
     ? '信息箱已开启 · 点击退出并返回任务列表'
     : (infoCount > 0 ? `信息箱（${infoCount} 条低优先信息）` : '信息箱（暂无低优先信息）');
   const railToolsHtml = `<div class="bot-v4-rail-tools">
-    <button type="button" class="bot-icon-btn${botState.searchOpen ? ' is-active' : ''}" data-cmd="botv4togglesearch" aria-label="搜索任务" title="搜索任务" data-tip="搜索任务"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
+    <button type="button" class="bot-icon-btn${botState.searchOpen ? ' is-active' : ''}" data-cmd="botv4togglesearch" aria-label="${botUiText('搜索任务')}" title="${botUiText('搜索任务')}" data-tip="${botUiText('搜索任务')}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
     <button type="button" class="bot-icon-btn bot-v4-filter-btn${isFiltered ? ' is-active is-filtered' : ''}" data-cmd="botv4filterpopover" data-active-filter="${isFiltered ? _botEsc(activeFilterLbl) : ''}" aria-haspopup="listbox" aria-expanded="false" aria-label="${_botEsc(filterTip)}" title="${_botEsc(filterTip)}" data-tip="${_botEsc(filterTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>${isFiltered ? '<span class="bot-tool-dot" aria-hidden="true"></span>' : ''}</button>
     <button type="button" class="bot-icon-btn bot-v4-inbox-btn${isInbox ? ' is-active' : ''}" data-cmd="botv4toggleinbox" aria-pressed="${isInbox ? 'true' : 'false'}" aria-label="${_botEsc(inboxTip)}" title="${_botEsc(inboxTip)}" data-tip="${_botEsc(inboxTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>${(!isInbox && infoCount > 0) ? `<span class="bot-tool-badge" aria-hidden="true">${infoCount > 99 ? '99+' : infoCount}</span>` : ''}</button>
-    <button type="button" class="bot-icon-btn bot-v4-newchat${isFreeChat ? ' is-active' : ''}" data-cmd="botnewchat" aria-label="新会话 (${newChatShortcut})" title="新会话（开启新上下文，历史会话仍可上滑查看，${newChatShortcut}）" data-tip="新会话 (${newChatShortcut})" aria-current="${isFreeChat ? 'page' : 'false'}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+    <button type="button" class="bot-icon-btn bot-v4-newchat${isFreeChat ? ' is-active' : ''}" data-cmd="botnewchat" aria-label="${botUiText('新会话')} (${newChatShortcut})" title="新会话（开启新上下文，历史会话仍可上滑查看，${newChatShortcut}）" data-tip="${botUiText('新会话')} (${newChatShortcut})" aria-current="${isFreeChat ? 'page' : 'false'}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
     <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="收起任务面板" title="收起任务面板"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
   </div>`;
 
@@ -4118,17 +4119,17 @@ function _renderBotLeftRailHtml() {
   const railModeTabsHtml = (!hasActiveSearch && !isInbox)
     ? `<div class="bgt-rail-tabs" data-bot-key="rail-mode-tabs" role="tablist" aria-label="右侧视图切换">
         <button type="button" class="bgt-rail-tab${!isGoalsTab && !showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="matters" role="tab" aria-selected="${!isGoalsTab && !showHistory}">
-          <span>任务</span>
+          <span>${botUiText('任务')}</span>
           ${activeMattersCount > 0 ? `<span class="bgt-rail-tab-cnt">${activeMattersCount}</span>` : ''}
         </button>
         <button type="button" class="bgt-rail-tab${isGoalsTab ? ' is-active' : ''}" data-cmd="botrailmode" data-key="goals" role="tab" aria-selected="${isGoalsTab}">
-          <span>专项</span>
+          <span>${botUiText('专项')}</span>
           ${goalsSummary.count > 0 ? `<span class="bgt-rail-tab-cnt">${goalsSummary.count}</span>` : ''}
           ${goalsSummary.hasWarn ? '<span class="bgt-dot is-warn" aria-hidden="true"></span>' : ''}
         </button>
         <button type="button" class="bgt-rail-tab bgt-rail-tab-recent${showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="recent" role="tab" aria-selected="${showHistory}" aria-controls="botTaskList" title="切换最近任务与会话历史">
           <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          <span>最近任务</span>
+          <span>${botUiText('最近任务')}</span>
         </button>
       </div>`
     : '';
@@ -4186,11 +4187,11 @@ function _botPinDualGlyphHtml(isPinned) {
 
 function _botStatusLabel(st) {
   if (typeof _bgStatusLabel === 'function') return _bgStatusLabel(st);
-  if (st === 'done') return '已完成';
-  if (st === 'running') return '执行中';
+  if (st === 'done') return botUiText('已完成');
+  if (st === 'running') return botUiText('执行中');
   if (st === 'blocked' || st === 'failed') return '受阻';
-  if (st === 'paused') return '已暂停';
-  return '等待中';
+  if (st === 'paused') return botUiText('已暂停');
+  return botUiText('等待中');
 }
 
 function _botStatusGlyphHtml(st) {
@@ -4253,8 +4254,8 @@ function _botHistoryTimeBucket(ts) {
 
 function _groupBotCompletedByTime(items) {
   const buckets = {
-    today: { key: 'today', label: '今天', items: [] },
-    yesterday: { key: 'yesterday', label: '昨天', items: [] },
+    today: { key: 'today', label: botUiText('今天'), items: [] },
+    yesterday: { key: 'yesterday', label: botUiText('昨天'), items: [] },
     earlier: { key: 'earlier', label: '更早', items: [] },
   };
   for (const m of (Array.isArray(items) ? items : [])) {
@@ -4314,22 +4315,22 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
   ].filter(Boolean);
   const tipMeta = metaParts.join(' · ') || 'Veeco';
 
-  let tipStatus = '进行中';
+  let tipStatus = botUiText('进行中');
   let tipTone = 'spin';
   if (isArchived) {
     tipStatus = m.verify_source === 'ignored'
       ? '已忽略'
-      : (m.verify_label && m.verify_label !== '已完成' ? `已完成 · ${m.verify_label}` : '已完成');
+      : (m.verify_label && m.verify_label !== '已完成' ? `已完成 · ${m.verify_label}` : botUiText('已完成'));
     tipTone = m.verify_source === 'ignored' ? 'archived' : 'ok';
   } else if (sb === 'urgent') {
     tipStatus = '急件 · 需立即处理';
     tipTone = 'warn';
   } else if (sb === 'decision') {
-    tipStatus = '待拍板';
+    tipStatus = botUiText('待拍板');
     tipTone = 'cand';
   } else if (sb === 'verify') {
     const cleanMeta = _botVisibleRowMeta(m, 'verify');
-    tipStatus = cleanMeta ? `待验收 · ${cleanMeta}` : '待验收';
+    tipStatus = cleanMeta ? `待验收 · ${cleanMeta}` : botUiText('待验收');
     tipTone = 'review';
   } else if (sb === 'recent_done') {
     const rdTag = m.verify_label || '默许通过';
@@ -4339,7 +4340,7 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
     tipStatus = '执行卡住';
     tipTone = 'warn';
   } else if (sb === 'running') {
-    tipStatus = '进行中';
+    tipStatus = botUiText('进行中');
     tipTone = 'spin';
   } else if (sb === 'followup') {
     tipStatus = m.one_line_meta === '暂缓' ? '暂缓跟进 · 无运行中 Agent' : '未竟追踪 · 无运行中 Agent';
@@ -4443,14 +4444,14 @@ function _botShortBlockTag(err) {
     .replace(/(\*\*|__|`|#+)/g, '')
     .replace(/^[\s\-•·:：,，]+/, '')
     .trim();
-  if (!s) return '卡住';
+  if (!s) return botUiText('卡住');
   if (/权限|白名单|授权/.test(s)) return '缺权限';
   if (/证书|过期/.test(s)) return '证书过期';
   if (/超时|timeout/i.test(s)) return '已超时';
   if (/返工|打回|重做/.test(s)) return '待返工';
   if (/配额|限流|429/.test(s)) return '限流';
   if (/登录|扫码|验证码|2fa/i.test(s)) return '待登录';
-  if (/审批|审核|拍板|确认/.test(s)) return '待确认';
+  if (/审批|审核|拍板|确认/.test(s)) return botUiText('待确认');
   if (/报错|失败|异常|error|500/i.test(s)) return '执行报错';
   return s.length > 5 ? s.slice(0, 4) + '…' : s;
 }
@@ -4647,7 +4648,7 @@ function _botSingleRunningGlyphHtml(matterOrId) {
   const phase = _botHashPhase(m.id || kind);
   const svg = _botLiveSvgByKind(kind);
   const semLbl = _BOT_SEMANTIC_LABELS[kind] || '';
-  const tip = semLbl ? `进行中 · ${semLbl}` : '进行中';
+  const tip = semLbl ? `进行中 · ${semLbl}` : botUiText('进行中');
   return `<span class="bot-row-live-ico is-kind-${_botEsc(kind)} is-phase-${phase}" data-glyph-kind="${_botEsc(kind)}" title="${_botEsc(tip)}" aria-hidden="true">${svg}</span>`;
 }
 
@@ -4819,7 +4820,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const hasLiveIco = !hasTree && isRunning;
   // A pinned tree loses the running section's spinner. Keep its disclosure button independent.
   const pinnedTreeStatus = hasTree && grpId === 'pinned' && isRunning
-    ? `<span class="bot-grp-glyph is-active" role="img" aria-label="执行中">${_botStatusGlyphHtml('running')}</span>`
+    ? `<span class="bot-grp-glyph is-active" role="img" aria-label="${botUiText('执行中')}">${_botStatusGlyphHtml('running')}</span>`
     : '';
   const isVerifyRow = !isArchived && (m.sub_bucket === 'verify' || grpId === 'verify');
   const hasOkDot = isRecentDone && !hasTree && !hasLiveIco;
@@ -4874,8 +4875,8 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const quickVerifyBtnHtml = canQuickVerify
     ? `<button type="button" class="bot-row-quick-verify${isVerifyRow ? ' is-verify' : ''}" data-cmd="botrowquickverify" data-matter="${_botEsc(m.id)}" data-action="${quickVerifyAction}" data-rev="${m.revision}" data-inline="1" title="${quickVerifyTip}" aria-label="${quickVerifyTip}"><svg class="bot-qv-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3 6.6 11.4 12.6 4.8"/></svg></button>`
     : '';
-  const pinActionLabel = isPinned ? '取消置顶' : '置顶任务';
-  const pinTip = isPinned ? '取消置顶' : '置顶此任务，持续关注';
+  const pinActionLabel = isPinned ? botUiText('取消置顶') : '置顶任务';
+  const pinTip = isPinned ? botUiText('取消置顶') : '置顶此任务，持续关注';
   const pinBtnHtml = `<button type="button" class="bot-row-pin-btn${isPinned ? ' is-pinned' : ''}" data-cmd="bottogglepin" data-key="${_botEsc(m.id)}" title="${pinTip}" aria-label="${_botEsc(`${pinActionLabel} ${rowTitleText}`)}" aria-pressed="${isPinned ? 'true' : 'false'}">${_botPinDualGlyphHtml(isPinned)}</button>`;
   const rowClsFinal = canQuickVerify ? `${rowCls} has-quick-verify` : rowCls;
   const rowElHtml = hasTree
@@ -4914,7 +4915,7 @@ function _renderBotDetailVerifyBadgeHtml(mat, taskId = '') {
   if (background) return backgroundButton(background);
   if (!mat) return '';
   if (mat.bucket === 'archived') {
-    return `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`;
+    return `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || botUiText('已完成'))}</span>`;
   }
   if (mat.sub_bucket === 'recent_done') {
     return '<span class="bot-verify-tag is-implicit">默许通过</span>';
@@ -5092,24 +5093,24 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
   let attentionCtaLabel = '';
   if (needsReply) {
     attentionTone = 'reply';
-    attentionCtaLabel = '去回答';
+    attentionCtaLabel = botUiText('去回答');
   } else if (needsPlanApproval) {
     attentionTone = 'plan';
-    attentionCtaLabel = '去确认';
+    attentionCtaLabel = botUiText('去确认');
   } else if (isTakeover) {
     attentionTone = 'blocked';
-    attentionCtaLabel = '去接管';
+    attentionCtaLabel = botUiText('去接管');
   } else if (isBlocked) {
     attentionTone = 'blocked';
-    attentionCtaLabel = '去处理';
+    attentionCtaLabel = botUiText('去处理');
   }
   const semKind = !isCandidate && typeof getTaskSemanticKind === 'function' ? getTaskSemanticKind(item) : '';
   const isInfoSummary = !isCandidate && typeof isInfoSummaryTask === 'function' && isInfoSummaryTask(item);
   const statusLabel = isCandidate
-    ? '待确认'
+    ? botUiText('待确认')
     : (typeof getTaskStatusLabel === 'function'
       ? getTaskStatusLabel(item, status)
-      : (needsReply ? '等你回答' : needsPlanApproval ? '方案待确认' : ((typeof statuses !== 'undefined' && statuses[status]) || status || '推进中')));
+      : (needsReply ? botUiText('等你回答') : needsPlanApproval ? botUiText('方案待确认') : ((typeof statuses !== 'undefined' && statuses[status]) || status || botUiText('推进中'))));
   const openLabel = isCandidate
     ? '查看或编辑任务草案'
     : (needsReply
@@ -5148,7 +5149,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
     : '';
   const isInlineConfirming = isCandidate && _botInlineConfirmingIds.has(String(item.id || ''));
   const confirmBtn = isCandidate
-    ? `<button type="button" class="bot-task-followup-confirm${isInlineConfirming ? ' is-busy' : ''}" data-cmd="botinlineconfirmcand" data-key="${_botEsc(item.id)}" data-ver="${_botEsc(item.version ?? 1)}"${isInlineConfirming ? ' disabled aria-busy="true"' : ''} aria-label="${_botEsc(`在当前会话直接确认并启动：${title}`)}" title="在当前会话直接确认并启动">${isInlineConfirming ? '启动中…' : '确认启动'}</button>`
+    ? `<button type="button" class="bot-task-followup-confirm${isInlineConfirming ? ' is-busy' : ''}" data-cmd="botinlineconfirmcand" data-key="${_botEsc(item.id)}" data-ver="${_botEsc(item.version ?? 1)}"${isInlineConfirming ? ' disabled aria-busy="true"' : ''} aria-label="${_botEsc(`在当前会话直接确认并启动：${title}`)}" title="在当前会话直接确认并启动">${isInlineConfirming ? '启动中…' : botUiText('确认启动')}</button>`
     : '';
   const isFollowupTargeted = !isCandidate && botState.rightMode === 'chat' && botState.followupTaskId === item.id;
   const replyTip = isFollowupTargeted
@@ -5179,7 +5180,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
         ${bulletsHtml}
         <div class="bot-task-summary-foot">
           <span class="bot-task-summary-meta">${_botEsc(metaLbl)}</span>
-          <button type="button" class="bot-task-summary-more" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="task" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}">查看详情${_botChevronSvg('bot-task-summary-more-ico')}</button>
+          <button type="button" class="bot-task-summary-more" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="task" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}">${botUiText('查看详情')}${_botChevronSvg('bot-task-summary-more-ico')}</button>
         </div>
       </div>`;
     } else if (!isInfoSummary) {
@@ -5189,13 +5190,13 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
         summaryVariantCls = ' has-summary is-summary-outcome';
         const statParts = [];
         if (changedFiles > 0) statParts.push(`改动 ${changedFiles} 个文件`);
-        if (artsCnt > 0) statParts.push(`产出 ${artsCnt} 项文件`);
+        if (artsCnt > 0) statParts.push(globalThis.ApliotI18n?.getLocale()==='en' ? `${artsCnt} ${artsCnt === 1 ? 'file' : 'files'}` : `产出 ${artsCnt} 项文件`);
         const statChip = `<span class="bot-task-outcome-stat">${_botEsc(statParts.join(' · '))}</span>`;
         const leadTxt = sum.headline ? `<span class="bot-task-outcome-text">${_botEsc(sum.headline)}</span>` : '';
         summaryBlockHtml = `<button type="button" class="bot-task-followup-outcome" data-bot-key="followup-outcome:${_botEsc(item.id)}" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="task" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}" aria-label="${_botEsc(`查看成果明细：${title}`)}">
           ${statChip}
           ${leadTxt}
-          <span class="bot-task-outcome-more">${changedFiles > 0 ? '查看改动' : '查看产物'}${_botChevronSvg('bot-task-summary-more-ico')}</span>
+          <span class="bot-task-outcome-more">${changedFiles > 0 ? botUiText('查看改动') : botUiText('查看产物')}${_botChevronSvg('bot-task-summary-more-ico')}</span>
         </button>`;
       }
     }
@@ -5315,14 +5316,14 @@ function _openBotProfileModal(botId) {
     <div class="bot-profile-controls">
       <form id="renameform" class="bot-profile-name-row" data-kind="bot" data-id="${id}">
         <div class="bot-profile-name-field">
-          <input id="botProfileName" aria-label="Bot 名称" name="title" type="text" maxlength="32" value="${name}" placeholder="输入 Bot 名称…" autocomplete="off"${focusName ? ' autofocus' : ''}>
+          <input id="botProfileName" aria-label="Bot ${botUiText('名称')}" name="title" type="text" maxlength="32" value="${name}" placeholder="输入 Bot 名称…" autocomplete="off"${focusName ? ' autofocus' : ''}>
           <span class="bot-profile-count" aria-hidden="true"></span>
         </div>
         <button type="submit" class="bot-profile-save">保存名称</button>
       </form>
       <button type="button" class="bot-profile-habits" data-cmd="botopenrules" data-key="bot" data-bot="${id}" aria-label="管理 ${name} 习惯">
         ${_botSparkleIcoSvg('bot-profile-habits-icon')}
-        <span class="bot-profile-habits-copy"><strong>管理习惯</strong><small>定制这个 Bot 的回复风格与行为偏好</small></span>
+        <span class="bot-profile-habits-copy"><strong>${botUiText('管理习惯')}</strong><small>定制这个 Bot 的回复风格与行为偏好</small></span>
         <span class="bot-profile-habits-chevron" aria-hidden="true">${ICONS.chevronRight}</span>
       </button>
     </div>
@@ -5349,8 +5350,8 @@ function _renderBotGroupOverviewHtml() {
   const subCount = members.filter(m => !m.is_master).length;
   const canSortSubs = subCount >= 2;
   const sharedMems = _getBotSharedMemories();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
-  const crumbHtml = `<h2 class="bot-v4-top-title">全组 Bot 进度总览</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
+  const crumbHtml = `<h2 class="bot-v4-top-title">${botUiText('全组')} Bot 进度总览</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
   const rightActionsHtml = `<button type="button" class="bot-btn-primary" data-cmd="botgroupopenmodal">+ 新建 Bot</button>`;
   _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml });
 
@@ -5367,11 +5368,11 @@ function _renderBotGroupOverviewHtml() {
           ${_renderBotMascot(b.shape, b.color, 'bot-ov-mascot', b.is_master)}
           <div class="bot-ov-card-meta">
             <div class="bot-ov-card-name">${_botEsc(b.name)}${b.is_master ? '<span class="bot-ov-master-tag">主 Bot</span>' : ''}</div>
-            <div class="bot-ov-card-role">${_botEsc(b.line_name || '全部工作线')} · ${_botEsc(b.role || '专项助手')}</div>
+            <div class="bot-ov-card-role">${_botEsc(b.line_name || botUiText('全部工作线'))} · ${_botEsc(b.role || '专项助手')}</div>
           </div>
         </div>
         <div class="bot-ov-card-top-right">
-          <span class="bot-ov-status is-${tone}">${_botEsc(b.progress_text || b.status_label || '就绪')}</span>
+          <span class="bot-ov-status is-${tone}">${_botEsc(b.progress_text || b.status_label || botUiText('就绪'))}</span>
           ${gripHtml}
         </div>
       </div>
@@ -5425,7 +5426,7 @@ function _renderBotCreateModalHtml() {
   const d = botState.createDraft || { name: '', shape: BOT_CLOSEUP_SHAPES[0].id, color: BOT_CLOSEUP_SHAPES[0].color, ctxMode: 'rw', line: '', role: '' };
   const lines = Array.isArray(botState.workspace?.lines) ? botState.workspace.lines : [];
   const lineOpts = [
-    { value: '', label: '全部工作线（跨线可见）', shortLabel: '全部工作线', icon: 'layers', selected: !d.line },
+    { value: '', label: '全部工作线（跨线可见）', shortLabel: botUiText('全部工作线'), icon: 'layers', selected: !d.line },
     ...lines.map(l => ({
       value: l.id,
       label: l.name,
@@ -5466,14 +5467,14 @@ function _renderBotCreateModalHtml() {
 
   return `<div class="bot-create-backdrop">
     <div class="bot-create-scrim" data-cmd="botgroupclosemodal" aria-hidden="true"></div>
-    <div class="bot-create-modal" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑 Bot' : '新建 Bot'}">
+    <div class="bot-create-modal" role="dialog" aria-modal="true" aria-label="${isEdit ? '编辑 Bot' : botUiText('新建 Bot')}">
       <div class="bot-cm-head">
-        <h3 class="bot-cm-title">${isEdit ? '编辑 Bot' : '新建 Bot'}</h3>
-        <button type="button" class="bot-cm-close" data-cmd="botgroupclosemodal" aria-label="关闭">×</button>
+        <h3 class="bot-cm-title">${isEdit ? '编辑 Bot' : botUiText('新建 Bot')}</h3>
+        <button type="button" class="bot-cm-close" data-cmd="botgroupclosemodal" aria-label="${botUiText('关闭')}">×</button>
       </div>
       <div class="bot-cm-preview">${_renderBotMascot(d.shape, d.color, 'bot-cm-preview-svg', false)}</div>
-      <input id="botCreateNameInput" class="bot-cm-name" type="text" maxlength="32" value="${_botEsc(d.name || '')}" placeholder="输入 Bot 名称" aria-label="Bot 名称">
-      <div class="bot-cm-shapes" role="group" aria-label="选择 Bot 形象">${shapesHtml}</div>
+      <input id="botCreateNameInput" class="bot-cm-name" type="text" maxlength="32" value="${_botEsc(d.name || '')}" placeholder="输入 Bot ${botUiText('名称')}" aria-label="Bot ${botUiText('名称')}">
+      <div class="bot-cm-shapes" role="group" aria-label="${botUiText('选择')} Bot 形象">${shapesHtml}</div>
       <div class="bot-cm-colors" role="group" aria-label="Bot 色卡">${colorsHtml}</div>
       <div class="bot-cm-ctx-box">
         <div class="bot-cm-ctx-row">
@@ -5498,8 +5499,8 @@ function _renderBotCreateModalHtml() {
       <div class="bot-cm-foot">
         ${isEdit && !isEditingMaster ? `<button type="button" class="bot-btn-danger-ghost" data-cmd="botgroupdelete" data-key="${_botEsc(botState.editingBotId)}">删除此 Bot</button>` : '<span></span>'}
         <div class="bot-cm-foot-right">
-          <button type="button" class="bot-cm-cancel" data-cmd="botgroupclosemodal">取消</button>
-          <button type="button" class="bot-cm-submit" data-cmd="botgroupsave"${canSubmit ? '' : ' disabled'}>${isEdit ? '保存' : '创建'}</button>
+          <button type="button" class="bot-cm-cancel" data-cmd="botgroupclosemodal">${botUiText('取消')}</button>
+          <button type="button" class="bot-cm-submit" data-cmd="botgroupsave"${canSubmit ? '' : ' disabled'}>${isEdit ? botUiText('保存') : botUiText('创建')}</button>
         </div>
       </div>
     </div>
@@ -5571,12 +5572,12 @@ function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
   const heroPipHtml = otherTone ? `<i class="bot-grok-name-pip is-${otherTone}" aria-hidden="true"></i>` : '';
   const rightPipHtml = actReq > 0 ? `<i class="bot-grok-btn-pip" aria-hidden="true"></i>` : '';
   const backCmd = isSubMode ? 'botbacktochat' : 'mhome';
-  const backLbl = isSubMode ? '返回 Bot 对话' : '返回看板';
+  const backLbl = isSubMode ? botUiText('返回 Bot 对话') : '返回看板';
   return `<header class="bot-v4-topbar bot-grok-topbar" data-bot-mascot-color="${pillColor}">
     <button type="button" class="bot-grok-circle-btn" data-cmd="${backCmd}" aria-label="${backLbl}">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
     </button>
-    <button type="button" class="bot-grok-hero-btn" data-cmd="botmobswitcher" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileSwitcherOpen)}" aria-label="切换或新建协同 Bot：当前 ${_botEsc(shortName)}">
+    <button type="button" class="bot-grok-hero-btn" data-cmd="botmobswitcher" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileSwitcherOpen)}" aria-label="切换或新建协同 Bot：${botUiText('当前')} ${_botEsc(shortName)}">
       <span class="bot-grok-avatar-ring">${_renderBotMascot(bot.shape, bot.color, 'bot-grok-avatar-svg', isMaster)}</span>
       <span class="bot-grok-name-pill">
         <span class="bot-grok-name-txt">${_botEsc(shortName)}</span>
@@ -5613,7 +5614,7 @@ function _renderMobileBotSheetsHtml() {
       const dispName = isMaster ? `${_botMobileShortName(b)} · 全局总秘书` : b.name;
       const subTxt = b.focus_title || b.role || (isMaster ? '跨工作线统筹与自动分流' : '专职待命中');
       const lineLbl = !isMaster && b.line_name ? b.line_name : '';
-      const statTxt = isCur ? '当前对话' : (b.progress_text || b.status_label || '就绪');
+      const statTxt = isCur ? '当前对话' : (b.progress_text || b.status_label || botUiText('就绪'));
       const isSortable = !isMaster && canSortSubs;
       const gripHtml = isSortable
         ? `<span class="bot-mob-sm-grip" data-bot-mob-grip="1" aria-hidden="true">${_botGripDotsSvg()}</span>`
@@ -5642,21 +5643,21 @@ function _renderMobileBotSheetsHtml() {
 
   const shortName = _botMobileShortName(activeBot);
   return `<div class="bot-mob-sheet-backdrop" data-cmd="botmobsheetclose" aria-hidden="true"></div>
-    <section class="bot-mob-sheet" role="dialog" aria-label="当前 Bot 快捷菜单">
+    <section class="bot-mob-sheet" role="dialog" aria-label="${botUiText('当前')} Bot 快捷菜单">
       <div class="bot-mob-sheet-grab" aria-hidden="true"></div>
       <div class="bot-mob-sheet-head"><strong>${_botEsc(shortName)} · 快捷操作</strong><span>${_botEsc(activeBot.role || '全局智能秘书')}</span></div>
       <div class="bot-mob-action-list">
         <button type="button" class="bot-mob-act-row" data-cmd="botnewchat">
           <span>开启新会话（重置当前对话上下文）</span>
-          <span class="bot-mob-act-go">新建 ›</span>
+          <span class="bot-mob-act-go">${botUiText('新建')} ›</span>
         </button>
         <button type="button" class="bot-mob-act-row" data-cmd="botmobrail">
           <span>当前关联任务与专项抽屉</span>
           <span class="bot-mob-act-go">${actReq > 0 ? `${actReq} 待处理 ›` : '查看 ›'}</span>
         </button>
         <button type="button" class="bot-mob-act-row" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}">
-          <span>编辑 ${_botEsc(shortName)} 名称与样式</span>
-          <span class="bot-mob-act-go">配置 ›</span>
+          <span>${botUiText('编辑')} ${_botEsc(shortName)} 名称与样式</span>
+          <span class="bot-mob-act-go">${botUiText('配置')} ›</span>
         </button>
         <button type="button" class="bot-mob-act-row" data-cmd="botopenrules">
           <span>${_botEsc(shortName)} 习惯与全局规则</span>
@@ -5664,7 +5665,7 @@ function _renderMobileBotSheetsHtml() {
         </button>
         <button type="button" class="bot-mob-act-row" data-cmd="mhome">
           <span>返回任务与专项主看板</span>
-          <span class="bot-mob-act-go">看板 ›</span>
+          <span class="bot-mob-act-go">${botUiText('看板')} ›</span>
         </button>
       </div>
     </section>`;
@@ -5740,7 +5741,7 @@ function _renderFreeChatRightHtml() {
   const activeBot = _getActiveBotMember();
   const isMaster = Boolean(activeBot.is_master);
   const subBots = _getBotGroupMembers().filter(b => !b.is_master);
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
   const activeTh = botState.memberThreads[activeBot.id] || ((botState.thread?._botMemberId || 'master') === activeBot.id ? botState.thread : null);
   const msgs = Array.isArray(activeTh?.messages) ? activeTh.messages : [];
   const sending = _isBotThinkingMatch({ botId: activeBot.id });
@@ -5763,7 +5764,7 @@ function _renderFreeChatRightHtml() {
   _syncBotWorkMotionTicker(workMotion.modes);
   const isCloseupPill = BOT_CLOSEUP_SHAPES.some(s => s.id === (activeBot.shape || 'closeup-rabbit'));
   const mascotWrapHtml = `<span class="bot-tb-mascot-wrap${isCloseupPill ? ' is-closeup' : ''}" aria-hidden="true">${_renderBotMascot(activeBot.shape, activeBot.color, 'bot-tb-pill-svg', isMaster)}<span class="bot-tb-work-fx"><i></i><i></i></span></span>`;
-  const crumbHtml = `<button type="button" class="bot-tb-pill" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}" data-bot-mascot-color="${pillColor}" data-bot-work-mode="${_botEsc(workMotion.mode)}" aria-label="打开 Bot 设置：${_botEsc(activeBot.name)}">${mascotWrapHtml}<span class="bot-tb-pill-name">${_botEsc(activeBot.name)}</span><span class="bot-tb-rename-icon" aria-hidden="true">${editIco}</span></button>`;
+  const crumbHtml = `<button type="button" class="bot-tb-pill" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}" data-bot-mascot-color="${pillColor}" data-bot-work-mode="${_botEsc(workMotion.mode)}" aria-label="${botUiText('打开')} Bot ${botUiText('设置')}：${_botEsc(activeBot.name)}">${mascotWrapHtml}<span class="bot-tb-pill-name">${_botEsc(activeBot.name)}</span><span class="bot-tb-rename-icon" aria-hidden="true">${editIco}</span></button>`;
   _applyBotDesktopTitlebar({ title: activeBot.name, customCrumbHtml: crumbHtml });
 
   const botAvHtml = _renderBotMascot(activeBot.shape, activeBot.color, 'bot-msg-mascot', isMaster);
@@ -5788,7 +5789,7 @@ function _renderFreeChatRightHtml() {
       const timeLbl = _botFmtSessionTime(firstTs);
       const showSessStart = !sess.partial_top && (sIdx > 0 || !hasMoreHist);
       const sDivHtml = showSessStart
-        ? `<div class="bot-session-divider is-history" data-bot-key="chat:${bidEsc}:sdiv:${sidEsc}"><span>${_botEsc(timeLbl ? `历史会话 · ${timeLbl}` : '历史会话')}</span></div>`
+        ? `<div class="bot-session-divider is-history" data-bot-key="chat:${bidEsc}:sdiv:${sidEsc}"><span>${_botEsc(timeLbl ? `历史会话 · ${timeLbl}` : botUiText('历史会话'))}</span></div>`
         : '';
       const sMsgsHtml = _botLatestDraftCards(sess.messages).map((msg, mIdx) => _renderBotChatMsgHtml(msg, mIdx, {
         activeBot,
@@ -5826,25 +5827,25 @@ function _renderFreeChatRightHtml() {
           return `<button type="button" class="bot-cross-row" data-cmd="botselectmember" data-key="${_botEsc(sb.id)}">
             ${_renderBotMascot(sb.shape, sb.color, 'bot-cross-svg', false)}
             <span class="bot-cross-main">
-              <span class="bot-cross-name">${_botEsc(sb.name)}<span class="bot-cross-line">${_botEsc(sb.line_name || '全部工作线')}</span></span>
+              <span class="bot-cross-name">${_botEsc(sb.name)}<span class="bot-cross-line">${_botEsc(sb.line_name || botUiText('全部工作线'))}</span></span>
               <span class="bot-cross-task">${_botEsc(sb.focus_title || sb.role || '待命中')}</span>
             </span>
-            <span class="bot-cross-stat is-${tone}">${_botEsc(sb.progress_text || sb.status_label || '就绪')}</span>
+            <span class="bot-cross-stat is-${tone}">${_botEsc(sb.progress_text || sb.status_label || botUiText('就绪'))}</span>
           </button>`;
         }).join('')}</div>`
       : '';
     const quickPulseHtml = isZeroEngine
       ? ''
-      : `<div class="bot-welcome-pulses" role="group" aria-label="即时状态速查">
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="pulse" data-pulse="我现在的专项进行什么情况了，今天需要做什么？">专项进展与今日待办</button>
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="projects" data-pulse="看看各个项目什么情况，尤其是未开始和进行中的项目和风险">各项目盘点</button>
-        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="today" data-pulse="今天有哪些待验收和阻塞的任务？">待验收与阻塞</button>
+      : `<div class="bot-welcome-pulses" role="group" aria-label="${botUiText('即时状态速查')}">
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="pulse" data-pulse="我现在的专项进行什么情况了，今天需要做什么？">${botUiText('专项进展与今日待办')}</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="projects" data-pulse="看看各个项目什么情况，尤其是未开始和进行中的项目和风险">${botUiText('各项目盘点')}</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-workspace-action="today" data-pulse="今天有哪些待验收和阻塞的任务？">${botUiText('待验收与阻塞')}</button>
       </div>`;
     const greetCopy = isZeroEngine
-      ? '你好，我是 Vixi。先连接一个 AI 引擎，我就能帮你跟进待办、查资料和执行任务。'
+      ? botUiText('你好，我是 Vixi。先连接一个 AI 引擎，我就能帮你跟进待办、查资料和执行任务。')
       : (isMob
-        ? '可以问我工作进度、待办任务，也可以直接交办新任务。'
-        : '可以问我工作进度、待办任务，也可以交办新任务。');
+        ? botUiText('可以问我工作进度、待办任务，也可以直接交办新任务。')
+        : botUiText('可以问我工作进度、待办任务，也可以交办新任务。'));
     const obInlineHtml = _renderBotInlineOnboardingHtml(obView);
     welcomeHtml = isMob
       ? `<div class="bot-chat-msg is-sec is-grok-card" data-bot-key="chat:${bidEsc}:welcome">
@@ -6064,7 +6065,7 @@ function _renderBotOnboardingSimBarHtml() {
   const curMode = botState.ob?.simMode || 'empty';
   return `<div class="bot-ob-sim-bar" role="region" aria-label="新用户引导预览模式" data-bot-key="bot:ob-sim-bar">
     <div class="bot-ob-sim-meta">
-      <span class="bot-ob-sim-tag">预览</span>
+      <span class="bot-ob-sim-tag">${botUiText('预览')}</span>
       <span>新用户渐进式引导（不改动当前真实配置）</span>
     </div>
     <div class="bot-ob-sim-acts">
@@ -6196,10 +6197,10 @@ function _renderBotInlineOnboardingHtml(obView) {
     return `<div class="bot-ob-ready-strip is-connected" data-bot-key="bot:ob-connected" role="status" aria-live="polite">
       <div class="bot-ob-ready-main">
         <span class="bot-ob-dot is-ok" aria-hidden="true"></span>
-        <span class="bot-ob-ready-txt">已启用 <strong>${_botEsc(obView.connectedLabel || 'AI 引擎')}</strong>，现在可以直接发消息了</span>
+        <span class="bot-ob-ready-txt">${botUiText('已启用')} <strong>${_botEsc(obView.connectedLabel || 'AI 引擎')}</strong>，现在可以直接发消息了</span>
         <div class="bot-ob-ready-acts">
           <button type="button" class="bot-ob-link-btn" data-cmd="botobopensettings" data-key="set-sec-models">管理模型</button>
-          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissconnected" aria-label="收起提示" title="收起">×</button>
+          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissconnected" aria-label="收起提示" title="${botUiText('收起')}">×</button>
         </div>
       </div>
     </div>`;
@@ -6216,7 +6217,7 @@ function _renderBotInlineOnboardingHtml(obView) {
         <span class="bot-ob-ready-txt">已就绪：<strong>${_botEsc(joined)}</strong>${defNote ? `<span class="bot-ob-def-pill">${_botEsc(defNote)}</span>` : ''}</span>
         <div class="bot-ob-ready-acts">
           <button type="button" class="bot-ob-link-btn" data-cmd="botobopensettings" data-key="set-sec-ai">切换引擎</button>
-          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissready" aria-label="收起就绪提示" title="收起">×</button>
+          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissready" aria-label="收起就绪提示" title="${botUiText('收起')}">×</button>
         </div>
       </div>
       ${skillMigHtml}
@@ -6255,7 +6256,7 @@ function _renderBotInlineOnboardingHtml(obView) {
       })),
       {
         value: '__custom__',
-        label: '自定义模型 ID…',
+        label: botUiText('自定义模型 ID…'),
         shortLabel: isCustomModel && obSt.customModel ? obSt.customModel : '自定义模型',
         icon: 'compose',
         sepBefore: true,
@@ -6265,8 +6266,8 @@ function _renderBotInlineOnboardingHtml(obView) {
     const modelFieldCtrlHtml = pickerFn
       ? pickerFn({
           id: 'botObModelPicker',
-          title: '选择默认模型',
-          ariaLabel: '选择默认模型',
+          title: botUiText('选择默认模型'),
+          ariaLabel: botUiText('选择默认模型'),
           layout: 'compact',
           extraClass: 'is-block select-pill-form bot-ob-model-picker',
           btnClass: 'ap-form-picker-btn',
@@ -6283,10 +6284,10 @@ function _renderBotInlineOnboardingHtml(obView) {
       <div class="bot-ob-grid">
         <label class="bot-ob-field">
           <span class="bot-ob-lbl">API Key</span>
-          <input id="botObApiKey" class="bot-ob-input" type="password" value="${_botEsc(obSt.apiKey || '')}" placeholder="粘贴 API Key（仅保存在本机）" autocomplete="new-password">
+          <input id="botObApiKey" class="bot-ob-input" type="password" value="${_botEsc(obSt.apiKey || '')}" placeholder="${botUiText('粘贴')} API Key（仅保存在本机）" autocomplete="new-password">
         </label>
         <div class="bot-ob-field">
-          <span class="bot-ob-lbl">默认模型</span>
+          <span class="bot-ob-lbl">${botUiText('默认模型')}</span>
           ${modelFieldCtrlHtml}
         </div>
       </div>
@@ -6316,7 +6317,7 @@ function _renderBotInlineOnboardingHtml(obView) {
           <strong class="bot-ob-tile-name">${_botEsc(c.name)}</strong>
           <code class="bot-ob-micro-tag">${_botEsc(c.command)}</code>
         </div>
-        <button type="button" class="bot-ob-tile-btn${isPrimary ? ' is-primary' : ''}" data-cmd="botobenablecli" data-key="${_botEsc(c.id)}" ${obSt.busy ? 'disabled' : ''}>启用</button>
+        <button type="button" class="bot-ob-tile-btn${isPrimary ? ' is-primary' : ''}" data-cmd="botobenablecli" data-key="${_botEsc(c.id)}" ${obSt.busy ? 'disabled' : ''}>${botUiText('启用')}</button>
       </div>`);
     });
 
@@ -6332,11 +6333,11 @@ function _renderBotInlineOnboardingHtml(obView) {
         <div class="bot-ob-tile-lead">
           ${ico ? `<span class="bot-ob-tile-ico" aria-hidden="true">${ico}</span>` : ''}
           <strong class="bot-ob-tile-name">${_botEsc(cleanLmLabel)}</strong>
-          <span class="bot-ob-micro-tag">${_botEsc(models[0] ? '运行中' : '待载模型')}</span>
+          <span class="bot-ob-micro-tag">${_botEsc(models[0] ? botUiText('运行中') : '待载模型')}</span>
         </div>
         ${canQuick
           ? `<button type="button" class="bot-ob-tile-btn${isPrimary ? ' is-primary' : ''}" data-cmd="botobconnectlocal" data-key="${_botEsc(lm.preset)}" ${obSt.busy ? 'disabled' : ''}>接入</button>`
-          : `<button type="button" class="bot-ob-tile-btn" data-cmd="botobmoreparams">配置</button>`}
+          : `<button type="button" class="bot-ob-tile-btn" data-cmd="botobmoreparams">${botUiText('配置')}</button>`}
       </div>`);
     });
 
@@ -6383,7 +6384,7 @@ function _renderBotInlineOnboardingHtml(obView) {
     <div class="bot-ob-head is-clean-single">
       <strong class="bot-ob-title">连接第一个 AI 引擎</strong>
       <div class="bot-ob-tabs" role="tablist" aria-label="接入方式">
-        <button type="button" role="tab" aria-selected="${curTab === 'local' ? 'true' : 'false'}" class="bot-ob-tab${curTab === 'local' ? ' is-active' : ''}" data-cmd="botobtab" data-key="local"><span class="bot-ob-tab-ico">${_BOT_OB_TAB_ICONS.local}</span><span>本机 CLI / 本地模型${_botEsc(localTabBadge)}</span></button>
+        <button type="button" role="tab" aria-selected="${curTab === 'local' ? 'true' : 'false'}" class="bot-ob-tab${curTab === 'local' ? ' is-active' : ''}" data-cmd="botobtab" data-key="local"><span class="bot-ob-tab-ico">${_BOT_OB_TAB_ICONS.local}</span><span>${botUiText('本机')} CLI / 本地模型${_botEsc(localTabBadge)}</span></button>
         <button type="button" role="tab" aria-selected="${curTab === 'api' ? 'true' : 'false'}" class="bot-ob-tab${curTab === 'api' ? ' is-active' : ''}" data-cmd="botobtab" data-key="api"><span class="bot-ob-tab-ico">${_BOT_OB_TAB_ICONS.api}</span><span>API Key 直连</span></button>
       </div>
     </div>
@@ -6550,7 +6551,7 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
     const hasTriageAction = acts.some(a => ['send_feishu', 'assign_research', 'snooze', 'confirm_task', 'rescue', 'mark_read'].includes(a.id));
     if (hasTriageAction && !acts.some(a => a.id === 'mark_done' || a.id === 'accept')) {
       const insIdx = acts.findIndex(a => ['snooze', 'ignore', 'dismiss', 'mute_similar'].includes(a.id));
-      const doneAct = { id: 'mark_done', label: '已完成', style: 'secondary' };
+      const doneAct = { id: 'mark_done', label: botUiText('已完成'), style: 'secondary' };
       if (insIdx >= 0) acts.splice(insIdx, 0, doneAct);
       else acts.push(doneAct);
     }
@@ -6618,7 +6619,7 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
         <div class="bot-ignore-input-wrap">
           <input type="text" id="botIgnoreNoteInput" class="bot-ignore-input" value="${_botEsc(botState.ignoreNoteText || '')}" placeholder="补充备注（可选，如：已私聊处理 / 已交小王跟进）…" maxlength="300" autocomplete="off" data-matter="${_botEsc(mat.id)}" data-rev="${mat.revision}">
           <div class="bot-ignore-input-acts">
-            <button type="button" class="bot-act-btn is-ghost is-compact" data-cmd="botignorenotecancel">取消</button>
+            <button type="button" class="bot-act-btn is-ghost is-compact" data-cmd="botignorenotecancel">${botUiText('取消')}</button>
             <button type="button" class="bot-act-btn is-primary is-compact" data-cmd="botignorenotesubmit" data-matter="${_botEsc(mat.id)}" data-rev="${mat.revision}">确认忽略</button>
           </div>
         </div>
@@ -6635,7 +6636,7 @@ function _renderMatterChatRightHtml() {
   const isNarrow = _botIsNarrow();
   const det = botState.activeDetail;
   const mat = det?.matter || null;
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
 
   if (!mat) {
     return _renderFreeChatRightHtml();
@@ -6878,7 +6879,7 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
 
   const parsed = _parseBotCandidateDraftContent(cand);
   const glyph = _botStatusGlyphHtml('candidate');
-  const flowLabel = (typeof flows !== 'undefined' && flows[cand.flow]) ? flows[cand.flow] : (cand.flow || '任务');
+  const flowLabel = (typeof flows !== 'undefined' && flows[cand.flow]) ? flows[cand.flow] : (cand.flow || botUiText('任务'));
   const itemLine = String(cand.line || matter?.line || '').trim();
   const lineLabel = _botLineNameById(itemLine) || (matter?.line_name && matter.line_name !== '全局' ? matter.line_name : '');
   const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
@@ -6941,7 +6942,7 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
 
   const criteriaHtml = parsed.criteriaList.length
     ? `<section class="bot-draft-sec is-criteria">
-        <div class="bot-draft-sec-head"><span class="bot-draft-sec-lbl">验收标准</span></div>
+        <div class="bot-draft-sec-head"><span class="bot-draft-sec-lbl">${botUiText('验收标准')}</span></div>
         ${parsed.criteriaList.length >= 2
           ? `<ul class="bot-draft-crit-list">${parsed.criteriaList.map(cItem => `<li>${_botEsc(cItem)}</li>`).join('')}</ul>`
           : `<p class="bot-draft-crit-single">${_botEsc(parsed.criteriaList[0])}</p>`}
@@ -6953,12 +6954,12 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
     : ((typeof agentDisplayLabel === 'function' ? agentDisplayLabel(cand.agent) : '')
       || (typeof names !== 'undefined' && names[cand.agent])
       || cand.agent
-      || '自动');
+      || botUiText('自动'));
   const reviewerLabel = (typeof names !== 'undefined' && names[cand.reviewer])
     || (cand.reviewer === 'auto' ? '自动调优' : (cand.reviewer || '自动调优'));
   const targetLabel = cand.target && typeof targetName === 'function' ? targetName(cand.target) : '';
   const footMetaItems = [
-    `<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">执行</span><span class="bot-draft-meta-v">${_botEsc(agentLabel)}</span></span>`,
+    `<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">${botUiText('执行')}</span><span class="bot-draft-meta-v">${_botEsc(agentLabel)}</span></span>`,
     `<span class="bot-draft-meta-item"><span class="bot-draft-meta-k">验收</span><span class="bot-draft-meta-v">${_botEsc(reviewerLabel)}</span></span>`,
   ];
   if (cand.target && targetLabel && targetLabel !== '本工作台') {
@@ -7011,7 +7012,7 @@ function _renderBotEmbeddedCoreShellHtml({
 }) {
   const isNarrow = _botIsNarrow();
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
   const skin = typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto';
   const allTasks = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks : [];
   const allCands = (typeof data !== 'undefined' && Array.isArray(data?.candidates)) ? data.candidates : [];
@@ -7055,8 +7056,8 @@ function _renderBotEmbeddedCoreShellHtml({
   }
   if (!live) {
     if (typeof fetchSessionTaskDetail === 'function') fetchSessionTaskDetail(taskId);
-    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">${_botEsc(matter?.title || '任务详情')}</h2>`;
-    _applyBotDesktopTitlebar({ title: matter?.title || '任务详情', customCrumbHtml: crumbHtml });
+    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">${_botEsc(matter?.title || botUiText('任务详情'))}</h2>`;
+    _applyBotDesktopTitlebar({ title: matter?.title || botUiText('任务详情'), customCrumbHtml: crumbHtml });
     return `<div class="bot-v4-main is-embedded-core">
       ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}</div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
       <div class="bot-v4-stream-scroll" data-scroll-scope="task-loading:${_botEsc(taskId || '')}"><div class="bot-v4-stream-inner"><p class="hint">正在加载 Agent Core 任务上下文…</p></div></div>
@@ -7079,9 +7080,9 @@ function _renderBotEmbeddedCoreShellHtml({
   const isArchived = Boolean(mat && mat.bucket === 'archived');
   const glyph = _botStatusGlyphHtml(isBlk ? 'blocked' : (isDone ? 'done' : (isRunning ? 'running' : 'waiting')));
   const statusLbl = isDone && live.background_activity ? '主回合已交付' : (isWaiting && live.reason === 'agent_question')
-    ? '等你回答'
+    ? botUiText('等你回答')
     : (isWaiting && live.reason === 'plan_confirm')
-      ? '方案待确认'
+      ? botUiText('方案待确认')
       : _botStatusLabel(isBlk ? 'blocked' : (isDone ? 'done' : (isRunning ? 'running' : 'waiting')));
   const itemLine = String(live.line || mat?.line || '').trim();
   const lineLabel = _botLineNameById(itemLine) || (mat?.line_name && mat.line_name !== '全局' ? mat.line_name : '');
@@ -7093,7 +7094,7 @@ function _renderBotEmbeddedCoreShellHtml({
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="upgrade_l2_verify" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}" title="在当前执行完成后自动追加一步异构独立验收">+ 独立验收</button>`
     : '';
   const retryBtnHtml = (mat && isBlk)
-    ? `<button type="button" class="bot-btn-primary" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="retry_task" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}">重试执行</button>`
+    ? `<button type="button" class="bot-btn-primary" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="retry_task" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}">${botUiText('重试执行')}</button>`
     : '';
   const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}`;
 
@@ -7108,7 +7109,7 @@ function _renderBotEmbeddedCoreShellHtml({
 
   const diff = tl.diff_summary || { files: 0, additions: 0, deletions: 0 };
   const diffHtml = diff.files > 0
-    ? `<span class="bot-diff-inline"><span class="bot-diff-sep" aria-hidden="true">·</span><span class="bot-diff-files">已改 ${diff.files} 文件</span><span class="bot-diff-nums"><span class="bot-diff-add">+${diff.additions}</span><span class="bot-diff-del">-${diff.deletions}</span></span></span>`
+    ? `<span class="bot-diff-inline"><span class="bot-diff-sep" aria-hidden="true">·</span><span class="bot-diff-files">已改 ${diff.files} ${botUiText('文件')}</span><span class="bot-diff-nums"><span class="bot-diff-add">+${diff.additions}</span><span class="bot-diff-del">-${diff.deletions}</span></span></span>`
     : '';
   const lineSwitchHtml = (lineLabel && allLines.length > 1)
     ? `<button type="button" class="bot-core-proj-chip" data-cmd="botreassignlinepicker" data-key="${_botEsc(taskId)}" data-line="${_botEsc(itemLine)}" title="所属项目：${_botEsc(projLabel || lineLabel)} · 点击切换项目" aria-haspopup="listbox" aria-expanded="false">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-core-proj-caret')}</button>`
@@ -7210,7 +7211,7 @@ function _renderTrackingRightHtml() {
   const mat = det?.matter;
   const graph = det?.graph;
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
 
   if (!mat) return _renderMatterChatRightHtml();
 
@@ -7252,8 +7253,8 @@ function _renderTrackingRightHtml() {
   const dagProjMeta = [mat.line_name && mat.line_name !== '全局' ? mat.line_name : '', mat.line_short_path || ''].filter(Boolean).join(' · ');
   const topCtrlOp = isBlk ? 'retry' : (isPaused ? 'resume' : (focusNode.status === 'running' ? 'pause' : 'retry'));
   const topCtrlLabel = isBlk
-    ? '重试'
-    : (isPaused ? '恢复' : (focusNode.status === 'running' ? (isPano ? '暂停本节点' : '暂停') : '重跑'));
+    ? botUiText('重试')
+    : (isPaused ? botUiText('恢复') : (focusNode.status === 'running' ? (isPano ? '暂停本节点' : botUiText('暂停')) : '重跑'));
   const showTopNodeCtrl = isPano || !canEmbedNodeCore || composerTargetsMatter;
   const topActionsHtml = showTopNodeCtrl
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="${topCtrlOp}">${topCtrlLabel}</button>`
@@ -7273,9 +7274,9 @@ function _renderTrackingRightHtml() {
   if (!isPano) {
     const upNodes = Array.isArray(liveSnap.upstream) ? liveSnap.upstream : [];
     const diff = liveSnap.diff_summary || { files: 0, additions: 0, deletions: 0 };
-    const upText = upNodes.length ? `承接 ${upNodes.map(u => u.slug || u.title).join(' + ')}` : `阶段：${focusNode.stage_label || '执行中'}`;
+    const upText = upNodes.length ? `承接 ${upNodes.map(u => u.slug || u.title).join(' + ')}` : `阶段：${focusNode.stage_label || botUiText('执行中')}`;
     const diffHtml = diff.files > 0
-      ? `<span class="bot-diff-inline"><span class="bot-diff-sep" aria-hidden="true">·</span><span class="bot-diff-files">已改 ${diff.files} 文件</span><span class="bot-diff-nums"><span class="bot-diff-add">+${diff.additions}</span><span class="bot-diff-del">-${diff.deletions}</span></span></span>`
+      ? `<span class="bot-diff-inline"><span class="bot-diff-sep" aria-hidden="true">·</span><span class="bot-diff-files">已改 ${diff.files} ${botUiText('文件')}</span><span class="bot-diff-nums"><span class="bot-diff-add">+${diff.additions}</span><span class="bot-diff-del">-${diff.deletions}</span></span></span>`
       : '';
     const upExpanded = Boolean(botState.upstreamOpen[liveKey]);
     const hasUpToggle = upNodes.length > 0;
@@ -7298,7 +7299,7 @@ function _renderTrackingRightHtml() {
       ? liveSnap.health
       : {
         code: isBlk ? 'blocked' : (focusNode.status === 'done' ? 'done' : (focusNode.status === 'waiting' ? 'waiting' : (isPaused ? 'paused' : 'normal'))),
-        label: isBlk ? '进度受阻' : (focusNode.status === 'done' ? '已正常完成' : (focusNode.status === 'waiting' ? '等待上游' : (isPaused ? '已暂停' : '进度正常'))),
+        label: isBlk ? '进度受阻' : (focusNode.status === 'done' ? '已正常完成' : (focusNode.status === 'waiting' ? '等待上游' : (isPaused ? botUiText('已暂停') : '进度正常'))),
         detail: [focusNode.runner || '', elapsedLabel || focusNode.progress_text || ''].filter(Boolean).join(' · '),
       };
     const healthCode = activity ? 'normal' : String(health.code || 'normal');
@@ -7346,7 +7347,7 @@ function _renderTrackingRightHtml() {
           </div>
           <div class="bot-unblock-acts">
             <button type="button" class="bot-btn-primary" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="unblock">1 键解阻放行</button>
-            <button type="button" class="bot-btn-ghost" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="retry">重试</button>
+            <button type="button" class="bot-btn-ghost" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="retry">${botUiText('重试')}</button>
           </div>
         </div>`
       : '';
@@ -7443,7 +7444,7 @@ function _renderTrackingRightHtml() {
           ? '已阻塞'
           : (focusNode.status === 'running'
             ? `实时输出${stepProgressBadge ? ` · ${stepProgressBadge}` : ''}`
-            : (focusNode.status === 'done' ? '已完成' : _botStatusLabel(focusNode.status)));
+            : (focusNode.status === 'done' ? botUiText('已完成') : _botStatusLabel(focusNode.status)));
         const streamBodyRows = _renderBotTermLinesHtml(liveLines, focusNode.status === 'running');
         let railBodyHtml = '';
         if (liveSteps.length) {
@@ -7566,7 +7567,7 @@ function _botFmtRelTs(ts) {
 }
 
 function _botLineLabel(lineId) {
-  if (!lineId) return '全部工作线';
+  if (!lineId) return botUiText('全部工作线');
   const lines = Array.isArray(botState.workspace?.lines) ? botState.workspace.lines : [];
   const hit = lines.find(l => l.id === lineId);
   return hit ? hit.name : lineId;
@@ -7645,7 +7646,7 @@ function _renderHabitEditorCardHtml(form, opts = {}) {
     : '';
   const lines = Array.isArray(botState.workspace?.lines) ? botState.workspace.lines : [];
   const lineOpts = [
-    { value: '', label: '全部工作线', shortLabel: '全部工作线', icon: 'layers', selected: !form.line },
+    { value: '', label: botUiText('全部工作线'), shortLabel: botUiText('全部工作线'), icon: 'layers', selected: !form.line },
     ...lines.map(l => ({
       value: l.id,
       label: l.name,
@@ -7697,7 +7698,7 @@ function _renderHabitEditorCardHtml(form, opts = {}) {
       </div>`
     : '';
 
-  const saveLabel = isEdit ? (isSec ? '保存修正并沉淀' : '保存修改') : '保存';
+  const saveLabel = isEdit ? (isSec ? '保存修正并沉淀' : botUiText('保存修改')) : botUiText('保存');
   const saveCmd = isEdit ? 'bothabitsave' : 'bothabitnewsave';
 
   return `<div class="bot-habit-editor" data-habit-editor="${isEdit ? _botEsc(hid) : 'new'}">
@@ -7724,7 +7725,7 @@ function _renderHabitEditorCardHtml(form, opts = {}) {
     </div>
     ${reasonBlockHtml}
     <div class="bot-habit-editor-foot">
-      <button type="button" class="bot-mini-btn" data-cmd="bothabitcancel">取消</button>
+      <button type="button" class="bot-mini-btn" data-cmd="bothabitcancel">${botUiText('取消')}</button>
       <button type="button" class="bot-mini-btn is-solid" data-cmd="${saveCmd}" data-id="${_botEsc(hid)}">${saveLabel}</button>
     </div>
   </div>`;
@@ -7791,7 +7792,7 @@ function _renderQuickConfirmStripHtml() {
       <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickconfirm"${qd.saving ? ' disabled' : ''}>${isCorrect ? '确认修正' : '确认保存'}</button>
       ${isCorrect ? '<button type="button" class="bot-mini-btn" data-cmd="botquicktogglecreate">改作新建</button>' : ''}
       <button type="button" class="bot-mini-btn" data-cmd="botquickrefine">改细节</button>
-      <button type="button" class="bot-mini-btn" data-cmd="botquickcancel">取消</button>
+      <button type="button" class="bot-mini-btn" data-cmd="botquickcancel">${botUiText('取消')}</button>
     </div>
   </div>`;
 }
@@ -7824,7 +7825,7 @@ function _renderHabitListItemsHtml(items, { emptyText = '' } = {}) {
       subParts.push(h.instruction_text.slice(0, 72));
     }
     if (Number(h.hit_count || 0) > 0) subParts.push(`命中 ${h.hit_count} 次`);
-    if (!h.enabled) subParts.push('已暂停');
+    if (!h.enabled) subParts.push(botUiText('已暂停'));
     const rowDetail = [h.title, scopeLbl, originLbl, ...subParts].join(' · ');
 
     const revBtnHtml = revCnt > 0
@@ -7840,7 +7841,7 @@ function _renderHabitListItemsHtml(items, { emptyText = '' } = {}) {
           </label>
           <div class="bot-habit-acts">
             <button type="button" class="bot-mini-btn is-danger-solid" data-cmd="bothabitdel" data-id="${_botEsc(h.id)}">确认撤销</button>
-            <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokecancel">取消</button>
+            <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokecancel">${botUiText('取消')}</button>
           </div>
         </div>`
       : '';
@@ -7852,11 +7853,11 @@ function _renderHabitListItemsHtml(items, { emptyText = '' } = {}) {
         ${h.bot_id && h.kind !== 'tone' ? `<span class="bot-habit-tag">${kindLbl}</span>` : ''}
         <div class="bot-habit-title bot-rules-ellip" title="${_botEsc(rowDetail)}">${_botEsc(h.title)}</div>
         ${h.line ? `<span class="bot-rules-project" title="${_botEsc(_botLineLabel(h.line))}">${_botEsc(_botLineLabel(h.line))}</span>` : ''}
-        <span class="bot-rules-meta">${h.enabled ? '' : '已暂停'}</span>
+        <span class="bot-rules-meta">${h.enabled ? '' : botUiText('已暂停')}</span>
         <div class="bot-habit-acts bot-rules-row-actions">
           ${revBtnHtml}
-          <button type="button" class="bot-mini-btn" data-cmd="bothabittoggle" data-id="${_botEsc(h.id)}">${h.enabled ? '暂停' : '启用'}</button>
-          <button type="button" class="bot-mini-btn" data-cmd="bothabitedit" data-id="${_botEsc(h.id)}">${isSecretary ? '修正' : '编辑'}</button>
+          <button type="button" class="bot-mini-btn" data-cmd="bothabittoggle" data-id="${_botEsc(h.id)}">${h.enabled ? botUiText('暂停') : botUiText('启用')}</button>
+          <button type="button" class="bot-mini-btn" data-cmd="bothabitedit" data-id="${_botEsc(h.id)}">${isSecretary ? '修正' : botUiText('编辑')}</button>
           <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokestart" data-id="${_botEsc(h.id)}">撤销</button>
         </div>
       </div>
@@ -7915,7 +7916,7 @@ function _renderRoutingCorrectionHtml(rc, lines) {
     <span class="bot-rules-project" title="${target}">${target}</span>
     <span class="bot-rules-meta" title="${_botEsc(`切换项目时学习${source} · ${time}`)}">${_botEsc(time)}</span>
     <div class="bot-habit-acts bot-rules-row-actions">
-      <button type="button" class="bot-mini-btn" data-cmd="botroutecorredit" data-id="${id}" aria-label="编辑项目纠偏">编辑</button>
+      <button type="button" class="bot-mini-btn" data-cmd="botroutecorredit" data-id="${id}" aria-label="编辑项目纠偏">${botUiText('编辑')}</button>
       <button type="button" class="bot-mini-btn" data-cmd="botroutecorrdel" data-id="${id}" aria-label="移除项目纠偏" title="移除项目纠偏">×</button>
     </div>
   </div>`;
@@ -7934,8 +7935,8 @@ function _renderRoutingCorrectionHtml(rc, lines) {
     </fieldset>
     <div class="bot-routing-editor-footer">
       <div class="bot-routing-target"><span>目标项目</span>${picker}</div>
-      <button type="button" class="bot-mini-btn" data-cmd="botroutecorrcancel">取消</button>
-      <button type="button" class="bot-mini-btn is-solid" data-cmd="botroutecorrsave"${form.pending || !form.terms.length ? ' disabled' : ''}>保存</button>
+      <button type="button" class="bot-mini-btn" data-cmd="botroutecorrcancel">${botUiText('取消')}</button>
+      <button type="button" class="bot-mini-btn is-solid" data-cmd="botroutecorrsave"${form.pending || !form.terms.length ? ' disabled' : ''}>${botUiText('保存')}</button>
     </div>
   </div>`;
 }
@@ -8018,7 +8019,7 @@ function _renderRulesRightHtml() {
       return `<div class="bot-lesson-meta">${scope}${stats.map(stat => `<span>${stat}</span>`).join(' ')}</div>`;
     };
     const activeCnt = lessonsList.filter(l => l.lesson_enabled && !['conflict', 'expired', 'paused'].includes(phaseOf(l))).length;
-    const activeLabel = lessonsList.some(phaseOf) ? '已启用' : '生效中';
+    const activeLabel = lessonsList.some(phaseOf) ? botUiText('已启用') : '生效中';
     const expanded = lessonsList.length > 0 && botState.lessonsSectionOpen;
     const bodyHtml = expanded
       ? `<div class="bot-lessons-body">
@@ -8046,8 +8047,8 @@ function _renderRulesRightHtml() {
                   ${scope}
                   <input id="botLessonEditInput" class="bot-habit-input" type="text" value="${_botEsc(botState.editingLessonText)}" aria-label="编辑经验文本">
                   <div class="bot-habit-acts">
-                    <button type="button" class="bot-mini-btn is-solid" data-cmd="botlessonsave" data-id="${_botEsc(ls.id)}">保存</button>
-                    <button type="button" class="bot-mini-btn" data-cmd="botlessoncancel">取消</button>
+                    <button type="button" class="bot-mini-btn is-solid" data-cmd="botlessonsave" data-id="${_botEsc(ls.id)}">${botUiText('保存')}</button>
+                    <button type="button" class="bot-mini-btn" data-cmd="botlessoncancel">${botUiText('取消')}</button>
                   </div>
                 </div>`;
               }
@@ -8061,10 +8062,10 @@ function _renderRulesRightHtml() {
                   ${phase ? feedbackHtml(ls.learning, scope) : scope}
                 </div>
                 <div class="bot-habit-acts">
-                  <button type="button" class="bot-mini-btn" data-cmd="botlessontoggle" data-id="${_botEsc(ls.id)}" data-enabled="${ls.lesson_enabled ? '1' : '0'}">${ls.lesson_enabled ? '停用' : '启用'}</button>
-                  <button type="button" class="bot-mini-btn" data-cmd="botlessonedit" data-id="${_botEsc(ls.id)}">编辑</button>
+                  <button type="button" class="bot-mini-btn" data-cmd="botlessontoggle" data-id="${_botEsc(ls.id)}" data-enabled="${ls.lesson_enabled ? '1' : '0'}">${ls.lesson_enabled ? botUiText('停用') : botUiText('启用')}</button>
+                  <button type="button" class="bot-mini-btn" data-cmd="botlessonedit" data-id="${_botEsc(ls.id)}">${botUiText('编辑')}</button>
                   ${canRestore ? `<button type="button" class="bot-mini-btn" data-cmd="botlessonrestore" data-id="${_botEsc(ls.id)}">恢复规则</button>` : ''}
-                  <button type="button" class="bot-mini-btn is-danger" data-cmd="botlessondel" data-id="${_botEsc(ls.id)}">删除</button>
+                  <button type="button" class="bot-mini-btn is-danger" data-cmd="botlessondel" data-id="${_botEsc(ls.id)}">${botUiText('删除')}</button>
                 </div>
               </div>`;
             }).join('')}</div>
@@ -8084,7 +8085,7 @@ function _renderRulesRightHtml() {
     </section>`;
   };
 
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
 
   const policyPicker = (id, title, options) => typeof richPicker === 'function' ? richPicker({
     id, name: id, title, ariaLabel: title, layout: 'compact', extraClass: 'bot-rules-picker',
@@ -8098,8 +8099,8 @@ function _renderRulesRightHtml() {
     {value:'manual', label:'所有新任务先确认', shortLabel:'全部确认', selected: manual},
   ]);
   const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [
-    {value:'light', label:'优先用同一 CLI 的轻量模型（默认）', shortLabel:'轻量优先', selected: cfg.fast_text !== false},
-    {value:'same', label:'沿用所选模型的低推理档', shortLabel:'同模型低档', selected: cfg.fast_text === false},
+    {value:'light', label:botUiText('优先用同一 CLI 的轻量模型（默认）'), shortLabel:botUiText('轻量优先'), selected: cfg.fast_text !== false},
+    {value:'same', label:botUiText('沿用所选模型的低推理档'), shortLabel:botUiText('同模型低档'), selected: cfg.fast_text === false},
   ]);
   const recentReply = [...(botState.thread?.messages || [])].reverse().find(
     m => m.role === 'assistant' && m.model && String(m.runtime || '').startsWith('cli-light:'));
@@ -8191,7 +8192,7 @@ function _renderRulesRightHtml() {
         <span class="bot-rules-tab-cnt">${botHabits.length}</span>
       </button>
       <button type="button" class="bot-rules-tab${curTab === 'global' ? ' is-active' : ''}" role="tab" aria-selected="${curTab === 'global'}" data-cmd="botrulestab" data-key="global">
-        <span>全局规则</span>
+        <span>${botUiText('全局规则')}</span>
         ${pendingProps.length > 0
           ? `<span class="bot-rules-tab-badge">${pendingProps.length}</span>`
           : ''}
@@ -8218,7 +8219,7 @@ function _renderRulesRightHtml() {
     const memBodyHtml = botState.botMemoryFoldOpen
       ? `<div class="bot-weak-mem-body">
           ${p0Items.length
-            ? `<div class="bot-weak-mem-list">${p0Items.slice(0, 6).map(it => `<div class="bot-weak-mem-row"><span>${_botEsc(it.text)}</span><button type="button" class="bot-mini-btn" data-cmd="botgroupdelprivate" data-bot="${_botEsc(activeBotId)}" data-key="${_botEsc(it.id)}">移除</button></div>`).join('')}</div>`
+            ? `<div class="bot-weak-mem-list">${p0Items.slice(0, 6).map(it => `<div class="bot-weak-mem-row"><span>${_botEsc(it.text)}</span><button type="button" class="bot-mini-btn" data-cmd="botgroupdelprivate" data-bot="${_botEsc(activeBotId)}" data-key="${_botEsc(it.id)}">${botUiText('移除')}</button></div>`).join('')}</div>`
             : '<div class="bot-rule-empty">暂无近期对话要点，日常对话后会自动提炼。</div>'}
         </div>`
       : '';
@@ -8248,9 +8249,9 @@ function _renderRulesRightHtml() {
       const meta = p.scope_desc || p.action_kind || '';
       return `<div class="bot-rule-row${pending ? ' is-proposal' : ''}">
         <div class="bot-rule-title bot-rules-ellip" title="${_botEsc([p.title, meta].filter(Boolean).join(' · '))}">${_botEsc(p.title)}</div>
-        <span class="bot-rules-meta">${pending ? '待审批' : (paused ? '已暂停' : '已批准')}</span>
+        <span class="bot-rules-meta">${pending ? botUiText('待审批') : (paused ? botUiText('已暂停') : '已批准')}</span>
         <div class="bot-rule-acts${pending ? '' : ' bot-rules-row-actions'}">
-          <button type="button" class="bot-mini-btn${pending ? ' is-solid' : ''}" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${mainOp}" data-rev="${p.revision}">${pending ? '批准' : (paused ? '恢复' : '暂停')}</button>
+          <button type="button" class="bot-mini-btn${pending ? ' is-solid' : ''}" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${mainOp}" data-rev="${p.revision}">${pending ? '批准' : (paused ? botUiText('恢复') : botUiText('暂停'))}</button>
           <button type="button" class="bot-mini-btn" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${otherOp}" data-rev="${p.revision}">${pending ? '忽略' : '撤销'}</button>
         </div>
       </div>`;
@@ -8274,7 +8275,7 @@ function _renderRulesRightHtml() {
       id: 'botTaskTipsProjectPicker', title: '按项目筛选', ariaLabel: '筛选返工检查项所属项目',
       layout: 'compact', extraClass: 'bot-rules-picker', btnClass: 'bot-mini-btn',
       options: [
-        { value: '', label: '全部项目', selected: !chosenLine },
+        { value: '', label: botUiText('全部项目'), selected: !chosenLine },
         ...Array.from(tipProjects, ([id, name]) => ({
           value: id || '__generic__', label: name, selected: chosenLine === (id || '__generic__'),
         })),
@@ -8291,7 +8292,7 @@ function _renderRulesRightHtml() {
           <button type="button" class="bot-rules-tip-text bot-rules-ellip" data-cmd="bottasktipdetail" data-id="${id}" aria-expanded="${expanded}" title="${_botEsc(tp.advice)}">${_botEsc(tp.advice)}</button>
           <span class="bot-tip-status${tp.state === 'active' ? ' is-active' : ''}">${tp.state === 'active' ? '生效' : '试用'}</span>
           <div class="bot-habit-acts bot-rules-row-actions">
-            <button type="button" class="bot-mini-btn" data-cmd="bottasktipdisable" data-id="${id}">停用</button>
+            <button type="button" class="bot-mini-btn" data-cmd="bottasktipdisable" data-id="${id}">${botUiText('停用')}</button>
           </div>
         </div>
         ${expanded ? `<div class="bot-rules-tip-detail">${_botEsc(tp.advice)}</div>` : ''}
@@ -8302,7 +8303,7 @@ function _renderRulesRightHtml() {
     const approval = _renderRulesCard('自动外发审批', pendingProps.length + activeProps.length, proposalRows);
     tabBodyHtml = `<section class="bot-rules-sec bot-rules-settings" aria-label="全局控制">
         <div class="bot-rule-row">
-          <div class="bot-rule-title">新任务</div>
+          <div class="bot-rule-title">${botUiText('新任务')}</div>
           <span class="bot-rules-meta">仅限明确、可逆的工作</span>
           <div class="bot-rule-acts">${startPicker}</div>
         </div>
@@ -8318,7 +8319,7 @@ function _renderRulesRightHtml() {
         </div>
         <div class="bot-rule-row">
           <div class="bot-rule-title">自动外发</div>
-          <span class="bot-rules-meta">${cfg.auto_paused ? '已暂停' : (pendingProps.length ? `${pendingProps.length} 项待审批` : `${activeProps.filter(p => p.status === 'approved').length} 条已启用`)}</span>
+          <span class="bot-rules-meta">${cfg.auto_paused ? botUiText('已暂停') : (pendingProps.length ? `${pendingProps.length} 项待审批` : `${activeProps.filter(p => p.status === 'approved').length} 条已启用`)}</span>
           <div class="bot-rule-acts">${cdPickerHtml}${pausedBtnHtml}</div>
         </div>
       </section>
@@ -8338,14 +8339,14 @@ function _renderRulesRightHtml() {
   const quickHtml = `<div class="bot-rules-quick" data-bot-key="rules-quick-${_botEsc(quickInput.scope)}">
     <input type="text" id="botRulesQuickInput" value="${_botEsc(quickInput.value)}" maxlength="500"
       placeholder="${quickPlaceholder}" aria-label="${curTab === 'global' ? '快录全局规则' : '快录当前 Bot 习惯'}" autocomplete="off">
-    <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickparse"${!quickInput.value.trim() || quickInput.pending ? ' disabled' : ''}>预览</button>
+    <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickparse"${!quickInput.value.trim() || quickInput.pending ? ' disabled' : ''}>${botUiText('预览')}</button>
     <button type="button" class="bot-mini-btn" data-cmd="bothabitnew" aria-expanded="${botState.newHabitOpen}">${botState.newHabitOpen ? '收起表单' : '手动添加'}</button>
   </div>`;
 
   const isNarrow = _botIsNarrow();
   const backBtnHtml = _renderBotBackToChatBtnHtml();
   _applyBotDesktopTitlebar({
-    title: 'Bot 习惯',
+    title: botUiText('Bot 习惯'),
     customCrumbHtml: `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">Bot 习惯</h2>`,
   });
   const mobileTopbarHtml = isNarrow
@@ -8393,7 +8394,7 @@ function _syncBotRouteChoiceDom(scope) {
   const total = Math.max(1, Number(pending.totalSec || 10));
   const cdEl = dock.querySelector('[data-bot-rt-countdown]');
   if (cdEl) {
-    const defName = pending.defaultLineName || _botLineNameById(pending.defaultLine) || '默认项目';
+    const defName = pending.defaultLineName || _botLineNameById(pending.defaultLine) || botUiText('默认项目');
     cdEl.textContent = pending.paused
       ? `已暂停 · 默认「${defName}」`
       : `${rem}s 后默认「${defName}」`;
@@ -8414,7 +8415,7 @@ function _renderBotRouteChoiceDockHtml() {
   const shownIds = new Set(cands.map(c => String(c?.line || '')));
   const hasMore = allLines.some(l => l && !shownIds.has(String(l.id || '')));
   const defLine = String(pending.defaultLine || cands[0]?.line || '');
-  const defName = String(pending.defaultLineName || _botLineNameById(defLine) || cands[0]?.line_name || '个人工作');
+  const defName = String(pending.defaultLineName || _botLineNameById(defLine) || cands[0]?.line_name || botUiText('个人工作'));
   const rem = Math.max(0, Number(pending.remainSec ?? pending.totalSec ?? 10));
   const reason = String(pending.reason || '拿不太准归哪个项目，帮我点一下吧').trim();
   const compassSvg = '<svg class="icon bot-rt-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>';
@@ -8427,7 +8428,7 @@ function _renderBotRouteChoiceDockHtml() {
     return `<button type="button" class="bot-rt-opt${isDef ? ' is-default' : ''}" data-cmd="botroutechoose" data-key="${_botEsc(lid)}" title="${_botEsc(tip)}">
       <span class="bot-rt-num" aria-hidden="true">${idx + 1}</span>
       <span class="bot-rt-name">${_botEsc(lname)}</span>
-      ${isDef ? '<span class="bot-rt-def-tag">默认</span>' : ''}
+      ${isDef ? `<span class="bot-rt-def-tag">${botUiText('默认')}</span>` : ''}
     </button>`;
   }).join('');
   const moreBtn = hasMore
@@ -8460,7 +8461,7 @@ function openBotRouteChoice(payload) {
   const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
   let cands = Array.isArray(preview.candidates) ? preview.candidates.filter(c => c && c.line) : [];
   const defaultLine = String(preview.default_line || preview.line || cands[0]?.line || 'personal');
-  const defaultLineName = String(preview.default_line_name || preview.line_name || _botLineNameById(defaultLine) || '个人工作');
+  const defaultLineName = String(preview.default_line_name || preview.line_name || _botLineNameById(defaultLine) || botUiText('个人工作'));
   if (!cands.length) {
     cands = allLines.slice(0, 5).map(l => ({
       line: String(l.id || ''),
@@ -8630,10 +8631,12 @@ function _renderPillComposerDockHtml(ctx = {}) {
   let aboveFocusChipHtml = '';
   let inlineFocusChipHtml = '';
   const isMobComposer = typeof isMobileViewport === 'function' && isMobileViewport();
+  const english = globalThis.ApliotI18n?.getLocale() === 'en';
   let placeholder = isMobComposer
-    ? `向 ${_botMobileShortName(activeBot)} 提问…`
+    ? english ? `Ask ${_botMobileShortName(activeBot)}…` : `向 ${_botMobileShortName(activeBot)} 提问…`
     : (activeBot && !activeBot.is_master
-      ? `给 ${activeBot.name} 发消息…（P0 单线高优，${activeBot.ctx_mode === 'rw' ? '每轮自动提炼回写共享层' : '只读共享层'}）`
+      ? english ? `Message ${activeBot.name}…` : `给 ${activeBot.name} 发消息…（P0 单线高优，${activeBot.ctx_mode === 'rw' ? '每轮自动提炼回写共享层' : '只读共享层'}）`
+      : english ? `Ask ${activeBot?.name || 'Veeco Bot'} a question or assign a task…`
       : `直接和 ${activeBot?.name || 'Veeco Bot'} 聊天，或交办任何新任务…`);
 
   let pinnedFollowupTask = null;
@@ -8665,14 +8668,14 @@ function _renderPillComposerDockHtml(ctx = {}) {
     const fTitle = _botMatterDisplayTitle(pinnedFollowupTask, String(pinnedFollowupTask.title || pinnedFollowupTask.id || '').trim());
     const fLineName = _botLineNameById(pinnedFollowupTask.line);
     const fBusy = pinnedFollowupTask.status === 'running' || pinnedFollowupTask.status === 'publishing' || pinnedFollowupTask.status === 'queued';
-    const fModeTag = fBusy ? '<span class="bot-followup-target-badge">执行中</span>' : '';
+    const fModeTag = fBusy ? `<span class="bot-followup-target-badge">${botUiText('执行中')}</span>` : '';
     const fLineTag = fLineName ? `<span class="bot-followup-target-line">${_botEsc(fLineName)}</span>` : '';
-    aboveFocusChipHtml = `<span class="bot-followup-target-chip" data-followup-task-id="${_botEsc(pinnedFollowupTask.id)}" title="围绕此任务提问，点 × 或按 Esc 取消">${_botReplyIcoSvg('bot-followup-target-ico')}<span class="bot-followup-target-lbl">追问任务</span><span class="bot-followup-target-title">${_botEsc(fTitle)}</span>${fLineTag}${fModeTag}<button type="button" class="bot-chip-x" data-cmd="botclearfollowuptarget" aria-label="取消定向追问">×</button></span>`;
+    aboveFocusChipHtml = `<span class="bot-followup-target-chip" data-followup-task-id="${_botEsc(pinnedFollowupTask.id)}" title="围绕此任务提问，点 × 或按 Esc ${botUiText('取消')}">${_botReplyIcoSvg('bot-followup-target-ico')}<span class="bot-followup-target-lbl">追问任务</span><span class="bot-followup-target-title">${_botEsc(fTitle)}</span>${fLineTag}${fModeTag}<button type="button" class="bot-chip-x" data-cmd="botclearfollowuptarget" aria-label="取消定向追问">×</button></span>`;
     placeholder = `追问「${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}」或补充要求（Esc 取消）…`;
   } else if (mode === 'global' && botState.line && !botState.softLinePrefDismissed && (!activeBot || activeBot.is_master || !activeBot.line)) {
     const softLineName = _botLineNameById(botState.line);
     if (softLineName) {
-      aboveFocusChipHtml = `<span class="bot-soft-line-chip" title="已联动右侧看板筛选为新任务默认项目，点 × 取消联动">${_botFolderIcoSvg('bot-soft-line-ico')}<span>默认项目：${_botEsc(softLineName)}</span><button type="button" class="bot-chip-x" data-cmd="botdismisssoftline" aria-label="取消默认项目偏好">×</button></span>`;
+      aboveFocusChipHtml = `<span class="bot-soft-line-chip" title="已联动右侧看板筛选为新任务默认项目，点 × 取消联动">${_botFolderIcoSvg('bot-soft-line-ico')}<span>${botUiText('默认项目')}：${_botEsc(softLineName)}</span><button type="button" class="bot-chip-x" data-cmd="botdismisssoftline" aria-label="取消默认项目偏好">×</button></span>`;
     }
   }
 
@@ -10640,7 +10643,7 @@ function _openBotMatterContextMenu(mat, triggerEl, ev) {
     : null;
 
   const items = [
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="bottogglepin" data-key="${_botEsc(mat.id)}">${pinIcon}<span>${isPinned ? '取消置顶' : '置顶任务'}</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="bottogglepin" data-key="${_botEsc(mat.id)}">${pinIcon}<span>${isPinned ? botUiText('取消置顶') : '置顶任务'}</span></button>`,
   ];
   if (taskObj && typeof ICONS !== 'undefined') {
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="task:${_botEsc(taskObj.id)}">${ICONS.compose}<span>重命名任务</span></button>`);
@@ -12243,7 +12246,7 @@ async function handleBotCommand(cmd, key, el) {
       const lname = String(ln.name || lid);
       const isDef = lid === cur.defaultLine;
       return `<button type="button" class="ap-popover-opt${isDef ? ' is-selected is-highlighted' : ''}" role="option" aria-selected="${isDef ? 'true' : 'false'}" data-value="${_botEsc(lid)}">
-        <span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${_botEsc(lname)}</span>${isDef ? '<span class="ap-opt-badge tone-neutral">默认</span>' : ''}</span></span>
+        <span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${_botEsc(lname)}</span>${isDef ? `<span class="ap-opt-badge tone-neutral">${botUiText('默认')}</span>` : ''}</span></span>
         <span class="ap-opt-check" aria-hidden="true">${isDef ? checkSvg : ''}</span>
       </button>`;
     }).join('');

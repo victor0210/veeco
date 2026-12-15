@@ -1,4 +1,5 @@
 'use strict';
+function setupUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 const onboardingUi = {
   step: 1,
@@ -221,14 +222,14 @@ function routingSlotPickerOptions(slotKey, currentVal, cliMap) {
     value: p.agent_id,
     label: p.is_pinned ? p.label : `${p.label} (${p.model})`,
     shortLabel: p.is_pinned ? p.model : p.label,
-    badge: p.worker_enabled ? (p.is_pinned ? '多模型胶囊' : '已启用') : '选中即启用',
+    badge: p.worker_enabled ? (p.is_pinned ? '多模型胶囊' : setupUiText('已启用')) : '选中即启用',
     dot: p.worker_enabled ? 'ok' : 'accent',
     desc: `独立模型 · ${p.model}`,
     selected: currentVal === p.agent_id,
   }));
   if (slotKey === 'executor_fallback') {
     return [
-      { value: 'auto', label: '自动顺延可用 Agent', shortLabel: '自动顺延', badge: '推荐', badgeTone: 'accent', icon: 'spark', selected: currentVal === 'auto' },
+      { value: 'auto', label: '自动顺延可用 Agent', shortLabel: '自动顺延', badge: setupUiText('推荐'), badgeTone: 'accent', icon: 'spark', selected: currentVal === 'auto' },
       { value: 'none', label: '不启用备选', shortLabel: '无备选', badge: '仅主执行', dot: 'muted', selected: currentVal === 'none' },
       ...['claude', 'codex', 'antigravity', 'grokbot'].map(id => {
         const on = isAgentOn(id);
@@ -236,7 +237,7 @@ function routingSlotPickerOptions(slotKey, currentVal, cliMap) {
           value: id,
           label: labelMap[id] || id,
           shortLabel: labelMap[id] || id,
-          badge: on ? '已启用' : '未开启',
+          badge: on ? setupUiText('已启用') : '未开启',
           dot: on ? 'ok' : 'off',
           desc: descMap[id] || '',
           selected: currentVal === id,
@@ -247,14 +248,14 @@ function routingSlotPickerOptions(slotKey, currentVal, cliMap) {
     ];
   }
   return [
-    { value: 'auto', label: '自动调度（按系统推荐）', shortLabel: '自动', badge: '系统兜底', icon: 'spark', selected: currentVal === 'auto' },
+    { value: 'auto', label: '自动调度（按系统推荐）', shortLabel: setupUiText('自动'), badge: '系统兜底', icon: 'spark', selected: currentVal === 'auto' },
     ...['antigravity', 'codex', 'claude', 'grokbot'].map(id => {
       const on = isAgentOn(id);
       return {
         value: id,
         label: labelMap[id] || id,
         shortLabel: labelMap[id] || id,
-        badge: on ? '已启用' : '未开启',
+        badge: on ? setupUiText('已启用') : '未开启',
         dot: on ? 'ok' : 'off',
         desc: descMap[id] || '',
         selected: currentVal === id,
@@ -380,7 +381,7 @@ const DISPATCH_SKILL_TEMPLATES = [
   },
   {
     key: 'fast_cost',
-    label: '极速省钱',
+    label: setupUiText('极速省钱'),
     defaultName: '极速轻快调度',
     desc: '常规问答轻量模型一步直出，仅难题才调用高阶模型',
     body: `# 极速省成本调度 Skill
@@ -514,7 +515,7 @@ function _buildSkillImportPickerHtml(st) {
       ...localSkills.map(sk => ({
         value: sk.id,
         label: sk.name || sk.slug,
-        badge: sk.scope === 'project' ? '项目' : '全局',
+        badge: sk.scope === 'project' ? setupUiText('项目') : '全局',
       })),
     ],
   });
@@ -839,19 +840,19 @@ function renderRoutingProfileModalBody() {
         <div class="rpm-fs-bar-left">
           <button type="button" class="btn-sm btn-ghost rpm-fs-back-btn" data-cmd="rpmtoggleskillfs" title="返回调度配置 (Esc)">${ICONS.minimize}<span>返回配置</span></button>
           <span class="rpm-fs-bar-sep" aria-hidden="true"></span>
-          <strong class="rpm-fs-title">调度 Skill</strong>
+          <strong class="rpm-fs-title">${setupUiText('调度')} Skill</strong>
           ${st.name ? `<span class="rc-kind-chip truncate">${esc(st.name)}</span>` : ''}
           <button type="button" class="btn-sm btn-ghost rpm-fs-sidebar-btn ${showSidebar ? 'is-active' : ''}" data-cmd="rpmtogglefssidebar" aria-pressed="${showSidebar}" title="显示或收起模板与模型侧栏">模板与模型</button>
         </div>
         <div class="lw-mode-seg rpm-fs-view-seg" role="group" aria-label="编辑视图模式">
-          <button type="button" class="lw-mode-seg-btn ${fsView === 'edit' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="edit" aria-pressed="${fsView === 'edit'}">编辑</button>
+          <button type="button" class="lw-mode-seg-btn ${fsView === 'edit' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="edit" aria-pressed="${fsView === 'edit'}">${setupUiText('编辑')}</button>
           <button type="button" class="lw-mode-seg-btn rpm-fs-split-btn ${fsView === 'split' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="split" aria-pressed="${fsView === 'split'}">分栏</button>
-          <button type="button" class="lw-mode-seg-btn ${fsView === 'preview' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="preview" aria-pressed="${fsView === 'preview'}">预览</button>
+          <button type="button" class="lw-mode-seg-btn ${fsView === 'preview' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="preview" aria-pressed="${fsView === 'preview'}">${setupUiText('预览')}</button>
         </div>
         <div class="rpm-fs-bar-right">
           <span id="rpmSkillImportSlot" class="rpm-skill-import-slot">${importSkillPickerHtml}</span>
           <button type="button" class="btn-sm btn-ghost" data-cmd="rpmsyncdispatchskill" title="将当前调度 Skill 保存或同步到本机 Skill 库">存为 Skill</button>
-          <button type="button" class="btn-sm primary" data-cmd="rpmtoggleskillfs">完成</button>
+          <button type="button" class="btn-sm primary" data-cmd="rpmtoggleskillfs">${setupUiText('完成')}</button>
         </div>
       </header>
       ${narrow ? `<div class="rpm-fs-mobile-tpl">${_renderSkillTemplatesStripHtml(st, { isFs: true })}</div>` : ''}
@@ -982,7 +983,7 @@ function renderRoutingProfileModalBody() {
   const showSkillEditor = !activeTpl && modalSkillView === 'edit';
   const showSkillPreview = !activeTpl && modalSkillView === 'preview';
   const previewRendered = _renderDispatchSkillPreviewHtml(skillText);
-  const saveLabel = st.applyTarget ? '保存并使用' : (st.editingId ? '保存修改' : '保存调度');
+  const saveLabel = st.applyTarget ? '保存并使用' : (st.editingId ? setupUiText('保存修改') : '保存调度');
 
   wrap.innerHTML = `<div class="rpm-studio-shell">
     <div class="rpm-studio-grid">
@@ -994,7 +995,7 @@ function renderRoutingProfileModalBody() {
         <div class="rpm-think-card">
           <div class="rpm-think-row">
             <div class="rpm-think-copy">
-              <strong>默认 Thinking 模型</strong>
+              <strong>${setupUiText('默认')} Thinking ${setupUiText('模型')}</strong>
               <small>负责读 Skill、拆解派工与复核</small>
             </div>
             <div class="rpm-think-ctrl">${thinkPickerHtml}</div>
@@ -1009,7 +1010,7 @@ function renderRoutingProfileModalBody() {
           ${quickAddHtml}
         </div>
         <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
-          <summary><span>更多选项</span><small>Thinking 预拆解与复核</small></summary>
+          <summary><span>${setupUiText('更多选项')}</span><small>Thinking 预拆解与复核</small></summary>
           <div class="rpm-adv-body">
             <div class="rpm-adv-row">
               <div class="rpm-adv-copy">
@@ -1024,16 +1025,16 @@ function renderRoutingProfileModalBody() {
       <div class="rpm-skill-pane">
         <div class="rpm-skill-topbar">
           <div class="rpm-skill-topbar-left">
-            <span class="rpm-lbl">调度 Skill</span>
+            <span class="rpm-lbl">${setupUiText('调度')} Skill</span>
             <div class="lw-mode-seg rpm-skill-view-seg" role="group" aria-label="Skill 视图">
-              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'edit' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="edit" aria-pressed="${modalSkillView === 'edit' && !activeTpl}">编辑</button>
-              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'preview' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="preview" aria-pressed="${modalSkillView === 'preview' && !activeTpl}">预览</button>
+              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'edit' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="edit" aria-pressed="${modalSkillView === 'edit' && !activeTpl}">${setupUiText('编辑')}</button>
+              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'preview' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="preview" aria-pressed="${modalSkillView === 'preview' && !activeTpl}">${setupUiText('预览')}</button>
             </div>
           </div>
           <div class="rpm-skill-acts">
             <span id="rpmSkillImportSlot" class="rpm-skill-import-slot">${importSkillPickerHtml}</span>
             <button type="button" class="btn-sm btn-ghost" data-cmd="rpmsyncdispatchskill" title="将当前调度 Skill 保存或同步到本机 Skill 库">存为 Skill</button>
-            <button type="button" class="btn-sm btn-ghost rpm-skill-fs-btn" data-cmd="rpmtoggleskillfs" title="进入全屏分栏编辑器">${ICONS.expand}<span>全屏</span></button>
+            <button type="button" class="btn-sm btn-ghost rpm-skill-fs-btn" data-cmd="rpmtoggleskillfs" title="进入全屏分栏编辑器">${ICONS.expand}<span>${setupUiText('全屏')}</span></button>
           </div>
         </div>
         ${_renderSkillTemplatesStripHtml(st, { isFs: false })}
@@ -1044,7 +1045,7 @@ function renderRoutingProfileModalBody() {
           ${activeTpl ? _renderTemplatePreviewSheetHtml(activeTpl, { isFs: false }) : ''}
         </div>
         <div class="rpm-skill-foot">
-          <span class="hint">Tab 缩进 · ⌘B 加粗 · ⌘↵ 保存</span>
+          <span class="hint">Tab 缩进 · ⌘B 加粗 · ⌘↵ ${setupUiText('保存')}</span>
           <span class="rpm-skill-meta">
             ${st.dispatchSkillSlug ? `<span class="rc-kind-chip">Skill: ${esc(st.dispatchSkillSlug)}</span>` : ''}
             <span id="rpmDispatchSkillCount" class="rpm-skill-count">${lineCount} 行 · ${skillText.length} / 12000</span>
@@ -1057,7 +1058,7 @@ function renderRoutingProfileModalBody() {
         ${st.editingId ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(st.editingId)}">删除调度</button>` : '<span class="hint">运行时直接注入 Thinking 与执行模型，随时可改</span>'}
       </div>
       <div class="rpm-foot-right">
-        <button type="button" class="btn-sm subtle" data-cmd="closemodal">取消</button>
+        <button type="button" class="btn-sm subtle" data-cmd="closemodal">${setupUiText('取消')}</button>
         <button type="button" class="btn-sm primary" data-cmd="saveroutingprofilemodal">${esc(saveLabel)}</button>
       </div>
     </div>
@@ -1105,7 +1106,7 @@ function _routingRoleMeta(r) {
   const customAgents = Array.isArray(prov.custom_agents) ? prov.custom_agents.filter(a => a && a.status === 'active') : [];
   const activeAgents = Array.isArray(data?.agents) ? data.agents : [];
   const roleLabel = {
-    auto: '自动调度',
+    auto: setupUiText('自动调度'),
     none: '不启用备选',
     antigravity: 'Antigravity',
     codex: 'Codex',
@@ -1194,7 +1195,7 @@ function _renderRoutingStageInspectorHtml(stage, stageIdx, totalStages, cliMap, 
       <div class="rc-inspector-order">
         <button type="button" class="btn-sm btn-ghost" data-cmd="moveroutingstage" data-key="${esc(stage.id)}:-1" ${stageIdx <= 0 ? 'disabled' : ''} title="左移环节">←</button>
         <button type="button" class="btn-sm btn-ghost" data-cmd="moveroutingstage" data-key="${esc(stage.id)}:1" ${stageIdx >= totalStages - 1 ? 'disabled' : ''} title="右移环节">→</button>
-        <button type="button" class="btn-sm btn-ghost" data-cmd="removeroutingstage" data-key="${esc(stage.id)}" ${totalStages <= 1 ? 'disabled' : ''} title="删除此环节">删除</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="removeroutingstage" data-key="${esc(stage.id)}" ${totalStages <= 1 ? 'disabled' : ''} title="删除此环节">${setupUiText('删除')}</button>
       </div>
     </div>
     <div class="rc-inspector-grid">
@@ -1203,7 +1204,7 @@ function _renderRoutingStageInspectorHtml(stage, stageIdx, totalStages, cliMap, 
         <input id="${nameId}" type="text" maxlength="32" value="${esc(stage.name)}" data-rc-stage-field="name" data-rc-stage-id="${esc(stage.id)}" placeholder="例：安全审查 / 数据抓取">
       </label>
       <div class="rc-field">
-        <span>执行节点 / 模型</span>
+        <span>执行节点 / ${setupUiText('模型')}</span>
         ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
           id: agentId,
           name: 'agent',
@@ -1398,7 +1399,7 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
       ${stages.map((sc, idx) => `${idx > 0
         ? `<div class="rc-connector" aria-hidden="false"><span class="rc-arrow">→</span>${stages.length < 8 ? `<button type="button" class="rc-insert-btn" data-cmd="addroutingstageat" data-key="${idx}" title="在此处插入环节">+</button>` : ''}</div>`
         : ''}${renderSlotCard(sc, idx, 'is-flow-node')}`).join('')}
-      ${stages.length < 8 ? `<button type="button" class="rc-add-node-card" data-cmd="addroutingstage"><span>+ 添加环节</span><small>支持思考 / 执行 / 验收</small></button>` : ''}
+      ${stages.length < 8 ? `<button type="button" class="rc-add-node-card" data-cmd="addroutingstage"><span>+ 添加环节</span><small>支持思考 / ${setupUiText('执行')} / 验收</small></button>` : ''}
     </div>
     <div class="rc-fallback-row">
       <div class="rc-fallback-stem" aria-hidden="true"></div>
@@ -1427,9 +1428,9 @@ function _renderRoutingProfilesBarHtml(r, opts = {}) {
   const editorRow = isEditing
     ? `<div class="rc-prof-editor-row">`
         + `<input id="routingProfileName" type="text" maxlength="36" value="${esc(_routingCanvasState.profileNameDraft || '')}" placeholder="输入调度策略名称（如：代码深度交付、出海调研）">`
-        + `<button type="button" class="btn-sm primary" data-cmd="saveroutingprofile">${editingId && !_routingCanvasState.creatingProfile ? '保存修改' : '保存策略'}</button>`
-        + (editingId && !_routingCanvasState.creatingProfile ? `<button type="button" class="btn-sm btn-ghost" data-cmd="deleteroutingprofile" data-key="${esc(editingId)}">删除</button>` : '')
-        + `<button type="button" class="btn-sm btn-ghost" data-cmd="cancelroutingprofile">取消</button>`
+        + `<button type="button" class="btn-sm primary" data-cmd="saveroutingprofile">${editingId && !_routingCanvasState.creatingProfile ? setupUiText('保存修改') : '保存策略'}</button>`
+        + (editingId && !_routingCanvasState.creatingProfile ? `<button type="button" class="btn-sm btn-ghost" data-cmd="deleteroutingprofile" data-key="${esc(editingId)}">${setupUiText('删除')}</button>` : '')
+        + `<button type="button" class="btn-sm btn-ghost" data-cmd="cancelroutingprofile">${setupUiText('取消')}</button>`
       + `</div>`
     : '';
 
@@ -1486,7 +1487,7 @@ function _renderCompositeProfileEditorHtml(r, pickerFn) {
       <div class="rc-compose-row-acts">
         <button type="button" class="icon-btn-xs" data-cmd="movecomposeitem" data-key="${idx}:-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
         <button type="button" class="icon-btn-xs" data-cmd="movecomposeitem" data-key="${idx}:1" ${idx === items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
-        <button type="button" class="icon-btn-xs" data-cmd="rmcomposeitem" data-key="${idx}" title="移除">×</button>
+        <button type="button" class="icon-btn-xs" data-cmd="rmcomposeitem" data-key="${idx}" title="${setupUiText('移除')}">×</button>
       </div>
     </div>`;
   }).join('');
@@ -1555,9 +1556,9 @@ function renderRoutingPolicySection(opts = {}) {
   let bodyHtml = '';
   if (!isRole) {
     const strategies = [
-      ['balanced', '均衡', '推荐', '按任务自动权衡质量与速度'],
-      ['quality', '质量优先', '', '优先强模型与完整拆解'],
-      ['fast', '极速省钱', '', '短问直出，优先轻量快模型'],
+      ['balanced', setupUiText('均衡'), setupUiText('推荐'), setupUiText('按任务自动权衡质量与速度')],
+      ['quality', setupUiText('质量优先'), '', setupUiText('优先强模型与完整拆解')],
+      ['fast', setupUiText('极速省钱'), '', setupUiText('短问直出，优先轻量快模型')],
     ];
     const parsedRules = Array.isArray(r.parsed_rules) ? r.parsed_rules : [];
     bodyHtml = `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
@@ -1568,11 +1569,11 @@ function renderRoutingPolicySection(opts = {}) {
       </div>
       <div class="rc-nl-box is-inline">
         <div class="rc-nl-head">
-          <label for="routingNlPref"><strong>一句话偏好</strong></label>
+          <label for="routingNlPref"><strong>${setupUiText('一句话偏好')}</strong></label>
         </div>
         <div class="rc-nl-row">
           <textarea id="routingNlPref" rows="1" placeholder="可选 · 例：改代码优先 Codex，方案分析用 Claude，浏览器操作用 Antigravity">${esc(r.nl_preference || '')}</textarea>
-          <button type="button" class="btn-sm" data-cmd="saveroutingnl">保存</button>
+          <button type="button" class="btn-sm" data-cmd="saveroutingnl">${setupUiText('保存')}</button>
         </div>
         ${parsedRules.length ? `<div class="rc-parsed-chips" aria-label="已识别偏好规则">${parsedRules.map(rule => `<span class="chip">${esc(rule)}</span>`).join('')}</div>` : ''}
       </div>`;
@@ -1609,26 +1610,26 @@ function renderRoutingPolicySection(opts = {}) {
             <small class="truncate">${esc(summaryTxt)}</small>
           </div>
           <div class="rc-prof-row-acts">
-            <button type="button" class="btn-sm subtle" data-cmd="editroutingprofile" data-key="${esc(pr.id)}">编辑</button>
-            <button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(pr.id)}">删除</button>
+            <button type="button" class="btn-sm subtle" data-cmd="editroutingprofile" data-key="${esc(pr.id)}">${setupUiText('编辑')}</button>
+            <button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(pr.id)}">${setupUiText('删除')}</button>
           </div>
         </div>`;
       }).join('')}</div>`
     : `<div class="rc-prof-empty">
-        <span class="hint">也可直接在聊天输入框的模型下拉顶部点击「添加自定义调度」</span>
+        <span class="hint">${setupUiText('也可直接在聊天输入框的模型下拉顶部点击「添加自定义调度」')}</span>
         <div class="rc-prof-empty-presets">
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="general">+ 通用全能</button>
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">+ 深度研发</button>
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">+ 调研写作</button>
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="fast_cost">+ 极速省钱</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="general">${setupUiText('+ 通用全能')}</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">${setupUiText('+ 深度研发')}</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">${setupUiText('+ 调研写作')}</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="fast_cost">${setupUiText('+ 极速省钱')}</button>
         </div>
       </div>`;
 
   const profilesCardHtml = `<div class="rc-profiles-card">
     <div class="rc-profiles-card-head">
-      <strong>自定义调度${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
+      <strong>${setupUiText('自定义调度')}${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
       <div class="rc-profiles-acts">
-        <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">+ 新建自定义调度</button>
+        <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">${setupUiText('+ 新建自定义调度')}</button>
       </div>
     </div>
     ${profRowsHtml}
@@ -1670,7 +1671,7 @@ function renderRoutingPolicySection(opts = {}) {
   ].filter(Boolean).join(' · ');
 
   const advFoldHtml = `<details class="rc-adv-fold" id="routingAdvFold" ${advOpen ? 'open' : ''}>
-    <summary><span>高级选项</span><small>${esc(advSummaryHint)}</small></summary>
+    <summary><span>${setupUiText('高级选项')}</span><small>${esc(advSummaryHint)}</small></summary>
     <div class="rc-adv-body">
       ${isRole ? `<div class="rc-adv-row">
         <div class="rc-adv-copy">
@@ -1736,12 +1737,12 @@ function renderRoutingPolicySection(opts = {}) {
   const defEng = provState.default_engine || {};
   const defaultOrderStripHtml = `<div class="rc-default-strip">
       <div class="rc-default-copy">
-        <strong>新会话自动沿用上次选择的模型，无需手动配置全局默认</strong>
-        <small>首次初始化默认选用：<b>${esc(defEng.label || '首个可用 Agent / 模型')}</b>${defEng.reason ? ` · ${esc(defEng.reason)}` : ''}</small>
+        <strong>${setupUiText('新会话自动沿用上次选择的模型，无需手动配置全局默认')}</strong>
+        <small>${globalThis.ApliotI18n?.getLocale()==='en'?'Initial default: ':'首次初始化默认选用：'}<b>${esc(defEng.label || '首个可用 Agent / 模型')}</b>${defEng.reason ? ` · ${esc(setupUiText(defEng.reason))}` : ''}</small>
       </div>
     </div>`;
 
-  const headTitle = standalone ? '默认调度方式' : '调度策略';
+  const headTitle = standalone ? setupUiText('默认调度方式') : setupUiText('调度策略');
 
   return `<div class="rc-settings-stack">
     <div class="lw-routing-box">
@@ -1749,8 +1750,8 @@ function renderRoutingPolicySection(opts = {}) {
         <strong>${headTitle}</strong>
         <div class="rc-head-ctrls">
           <div class="lw-mode-seg" role="group" aria-label="调度模式切换">
-            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">默认顺序</button>
-            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">统筹分工</button>
+            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">${setupUiText('默认顺序')}</button>
+            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">${setupUiText('统筹分工')}</button>
           </div>
         </div>
       </div>
@@ -1833,16 +1834,16 @@ function renderRoutingFullscreenStudio() {
         </div>
         ${isRole ? `<button type="button" class="btn-sm primary" data-cmd="addroutingstage" ${stages.length >= 8 ? 'disabled' : ''}>+ 添加环节</button>` : ''}
         ${isRole && r.custom_stages ? `<button type="button" class="btn-sm" data-cmd="resetroutingstages">恢复默认</button>` : ''}
-        <button type="button" class="btn-sm" data-cmd="closeroutingfullscreen">退出全屏</button>
+        <button type="button" class="btn-sm" data-cmd="closeroutingfullscreen">${setupUiText('退出全屏')}</button>
       </div>
     </header>
     <div class="rc-fs-body">
       <div class="rc-fs-main">
         ${isRole ? '' : `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
           ${[
-            ['quality', '质量优先', '复杂任务自动拆解并优先高阶模型/强 Agent'],
+            ['quality', setupUiText('质量优先'), '复杂任务自动拆解并优先高阶模型/强 Agent'],
             ['balanced', '均衡（推荐）', '按任务特征、历史通过率与并发负载动态选路'],
-            ['fast', '极速省钱', '短问直出，优先高并发快模型与轻量路径'],
+            ['fast', setupUiText('极速省钱'), '短问直出，优先高并发快模型与轻量路径'],
           ].map(([k, lbl, tip]) => `<button type="button" class="rc-strat-pill ${strategy === k ? 'is-active' : ''}" data-cmd="setroutingstrategy" data-key="${k}" aria-pressed="${strategy === k}">
             <strong>${esc(lbl)}</strong><small>${esc(tip)}</small>
           </button>`).join('')}
@@ -2021,7 +2022,7 @@ function cliRoleShortDesc(c) {
 
 function renderAgentSwitchControl(id, enabled, displayLabel) {
   const nextFlag = enabled ? '0' : '1';
-  const label = `${enabled ? '停用' : '启用'} ${displayLabel}`;
+  const label = `${enabled ? setupUiText('停用') : setupUiText('启用')} ${displayLabel}`;
   return `<button type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${esc(label)}" class="ap-switch ${enabled ? 'is-on' : ''}" data-cmd="togglecliagent" data-key="${esc(id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`;
 }
 
@@ -2049,7 +2050,7 @@ function renderProviderHubSection(opts = {}) {
   const isAgentChecking = (aid) => Boolean(onboardingUi.checkingAgentIds && onboardingUi.checkingAgentIds.has(aid));
 
   const renderHealthBadgeBtn = (aid, item, { isPending = false } = {}) => {
-    if (isPending) return `<span class="lw-health-badge is-muted">待确认</span>`;
+    if (isPending) return `<span class="lw-health-badge is-muted">${setupUiText('待确认')}</span>`;
     if (isAgentChecking(aid)) {
       return `<button type="button" class="lw-health-badge is-loading" disabled aria-label="健康检查中"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>检查中…</span></button>`;
     }
@@ -2062,7 +2063,7 @@ function renderProviderHubSection(opts = {}) {
       const tip = [item.health_summary || item.last_error || '健康检查异常', '点击复检'].filter(Boolean).join(' · ');
       return `<button type="button" class="lw-health-badge is-err" data-cmd="testcustomagent" data-key="${esc(aid)}" title="${esc(tip)}"><i class="rc-dot is-err"></i><span>异常</span></button>`;
     }
-    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未检查，点击开始健康检查"><i class="rc-dot is-off"></i><span>待检查</span></button>`;
+    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未检查，点击开始健康检查"><i class="rc-dot is-off"></i><span>${setupUiText('待检查')}</span></button>`;
   };
 
   const buildCliInlineModelControls = (c, title, { showModelRow, isOn, isBad, includeTrailingSep = true }) => {
@@ -2092,22 +2093,22 @@ function renderProviderHubSection(opts = {}) {
           const sel = effModelId === m.id;
           return { value: m.id, label: m.label || m.id, shortLabel: m.label || m.id, selected: sel };
         });
-    const fallbackModelLabel = localDefModel || '默认模型';
+    const fallbackModelLabel = localDefModel || setupUiText('默认模型');
     const modelOpts = discoveredOpts.length
       ? [
           ...discoveredOpts,
-          { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
+          { value: '__custom__', label: setupUiText('自定义模型 ID…'), shortLabel: setupUiText('自定义'), icon: 'compose', selected: false, sepBefore: true },
         ]
       : [
           { value: '', label: fallbackModelLabel, shortLabel: fallbackModelLabel, selected: !savedModel },
-          { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
+          { value: '__custom__', label: setupUiText('自定义模型 ID…'), shortLabel: setupUiText('自定义'), icon: 'compose', selected: false, sepBefore: true },
         ];
 
     let paramsHtml = '';
     const effs = Array.isArray(caps.efforts) ? caps.efforts : [];
     const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
     if (effs.length || hasFast) {
-      const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { minimal: { short: '极简' }, low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
+      const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { minimal: { short: '极简' }, low: { short: setupUiText('低') }, medium: { short: setupUiText('中') }, high: { short: setupUiText('高') }, xhigh: { short: setupUiText('超高') }, max: { short: setupUiText('极深') } };
       const isVarFam = Boolean(activeMatch && activeMatch.family && activeMatch.family.mode === 'variant');
       const effList = isVarFam
         ? activeMatch.family.efforts
@@ -2135,7 +2136,7 @@ function renderProviderHubSection(opts = {}) {
         })
       : '';
     const refreshModelBtnHtml = supportsModelRefresh
-      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
+      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="${setupUiText('刷新')} ${esc(title)} 模型列表">${ICONS.refresh}</button>`
       : '';
     if (!modelPickerHtml && !paramsHtml && !refreshModelBtnHtml) {
       return { inlineCtrlsHtml: '', customRowHtml: '' };
@@ -2148,8 +2149,8 @@ function renderProviderHubSection(opts = {}) {
     const customRowHtml = supportsModelSelect && isCustom
       ? `<div class="lw-cli-model-custom">
           <input id="cliModelCustomInput_${esc(c.id)}" type="text" value="${esc(savedModel)}" placeholder="输入本地 CLI 支持的模型 ID" autocomplete="off">
-          <button type="button" class="btn-sm primary" data-cmd="saveclimodelcustom" data-key="${esc(c.id)}">保存</button>
-          <button type="button" class="btn-sm subtle" data-cmd="cancelclimodelcustom" data-key="${esc(c.id)}">取消</button>
+          <button type="button" class="btn-sm primary" data-cmd="saveclimodelcustom" data-key="${esc(c.id)}">${setupUiText('保存')}</button>
+          <button type="button" class="btn-sm subtle" data-cmd="cancelclimodelcustom" data-key="${esc(c.id)}">${setupUiText('取消')}</button>
         </div>`
       : '';
     return { inlineCtrlsHtml, customRowHtml };
@@ -2214,13 +2215,13 @@ function renderProviderHubSection(opts = {}) {
               <div class="lw-agent-lead">
                 <span class="lw-agent-ico" aria-hidden="true">${typeof cliIcon === 'function' ? cliIcon(ca.id, ca.name) : ICONS.terminal}</span>
                 <strong class="lw-agent-name">${esc(ca.name)}</strong><code class="oa-tag">${esc(ca.command)}</code>
-                <span class="chip">${isOn ? '已开启' : (isPending ? '待确认' : '已接入')}</span>
+                <span class="chip">${isOn ? '已开启' : (isPending ? setupUiText('待确认') : setupUiText('已接入'))}</span>
               </div>
               <div class="lw-agent-right">
                 <div class="lw-agent-ctrl">
                   ${isPending
                     ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(ca.id)}">确认启用</button>`
-                    : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
+                    : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="${setupUiText('启用')} ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
                 </div>
               </div>
             </div>
@@ -2237,7 +2238,7 @@ function renderProviderHubSection(opts = {}) {
           </div>
         </div>
         <div class="lw-agent-right">
-          <button type="button" class="btn-sm primary" data-cmd="addscannedagent" data-key="${esc(a.slug)}">启用</button>
+          <button type="button" class="btn-sm primary" data-cmd="addscannedagent" data-key="${esc(a.slug)}">${setupUiText('启用')}</button>
         </div>
       </div>
     </div>`).join('');
@@ -2256,13 +2257,13 @@ function renderProviderHubSection(opts = {}) {
     return `<div class="lw-local-runtime-box">
       <div class="lw-subsec-head">
         <strong>本机推理引擎 (${detectedRuntimes.length})</strong>
-        <small>已自动发现本机模型服务，支持一键接入或在「独立模型」管理</small>
+        <small>已自动发现本机模型服务，支持一键接入或在「${setupUiText('独立模型')}」管理</small>
       </div>
       <div class="lw-local-runtime-list">
         ${detectedRuntimes.map(lm => {
           const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
           const cnt = models.length;
-          const runText = lm.running ? '运行中' : '未启动';
+          const runText = lm.running ? setupUiText('运行中') : setupUiText('未启动');
           const cntText = cnt === 1 ? ` · ${models[0]}` : (cnt > 1 ? ` · ${cnt} 个模型` : '');
           const authText = lm.auth_required ? ' · 需本地 Key' : ' · 免 Key';
           const canOneClick = Boolean(lm.running && cnt > 0 && !lm.auth_required);
@@ -2335,13 +2336,13 @@ function renderProviderHubSection(opts = {}) {
           ${inlineCtrlsHtml}
           <div class="lw-agent-ext-acts">
             ${fixBtnHtml}
-            <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deletecustomagent" data-key="${esc(ca.id)}" title="移除 ${esc(ca.name)}" aria-label="移除 ${esc(ca.name)}">×</button>
+            <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deletecustomagent" data-key="${esc(ca.id)}" title="${setupUiText('移除')} ${esc(ca.name)}" aria-label="${setupUiText('移除')} ${esc(ca.name)}">×</button>
           </div>
           <span class="lw-ctrl-sep" aria-hidden="true"></span>
           <div class="lw-agent-ctrl">
             ${isPending
               ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(ca.id)}">确认启用</button>`
-              : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
+              : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="${setupUiText('启用')} ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
           </div>
         </div>
       </div>
@@ -2360,7 +2361,7 @@ function renderProviderHubSection(opts = {}) {
       leftItems.push(`<button type="button" class="btn-sm subtle" data-cmd="disableunhealthyagents">停用异常项 (${unhealthyEnabledCount})</button>`);
     }
     if (discoveredAgents.length) {
-      leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">启用 ${esc(a.name)}</button>`));
+      leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">${setupUiText('启用')} ${esc(a.name)}</button>`));
     }
     const footBar = leftItems.length
       ? `<div class="lw-agent-foot-bar"><div class="lw-agent-foot-left">${leftItems.join('')}</div></div>`
@@ -2377,18 +2378,18 @@ function renderProviderHubSection(opts = {}) {
       ${hideHeader ? '' : `<div class="lw-cli-head">
         <div class="lw-subhead">
           <div>
-            <strong>本机可用 Agent</strong>
-            <small>${discoveredTotal ? `已发现 ${installedList.length + sortedCustomAgents.length} 个本机 Agent，打开开关即可派工` : '暂未检测到支持的本机 Agent，可重新扫描或点击「接入新 Agent +」'}</small>
+            <strong>${setupUiText('本机可用 Agent')}</strong>
+            <small>${discoveredTotal ? (globalThis.ApliotI18n?.getLocale() === 'en' ? `Found ${installedList.length + sortedCustomAgents.length} local agents. Enable one to start.` : `已发现 ${installedList.length + sortedCustomAgents.length} 个本机 Agent，打开开关即可派工`) : '暂未检测到支持的本机 Agent，可重新扫描或点击「接入新 Agent +」'}</small>
           </div>
         </div>
         <div class="lw-cli-head-acts">
-          <button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>
-          <button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="scan"><span>接入新 Agent +</span></button>
+          <button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>${setupUiText('重新扫描')}</span></button>
+          <button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="scan"><span>${setupUiText('接入新 Agent +')}</span></button>
         </div>
       </div>`}
       ${allRowsHtml
         ? `<div class="lw-agent-list">${allRowsHtml}</div>`
-        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击右上角「接入新 Agent +」快速接入，或在「独立模型」接入 API。</div>`}
+        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击右上角「接入新 Agent +」快速接入，或在「${setupUiText('独立模型')}」接入 API。</div>`}
       ${renderUnifiedFooterHtml()}
     </div>
   </div>`;
@@ -2405,8 +2406,8 @@ function _cleanShortCliVersion(rawVer) {
 function renderAgentOnboardModal() {
   const isExternal = onboardingUi.onboardTab === 'external';
   const tabsHtml = `<div class="oa-seg-head">
-    <div class="lw-wizard-tabs oa-clean-tabs" role="tablist" aria-label="新 Agent 接入方式">
-      <button type="button" role="tab" aria-selected="${!isExternal}" class="lw-wizard-tab ${!isExternal ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">本机 CLI 与模型</button>
+    <div class="lw-wizard-tabs oa-clean-tabs" role="tablist" aria-label="新 Agent ${setupUiText('接入方式')}">
+      <button type="button" role="tab" aria-selected="${!isExternal}" class="lw-wizard-tab ${!isExternal ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">${setupUiText('本机')} CLI 与模型</button>
       <button type="button" role="tab" aria-selected="${isExternal}" class="lw-wizard-tab ${isExternal ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="external">外部 IDE / Agent 自助注册</button>
     </div>
     ${!isExternal ? `<button type="button" class="btn-sm subtle oa-rescan-btn" data-cmd="scanlocalagents" ${onboardingUi.scanBusy ? 'disabled' : ''} title="重新探测本机 CLI 与本地模型">${onboardingUi.scanBusy ? '检测中…' : '↻ 重新检测'}</button>` : ''}
@@ -2423,7 +2424,7 @@ function renderAgentOnboardModal() {
             <button type="button" class="btn-sm primary" data-cmd="copyonboardprompt">复制接入指令</button>
             <button type="button" class="btn-sm" data-cmd="installconnectskill">安装 veeco-connect Skill</button>
           </div>
-          <button type="button" class="btn-sm subtle" data-cmd="refreshonboardkit">刷新 15 分钟令牌</button>
+          <button type="button" class="btn-sm subtle" data-cmd="refreshonboardkit">${setupUiText('刷新')} 15 分钟令牌</button>
         </div>
         <details class="oa-adv-fold oa-kit-meta-fold">
           <summary>查看注册接口与一次性令牌明细</summary>
@@ -2487,10 +2488,10 @@ function renderAgentOnboardModal() {
     let actHtml = '';
     if (existing) {
       actHtml = isPending
-        ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(existing.id)}">确认</button>`
-        : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(existing.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(a.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`;
+        ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(existing.id)}">${setupUiText('确认')}</button>`
+        : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(existing.id)}:${isOn ? '0' : '1'}" aria-label="${setupUiText('启用')} ${esc(a.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`;
     } else {
-      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}">启用</button>`;
+      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}">${setupUiText('启用')}</button>`;
     }
     return `<div class="oa-smart-row ${isOn ? 'is-on' : ''}" title="${esc(tip)}">
       <div class="oa-smart-lead">
@@ -2514,17 +2515,17 @@ function renderAgentOnboardModal() {
     const cleanLabel = isDense ? String(lm.label || lm.preset || '').replace(/^本机\s*/, '') : lm.label;
     const sub = lm.running
       ? (models.length ? `运行中 · ${models.slice(0, 2).join('、')}${models.length > 2 ? ` 等 ${models.length} 个模型` : ''}` : '运行中 · 尚未加载模型')
-      : '已安装但未启动服务';
+      : setupUiText('已安装但未启动服务');
     const tip = `${lm.label} · ${sub}${lm.base_url ? ` (${lm.base_url})` : ''}`;
     let actHtml = '';
     if (matched && matched.enabled && matched.worker_enabled) {
-      actHtml = '<span class="oa-tag is-ok">✓ 已启用</span>';
+      actHtml = `<span class="oa-tag is-ok">✓ ${setupUiText('已启用')}</span>`;
     } else if (lm.running && models.length && !lm.auth_required) {
       actHtml = `<button type="button" class="oa-compact-btn" data-cmd="quickconnectlocalmodel" data-key="${esc(lm.preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '接入中…' : '接入'}</button>`;
     } else if (lm.running) {
-      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="connectlocalruntime" data-key="${esc(lm.preset)}">配置</button>`;
+      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="connectlocalruntime" data-key="${esc(lm.preset)}">${setupUiText('配置')}</button>`;
     } else {
-      actHtml = '<span class="oa-tag">未启动</span>';
+      actHtml = `<span class="oa-tag">${setupUiText('未启动')}</span>`;
     }
     return `<div class="oa-smart-row ${matched?.worker_enabled ? 'is-on' : ''}" title="${esc(tip)}">
       <div class="oa-smart-lead">
@@ -2553,7 +2554,7 @@ function renderAgentOnboardModal() {
       ${missingEcoNames.length ? `<p class="oa-missing-foot">未在本机 PATH 发现：${esc(missingEcoNames.slice(0, 8).join('、'))}</p>` : ''}
     </div>`;
   } else {
-    discoveredSectionHtml = `<div class="oa-empty-note">暂未在本机 PATH 检测到常见 AI CLI 或本地推理服务，可在下方输入自定义命令或切到「独立模型」配置 API Key。</div>`;
+    discoveredSectionHtml = `<div class="oa-empty-note">暂未在本机 PATH 检测到常见 AI CLI 或本地推理服务，可在下方输入自定义命令或切到「${setupUiText('独立模型')}」${setupUiText('配置')} API Key。</div>`;
   }
 
   const pickerFn = typeof richPicker === 'function' ? richPicker : null;
@@ -2771,16 +2772,16 @@ function renderStandaloneModelsSection(opts = {}) {
     <div class="lw-subhead">
       <div>
         <div class="lw-model-title-row">
-          <strong>${configuredItems.length ? `独立模型 (${configuredItems.length})` : '独立模型'}</strong>
+          <strong>${configuredItems.length ? `独立模型 (${configuredItems.length})` : setupUiText('独立模型')}</strong>
         </div>
         <small>优先自动发现本机模型一键接入；云端 API 可按需手动添加</small>
       </div>
     </div>
     <div class="lw-model-head-acts">
-      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${scanBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ICONS.refresh}<span>${scanBusy ? '扫描中…' : '重新扫描'}</span></button>
+      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${scanBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ICONS.refresh}<span>${scanBusy ? '扫描中…' : setupUiText('重新扫描')}</span></button>
       ${formOpen
         ? `<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>`
-        : `<button type="button" class="btn-sm" data-cmd="openmodelform">+ 手动配置</button>`}
+        : `<button type="button" class="btn-sm" data-cmd="openmodelform">${setupUiText('+ 手动配置')}</button>`}
     </div>
   </div>`;
 
@@ -2803,15 +2804,15 @@ function renderStandaloneModelsSection(opts = {}) {
                   <div class="lw-agent-title-row">
                     <strong>${esc(p.label)}</strong>
                     <span class="chip">${esc(pProto)}</span>
-                    ${pPinnedCount ? `<span class="chip">+${pPinnedCount} 模型</span>` : ''}
-                    <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? '已启用' : '已停用'}</span>
+                    ${pPinnedCount ? `<span class="chip">+${pPinnedCount} ${setupUiText('模型')}</span>` : ''}
+                    <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? setupUiText('已启用') : '已停用'}</span>
                   </div>
                   <small>${esc(p.model)}${p.context_window ? ` · ${esc(String(p.context_window).toUpperCase())}` : ''}${p.key_masked ? ` · Key ${esc(p.key_masked)}` : ''}${p.verified_at ? ' · 已验通' : ''}</small>
                 </div>
               </div>
               <div class="lw-agent-ctrl lw-model-row-ctrl">
-                <button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(p.id)}">编辑</button>
-                <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deleteprovider" data-key="${esc(p.id)}" title="移除 ${esc(p.label)}" aria-label="移除 ${esc(p.label)}">×</button>
+                <button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(p.id)}">${setupUiText('编辑')}</button>
+                <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deleteprovider" data-key="${esc(p.id)}" title="${setupUiText('移除')} ${esc(p.label)}" aria-label="${setupUiText('移除')} ${esc(p.label)}">×</button>
                 <button type="button" role="switch" aria-checked="${wOn ? 'true' : 'false'}" aria-label="启用开关 ${esc(p.label)}" class="ap-switch ${wOn ? 'is-on' : ''}" data-cmd="togglemodelworker" data-key="${esc(p.id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
               </div>
             </div>
@@ -2824,16 +2825,16 @@ function renderStandaloneModelsSection(opts = {}) {
     ? '正在探测本机服务…'
     : (runningRuntimes.length
       ? `发现 ${runningRuntimes.length} 个运行中服务`
-      : '支持 oMLX / Ollama / LM Studio');
+      : setupUiText('支持 oMLX / Ollama / LM Studio'));
 
   const smartLocalHtml = `<section class="lw-smart-local-box" aria-label="本机模型一键智能配置">
     <div class="lw-smart-local-head">
       <div class="lw-smart-local-title-wrap">
         <div class="lw-smart-local-title-row">
-          <strong>本机模型 · 一键智能配置</strong>
-          <span class="lw-smart-badge">推荐</span>
+          <strong>${setupUiText('本机模型 · 一键智能配置')}</strong>
+          <span class="lw-smart-badge">${setupUiText('推荐')}</span>
         </div>
-        <small>自动识别本机端口与已装模型，点一下直接接入，无需逐项填表</small>
+        <small>${setupUiText('自动识别本机端口与已装模型，点一下直接接入，无需逐项填表')}</small>
       </div>
       <span class="lw-smart-meta">${esc(smartMetaText)}</span>
     </div>
@@ -2861,7 +2862,7 @@ function renderStandaloneModelsSection(opts = {}) {
                 : (models.length > 1
                   ? `${shortHost} · ${models.length} 个可用模型 · ${needKey ? '需本地 Key' : '免 Key'}`
                   : `${shortHost} · 运行中，暂未加载模型`))
-              : `已安装但未启动服务 · 启动后点「重新扫描」即可一键接入`;
+              : setupUiText('已安装但未启动服务 · 启动后点「重新扫描」即可一键接入');
             const modelPickerHtml = (lm.running && models.length > 1 && !matched && pickerFn)
               ? pickerFn({
                   id: `smartLocalModel_${preset}`,
@@ -2894,7 +2895,7 @@ function renderStandaloneModelsSection(opts = {}) {
             } else if (lm.running) {
               actionHtml = `<button type="button" class="btn-sm" data-cmd="connectlocalruntime" data-key="${esc(preset)}">填入模型名</button>`;
             } else {
-              actionHtml = `<button type="button" class="btn-sm subtle" data-cmd="connectlocalruntime" data-key="${esc(preset)}">手动填写</button>`;
+              actionHtml = `<button type="button" class="btn-sm subtle" data-cmd="connectlocalruntime" data-key="${esc(preset)}">${setupUiText('手动填写')}</button>`;
             }
             return `<div class="lw-smart-local-item ${lm.running ? 'is-running' : 'is-stopped'}">
               <div class="lw-smart-local-row">
@@ -2903,7 +2904,7 @@ function renderStandaloneModelsSection(opts = {}) {
                   <div class="lw-local-runtime-meta">
                     <div class="lw-local-runtime-title">
                       <strong>${esc(lm.label)}</strong>
-                      <span class="lw-smart-status ${lm.running ? 'is-live' : ''}">${lm.running ? '运行中' : '未启动'}</span>
+                      <span class="lw-smart-status ${lm.running ? 'is-live' : ''}">${lm.running ? setupUiText('运行中') : setupUiText('未启动')}</span>
                       ${portSwitched ? `<span class="chip">实测端口 ${esc(String(lm.detected_port))}</span>` : ''}
                     </div>
                     <small title="${esc(subLine)}">${esc(subLine)}</small>
@@ -2921,7 +2922,7 @@ function renderStandaloneModelsSection(opts = {}) {
         </div>`
       : `<div class="lw-smart-local-empty">
           <span>${scanBusy ? '正在自动扫描本机 oMLX / Ollama / LM Studio…' : '暂未检测到运行中的本机模型服务（支持 oMLX / Ollama / LM Studio）'}</span>
-          ${!scanBusy ? `<button type="button" class="btn-sm" data-cmd="scanlocalmodels">${ICONS.refresh}<span>重新扫描</span></button>` : ''}
+          ${!scanBusy ? `<button type="button" class="btn-sm" data-cmd="scanlocalmodels">${ICONS.refresh}<span>${setupUiText('重新扫描')}</span></button>` : ''}
         </div>`}
   </section>`;
 
@@ -2930,10 +2931,10 @@ function renderStandaloneModelsSection(opts = {}) {
   const manualEntryHtml = `<div class="lw-manual-entry-box">
     <div class="lw-manual-entry-head">
       <div>
-        <strong>云端 API 或手动配置</strong>
-        <small>本机模型推荐上方一键接入；接入云端 API 或自建网关时使用下方入口</small>
+        <strong>${setupUiText('云端 API 或手动配置')}</strong>
+        <small>${setupUiText('本机模型推荐上方一键接入；接入云端 API 或自建网关时使用下方入口')}</small>
       </div>
-      ${formOpen ? '' : `<button type="button" class="btn-sm subtle" data-cmd="openmodelform">展开手动表单</button>`}
+      ${formOpen ? '' : `<button type="button" class="btn-sm subtle" data-cmd="openmodelform">${setupUiText('展开手动表单')}</button>`}
     </div>
     <div class="lw-gateway-chips">
       ${cloudPresets.map(gp => `<button type="button" class="rc-preset-btn ${activePid === '__new__' && draft?.id === gp.id ? 'is-saved' : ''}" data-cmd="startnewmodelconn" data-key="${esc(gp.id)}" title="${esc(gp.hint || '')}">+ ${esc(gp.label)}</button>`).join('')}
@@ -2948,11 +2949,11 @@ function renderStandaloneModelsSection(opts = {}) {
       value: p.id,
       label: p.label,
       shortLabel: p.label,
-      badge: p.ready ? (p.worker_enabled ? '已启用' : '已停用') : (p.manually_configured ? '已停用' : (p.custom_connection ? '自定义连接' : '')),
+      badge: p.ready ? (p.worker_enabled ? setupUiText('已启用') : '已停用') : (p.manually_configured ? '已停用' : (p.custom_connection ? '自定义连接' : '')),
       dot: p.ready ? 'ok' : 'off',
       selected: p.id === cur.id,
     })),
-    ...(draft ? [{ value: '__new__', label: `+ 新增：${draft.label}`, shortLabel: `+ ${draft.label}`, badge: '新建', badgeTone: 'accent', selected: cur.id === '__new__' }] : []),
+    ...(draft ? [{ value: '__new__', label: `+ 新增：${draft.label}`, shortLabel: `+ ${draft.label}`, badge: setupUiText('新建'), badgeTone: 'accent', selected: cur.id === '__new__' }] : []),
     { value: '__new_custom__', label: '+ 新建自定义连接 / 任意兼容接口…', shortLabel: '+ 自定义连接', icon: 'plus', badge: '自由配置', selected: false, sepBefore: true },
   ];
   const presetModels = Array.from(new Set((Array.isArray(cur.models) ? cur.models : []).filter(Boolean)));
@@ -2995,12 +2996,12 @@ function renderStandaloneModelsSection(opts = {}) {
   const effs = Array.isArray(caps.efforts) && caps.efforts.length ? caps.efforts : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const allEfforts = Array.from(new Set(['none', 'minimal', ...effs, 'low', 'medium', 'high', 'xhigh', 'max'])).filter(e => e === 'none' || e === 'minimal' || effs.includes(e) || ['xhigh', 'max'].includes(e));
   const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
-  const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { none: { short: '关闭' }, minimal: { short: '极低' }, low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
-  const curEffOpts = [{ value: '', label: '默认（不强制）', shortLabel: '默认', selected: !cur.effort }, ...allEfforts.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: cur.effort === e }))];
+  const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { none: { short: setupUiText('关闭') }, minimal: { short: setupUiText('极低') }, low: { short: setupUiText('低') }, medium: { short: setupUiText('中') }, high: { short: setupUiText('高') }, xhigh: { short: setupUiText('超高') }, max: { short: setupUiText('极深') } };
+  const curEffOpts = [{ value: '', label: '默认（不强制）', shortLabel: setupUiText('默认'), selected: !cur.effort }, ...allEfforts.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: cur.effort === e }))];
   const ctxOpts = [
-    { value: '', label: '自动', shortLabel: '自动', selected: !curCtx && !isCustomCtx },
+    { value: '', label: setupUiText('自动'), shortLabel: setupUiText('自动'), selected: !curCtx && !isCustomCtx },
     ...ctxPresetList.map(w => ({ value: w, label: ctxLabels[w] || w.toUpperCase(), shortLabel: ctxLabels[w] || w.toUpperCase(), selected: !isCustomCtx && curCtx === w })),
-    { value: '__custom__', label: '自定义数值…', shortLabel: curCtx && !ctxPresetList.includes(curCtx) ? curCtx.toUpperCase() : '自定义', icon: 'compose', sepBefore: true, selected: isCustomCtx },
+    { value: '__custom__', label: '自定义数值…', shortLabel: curCtx && !ctxPresetList.includes(curCtx) ? curCtx.toUpperCase() : setupUiText('自定义'), icon: 'compose', sepBefore: true, selected: isCustomCtx },
   ];
 
   const manualFormHtml = formOpen ? `<div class="lw-model-form">
@@ -3178,12 +3179,12 @@ function renderLaunchWizardStepContent(step) {
           </div>
         </div>`
       : (!hasEnabled && !onboardingUi.scanning
-        ? `<div class="lw-req-note">${ICONS.alert}<span>请至少开启 1 个本机 Agent 或独立模型，才能进行任务派发与执行。</span></div>`
+        ? `<div class="lw-req-note">${ICONS.alert}<span>${setupUiText('请至少开启 1 个本机 Agent 或独立模型，才能进行任务派发与执行。')}</span></div>`
         : '');
     const activeTab = onboardingUi.step1Tab === 'model' ? 'model' : 'cli';
-    const tabBar = `<div class="lw-wizard-tabs" role="tablist" aria-label="接入方式">
-      <button type="button" role="tab" aria-selected="${activeTab === 'cli' ? 'true' : 'false'}" class="lw-wizard-tab ${activeTab === 'cli' ? 'is-active' : ''}" data-cmd="wizardtab" data-key="cli">本机 Agent</button>
-      <button type="button" role="tab" aria-selected="${activeTab === 'model' ? 'true' : 'false'}" class="lw-wizard-tab ${activeTab === 'model' ? 'is-active' : ''}" data-cmd="wizardtab" data-key="model">独立模型 API</button>
+    const tabBar = `<div class="lw-wizard-tabs" role="tablist" aria-label="${setupUiText('接入方式')}">
+      <button type="button" role="tab" aria-selected="${activeTab === 'cli' ? 'true' : 'false'}" class="lw-wizard-tab ${activeTab === 'cli' ? 'is-active' : ''}" data-cmd="wizardtab" data-key="cli">${setupUiText('本机')} Agent</button>
+      <button type="button" role="tab" aria-selected="${activeTab === 'model' ? 'true' : 'false'}" class="lw-wizard-tab ${activeTab === 'model' ? 'is-active' : ''}" data-cmd="wizardtab" data-key="model">${setupUiText('独立模型')} API</button>
     </div>`;
     const tabBody = activeTab === 'model'
       ? renderStandaloneModelsSection({ compact: true })
@@ -3193,34 +3194,34 @@ function renderLaunchWizardStepContent(step) {
 
   return `<div class="lw-step-pane">
     <div class="lw-banner">
-      <strong>按需连接扩展渠道（可选）</strong>
-      <p>可先跳过此步直接开始使用，之后随时可在「接入与设置」中补充绑定。</p>
+      <strong>${setupUiText('按需连接扩展渠道（可选）')}</strong>
+      <p>可先跳过此步直接开始使用，之后随时可在「${setupUiText('接入与设置')}」中补充绑定。</p>
     </div>
     <div class="lw-channel-grid is-two-col">
       <article class="lw-ch-card">
-        <div class="lw-ch-card-head"><strong>消息渠道（飞书 / 钉钉 / 邮箱）</strong>${statusChip(sources.length ? 'ok' : 'off', sources.length ? `已接 ${sources.length} 个` : '未连接')}</div>
-        <p class="hint">自动接收群聊待办与工作线索，确认后再交给 Agent 处理。</p>
+        <div class="lw-ch-card-head"><strong>${setupUiText('消息渠道（飞书 / 钉钉 / 邮箱）')}</strong>${statusChip(sources.length ? 'ok' : 'off', sources.length ? `已接 ${sources.length} 个` : setupUiText('未连接'))}</div>
+        <p class="hint">${setupUiText('自动接收群聊待办与工作线索，确认后再交给 Agent 处理。')}</p>
         <div class="lw-ch-acts">
-          <button type="button" class="btn-sm" data-cmd="imsource">绑定飞书</button>
-          <button type="button" class="btn-sm" data-cmd="source">添加其他来源</button>
+          <button type="button" class="btn-sm" data-cmd="imsource">${setupUiText('绑定飞书')}</button>
+          <button type="button" class="btn-sm" data-cmd="source">${setupUiText('添加其他来源')}</button>
         </div>
       </article>
       <article class="lw-ch-card">
-        <div class="lw-ch-card-head"><strong>手机远程协同</strong>${statusChip(devices.length > 1 ? 'ok' : 'off', devices.length > 1 ? `已连 ${devices.length} 台` : '未配对')}</div>
-        <p class="hint">同一局域网扫码即可在手机上派活、审批确认与查看产物。</p>
+        <div class="lw-ch-card-head"><strong>${setupUiText('手机远程协同')}</strong>${statusChip(devices.length > 1 ? 'ok' : 'off', devices.length > 1 ? `已连 ${devices.length} 台` : setupUiText('未配对'))}</div>
+        <p class="hint">${setupUiText('同一局域网扫码即可在手机上派活、审批确认与查看产物。')}</p>
         <div class="lw-ch-acts">
-          <button type="button" class="btn-sm" data-cmd="connectmobile">扫码连接手机</button>
+          <button type="button" class="btn-sm" data-cmd="connectmobile">${setupUiText('扫码连接手机')}</button>
         </div>
       </article>
     </div>
     <div class="lw-line-card">
       <div class="lw-line-head">
-        <div><strong>工作区组织线</strong><small class="hint">按业务线隔离任务与知识；默认已有「个人工作」。</small></div>
+        <div><strong>${setupUiText('工作区组织线')}</strong><small class="hint">按业务线隔离任务与知识；默认已有「${setupUiText('个人工作')}」。</small></div>
       </div>
       <div class="lw-line-tags">${(data?.lines || []).map(l => `<span class="chip">${esc(l.name)}</span>`).join('')}</div>
       <div class="lw-line-add">
-        <input id="wizardLineInput" type="text" placeholder="可选：新增业务线名称（例如 产品研发）…" autocomplete="off">
-        <button type="button" class="btn-sm" data-cmd="wizardaddline">＋ 添加</button>
+        <input id="wizardLineInput" type="text" placeholder="${setupUiText('可选：新增业务线名称（例如 产品研发）…')}" autocomplete="off">
+        <button type="button" class="btn-sm" data-cmd="wizardaddline">${setupUiText('＋ 添加')}</button>
       </div>
     </div>
   </div>`;
@@ -3232,9 +3233,9 @@ function renderLaunchWizardBody() {
   const hasEnabled = hasEnabledCliAgent();
   if (onboardingUi.gateMode) {
     const footHtml = `<div class="lw-foot">
-      <button type="button" class="btn-sm subtle" data-cmd="closemodal">取消</button>
+      <button type="button" class="btn-sm subtle" data-cmd="closemodal">${setupUiText('取消')}</button>
       <div class="lw-foot-nav">
-        <button type="button" class="btn-sm primary" data-cmd="wizardgatecontinue" ${hasEnabled ? '' : 'disabled'}>已启用，继续执行 →</button>
+        <button type="button" class="btn-sm primary" data-cmd="wizardgatecontinue" ${hasEnabled ? '' : 'disabled'}>${setupUiText('已启用，继续执行 →')}</button>
       </div>
     </div>`;
     wrap.innerHTML = `${renderLaunchWizardStepContent(1)}${footHtml}`;
@@ -3243,29 +3244,30 @@ function renderLaunchWizardBody() {
   }
 
   const step = Math.max(1, Math.min(2, Number(onboardingUi.step || 1)));
-  const stepperHtml = `<div class="lw-stepper-v2" role="tablist" aria-label="初始化步骤">
+  const stepperHtml = `<div class="lw-stepper-v2" role="tablist" aria-label="${setupUiText('初始化步骤')}">
     <button type="button" class="lw-step-node ${step === 1 ? 'is-active' : 'is-done'}" data-cmd="wizardstep" data-key="1">
       <span class="lw-step-num">${step > 1 ? '✓' : '1'}</span>
-      <span class="lw-step-txt">启用 Agent<em class="lw-step-tag is-req">必选</em></span>
+      <span class="lw-step-txt">${setupUiText('启用')} Agent<em class="lw-step-tag is-req">${setupUiText('必选')}</em></span>
     </button>
     <span class="lw-step-line ${step > 1 ? 'is-done' : ''}" aria-hidden="true"></span>
     <button type="button" class="lw-step-node ${step === 2 ? 'is-active' : ''}" data-cmd="wizardstep" data-key="2" ${hasEnabled ? '' : 'disabled'}>
       <span class="lw-step-num">2</span>
-      <span class="lw-step-txt">扩展连接<em class="lw-step-tag">可选</em></span>
+      <span class="lw-step-txt">${setupUiText('扩展连接')}<em class="lw-step-tag">${setupUiText('可选')}</em></span>
     </button>
   </div>`;
 
-  const nextBtnLabel = hasEnabled ? '下一步 →' : '请先开启至少 1 个 Agent 或模型';
+  const nextBtnLabel = hasEnabled ? setupUiText('下一步 →') : setupUiText('请先开启至少 1 个 Agent 或模型');
   const footHtml = `<div class="lw-foot">
-    <button type="button" class="btn-sm subtle" data-cmd="wizarddismiss">先逛逛（暂不派工）</button>
+    <button type="button" class="btn-sm subtle" data-cmd="wizarddismiss">${setupUiText('先逛逛（暂不派工）')}</button>
     <div class="lw-foot-nav">
-      ${step === 2 ? `<button type="button" class="btn-sm" data-cmd="wizardstep" data-key="1">← 上一步</button>` : ''}
+      ${step === 2 ? `<button type="button" class="btn-sm" data-cmd="wizardstep" data-key="1">← ${setupUiText('上一步')}</button>` : ''}
       ${step === 1
         ? `<button type="button" class="btn-sm primary" data-cmd="wizardstep" data-key="2" ${hasEnabled ? '' : 'disabled'}>${nextBtnLabel}</button>`
-        : `<button type="button" class="btn-sm primary" data-cmd="wizardfinish">开始使用 Veeco</button>`}
+        : `<button type="button" class="btn-sm primary" data-cmd="wizardfinish">${setupUiText('开始使用 Veeco')}</button>`}
     </div>
   </div>`;
-  wrap.innerHTML = `${stepperHtml}${renderLaunchWizardStepContent(step)}${footHtml}`;
+  const language = typeof languagePicker === 'function' ? languagePicker('wizardLocalePicker') : '';
+  wrap.innerHTML = `${language}${stepperHtml}${renderLaunchWizardStepContent(step)}${footHtml}`;
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
 }
 
@@ -3276,7 +3278,7 @@ function openLaunchWizard(initialStep = 1) {
   let targetStep = Math.max(1, Math.min(2, Number(initialStep || data?.onboarding?.step || 1)));
   if (targetStep === 2 && !hasEnabledCliAgent()) targetStep = 1;
   onboardingUi.step = targetStep;
-  show('欢迎使用 Veeco', '<div id="launchWizardBody"></div>');
+  show(setupUiText('欢迎使用 Veeco'), '<div id="launchWizardBody"></div>');
   modal.classList.add('launch-wizard-modal');
   if (targetStep === 1 && !onboardingUi.hasScanned) {
     triggerWizardAgentScan(false);

@@ -601,12 +601,14 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
             res_en = call("/api/ui/prefs", {"locale": "en"})
             self.assertEqual(res_en["ui_prefs"]["locale"], "en")
             self.assertEqual(res_en["state"]["ui_prefs"]["locale"], "en")
+            self.assertEqual(call("/api/notch/status")["locale"], "en")
 
             with self.assertRaises(urllib.error.HTTPError) as err:
                 call("/api/ui/prefs", {"locale": "xx-BAD"})
             self.assertEqual(err.exception.code, 400)
 
             call("/api/ui/prefs", {"locale": "zh-CN"})
+            self.assertEqual(call("/api/notch/status")["locale"], "zh-CN")
             th = call("/api/agent/thread", {"line": "personal"})
             self.assertEqual(th["thread"]["title"], "新会话")
 

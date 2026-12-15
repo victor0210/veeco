@@ -262,9 +262,10 @@ const ANNOTATOR_CSS = `
 }
 `;
 
-function buildAnnotatorScript(token) {
+function buildAnnotatorScript(token, locale = 'zh-CN') {
   const safeToken = JSON.stringify(String(token || ''));
   return `(function(){
+  const english = ${locale === 'en'};
   const PREFIX = '__VEECO_ANN_' + ${safeToken} + '__:';
   const emit = payload => {
     try { console.debug(PREFIX + JSON.stringify(payload)); } catch {}
@@ -291,12 +292,12 @@ function buildAnnotatorScript(token) {
   const hint = document.createElement('div');
   hint.className = 'veeco-ann-hint';
   const hintSpan1 = document.createElement('span');
-  hintSpan1.textContent = '单击元素或拖拽框选区域 · 按住';
+  hintSpan1.textContent = (english ? 'Click an element or drag to select · Hold' : '单击元素或拖拽框选区域 · 按住');
   const kbd = document.createElement('span');
   kbd.className = 'veeco-ann-kbd';
   kbd.textContent = 'Space';
   const hintSpan2 = document.createElement('span');
-  hintSpan2.textContent = '临时操作网页';
+  hintSpan2.textContent = (english ? 'to interact' : '临时操作网页');
   hint.append(hintSpan1, kbd, hintSpan2);
 
   const batchBar = document.createElement('div');
@@ -307,15 +308,15 @@ function buildAnnotatorScript(token) {
   const batchAttachBtn = document.createElement('button');
   batchAttachBtn.type = 'button';
   batchAttachBtn.className = 'veeco-ann-btn';
-  batchAttachBtn.textContent = '带入对话';
+  batchAttachBtn.textContent = (english ? 'Add to chat' : '带入对话');
   const batchSendBtn = document.createElement('button');
   batchSendBtn.type = 'button';
   batchSendBtn.className = 'veeco-ann-btn is-primary';
-  batchSendBtn.textContent = '发送';
+  batchSendBtn.textContent = (english ? 'Send' : '发送');
   const batchClearBtn = document.createElement('button');
   batchClearBtn.type = 'button';
   batchClearBtn.className = 'veeco-ann-btn is-ghost';
-  batchClearBtn.textContent = '清空';
+  batchClearBtn.textContent = (english ? 'Clear' : '清空');
   batchBar.append(batchCount, batchAttachBtn, batchSendBtn, batchClearBtn);
   banner.append(hint, batchBar);
 
@@ -324,12 +325,12 @@ function buildAnnotatorScript(token) {
   const input = document.createElement('input');
   input.id = 'veecoAnnInput';
   input.type = 'text';
-  input.placeholder = '添加批注…';
+  input.placeholder = (english ? 'Add a note…' : '添加批注…');
   input.autocomplete = 'off';
   const sendBtn = document.createElement('button');
   sendBtn.type = 'button';
   sendBtn.className = 'veeco-ann-send-btn';
-  sendBtn.title = '带入并发送到当前对话 (Enter) · 点击他处可继续标下一处';
+  sendBtn.title = (english ? 'Send to this chat (Enter) or click elsewhere to add another note' : '带入并发送到当前对话 (Enter) · 点击他处可继续标下一处');
   sendBtn.textContent = '↑';
   composer.append(input, sendBtn);
 
@@ -568,7 +569,7 @@ function buildAnnotatorScript(token) {
       const by = Math.max(4, Math.min((window.innerHeight || 600) - 28, pin.rect.y - 12));
       badge.style.left = Math.round(bx) + 'px';
       badge.style.top = Math.round(by) + 'px';
-      badge.title = pin.comment || ('点击编辑批注 #' + pin.num);
+      badge.title = pin.comment || ((english ? 'Edit note #' : '点击编辑批注 #') + pin.num);
       badge.addEventListener('click', ev => {
         ev.stopPropagation();
         openComposer(pin.id);
@@ -577,7 +578,7 @@ function buildAnnotatorScript(token) {
     });
     const savedCount = pins.filter(p => p.saved).length;
     batchBar.hidden = savedCount === 0;
-    batchCount.textContent = '已标 ' + savedCount + ' 处';
+    batchCount.textContent = english ? savedCount + ' saved' : '已标 ' + savedCount + ' 处';
     const active = pins.find(p => p.id === activePinId);
     if (active) positionComposerFor(active);
     else composer.classList.remove('is-show');
@@ -734,11 +735,11 @@ function buildAnnotatorScript(token) {
     backdrop.style.pointerEvents = on ? 'none' : 'auto';
     if (on) {
       hideHover();
-      hintSpan1.textContent = '已临时穿透 · 可正常点击或滚动网页（松开';
-      hintSpan2.textContent = '恢复批注）';
+      hintSpan1.textContent = (english ? 'Interact with the page · Release' : '已临时穿透 · 可正常点击或滚动网页（松开');
+      hintSpan2.textContent = (english ? 'to annotate' : '恢复批注）');
     } else {
-      hintSpan1.textContent = '单击元素或拖拽框选区域 · 按住';
-      hintSpan2.textContent = '临时操作网页';
+      hintSpan1.textContent = (english ? 'Click an element or drag to select · Hold' : '单击元素或拖拽框选区域 · 按住');
+      hintSpan2.textContent = (english ? 'to interact' : '临时操作网页');
     }
   };
 

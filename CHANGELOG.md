@@ -4,6 +4,18 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.4] - Unreleased
+
+### Highlights (English)
+
+- English interface preview for the main workbench, task status and review controls, the mobile web board, browser annotations and the Electron desktop pet. Choose English under Settings, Appearance. Project names and conversation content remain in their original language.
+
+### 更新摘要（简体中文）
+
+- 扩展英语界面预览，覆盖工作台常用操作、任务状态与审批、手机网页看板、浏览器批注和 Electron 桌宠。在设置的「外观与界面」里切换，项目名称与对话内容保留原文。
+
+---
+
 ## [v0.5.3] - 2026-12-15
 
 ### Highlights (English)

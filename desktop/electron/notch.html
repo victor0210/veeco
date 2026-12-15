@@ -1249,11 +1249,17 @@
       }
     }
 
-    const statusLabels = {
+    let english = false;
+    const enLabels = {
+      blocked: 'Blocked', pending: 'Approval', attention: 'Pending', review: 'New',
+      running: 'Running', active: 'Active', queued: 'Queued', seen: 'Seen', other: 'Task', idle: 'Idle',
+    };
+    const zhLabels = {
       blocked: '需接管', pending: '待审批', attention: '待处理', review: '新交付',
       running: '执行中', active: '进行中', queued: '排队中', seen: '已查看', other: '任务', idle: '待命中',
     };
 
+    let statusLabels = zhLabels;
     function activeCollapsedWidthPx() {
       return hasStatusBadge ? collapsedBadgeWidthPx : collapsedWidthPx;
     }
@@ -1374,7 +1380,9 @@
     function syncAutoExpandButton() {
       autoExpandBtn.classList.toggle('is-on', autoExpandEnabled);
       autoExpandBtn.setAttribute('aria-checked', String(autoExpandEnabled));
-      autoExpandBtn.title = autoExpandEnabled
+      autoExpandBtn.title = english
+        ? (autoExpandEnabled ? 'Disable automatic expansion' : 'Expand for new alerts and deliveries')
+        : autoExpandEnabled
         ? '有新待处理或任务完成交付时自动展开（点击关闭）'
         : '已关闭自动展开（点击开启）';
     }
@@ -1530,6 +1538,11 @@
 
     function render(data) {
       latest = data || latest;
+      english = latest.locale === 'en';
+      statusLabels = english ? enLabels : zhLabels;
+      document.documentElement.lang = english ? 'en' : 'zh-CN';
+      document.getElementById('openMainBtn').textContent = english ? 'Open Veeco' : '打开工作台';
+      autoExpandBtn.querySelector('span').textContent = english ? 'Auto-expand' : '自动展开';
       if (typeof latest.auto_expand === 'boolean') {
         autoExpandEnabled = latest.auto_expand;
       }
@@ -1580,13 +1593,13 @@
       const items = sortedTasks.slice(0, MAX_VISIBLE_TASKS);
       const taskSig = JSON.stringify([
         items.map(t => [t.id, t.kind || 'task', taskStatus(t), t.title || '', t.agent_label || t.agent || '', t.activity || '', t.session_title || '']),
-        allTasks.length, attn, rev, run,
+        allTasks.length, attn, rev, run, english,
       ]);
       const taskListChanged = taskSig !== lastTaskListSig;
       if (taskListChanged) {
         lastTaskListSig = taskSig;
         if (!items.length) {
-          taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
+          taskList.innerHTML = english ? '<div class="empty">No active or pending tasks</div>' : '<div class="empty">当前没有进行中或待处理任务</div>';
         } else {
           const attnItems = [];
           const reviewItems = [];
@@ -1607,7 +1620,7 @@
             const subTxt = `${agentTxt}${t.activity ? ' · ' + t.activity : ''}`;
             const tipParts = [];
             if (t.title) tipParts.push(t.title);
-            if (t.session_title && t.session_title !== t.title) tipParts.push(`会话：${t.session_title}`);
+            if (t.session_title && t.session_title !== t.title) tipParts.push(`${english ? 'Session: ' : '会话：'}${t.session_title}`);
             if (isCompact && subTxt) tipParts.push(subTxt);
             const tipAttr = tipParts.length > 1 || (isCompact && subTxt)
               ? ` title="${esc(tipParts.join(' · '))}"`
@@ -1615,7 +1628,7 @@
             if (isPriority) {
               return `<button type="button" class="task is-priority is-${status}" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}" data-tier="priority"${tipAttr}>
                 <div class="task-main">
-                  <div class="task-title">${esc(t.title || '未命名任务')}</div>
+                  <div class="task-title">${esc(t.title || (english ? 'Untitled task' : '未命名任务'))}</div>
                   <div class="task-sub">${esc(subTxt)}</div>
                 </div>
                 <span class="task-tail">
@@ -1630,7 +1643,7 @@
             return `<button type="button" class="task is-background${compactCls}" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}" data-tier="background"${tipAttr}>
               <i class="${dotCls}" aria-hidden="true"></i>
               <div class="task-main">
-                <div class="task-title">${esc(t.title || '未命名任务')}</div>
+                <div class="task-title">${esc(t.title || (english ? 'Untitled task' : '未命名任务'))}</div>
                 ${subHtml}
               </div>
               <span class="badge ${status}">${statusLabels[status]}</span>
@@ -1641,7 +1654,7 @@
           if (attnItems.length) {
             const hasBlocked = attnItems.some(t => taskStatus(t) === 'blocked');
             const hasPending = attnItems.some(t => taskStatus(t) === 'pending');
-            const secTitle = hasBlocked && !hasPending ? '需接管' : (!hasBlocked && hasPending ? '待审批' : '待接管 / 审批');
+            const secTitle = hasBlocked && !hasPending ? statusLabels.blocked : (!hasBlocked && hasPending ? statusLabels.pending : (english ? 'Needs attention' : '待接管 / 审批'));
             const dotKind = hasBlocked ? 'is-blocked' : 'is-pending';
             const secCnt = Math.max(attnItems.length, attn);
             const headHtml = showHeaders
@@ -1652,14 +1665,14 @@
           if (reviewItems.length) {
             const secCnt = Math.max(reviewItems.length, rev);
             const headHtml = showHeaders
-              ? `<div class="task-sec-head"><span class="task-sec-label"><i class="sec-dot is-review" aria-hidden="true"></i><span>新交付</span></span><span class="sec-count">${secCnt}</span></div>`
+              ? `<div class="task-sec-head"><span class="task-sec-label"><i class="sec-dot is-review" aria-hidden="true"></i><span>${statusLabels.review}</span></span><span class="sec-count">${secCnt}</span></div>`
               : '';
             sections.push(`<div class="task-sec" data-section="review">${headHtml}${reviewItems.map(t => renderTaskCard(t, true, false)).join('')}</div>`);
           }
           if (bgItems.length) {
             const secCnt = Math.max(bgItems.length, run);
             const headHtml = showHeaders
-              ? `<div class="task-sec-head is-background-sec"><span class="task-sec-label"><i class="sec-dot is-running" aria-hidden="true"></i><span>进行中</span></span><span class="sec-count">${secCnt}</span></div>`
+              ? `<div class="task-sec-head is-background-sec"><span class="task-sec-label"><i class="sec-dot is-running" aria-hidden="true"></i><span>${statusLabels.active}</span></span><span class="sec-count">${secCnt}</span></div>`
               : '';
             const secCls = hasPriority ? 'task-sec is-compact-sec' : 'task-sec';
             sections.push(`<div class="${secCls}" data-section="running">${headHtml}${bgItems.map(t => renderTaskCard(t, false, hasPriority)).join('')}</div>`);
@@ -1668,11 +1681,11 @@
           const totalKnown = Math.max(allTasks.length, attn + rev + run);
           const hiddenCount = Math.max(0, totalKnown - items.length);
           if (hiddenCount > 0) {
-            sections.push(`<button type="button" class="task-more" data-open-main="1">还有 ${hiddenCount} 项未展开 · 打开工作台查看全部 ›</button>`);
+            sections.push(`<button type="button" class="task-more" data-open-main="1">${english ? `View ${hiddenCount} more in Veeco` : `还有 ${hiddenCount} 项未展开 · 打开工作台查看全部`} ›</button>`);
           }
           taskList.innerHTML = sections.join('');
         }
-        footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 新交付 ${rev}`;
+        footSummary.textContent = english ? `${run} active · ${attn} pending · ${rev} new` : `运行 ${run} · 待处理 ${attn} · 新交付 ${rev}`;
       }
       if (expanded || taskListChanged) {
         measureDrawerHeight();

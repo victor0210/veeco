@@ -192,6 +192,7 @@ const tabs = new Map();
 const ANN_TOKEN = crypto.randomBytes(12).toString('hex');
 const ANN_PREFIX = `__VEECO_ANN_${ANN_TOKEN}__:`;
 let browserAnnotateActive = false;
+let annotationLocale = 'zh-CN';
 
 function removeTabViewFromWindow(entry) {
   if (!entry || !entry.view) return;
@@ -249,7 +250,7 @@ async function enableTabAnnotator(entry) {
   await disableTabAnnotator(entry);
   try {
     entry.annCssKey = await wc.insertCSS(ANNOTATOR_CSS);
-    await wc.executeJavaScript(buildAnnotatorScript(ANN_TOKEN), true);
+    await wc.executeJavaScript(buildAnnotatorScript(ANN_TOKEN, annotationLocale), true);
     wc.focus();
     return true;
   } catch {
@@ -2583,6 +2584,7 @@ function readClipboardPathsMain() {
         return buildBrowserState();
       }
       case 'browserAnnotateSet': {
+        if (params.active) annotationLocale = params.locale === 'en' ? 'en' : 'zh-CN';
         const active = await setBrowserAnnotateMode(Boolean(params.active));
         return { ok: true, active };
       }

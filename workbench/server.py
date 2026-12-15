@@ -1485,6 +1485,13 @@ def _resolve_notch_avatar(
 def build_notch_status(db, store_root) -> dict:
     cur_ts = now()
     cfg = get_notch_config(db)
+    locale = get_ui_prefs(db)["locale"]
+    english = locale == "en"
+
+    def pending_activity(plan):
+        if english:
+            return "Plan ready · Review" if plan else "Question · Reply"
+        return "执行方案待批准 · 点击审批" if plan else "等待你的答复 · 点击回复"
     seen_map = get_notch_seen_map(db)
     prov = providers.list_providers(db, store_root)
     all_clis = list(prov.get("cli_agents") or [])
@@ -1633,10 +1640,10 @@ def build_notch_status(db, store_root) -> dict:
             )
             elapsed_sec = max(0, cur_ts - base_ts)
             if best_state == "blocked":
-                raw_act = best.get("reason") or best.get("last_event") or "等待你的确认或补充信息"
+                raw_act = best.get("reason") or best.get("last_event") or ("Waiting for input" if english else "等待你的确认或补充信息")
                 human_act = _humanize_notch_activity(raw_act, status="blocked")
             elif best_state == "pending":
-                human_act = "执行方案待批准 · 点击审批" if str(best.get("reason") or "") == "plan_confirm" else "等待你的答复 · 点击回复"
+                human_act = pending_activity(best.get("reason") == "plan_confirm")
             elif best_state == "running":
                 live_brief, _ = live_activity_brief(task_id)
                 stage_names = task_phases(db, task_id, best.get("flow") or "")
@@ -1699,15 +1706,15 @@ def build_notch_status(db, store_root) -> dict:
     tasks_out: list[dict] = []
     # 1) Attention / Takeover & Approval items first (blocked takeover, plan confirmation, agent questions, pending candidates, workflow gates)
     for t in blocked_tasks:
-        raw_act = t.get("reason") or t.get("last_event") or "等待你的确认或补充信息"
+        raw_act = t.get("reason") or t.get("last_event") or ("Waiting for input" if english else "等待你的确认或补充信息")
         act = _humanize_notch_activity(raw_act, status="blocked")
         tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
     for t in waiting_approval_tasks:
         is_plan = str(t.get("reason") or "").strip() == "plan_confirm"
-        act = "执行方案待批准 · 点击审批" if is_plan else "等待你的答复 · 点击回复"
+        act = pending_activity(is_plan)
         tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="pending", activity_txt=act, default_ag="codex"))
     for c in pending_cands:
-        tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待审批 · 点击拍板派工", default_ag="ceo"))
+        tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="Approve task" if english else "待审批 · 点击拍板派工", default_ag="ceo"))
     for g in pending_gates:
         glid = str(g.get("line") or "")
         av = _resolve_notch_avatar("ceo", glid, layouts_map, default_agent="ceo", agent_labels=agent_labels)
@@ -1721,7 +1728,7 @@ def build_notch_status(db, store_root) -> dict:
             "status": "pending",
             "title": _clip_notch_text(f"{wf_name} · {node_title}", 28),
             "session_title": _clip_notch_text(wf_name, 28),
-            "activity": _clip_notch_text(str(g.get("gate_prompt") or "等待人工审核放行"), 36),
+            "activity": _clip_notch_text(str(g.get("gate_prompt") or ("Waiting for approval" if english else "等待人工审核放行")), 36),
             "line": glid,
             "line_label": _clip_notch_text(line_names.get(glid, glid or "个人工作"), 12),
             "agent": av["agent"],
@@ -1745,7 +1752,7 @@ def build_notch_status(db, store_root) -> dict:
             body=str(t.get("body_excerpt") or ""),
         )
         n_done_lbl = bot_hub.semantic_done_label(n_sem)
-        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt=f"{n_done_lbl} · 点击查看", default_ag="codex"))
+        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="Ready · View result" if english else f"{n_done_lbl} · 点击查看", default_ag="codex"))
 
     # 3) Running / Queued background tasks (active running first, queued after)
     ordered_running = sorted(running_tasks, key=lambda row: 1 if row.get("status") == "queued" else 0)
@@ -1769,6 +1776,7 @@ def build_notch_status(db, store_root) -> dict:
         "ok": True,
         "enabled": cfg["enabled"],
         "auto_expand": cfg["auto_expand"],
+        "locale": locale,
         "requires_agent_setup": len(enabled_clis) == 0,
         "pending_count": pending_count,
         "blocked_count": blocked_count,

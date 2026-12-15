@@ -1,10 +1,11 @@
 'use strict';
+function skillsUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 const SKILL_AGENT_ORDER = ['agents', 'codex', 'claude', 'antigravity'];
 const RECENT_SKILLS_STORAGE_KEY = 'apliot.recentSkills.v1';
 const SKILL_BUILTIN_NAMES = new Set(['plan', 'goal', 'schedule', 'ask', 'review', 'compact', 'stop']);
 const SKILL_AGENT_META = {
-  agents: { short: 'Agents', label: '通用 (.agents)' },
+  agents: { short: 'Agents', get label() { return skillsUiText('通用 (.agents)'); } },
   codex: { short: 'Codex', label: 'Codex' },
   claude: { short: 'Claude', label: 'Claude' },
   antigravity: { short: 'Antigravity', label: 'Antigravity' },
@@ -195,7 +196,7 @@ function renderSkillRowHtml(it) {
         `<p class="sk-desc">${esc(it.description || '暂无说明')}</p>` +
       `</button>` +
       `<div class="sk-actions">` +
-        `<button type="button" role="switch" aria-checked="${Boolean(it.enabled)}" aria-label="${it.enabled ? '停用' : '启用'} ${esc(it.slug)}" class="ap-switch ${it.enabled ? 'is-on' : ''}" data-cmd="skilltoggle" data-key="${esc(it.id)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>` +
+        `<button type="button" role="switch" aria-checked="${Boolean(it.enabled)}" aria-label="${it.enabled ? skillsUiText('停用') : skillsUiText('启用')} ${esc(it.slug)}" class="ap-switch ${it.enabled ? 'is-on' : ''}" data-cmd="skilltoggle" data-key="${esc(it.id)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>` +
         `<button type="button" class="icon-btn-xs sk-more-btn" data-cmd="skillopen" data-key="${esc(it.id)}" title="查看详情与软链同步" aria-label="查看详情与软链同步 ${esc(it.slug)}">${ICONS.moreDots}</button>` +
       `</div>` +
     `</div>` +
@@ -208,15 +209,15 @@ function renderSkillsListHtml() {
     return `<div class="sk-state-card is-loading"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在扫描本机与项目 Skill 目录…</span></div>`;
   }
   if (skillsState.error && !skillsState.loaded) {
-    return `<div class="sk-state-card is-error"><span>${esc(skillsState.error)}</span>${button('重试', 'skillrefresh', '', 'btn-sm')}</div>`;
+    return `<div class="sk-state-card is-error"><span>${esc(skillsState.error)}</span>${button(skillsUiText('重试'), 'skillrefresh', '', 'btn-sm')}</div>`;
   }
   const filtered = filteredSkills();
   if (!filtered.length) {
     const hasFilter = skillsState.scope !== 'all' || skillsState.agent !== 'all' || Boolean(skillsState.query.trim());
     return empty(
-      hasFilter ? '没有匹配的 Skill' : '暂未发现任何 Skill',
-      hasFilter ? '尝试更换搜索关键词、作用域或 Agent 筛选条件。' : '点击右上角「＋ 新建 Skill」创建一个跨 Agent 软链同步的 Skill。',
-      hasFilter ? button('重置筛选', 'skillresetfilter', '', 'btn-sm') : button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm')
+      hasFilter ? '没有匹配的 Skill' : skillsUiText('暂未发现任何 Skill'),
+      hasFilter ? '尝试更换搜索关键词、作用域或 Agent 筛选条件。' : skillsUiText('点击右上角「＋ 新建 Skill」创建一个跨 Agent 软链同步的 Skill。'),
+      hasFilter ? button('重置筛选', 'skillresetfilter', '', 'btn-sm') : button(skillsUiText('＋ 新建 Skill'), 'skillnew', '', 'primary btn-sm')
     );
   }
 
@@ -251,10 +252,10 @@ function renderSkillsListHtml() {
 }
 
 function renderSkillsActionsHtml() {
-  return button('刷新', 'skillrefresh', '', 'btn-sm') +
-    button('一键同步本机 Skill', 'skillblocksynclocal', '', 'btn-sm') +
-    button('一键软链同步', 'skillsyncall', '', 'btn-sm') +
-    button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm');
+  return button(skillsUiText('刷新'), 'skillrefresh', '', 'btn-sm') +
+    button(skillsUiText('一键同步本机 Skill'), 'skillblocksynclocal', '', 'btn-sm') +
+    button(skillsUiText('一键软链同步'), 'skillsyncall', '', 'btn-sm') +
+    button(skillsUiText('＋ 新建 Skill'), 'skillnew', '', 'primary btn-sm');
 }
 
 function renderSkillsMigrateBannerHtml() {
@@ -266,10 +267,10 @@ function renderSkillsMigrateBannerHtml() {
     .slice(0, 4)
     .map(s => `<span class="sk-mig-pill">${esc(s.label)} · ${Number(s.migratable)}</span>`)
     .join('') + (pendingSources.length > 4 ? `<span class="sk-mig-pill">+${pendingSources.length - 4}</span>` : '');
-  return `<section class="sk-migrate-banner is-compact" role="region" aria-label="本机 Skills 同步">` +
+  return `<section class="sk-migrate-banner is-compact" role="region" aria-label="${skillsUiText('本机')} Skills 同步">` +
     `<div class="sk-mig-title-row"><strong>发现 ${cnt} 个本机 Skills 待跨 CLI 同步</strong>${srcPills ? `<div class="sk-mig-pills">${srcPills}</div>` : ''}</div>` +
     `<div class="sk-mig-acts">` +
-      `<button type="button" class="btn-sm primary" data-cmd="skillblocksynclocal" ${skillsState.migrateBusy ? 'disabled' : ''}>一键同步本机 Skill</button>` +
+      `<button type="button" class="btn-sm primary" data-cmd="skillblocksynclocal" ${skillsState.migrateBusy ? 'disabled' : ''}>${skillsUiText('一键同步本机 Skill')}</button>` +
     `</div>` +
   `</section>`;
 }
@@ -282,8 +283,8 @@ function renderSkillsPanelHtml(opts = {}) {
   const sum = skillsState.summary || {};
   const counts = sum.agent_counts || {};
   const scopeOptions = [
-    { value: 'all', label: `全部范围 (${sum.total || 0})`, selected: skillsState.scope === 'all' },
-    { value: 'global', label: `全局 User (${sum.global_count || 0})`, selected: skillsState.scope === 'global' },
+    { value: 'all', label: `${skillsUiText('全部范围')} (${sum.total || 0})`, selected: skillsState.scope === 'all' },
+    { value: 'global', label: `${skillsUiText('全局 User')} (${sum.global_count || 0})`, selected: skillsState.scope === 'global' },
     ...(skillsState.projects || []).map(p => ({
       value: `line:${p.line}`,
       label: `项目 · ${p.line_name}`,
@@ -292,12 +293,12 @@ function renderSkillsPanelHtml(opts = {}) {
   ];
 
   const agentTabs = [
-    ['all', '全部', sum.total || 0],
+    ['all', skillsUiText('全部'), sum.total || 0],
     ['codex', 'Codex', counts.codex || 0],
     ['claude', 'Claude', counts.claude || 0],
     ['antigravity', 'Antigravity', counts.antigravity || 0],
-    ['agents', '通用 (.agents)', counts.agents || 0],
-    ...(counts.project ? [['project', '项目内', counts.project]] : []),
+    ['agents', skillsUiText('通用 (.agents)'), counts.agents || 0],
+    ...(counts.project ? [['project', skillsUiText('项目内'), counts.project]] : []),
   ];
 
   return `<div class="${embedded ? 'sk-page is-embedded' : 'page-pad sk-page has-ctx-dock'}">` +
@@ -305,7 +306,7 @@ function renderSkillsPanelHtml(opts = {}) {
       `<div class="sk-toolbar-top">` +
         `<div class="sk-search-wrap">` +
           `${ICONS.search}` +
-          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="搜索 Skill 名称、标识或说明…" autocomplete="off">` +
+          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="${skillsUiText('搜索')} Skill 名称、标识或说明…" autocomplete="off">` +
         `</div>` +
         `<div class="sk-scope-wrap">` +
           richPicker({
@@ -320,7 +321,7 @@ function renderSkillsPanelHtml(opts = {}) {
           }) +
         `</div>` +
       `</div>` +
-      `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent 筛选">` +
+      `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent ${skillsUiText('筛选')}">` +
         agentTabs.map(([k, lbl, cnt]) =>
           `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
         ).join('') +
@@ -402,7 +403,7 @@ function openCreateSkillModal() {
     `<label>适用场景说明 (description)<textarea name="description" rows="2" required placeholder="简短描述何时使用该 Skill（会写入 YAML frontmatter）"></textarea></label>` +
     `<div class="sk-field-group"><span class="sk-field-label">同步目标 Agent（自动创建软链）</span>${skillTargetCheckboxesHtml('targets', SKILL_AGENT_ORDER)}${hint('实体文件保存在优先级最高的主目录（优先 .agents/skills），其余选中 Agent 自动创建软链，改一处全同步。')}</div>` +
     `<label>Skill 正文 (SKILL.md)<textarea name="body" rows="7" class="sk-code-editor">${esc(starterBody)}</textarea></label>` +
-    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button><button type="submit" class="primary">创建并同步</button></div>` +
+    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${skillsUiText('取消')}</button><button type="submit" class="primary">创建并同步</button></div>` +
   `</form>`;
   show('新建 Skill', html);
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
@@ -440,14 +441,14 @@ function renderSkillDetailModalHtml(detail) {
     : '';
 
   const deleteHtml = isDelConfirm
-    ? `<div class="sk-delete-confirm"><span>确认永久删除主目录及所有软链？</span>${button('取消', 'skilldeletecancel', d.id, 'btn-sm subtle')}${button('确认删除', 'skilldeleteconfirm', d.id, 'btn-sm btn-danger-ghost')}</div>`
+    ? `<div class="sk-delete-confirm"><span>确认永久删除主目录及所有软链？</span>${button(skillsUiText('取消'), 'skilldeletecancel', d.id, 'btn-sm subtle')}${button(skillsUiText('确认删除'), 'skilldeleteconfirm', d.id, 'btn-sm btn-danger-ghost')}</div>`
     : button('删除 Skill', 'skilldelete', d.id, 'btn-sm btn-danger-ghost');
 
   return `<div class="sk-detail-modal">` +
     `<div class="sk-detail-meta">` +
       `<div class="sk-detail-tags">` +
         `<span class="chip">${esc(d.scope === 'global' ? '全局 (User)' : ('项目 · ' + (d.line_name || d.line)))}</span>` +
-        `<span class="chip">${d.enabled ? '已启用' : '已停用'}</span>` +
+        `<span class="chip">${d.enabled ? skillsUiText('已启用') : '已停用'}</span>` +
       `</div>` +
       `<code class="sk-detail-path">${esc(d.canonical_path || '')}</code>` +
     `</div>` +
@@ -460,7 +461,7 @@ function renderSkillDetailModalHtml(detail) {
       `<label>SKILL.md 内容（保存后对所有软链 Agent 生效）<textarea name="content" rows="12" class="sk-code-editor" ${d.broken ? 'disabled' : ''}>${esc(d.content || '')}</textarea></label>` +
       `<div class="sk-detail-foot">` +
         `<div>${deleteHtml}</div>` +
-        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">关闭</button><button type="submit" class="primary" ${d.broken ? 'disabled' : ''}>保存修改</button></div>` +
+        `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${skillsUiText('关闭')}</button><button type="submit" class="primary" ${d.broken ? 'disabled' : ''}>${skillsUiText('保存修改')}</button></div>` +
       `</div>` +
     `</form>` +
   `</div>`;
@@ -483,7 +484,7 @@ function openBatchSyncModal() {
     skillScopeSelectHtml(defaultScope, true) +
     `<div class="sk-field-group"><span class="sk-field-label">同步到以下 Agent 目录</span>${skillTargetCheckboxesHtml('targets', SKILL_AGENT_ORDER)}${hint('仅在目标 Agent 缺少该 Skill 时建立软链；若目标已存在独立实目录，会自动跳过不覆盖。')}</div>` +
     `<label class="sk-check-inline"><input type="checkbox" name="only_enabled" checked><span>仅同步当前已启用的 Skill</span></label>` +
-    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button><button type="submit" class="primary">开始软链同步</button></div>` +
+    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${skillsUiText('取消')}</button><button type="submit" class="primary">开始软链同步</button></div>` +
   `</form>`;
   show('一键软链同步', html, { compact: true });
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
@@ -517,7 +518,7 @@ async function openSkillMigrateModal() {
     `<p class="oa-lead-desc">自动检索本机各 AI 工具的全局 Skill 目录，以<strong>无损软链</strong>汇总到 <code>~/.agents/skills</code> 并共享给所选 CLI，原目录文件保留不动、不覆盖同名目录。</p>` +
     `<div class="sk-field-group"><span class="sk-field-label">检测到的本机 Skill 来源</span>${srcListHtml}</div>` +
     `<div class="sk-field-group"><span class="sk-field-label">同步共享到以下目标</span>${skillTargetCheckboxesHtml('targets', defaultTargets)}</div>` +
-    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">关闭</button><button type="submit" class="primary" ${sources.length ? '' : 'disabled'}>一键无损迁移并同步</button></div>` +
+    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${skillsUiText('关闭')}</button><button type="submit" class="primary" ${sources.length ? '' : 'disabled'}>一键无损迁移并同步</button></div>` +
   `</form>`;
   show('迁移与共享本机 Skills', html, { compact: true });
 }
@@ -568,8 +569,8 @@ function renderBlockingSkillSyncModalHtml(st) {
       `<div class="sk-bsync-head"><strong>同步未完成</strong></div>` +
       `<p class="sk-bsync-sub">${esc(st?.error || '扫描或同步本机 Skills 失败')}</p>` +
       `<div class="modal-actions">` +
-        `<button type="button" class="btn-ghost" data-close-modal="1">关闭</button>` +
-        `<button type="button" class="primary" data-cmd="skillblocksynclocal">重试</button>` +
+        `<button type="button" class="btn-ghost" data-close-modal="1">${skillsUiText('关闭')}</button>` +
+        `<button type="button" class="primary" data-cmd="skillblocksynclocal">${skillsUiText('重试')}</button>` +
       `</div>` +
     `</div>`;
   }
@@ -600,7 +601,7 @@ function renderBlockingSkillSyncModalHtml(st) {
     `<div class="sk-bsync-track"><div class="sk-bsync-fill is-done"></div></div>` +
     `<p class="sk-bsync-sub">${esc(subTxt)}</p>` +
     pillsHtml +
-    `<div class="modal-actions"><button type="button" class="primary" data-close-modal="1" autofocus>完成</button></div>` +
+    `<div class="modal-actions"><button type="button" class="primary" data-close-modal="1" autofocus>${skillsUiText('完成')}</button></div>` +
   `</div>`;
 }
 
@@ -679,7 +680,7 @@ async function toggleSkillEnabled(skillId) {
     if (sw) {
       sw.classList.toggle('is-on', next);
       sw.setAttribute('aria-checked', String(next));
-      sw.setAttribute('aria-label', `${next ? '停用' : '启用'} ${item.slug}`);
+      sw.setAttribute('aria-label', `${next ? skillsUiText('停用') : skillsUiText('启用')} ${item.slug}`);
     }
   }
   try {

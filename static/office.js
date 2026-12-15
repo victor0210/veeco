@@ -6916,7 +6916,7 @@ function resolveLiveWorkTitle(profAlias, opts = {}) {
   if (total > 0) {
     return `${profAlias} 执行中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
   }
-  return `${profAlias} 思考中`;
+  return `${profAlias} ${globalThis.ApliotI18n?.label?.('思考中') || '思考中'}`;
 }
 
 function renderWorkStepsHtml(stepsInfo, t) {
@@ -7076,7 +7076,7 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     } else if (isQuickFlow) {
       liveLineText = cleanCurrentLine || '正在组织回复…';
     } else {
-      liveLineText = cleanCurrentLine || '正在读取上下文并分析要求…';
+      liveLineText = cleanCurrentLine || globalThis.ApliotI18n?.label?.('正在读取上下文并分析要求…') || '正在读取上下文并分析要求…';
     }
   } else if (isBackoff) {
     summaryTitle = `等待 ${profAlias} 自动重试`;

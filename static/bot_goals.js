@@ -1,4 +1,5 @@
 'use strict';
+function goalUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 /**
  * Veeco v0.3.0 — Goal Progress Tree & Serene Single-Focus Vixi PM Right Panel.
@@ -317,7 +318,7 @@ function _bgtGoalCardFootRight(g) {
   const blk = Number(g.blocked_count || 0);
   const pend = Number(g.pending_approvals_count || 0);
   const pendVerify = Number(g.pending_verify_count || 0);
-  if (g.weekly) return {text: g.status === 'paused' ? '已暂停' : (g.weekly.count >= g.weekly.target ? '该周已达标' : '跟踪中'), cls: ''};
+  if (g.weekly) return {text: g.status === 'paused' ? goalUiText('已暂停') : (g.weekly.count >= g.weekly.target ? '该周已达标' : '跟踪中'), cls: ''};
   if (g.status === 'planning') {
     const nCnt = Array.isArray(g.nodes) ? g.nodes.length : Number(g.total_count || 0);
     return { text: nCnt > 0 ? '待定稿启动' : '方案共创中', cls: 'is-accent' };
@@ -346,7 +347,7 @@ function _bgtResolveLineLabel(lineId) {
 }
 
 function _bgtGoalCardMetaParts(g, { lineFilter = '', inScopedGroup = false } = {}) {
-  const scopeShort = g.scope === 'org' ? '团队' : '个人';
+  const scopeShort = g.scope === 'org' ? goalUiText('团队') : goalUiText('个人');
   const lineLbl = (!lineFilter && g.line && g.line !== 'personal') ? _bgtResolveLineLabel(g.line) : '';
   const badgeText = inScopedGroup ? lineLbl : scopeShort;
   const nodes = Array.isArray(g.nodes) ? g.nodes : [];
@@ -406,8 +407,8 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
             <span>${_bgtEsc(meta.restText)}</span>
           </span>
           <span class="bgt-dc-right">
-            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="reactivate" title="恢复为进行中专项">恢复</button>
-            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="archive" title="归档此专项">归档</button>
+            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="reactivate" title="恢复为进行中专项">${goalUiText('恢复')}</button>
+            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="archive" title="归档此专项">${goalUiText('归档')}</button>
           </span>
         </div>
       </article>`;
@@ -457,8 +458,8 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
   const personalGoals = all.filter(g => g.scope !== 'org');
   const orgGoals = all.filter(g => g.scope === 'org');
   const activeDims = [
-    { id: 'personal', label: '个人', newTip: '发起个人专项', glyph: _BGT_GRP_PERSONAL_SVG, items: personalGoals },
-    { id: 'org', label: '团队', newTip: '发起团队专项', glyph: _BGT_GRP_TEAM_SVG, items: orgGoals },
+    { id: 'personal', label: goalUiText('个人'), newTip: '发起个人专项', glyph: _BGT_GRP_PERSONAL_SVG, items: personalGoals },
+    { id: 'org', label: goalUiText('团队'), newTip: '发起团队专项', glyph: _BGT_GRP_TEAM_SVG, items: orgGoals },
   ].filter(grp => grp.items.length > 0);
 
   const collapsedMap = (botGoalsState.collapsedDirGroups && typeof botGoalsState.collapsedDirGroups === 'object')
@@ -485,7 +486,7 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
       }).join('')
     : `<div class="bgt-dir-all-done-row" data-bot-key="goals-dir-all-done">
         <span class="bgt-dir-all-done-hint">暂无进行中专项</span>
-        <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" aria-label="发起专项" title="发起专项">+ 新建</button>
+        <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" aria-label="${goalUiText('发起专项')}" title="${goalUiText('发起专项')}">+ 新建</button>
       </div>`;
 
   let completedSecHtml = '';
@@ -496,7 +497,7 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
         <span class="bot-v4-grp-lbl bgt-dir-completed-l">
           <span class="bot-grp-caret bgt-dir-completed-caret${isOpen ? ' is-open' : ''}" aria-hidden="true">${chevSvg}</span>
           ${completedGlyphHtml}
-          <span>已达成</span>
+          <span>${goalUiText('已达成')}</span>
         </span>
         <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt bgt-dir-completed-cnt">${completedAll.length}</span></span>
       </button>
@@ -678,7 +679,7 @@ function renderWeeklyGoalHtml(g) {
   const w = g.weekly;
   const gid = _bgtEsc(g.id);
   const active = g.status === 'active';
-  const labels = {active: '跟踪中', paused: '已暂停', done: '目标已达成', archived: '已归档'};
+  const labels = {active: '跟踪中', paused: goalUiText('已暂停'), done: '目标已达成', archived: goalUiText('已归档')};
   const entries = Object.entries(w.records).sort(([a], [b]) => b.localeCompare(a));
   const period = w.last_day < w.today ? '截止当周' : '本周';
   return `<section class="bgt-proposal-card bgt-weekly" aria-label="个人打卡目标">
@@ -704,8 +705,8 @@ function renderBotGoalProposalCardHtml() {
   const p = wrap.proposal;
   if (p.weekly_target) {
     return `<div class="bot-chat-msg is-sec bgt-proposal-wrap" data-bot-key="goal-proposal-card"><section class="bgt-proposal-card">
-      <div class="bgt-proposal-head"><strong>${_bgtEsc(p.title)}</strong><span class="bgt-badge">待确认</span></div>
-      <div class="bgt-weekly-body"><span>每周 ${p.weekly_target} 次 · 本人打卡${p.due ? ` · 截止 ${_bgtEsc(p.due)}` : ''}</span>
+      <div class="bgt-proposal-head"><strong>${_bgtEsc(p.title)}</strong><span class="bgt-badge">${goalUiText('待确认')}</span></div>
+      <div class="bgt-weekly-body"><span>${goalUiText('每周')} ${p.weekly_target} 次 · 本人打卡${p.due ? ` · 截止 ${_bgtEsc(p.due)}` : ''}</span>
         <span class="bgt-proposal-sub">每周一重新计数，保留历次记录。${p.due ? '到截止日，每周均达标后可确认整个目标达成。' : ''}</span></div>
       <div class="bgt-proposal-foot"><div class="bgt-proposal-actions">
         <button class="bgt-btn-text" data-cmd="botgoalproposalcancel"${wrap.launching ? ' disabled' : ''}>暂不开始</button>
@@ -716,7 +717,7 @@ function renderBotGoalProposalCardHtml() {
     ? p.phases
     : [{ id: 'p1', title: '阶段 1 · 核心推进', date_range: '' }];
   const ms = Array.isArray(p.milestones) ? p.milestones.filter(m => m.enabled !== false) : [];
-  const scopeLabel = p.scope === 'org' ? `团队 · ${p.line_name || p.line}` : '个人';
+  const scopeLabel = p.scope === 'org' ? `团队 · ${p.line_name || p.line}` : goalUiText('个人');
   const depsCount = ms.reduce((acc, m) => acc + (Array.isArray(m.deps) ? m.deps.length : 0), 0);
   const subBits = [
     p.due ? `截止 ${_bgtEsc(p.due)}` : '持续推进',
@@ -791,7 +792,7 @@ function renderBotGoalProposalCardHtml() {
         </div>
       </div>
       <div class="bgt-proposal-foot">
-        <span class="bgt-boundary-note">自动：定期进度汇报与卡点预警 · 人工确认：立项、外发催办与跨人委派</span>
+        <span class="bgt-boundary-note">${goalUiText('自动')}：定期进度汇报与卡点预警 · 人工确认：立项、外发催办与跨人委派</span>
         <div class="bgt-proposal-actions">
           <button type="button" class="bgt-btn-text" data-cmd="botgoalproposalcancel"${wrap.launching ? ' disabled' : ''}>暂不立项</button>
           <button type="button" class="bgt-btn-primary" data-cmd="botgoalproposalconfirm"${wrap.launching ? ' disabled' : ''}>${wrap.launching ? '立项中…' : '确认立项并启动首批'}</button>
@@ -806,7 +807,7 @@ function renderBotGoalProposalCardHtml() {
 function renderBotGoalCenterHtml() {
   const isNarrow = typeof _botIsNarrow === 'function' ? _botIsNarrow() : false;
   const g = _bgtGetGoal(botGoalsState.activeGoalId);
-  const backBtnHtml = `<button type="button" class="bgt-head-back" data-cmd="botgoalback">${_BGT_BACK_SVG}<span>返回 Vixi</span></button>`;
+  const backBtnHtml = `<button type="button" class="bgt-head-back" data-cmd="botgoalback">${_BGT_BACK_SVG}<span>${goalUiText('返回')} Vixi</span></button>`;
   const mobileRightBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开推进与节点面板"><span>推进 / 节点</span></button>`;
 
   if (!g) {
@@ -842,7 +843,7 @@ function renderBotGoalCenterHtml() {
 
   const crumbHtml = `${backBtnHtml}
     <span class="bgt-head-title" title="${_bgtEsc(g.title)}">${_bgtEsc(g.title)}</span>
-    <span class="bgt-badge">${_bgtEsc(g.scope_label || (g.scope === 'org' ? '团队' : '个人'))}</span>
+    <span class="bgt-badge">${_bgtEsc(g.scope_label || (g.scope === 'org' ? goalUiText('团队') : goalUiText('个人')))}</span>
     ${dateMeta ? `<span class="bgt-head-meta">${_bgtEsc(dateMeta)}</span>` : ''}`;
 
   const isPlanning = g.status === 'planning';
@@ -902,7 +903,7 @@ function renderBotGoalCenterHtml() {
         <div class="bgt-coplan-card">
           <div class="bgt-coplan-head">
             <span class="bgt-badge is-accent">已立项 · 方案共创中</span>
-            <span class="bgt-badge">${_bgtEsc(g.scope_label || (g.scope === 'org' ? '团队' : '个人'))}${g.due ? ` · 截止 ${_bgtEsc(g.due)}` : ''}</span>
+            <span class="bgt-badge">${_bgtEsc(g.scope_label || (g.scope === 'org' ? goalUiText('团队') : goalUiText('个人')))}${g.due ? ` · 截止 ${_bgtEsc(g.due)}` : ''}</span>
           </div>
           <h3 class="bgt-coplan-title">${_bgtEsc(g.title)}</h3>
           ${g.brief ? `<div class="bgt-coplan-brief">${_bgtEsc(g.brief)}</div>` : ''}
@@ -932,7 +933,7 @@ function renderBotGoalCenterHtml() {
   const rootVerifyHtml = isPlanning
     ? '<span class="bgt-badge is-accent">待定稿启动</span>'
     : (g.status === 'done'
-      ? `<span class="bgt-badge is-ok">已达成</span>`
+      ? `<span class="bgt-badge is-ok">${goalUiText('已达成')}</span>`
       : `<button type="button" class="bgt-root-verify-btn${g.status === 'review' ? ' is-review' : ''}" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="验收并标记专项达成">${_BGT_CHECK_SVG}<span>验收达成</span></button>`);
 
   const rootHtml = `<div class="bgt-node-root${botGoalsState.rpTab === 'feed' ? ' is-selected' : ''}" id="bgt-node-${_bgtEsc(g.id)}" data-cmd="botgoalrootclick" data-key="${_bgtEsc(g.id)}">
@@ -947,13 +948,13 @@ function renderBotGoalCenterHtml() {
         <div class="bgt-ring-pct">${pct}%</div>
       </div>
       <div class="bgt-root-head-txt">
-        <div class="bgt-root-kicker">专项根节点 · ${_bgtEsc(g.scope_label || '个人')}</div>
+        <div class="bgt-root-kicker">专项根节点 · ${_bgtEsc(g.scope_label || goalUiText('个人'))}</div>
         <div class="bgt-root-title">${_bgtEsc(g.title)}</div>
       </div>
     </div>
     <div class="bgt-root-stats">
       <div class="bgt-root-stat-row">
-        <span>已完成 <strong>${sc.done}/${nodes.length}</strong> 项任务</span>
+        <span>${goalUiText('已完成')} <strong>${sc.done}/${nodes.length}</strong> 项任务</span>
         <span>${hasTime && g.status !== 'done' ? `时间已过 ${timePct}%` : (g.status === 'done' ? '已验收达成' : (g.report_schedule ? '自动汇报中' : ''))}</span>
       </div>
       <div class="bgt-time-bar">
@@ -1008,7 +1009,7 @@ function renderBotGoalCenterHtml() {
       const checkBtnTitle = isPendingVerify
         ? '点击直接验收通过并归档'
         : (t.status === 'done' ? '已完成（点击取消完成）' : '直接验收并标记该步骤完成');
-      const statusTextShow = isPendingVerify ? '待验收' : (t.status_text || '');
+      const statusTextShow = isPendingVerify ? goalUiText('待验收') : (t.status_text || '');
       const cls = [
         'bgt-node-task',
         (t.status === 'done' && !isPendingVerify) ? 'is-done' : '',
@@ -1068,8 +1069,8 @@ function renderBotGoalCenterHtml() {
     ${planBannerHtml}
     <div class="bgt-toolbar">
       <div class="bgt-toolbar-left">
-        <span class="bgt-badge is-ok">已完成 ${sc.done}</span>
-        <span class="bgt-badge is-accent">推进中 ${sc.running}</span>
+        <span class="bgt-badge is-ok">${goalUiText('已完成')} ${sc.done}</span>
+        <span class="bgt-badge is-accent">${goalUiText('推进中')} ${sc.running}</span>
         ${sc.blocked > 0 ? `<span class="bgt-badge is-warn">外部卡点 ${sc.blocked}</span>` : ''}
         <span class="bgt-badge">待前置解锁 ${sc.waiting}</span>
       </div>
@@ -1336,7 +1337,7 @@ function renderBotGoalRightPanelHtml() {
     const critRowsHtml = critList.length
       ? critList.map(c => {
           const st = stMeta[c.status] || stMeta.pending;
-          const kLbl = kindLabels[c.kind] || '验收标准';
+          const kLbl = kindLabels[c.kind] || goalUiText('验收标准');
           const canEdit = g && !['planning', 'done', 'archived'].includes(g.status);
           const refs = Array.isArray(c.evidence_refs) ? c.evidence_refs : [];
           return `<div class="bgt-crit-item ${st.cls}" data-bot-key="goal-crit:${_bgtEsc(c.id)}">
@@ -1447,7 +1448,7 @@ function renderBotGoalRightPanelHtml() {
 
         ${nodeAp ? `<button type="button" class="bgt-ins-nudge-link" data-cmd="botgoalrptab" data-key="feed">
           <span class="bgt-ins-nudge-l"><span class="bgt-dot is-warn" aria-hidden="true"></span><span>有 1 条待确认的${nodeAp.kind === 'verify_delegation' ? '交付验收' : (nodeAp.kind === 'delegate' ? '跨人委派' : '催办')}</span></span>
-          <span class="bgt-ins-nudge-r"><span>去确认</span>${_BGT_CHEVRON_SVG}</span>
+          <span class="bgt-ins-nudge-r"><span>${goalUiText('去确认')}</span>${_BGT_CHEVRON_SVG}</span>
         </button>` : ''}
 
         ${g.status === 'planning'
@@ -1462,7 +1463,7 @@ function renderBotGoalRightPanelHtml() {
                    <button type="button" class="bgt-btn-text" data-cmd="botgoaldelegverify" data-goal="${_bgtEsc(g.id)}" data-deleg="${_bgtEsc(delegId)}" data-dec="revision">退回修改</button>`
                 : (canVerifyMatter
                   ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodeverify" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}" data-matter="${_bgtEsc(node.verify_matter_id)}" data-rev="${_bgtEsc(node.verify_matter_revision || '')}">验收通过</button>
-                     ${canOpenTask ? `<button type="button" class="bgt-btn-subtle" data-cmd="botopentaskdetail" data-key="${_bgtEsc(node.task_id)}" data-kind="task"><span>任务详情</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>` : ''}`
+                     ${canOpenTask ? `<button type="button" class="bgt-btn-subtle" data-cmd="botopentaskdetail" data-key="${_bgtEsc(node.task_id)}" data-kind="task"><span>${goalUiText('任务详情')}</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>` : ''}`
                   : (canOpenTask
                     ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botopentaskdetail" data-key="${_bgtEsc(node.task_id)}" data-kind="task"><span>打开任务详情</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>
                        ${canMarkDone ? `<button type="button" class="bgt-btn-subtle" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">验收完成</button>` : (canUndoDone ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalnodeundo" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">取消完成</button>` : '')}`
@@ -1519,7 +1520,7 @@ function renderBotGoalRightPanelHtml() {
     ${quickChipsHtml}
     <div class="bgt-rp-comp-box">
       <input type="text" class="bgt-rp-comp-input" id="bgtRpGoalInput" value="${_bgtEsc(botGoalsState.pmDraft || '')}" placeholder="${compPlaceholder}" autocomplete="off"${botGoalsState.pmBusy ? ' disabled' : ''}>
-      <button type="button" class="bgt-send-circle" data-cmd="botgoalpmsend" title="发送" aria-label="发送"${botGoalsState.pmBusy ? ' disabled' : ''}>${_BGT_SEND_UP_SVG}</button>
+      <button type="button" class="bgt-send-circle" data-cmd="botgoalpmsend" title="${goalUiText('发送')}" aria-label="${goalUiText('发送')}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_BGT_SEND_UP_SVG}</button>
     </div>
   </div>`;
 
@@ -1566,10 +1567,10 @@ function renderBotGoalModalsHtml() {
       })
       : `<input id="bgtCreateDueInput" type="date" class="bgt-input" value="${_bgtEsc(d.due || '')}">`;
     out += `<div class="bgt-modal-backdrop" data-bgt-backdrop="create">
-      <div class="bgt-modal" role="dialog" aria-modal="true" aria-label="发起专项">
+      <div class="bgt-modal" role="dialog" aria-modal="true" aria-label="${goalUiText('发起专项')}">
         <div class="bgt-modal-head">
-          <h3>发起专项</h3>
-          <button type="button" class="bgt-icon-close" data-cmd="botgoalclosecreate" aria-label="关闭">${_BGT_CLOSE_SVG}</button>
+          <h3>${goalUiText('发起专项')}</h3>
+          <button type="button" class="bgt-icon-close" data-cmd="botgoalclosecreate" aria-label="${goalUiText('关闭')}">${_BGT_CLOSE_SVG}</button>
         </div>
         <div class="bgt-modal-body">
           <div class="bgt-field">
@@ -1587,7 +1588,7 @@ function renderBotGoalModalsHtml() {
               </div>
             </div>
             <div class="bgt-field">
-              <label>工作线</label>
+              <label>${goalUiText('工作线')}</label>
               ${linePickerHtml}
             </div>
             <div class="bgt-field">
@@ -1599,8 +1600,8 @@ function renderBotGoalModalsHtml() {
         <div class="bgt-modal-foot">
           ${lineTeamCtx.bound ? `<span class="bgt-modal-hint">已关联团队共享线（${lineTeamCtx.members.length} 位成员），拆解与委派将自动对接团队与飞书</span>` : ''}
           <div class="bgt-modal-acts">
-            <button type="button" class="bgt-btn-text" data-cmd="botgoalclosecreate">取消</button>
-            <button type="button" class="bgt-btn-primary${botGoalsState.createLoading ? ' is-loading' : ''}" data-cmd="botgoalproposesubmit"${botGoalsState.createLoading ? ' disabled' : ''}>${botGoalsState.createLoading ? '<span class="bgt-btn-spin" aria-hidden="true"></span><span>立项中…</span>' : '发起专项'}</button>
+            <button type="button" class="bgt-btn-text" data-cmd="botgoalclosecreate">${goalUiText('取消')}</button>
+            <button type="button" class="bgt-btn-primary${botGoalsState.createLoading ? ' is-loading' : ''}" data-cmd="botgoalproposesubmit"${botGoalsState.createLoading ? ' disabled' : ''}>${botGoalsState.createLoading ? '<span class="bgt-btn-spin" aria-hidden="true"></span><span>立项中…</span>' : goalUiText('发起专项')}</button>
           </div>
         </div>
       </div>
@@ -1677,7 +1678,7 @@ function renderBotGoalModalsHtml() {
         <div class="bgt-modal" role="dialog" aria-modal="true" aria-label="${isEditMode ? '编辑任务节点' : '添加任务节点'}">
           <div class="bgt-modal-head">
             <h3>${isEditMode ? '编辑任务节点' : '添加任务节点'}</h3>
-            <button type="button" class="bgt-icon-close" data-cmd="botgoaladdnodeclose" aria-label="关闭">${_BGT_CLOSE_SVG}</button>
+            <button type="button" class="bgt-icon-close" data-cmd="botgoaladdnodeclose" aria-label="${goalUiText('关闭')}">${_BGT_CLOSE_SVG}</button>
           </div>
           <div class="bgt-modal-body">
             <div class="bgt-field">
@@ -1718,8 +1719,8 @@ function renderBotGoalModalsHtml() {
           <div class="bgt-modal-foot">
             <span class="bgt-modal-hint">${nodeTeamCtx.bound ? '已关联团队共享线：外部协作节点可在树图一键委派并推送飞书卡片' : '外部协作节点默认等待人工确认，不会自动外发'}</span>
             <div class="bgt-modal-acts">
-              <button type="button" class="bgt-btn-text" data-cmd="botgoaladdnodeclose">取消</button>
-              <button type="button" class="bgt-btn-primary${botGoalsState.addNodeBusy ? ' is-loading' : ''}" data-cmd="botgoaladdnodesubmit"${botGoalsState.addNodeBusy ? ' disabled' : ''}>${botGoalsState.addNodeBusy ? `<span class="bgt-btn-spin" aria-hidden="true"></span><span>${isEditMode ? '保存中…' : '添加中…'}</span>` : (isEditMode ? '保存修改' : '添加到树图')}</button>
+              <button type="button" class="bgt-btn-text" data-cmd="botgoaladdnodeclose">${goalUiText('取消')}</button>
+              <button type="button" class="bgt-btn-primary${botGoalsState.addNodeBusy ? ' is-loading' : ''}" data-cmd="botgoaladdnodesubmit"${botGoalsState.addNodeBusy ? ' disabled' : ''}>${botGoalsState.addNodeBusy ? `<span class="bgt-btn-spin" aria-hidden="true"></span><span>${isEditMode ? '保存中…' : '添加中…'}</span>` : (isEditMode ? goalUiText('保存修改') : '添加到树图')}</button>
             </div>
           </div>
         </div>
