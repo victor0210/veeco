@@ -118,7 +118,9 @@ DEFAULT_VERIFY_POLICY: dict[str, Any] = {
 DEFAULT_BOT_CONFIG: dict[str, Any] = {
     "autonomy_level": "A1",
     "single_entry": True,
-    "auto_start_low_risk": False,
+    "auto_start_low_risk": True,
+    "auto_start_feedback": True,
+    "fast_text": True,
     "troubleshooting_policy": "auto_fix_or_confirm",
     "sources": {
         "local": True,
@@ -462,6 +464,8 @@ def get_config(db) -> dict[str, Any]:
         "autonomy_level": DEFAULT_BOT_CONFIG["autonomy_level"],
         "single_entry": DEFAULT_BOT_CONFIG["single_entry"],
         "auto_start_low_risk": DEFAULT_BOT_CONFIG["auto_start_low_risk"],
+        "auto_start_feedback": DEFAULT_BOT_CONFIG["auto_start_feedback"],
+        "fast_text": DEFAULT_BOT_CONFIG["fast_text"],
         "troubleshooting_policy": DEFAULT_BOT_CONFIG["troubleshooting_policy"],
         "sources": dict(DEFAULT_BOT_CONFIG["sources"]),
         "policy_slot": _normalize_policy_slot(DEFAULT_POLICY_SLOT),
@@ -481,6 +485,11 @@ def get_config(db) -> dict[str, Any]:
                 cfg["autonomy_level"] = lvl
             if "single_entry" in saved:
                 cfg["single_entry"] = bool(saved.get("single_entry"))
+            for flag in ("auto_start_feedback", "fast_text"):
+                if flag in saved:
+                    cfg[flag] = saved[flag] is True
+            if "auto_start_low_risk" in saved:
+                cfg["auto_start_low_risk"] = saved["auto_start_low_risk"] is True
             raw_tp = str(saved.get("troubleshooting_policy") or "").strip().lower()
             if raw_tp in TROUBLESHOOTING_POLICIES:
                 cfg["troubleshooting_policy"] = raw_tp
@@ -524,7 +533,9 @@ def _persist_config(db, next_cfg: dict[str, Any]) -> dict[str, Any]:
     stored = {
         "autonomy_level": next_cfg["autonomy_level"],
         "single_entry": bool(next_cfg["single_entry"]),
-        "auto_start_low_risk": False,
+        "auto_start_low_risk": next_cfg.get("auto_start_low_risk", True) is True,
+        "auto_start_feedback": next_cfg.get("auto_start_feedback", DEFAULT_BOT_CONFIG["auto_start_feedback"]) is True,
+        "fast_text": next_cfg.get("fast_text", DEFAULT_BOT_CONFIG["fast_text"]) is True,
         "troubleshooting_policy": (
             str(next_cfg.get("troubleshooting_policy") or "auto_fix_or_confirm").strip().lower()
             if str(next_cfg.get("troubleshooting_policy") or "").strip().lower() in TROUBLESHOOTING_POLICIES
@@ -561,7 +572,9 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
     next_cfg = {
         "autonomy_level": cur["autonomy_level"],
         "single_entry": cur["single_entry"],
-        "auto_start_low_risk": False,
+        "auto_start_low_risk": cur.get("auto_start_low_risk", True) is True,
+        "auto_start_feedback": cur.get("auto_start_feedback", DEFAULT_BOT_CONFIG["auto_start_feedback"]) is True,
+        "fast_text": cur.get("fast_text", DEFAULT_BOT_CONFIG["fast_text"]) is True,
         "troubleshooting_policy": str(cur.get("troubleshooting_policy") or "auto_fix_or_confirm"),
         "sources": dict(cur["sources"]),
         "policy_slot": {
@@ -584,6 +597,13 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
         next_cfg["autonomy_level"] = lvl
     if "single_entry" in patch:
         next_cfg["single_entry"] = bool(patch.get("single_entry"))
+    for flag in ("auto_start_feedback", "fast_text"):
+        if flag in patch:
+            if type(patch[flag]) is not bool:
+                raise Problem("请选择有效的对话或启动策略")
+            next_cfg[flag] = patch[flag]
+    if "auto_start_low_risk" in patch:
+        next_cfg["auto_start_low_risk"] = patch["auto_start_low_risk"] is True
     if "troubleshooting_policy" in patch:
         tp_val = str(patch.get("troubleshooting_policy") or "").strip().lower()
         if tp_val not in TROUBLESHOOTING_POLICIES:

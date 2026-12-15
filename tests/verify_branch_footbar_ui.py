@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 from workbench import acp_client
 from workbench.server import handler, mutate
-from workbench.store import Store, claim, confirm, create_candidate, digest, finish, now
+from workbench.store import REVIEW_PHASES, Store, claim, confirm, create_candidate, digest, finish, now, one
 
 OUT_DIR = Path(
     os.environ.get(
@@ -58,6 +58,26 @@ def _init_demo_repo(repo_dir: Path, wt_dir: Path) -> None:
     (repo_dir / "scratch.tmp").write_text("wip\n", encoding="utf-8")
 
 
+def _complete_task(s: Store, tid: str, output: str, usage: dict) -> None:
+    with s.tx() as db:
+        confirm(db, [{"id": tid, "version": 1}])
+    for _ in range(12):
+        with s.tx() as db:
+            row = one(db, "SELECT status FROM tasks WHERE id=?", (tid,))
+            if row["status"] == "done":
+                return
+            job = claim(db, {"antigravity"})
+            if not job:
+                raise AssertionError(f"Failed to claim stage for task {tid}")
+            is_rev = job.get("stage_role") == "review" or job.get("phase") in REVIEW_PHASES
+            payload = {"output": output, "model": "gemini-4-neon-high", "usage": usage}
+            if is_rev:
+                payload["pass"] = True
+                payload["need_input"] = False
+            finish(db, job, payload)
+    raise AssertionError(f"Task {tid} did not complete in 12 steps")
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder, patch.dict(
@@ -99,6 +119,12 @@ def main() -> None:
         os.utime(wt_serv, (_now_t - 60, _now_t - 60))
         os.utime(wt_web, (_now_t, _now_t))
 
+        # Non-git container workspace with nested worktree
+        nongit_ws = Path(folder) / "nongit-ws"
+        (nongit_ws / "worktrees").mkdir(parents=True)
+        wt_ng = nongit_ws / "worktrees" / "sub-a"
+        subprocess.run(["git", "worktree", "add", "-b", "feat/ng-only", str(wt_ng)], cwd=str(repo_dir), check=True, capture_output=True)
+
         s = Store(folder)
         with s.tx() as db:
             db.execute(
@@ -123,67 +149,117 @@ def main() -> None:
                 "git_mode": "direct",
             })
             nested_lid = nested_proj["id"]
+            nongit_proj = mutate(db, "/api/line", {
+                "name": "nongit-wt-ws",
+                "root_path": str(nongit_ws),
+                "git_mode": "direct",
+            })
+            nongit_lid = nongit_proj["id"]
             tid = create_candidate(db, {
                 "line": lid,
                 "title": "我希望把分支信息也加上，参考下baocode",
-                "body": "我希望把分支信息也加上，参考下baocode",
-                "flow": "quick",
+                "body": "修复前端交互并补充分支状态栏",
+                "flow": "build",
                 "agent": "antigravity",
                 "reviewer": "antigravity",
-                "criteria": "完整回应",
+                "criteria": "附真实构建验证与改动说明",
             })
-            confirm(db, [{"id": tid, "version": 1}])
-            job = claim(db, {"antigravity"})
-            acp_u = acp_client._normalize_acp_usage(
-                {
-                    "inputTokens": 24100,
-                    "outputTokens": 4000,
-                    "cachedReadTokens": 120000,
-                    "cachedWriteTokens": 0,
-                    "totalTokens": 148100,
-                },
-                context_tokens=28100,
-                context_window=786000,
-            )
-            finish(db, job, {
-                "output": "已在输入框底部接入 BaoCode 风格的 **Git 分支状态栏与快捷切换弹层**：\n\n- 左侧实时展示当前分支与未提交脏状态标记（如 `dev/pc*`），支持点击检索、切换或新建分支。\n- 右侧同步展示环形上下文占用进度条（如 `28.1K / 786K`）。",
-                "model": "gemini-4-neon-high",
-                "usage": acp_u,
-            })
-
             unborn_tid = create_candidate(db, {
                 "line": unborn_lid,
                 "title": "空仓库容器目录分支显示验证",
-                "body": "确认 0 提交仓库不把未跟踪输出目录统计为海量代码变更",
-                "flow": "quick",
+                "body": "改造容器目录代码并确认 0 提交仓库不把未跟踪输出目录统计为海量代码变更",
+                "flow": "build",
                 "agent": "antigravity",
                 "reviewer": "antigravity",
-                "criteria": "完整回应",
+                "criteria": "附真实构建验证与改动说明",
             })
-            confirm(db, [{"id": unborn_tid, "version": 1}])
-            unborn_job = claim(db, {"antigravity"})
-            finish(db, unborn_job, {
-                "output": "已完成容器目录健康检查。",
-                "model": "gemini-4-neon-high",
-                "usage": acp_u,
-            })
-
             nested_tid = create_candidate(db, {
                 "line": nested_lid,
                 "title": "嵌套 Worktree 识别与切换验证",
-                "body": "在 worktrees/ 多仓容器工作区识别嵌套 Worktree 并切换查看分支与 Diff",
-                "flow": "quick",
+                "body": "在 worktrees/ 多仓容器工作区修改代码并识别嵌套 Worktree 切换查看分支与 Diff",
+                "flow": "build",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+                "criteria": "附真实构建验证与改动说明",
+            })
+            noncode_nested_tid = create_candidate(db, {
+                "line": nested_lid,
+                "title": "YouTube 专项补量，继续向此前规划的 6 个方向寻找官网线索",
+                "body": "优先直接找独立官网，垂直平台作为补充渠道，每个方向找 100 个",
+                "flow": "research",
                 "agent": "antigravity",
                 "reviewer": "antigravity",
                 "criteria": "完整回应",
             })
-            confirm(db, [{"id": nested_tid, "version": 1}])
-            nested_job = claim(db, {"antigravity"})
-            finish(db, nested_job, {
-                "output": "已在眉栏自动识别工作区 `worktrees/` 下的嵌套 Worktree，点击分支按钮可检索并切换查看各 Worktree 分支与未提交变更。",
-                "model": "gemini-4-neon-high",
-                "usage": acp_u,
+            noncode_repo_tid = create_candidate(db, {
+                "line": lid,
+                "title": "整理本周运营与客户沟通结论",
+                "body": "汇总近期同步信息",
+                "flow": "quick",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+                "criteria": "",
             })
+            nongit_build_tid = create_candidate(db, {
+                "line": nongit_lid,
+                "title": "非 Git 容器目录代码开发分支栏验证",
+                "body": "修复子仓库脚本功能",
+                "flow": "build",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+                "criteria": "附真实构建验证与改动说明",
+            })
+            noncode_cand_id = create_candidate(db, {
+                "line": nested_lid,
+                "title": "待确认非代码调研任务",
+                "body": "整理行业竞品动态",
+                "flow": "research",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+                "criteria": "完整回应",
+            })
+            code_cand_id = create_candidate(db, {
+                "line": nested_lid,
+                "title": "待确认代码开发任务",
+                "body": "修改前端组件样式",
+                "flow": "build",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+                "criteria": "附真实构建验证与改动说明",
+            })
+
+        acp_u = acp_client._normalize_acp_usage(
+            {
+                "inputTokens": 24100,
+                "outputTokens": 4000,
+                "cachedReadTokens": 120000,
+                "cachedWriteTokens": 0,
+                "totalTokens": 148100,
+            },
+            context_tokens=28100,
+            context_window=786000,
+        )
+        _complete_task(
+            s,
+            tid,
+            "已在输入框底部接入 BaoCode 风格的 **Git 分支状态栏与快捷切换弹层**：\n\n- 左侧实时展示当前分支与未提交脏状态标记（如 `dev/pc*`），支持点击检索、切换或新建分支。\n- 右侧同步展示环形上下文占用进度条（如 `28.1K / 786K`）。",
+            acp_u,
+        )
+        _complete_task(s, unborn_tid, "已完成容器目录健康检查。", acp_u)
+        _complete_task(
+            s,
+            nested_tid,
+            "已在眉栏自动识别工作区 `worktrees/` 下的嵌套 Worktree，点击分支按钮可检索并切换查看各 Worktree 分支与未提交变更。",
+            acp_u,
+        )
+        _complete_task(
+            s,
+            noncode_nested_tid,
+            "已汇总本轮 YouTube 官网线索方向与筛选标准，非代码任务默认不展示 Git 分支与 Worktree 状态栏。",
+            acp_u,
+        )
+        _complete_task(s, noncode_repo_tid, "本周运营与客户沟通结论已整理完毕。", acp_u)
+        _complete_task(s, nongit_build_tid, "已完成非 Git 容器目录子仓库代码验证。", acp_u)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(s, "branch-ui-code"))
         port = srv.server_address[1]
@@ -208,7 +284,7 @@ def main() -> None:
                     else None,
                 )
                 pg.goto(f"{base}/#pair={code}", wait_until="domcontentloaded")
-                pg.locator("#officeCanvas, .agent-workspace, .mc-page").first.wait_for()
+                pg.locator(".bot-v4-shell, #officeCanvas, .agent-workspace, .mc-page").first.wait_for()
                 return pg
 
             # 1. Desktop dark/Codex session view
@@ -321,7 +397,13 @@ def main() -> None:
 
             # 4. Agent new-chat view merges branch trigger inline into .composer-context-bar above #agentForm
             b.evaluate("""(lid) => {
-                if (typeof command === 'function') command('orgnewthread', lid);
+                line = lid;
+                if (typeof makeDraftThread === 'function') activeThread = makeDraftThread(lid);
+                sessionTarget = null;
+                canvasTask = null;
+                if (typeof leaveDetail === 'function') leaveDetail();
+                page = 'agent';
+                if (typeof render === 'function') render();
             }""", lid)
             b.locator(".agent-stage .composer-context-bar .ap-branch-btn.is-inline").wait_for()
             b.wait_for_timeout(120)
@@ -361,7 +443,7 @@ def main() -> None:
             assert m.locator(".session-answer-footer .ap-ctx-pill").count() == 0
             m.screenshot(path=str(OUT_DIR / "06-session-footbar-mobile-390.png"))
 
-            # 6. Unborn (0-commit) container repo must show `未初始化`, NO `*`, NO bogus diff badge
+            # 6. Unborn (0-commit) container repo must show `共享工作区`, NO `未初始化`, NO `*`, NO bogus diff badge
             b.evaluate("""async (utid) => {
                 document.documentElement.setAttribute('data-theme', 'dark');
                 document.documentElement.classList.add('skin-codex');
@@ -370,12 +452,18 @@ def main() -> None:
             }""", unborn_tid)
             b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").wait_for()
             b.wait_for_function(
-                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('未初始化')"
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('共享工作区')"
             )
             ub_txt = b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").inner_text()
-            assert "master" in ub_txt and "未初始化" in ub_txt and "*" not in ub_txt, ub_txt
+            assert "master" in ub_txt and "共享工作区" in ub_txt and "未初始化" not in ub_txt and "*" not in ub_txt, ub_txt
             assert b.locator(".session-workspace .ap-branch-diff-btn:not([hidden])").count() == 0, "Unborn repo should hide bogus diff badge"
+            b.locator(".session-workspace .ap-branch-btn").hover()
+            b.locator("#apTooltip.is-open").wait_for()
+            ub_tip_txt = b.locator("#apTooltip").inner_text()
+            assert "共享工作区" in ub_tip_txt and "未启用独立 Worktree 隔离" in ub_tip_txt, ub_tip_txt
             b.screenshot(path=str(OUT_DIR / "07-unborn-repo-dark.png"))
+            b.mouse.move(10, 10)
+            b.locator("#apTooltip.is-open").wait_for(state="detached")
 
             # 7. Regression: 80-file Review panel must NOT squash .ctx-rev-file cards,
             #    and narrow split-view footbar with long branch + large diff + context ring must NOT overlap/clip.
@@ -492,12 +580,12 @@ def main() -> None:
             assert not stress["diffOverflowR"] and not stress["ringOverflowR"], f"Footbar right overflow: {stress}"
             b.screenshot(path=str(OUT_DIR / "08-many-files-review-split-dark.png"))
 
-            # Scroll halfway down the 80-file Review panel and verify sticky header + wide right panel (narrow center split ~380px) in light theme
+            # Scroll halfway down the 80-file Review panel and verify sticky header + wide right panel (narrow center split ~410px) in light theme
             b.evaluate("""() => {
                 const ws = document.getElementById('workspace');
                 if (ws) {
-                    ws.style.setProperty('--ap-ctx-w', '680px');
-                    ws.style.setProperty('--ap-ctx-file-w', '680px');
+                    ws.style.setProperty('--ap-ctx-w', '900px');
+                    ws.style.setProperty('--ap-ctx-file-w', '900px');
                 }
                 const sc = document.querySelector('#ctxPaneReview .ctx-rev-scroll');
                 if (sc) sc.scrollTop = 180;
@@ -633,19 +721,30 @@ def main() -> None:
             }""", nested_tid)
             b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").wait_for()
             b.wait_for_function(
-                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('2 Worktree')"
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('共享工作区')"
+            )
+            b.wait_for_function(
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.dataset.tip || '').includes('2 个可用 Worktree')"
             )
             n_root_txt = b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").inner_text()
-            assert "master" in n_root_txt and "未初始化" in n_root_txt and "2 Worktree" in n_root_txt, n_root_txt
+            assert "master" in n_root_txt and "共享工作区" in n_root_txt and "未初始化" not in n_root_txt and "Worktree" not in n_root_txt, n_root_txt
             assert b.locator(".session-workspace .ap-branch-diff-btn:not([hidden])").count() == 0
 
-            # Opening popover on unborn root with nested worktrees auto-selects Worktree tab
+            # Hover tooltip explains shared workspace + available worktrees cleanly
+            b.locator(".session-workspace .ap-branch-btn").hover()
+            b.locator("#apTooltip.is-open").wait_for()
+            n_tip_txt = b.locator("#apTooltip").inner_text()
+            assert "共享工作区" in n_tip_txt and "未启用独立 Worktree 隔离" in n_tip_txt and "2 个可用 Worktree" in n_tip_txt, n_tip_txt
+            b.screenshot(path=str(OUT_DIR / "12a-nested-wt-hover-tooltip-dark.png"))
+
+            # Opening popover on unborn root with nested worktrees auto-selects Worktree tab & moves count inside popover
             b.locator(".session-workspace .ap-branch-btn").click()
             b.locator('#apGitBranchPopover [data-git-pop-tab="worktrees"].is-active').wait_for()
             b.locator('#apGitBranchPopover [data-git-subrepo="worktrees/pricing-prod-release/web-mono"]').wait_for()
             b.wait_for_timeout(120)
             wt_pop_txt = b.locator("#apGitBranchPopover").inner_text()
-            assert "Worktree (2)" in wt_pop_txt and "web-mono" in wt_pop_txt and "feat/pricing-prod" in wt_pop_txt, wt_pop_txt
+            assert "Worktree (2)" in wt_pop_txt and "共 2 个 Worktree" in wt_pop_txt and "master · 共享工作区" in wt_pop_txt and "未初始化" not in wt_pop_txt, wt_pop_txt
+            assert "web-mono" in wt_pop_txt and "feat/pricing-prod" in wt_pop_txt, wt_pop_txt
             b.screenshot(path=str(OUT_DIR / "12-nested-wt-popover-dark.png"))
 
             # Filter worktree list by search input, then select web-mono
@@ -694,8 +793,96 @@ def main() -> None:
                 b.locator('#apGitBranchPopover [data-git-subrepo=""]').click()
             b.locator("#apGitBranchPopover").wait_for(state="detached")
             b.wait_for_function(
-                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('未初始化')"
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('共享工作区')"
             )
+
+            # 9. Non-code tasks WITHOUT isolated worktree hide branch/worktree trigger while preserving context ring
+            b.evaluate("""async (ncTid) => {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                document.documentElement.classList.add('skin-codex');
+                document.body.classList.add('skin-codex');
+                localStorage.setItem('apliot.theme.v1', 'dark');
+                localStorage.setItem('apliot.bubbleSkin.v1', 'codex');
+                await openSession('task', ncTid);
+            }""", noncode_nested_tid)
+            b.locator(".session-workspace .ap-chat-footbar .ap-footbar-ctx").wait_for()
+            b.wait_for_timeout(120)
+            assert b.locator(".session-workspace .ap-branch-btn").count() == 0, "Non-code task without worktree must hide branch bar"
+            assert b.locator(".session-workspace .ap-branch-diff-btn").count() == 0
+            assert "28.1K / 786K" in b.locator(".session-workspace .ap-chat-footbar .ap-footbar-ctx").inner_text()
+            b.screenshot(path=str(OUT_DIR / "15-noncode-hidden-footbar-dark.png"))
+
+            b.evaluate("""() => {
+                document.documentElement.setAttribute('data-theme', 'light');
+                document.documentElement.classList.remove('skin-codex');
+                document.body.classList.remove('skin-codex');
+                localStorage.setItem('apliot.theme.v1', 'light');
+                localStorage.setItem('apliot.bubbleSkin.v1', 'light');
+                if (typeof render === 'function') render();
+            }""")
+            b.wait_for_timeout(120)
+            assert b.locator(".session-workspace .ap-branch-btn").count() == 0
+            assert b.locator(".session-workspace .ap-footbar-ctx").count() == 1
+            b.screenshot(path=str(OUT_DIR / "16-noncode-hidden-footbar-light.png"))
+
+            # Non-code quick task on a normal git repo also hides branch bar while preserving context ring
+            b.evaluate("""async (qrTid) => {
+                await openSession('task', qrTid);
+            }""", noncode_repo_tid)
+            b.locator(".session-workspace .ap-chat-footbar .ap-footbar-ctx").wait_for()
+            assert b.locator(".session-workspace .ap-branch-btn").count() == 0
+
+            # Pending non-code candidate omits the entire footbar; pending code candidate keeps it
+            b.evaluate("""async (candId) => {
+                await openSession('candidate', candId);
+            }""", noncode_cand_id)
+            b.locator(".session-workspace .decision-card, .session-workspace .focus-stage").first.wait_for()
+            assert b.locator(".session-workspace .ap-chat-footbar").count() == 0, "Pending non-code candidate should not render empty footbar"
+
+            b.evaluate("""async (candId) => {
+                await openSession('candidate', candId);
+            }""", code_cand_id)
+            b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").wait_for()
+
+            # 10. Non-code task WITH isolated worktree enabled shows branch bar, and returning to root hides it immediately
+            b.evaluate("""async ([ncTid, nLid]) => {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                document.documentElement.classList.add('skin-codex');
+                document.body.classList.add('skin-codex');
+                if (typeof setSelectedGitSubrepo === 'function') {
+                    setSelectedGitSubrepo(nLid, 'worktrees/pricing-prod-release/web-mono');
+                }
+                await openSession('task', ncTid);
+            }""", [noncode_nested_tid, nested_lid])
+            b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").wait_for()
+            b.wait_for_function(
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('feat/pricing-prod')"
+            )
+            nc_iso_txt = b.locator(".session-workspace .ap-branch-btn").inner_text()
+            assert "web-mono" in nc_iso_txt and "feat/pricing-prod" in nc_iso_txt, nc_iso_txt
+            b.locator(".session-workspace .ap-branch-btn").click()
+            b.locator('#apGitBranchPopover [data-git-pop-tab="worktrees"]').click()
+            with b.expect_response(lambda r: "/api/line/git?" in r.url and r.status == 200):
+                b.locator('#apGitBranchPopover [data-git-subrepo=""]').click()
+            b.locator("#apGitBranchPopover").wait_for(state="detached")
+            b.wait_for_function("() => document.querySelectorAll('.session-workspace .ap-branch-btn').length === 0")
+            assert b.locator(".session-workspace .ap-chat-footbar .ap-footbar-ctx").count() == 1
+
+            # 11. Non-git container root on code task displays `共享工作区` (NO count in main bar) & opens Worktree (1)
+            b.evaluate("""async (ngTid) => {
+                await openSession('task', ngTid);
+            }""", nongit_build_tid)
+            b.locator(".session-workspace .ap-chat-footbar .ap-branch-btn").wait_for()
+            b.wait_for_function(
+                "() => (document.querySelector('.session-workspace .ap-branch-btn')?.textContent || '').includes('共享工作区')"
+            )
+            ng_txt = b.locator(".session-workspace .ap-branch-btn").inner_text()
+            assert "共享工作区" in ng_txt and "Worktree" not in ng_txt, ng_txt
+            b.locator(".session-workspace .ap-branch-btn").click()
+            b.locator('#apGitBranchPopover [data-git-pop-tab="worktrees"].is-active').wait_for()
+            assert "Worktree (1)" in b.locator("#apGitBranchPopover").inner_text()
+            b.keyboard.press("Escape")
+            b.locator("#apGitBranchPopover").wait_for(state="detached")
 
             browser.close()
         finally:

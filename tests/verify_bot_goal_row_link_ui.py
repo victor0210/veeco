@@ -243,7 +243,9 @@ def run_verify(out_dir: Path) -> None:
                     return verifyRows.map(row => {
                         const title = row.querySelector('.bot-row-title');
                         const proj = row.querySelector('.bot-row-proj');
+                        const projCs = proj ? getComputedStyle(proj) : null;
                         const qv = row.querySelector('.bot-row-quick-verify.is-verify');
+                        const qvCs = qv ? getComputedStyle(qv) : null;
                         const rowR = row.getBoundingClientRect();
                         const hasInlineStyle = row.hasAttribute('style')
                             || Array.from(row.querySelectorAll('*')).some(el => el.hasAttribute('style'));
@@ -251,8 +253,11 @@ def run_verify(out_dir: Path) -> None:
                             height: rowR.height,
                             titleText: title ? title.textContent.trim() : '',
                             projText: proj ? proj.textContent.trim() : '',
+                            projDisplay: projCs ? projCs.display : '',
+                            projWidth: proj ? proj.getBoundingClientRect().width : -1,
                             metaCount: row.querySelectorAll('.bot-row-meta').length,
                             hasQuickVerify: Boolean(qv),
+                            qvOpacity: qvCs ? parseFloat(qvCs.opacity || '0') : -1,
                             hasInlineStyle,
                         };
                     });
@@ -261,9 +266,11 @@ def run_verify(out_dir: Path) -> None:
                 assert len(metrics) == 2, metrics
                 for r in metrics:
                     assert r["height"] <= 38.0, f"Verify row should stay compact single-line: {r}"
-                    assert r["projText"] == "个人工作", f"All-worklines view should keep workline tag only: {r}"
+                    assert r["projText"] == "个人工作" and r["projDisplay"] == "none" and r["projWidth"] == 0, (
+                        f"Resting verify row must keep workline tag hidden until hover: {r}"
+                    )
                     assert r["metaCount"] == 0, f"Verify row tail must hide verify-reason meta: {r}"
-                    assert r["hasQuickVerify"], f"Missing quick-verify button: {r}"
+                    assert r["hasQuickVerify"] and r["qvOpacity"] == 0, f"Quick-verify button must stay hidden at rest: {r}"
                     assert not r["hasInlineStyle"], f"Inline style violates CSP: {r}"
 
                 verify_titles = {r["titleText"] for r in metrics}
@@ -274,9 +281,22 @@ def run_verify(out_dir: Path) -> None:
                 panel = page.locator("#botTaskPanel")
                 panel.screenshot(path=str(out_dir / "goal_row_dark_codex.png"))
 
-                # Hover first verify row to confirm workline, verify reason, and goal context remain in hover preview card
-                page.locator('[data-bot-key="grp:verify"] .bot-matter-row .bot-matter-main').first.hover()
+                # Hover first verify row to confirm inline project chip + quick-verify + hover preview card all reveal cleanly
+                first_verify_row = page.locator('[data-bot-key="grp:verify"] .bot-matter-row').first
+                first_verify_row.locator('.bot-matter-main').hover()
                 page.wait_for_selector(".ap-tooltip.is-card.is-open", timeout=5000)
+                hover_proj = first_verify_row.evaluate("""row => {
+                    const proj = row.querySelector('.bot-row-proj');
+                    const qv = row.querySelector('.bot-row-quick-verify.is-verify');
+                    return {
+                        projDisplay: proj ? getComputedStyle(proj).display : '',
+                        projWidth: proj ? proj.getBoundingClientRect().width : 0,
+                        projText: proj ? proj.textContent.trim() : '',
+                        qvOpacity: qv ? parseFloat(getComputedStyle(qv).opacity || '0') : 0,
+                    };
+                }""")
+                assert hover_proj["projDisplay"] != "none" and hover_proj["projWidth"] > 0 and hover_proj["projText"] == "个人工作", hover_proj
+                assert hover_proj["qvOpacity"] > 0.7, hover_proj
                 tip_info = page.evaluate("""() => {
                     const el = document.querySelector('.ap-tooltip.is-card.is-open');
                     if (!el) return null;

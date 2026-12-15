@@ -4,6 +4,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import time
+from unittest.mock import patch
 from pathlib import Path
 
 from workbench import acp_client
@@ -242,6 +244,84 @@ class AcpClientTests(unittest.TestCase):
         acp_client.shutdown_all()
         self.tmp.cleanup()
 
+    def test_fast_text_uses_advertised_light_model_only_for_tool_free_transport(self):
+        for fast, local, no_tools, expected in [
+            (True, False, True, "gemini-4-hydrogen-low"),
+            (False, False, True, "gemini-4-neon-low"),
+            (True, True, False, "gemini-4-neon-low"),
+        ]:
+            turn = acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path), tid="", prompt="hello", work_dir=self.tmp.name,
+                full_local=local, env=dict(os.environ), model="gemini-4-neon-low",
+                effort="low", lane="quick", prefer_fast_model=fast, no_tools=no_tools)
+            self.assertEqual(turn["model"],expected)
+
+    def _image_turn(self, *, fast=True, images=True):
+        return acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path), tid="", prompt="which arrow?", work_dir=self.tmp.name,
+            full_local=False, env=dict(os.environ), model="gemini-4-neon-low", effort="low",
+            lane="quick", prefer_fast_model=fast, no_tools=True, request_deadline=time.monotonic()+20,
+            image_blocks=[{"type":"image", "mimeType":"image/png", "data":d} for d in ("QQ==","Qg==")] if images else None)
+
+    def test_image_model_preference_and_capabilities(self):
+        for fast, metadata, expected in [
+            (True, {}, "gemini-4-hydrogen-low"),
+            (False, {}, "gemini-4-neon-low"),
+            (True, {"supportsVision":False}, "gemini-4-neon-low"),
+            (True, {"inputModalities":["text"]}, "gemini-4-neon-low"),
+        ]:
+            with self.subTest(metadata=metadata, fast=fast):
+                src = acp_client._AcpWorker._wait_response
+                def response(worker, *args, **kw):
+                    r = src(worker, *args, **kw)
+                    for m in r.get("result", {}).get("models", {}).get("availableModels", []):
+                        if m["modelId"] == "gemini-4-hydrogen-low":
+                            m.update(metadata)
+                    return r
+                with patch.object(acp_client._AcpWorker, "_wait_response", response):
+                    result = self._image_turn(fast=fast)
+                self.assertEqual(result["model"], expected)
+                self.assertIn("MODEL="+expected, result["text"])
+
+    def test_image_only_retries_explicit_unsupported_before_output(self):
+        worker = acp_client._AcpWorker
+        send, wait = worker._send, worker._wait_response
+        for fault in ("unsupported", "auth", "bad_image", "partial", "set_model", "text_switch", "both"):
+            with self.subTest(fault=fault):
+                acp_client.shutdown_all()
+                prompts, pending = [], {}
+                def record(w, obj):
+                    if obj.get("method") == "session/prompt":
+                        prompts.append(obj["params"]["prompt"])
+                        if len(prompts) == 1 or fault == "both":
+                            pending[obj["id"]] = fault
+                            return
+                    if fault in ("set_model","text_switch") and obj.get("method") == "session/set_model":
+                        pending[obj["id"]] = fault
+                        return
+                    return send(w, obj)
+                def reply(w, rid, **kw):
+                    if rid not in pending:
+                        return wait(w, rid, **kw)
+                    kind = pending.pop(rid)
+                    if kind == "partial":
+                        kw["on_notification"]({"method":"session/update", "params":{
+                            "sessionId":kw["session_id"], "update":{"sessionUpdate":"agent_thought_chunk",
+                            "content":{"type":"text","text":"started"}}}})
+                    msg = {"auth":"Forbidden", "bad_image":"unsupported image format",
+                           "set_model":"unknown model"}.get(kind, "Model does not support image input")
+                    return {"error":{"code":-32602,"message":msg}}
+                with patch.object(worker, "_send", record), patch.object(worker, "_wait_response", reply):
+                    if fault == "unsupported":
+                        self.assertEqual(self._image_turn()["model"], "gemini-4-neon-low")
+                    else:
+                        with self.assertRaises(Problem):
+                            self._image_turn(images=fault != "text_switch")
+                self.assertEqual(len(prompts), {"unsupported":2, "both":2, "set_model":0, "text_switch":0}.get(fault,1))
+                if len(prompts) == 2:
+                    self.assertEqual(prompts[0], prompts[1])
+                    self.assertEqual([block["data"] for block in prompts[1][1:]], ["QQ==", "Qg=="])
+
     def test_persistent_warm_reuse_streaming_model_and_usage(self):
         live_seen = []
 
@@ -464,6 +544,87 @@ class AcpClientTests(unittest.TestCase):
                 os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
             else:
                 os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = old_override
+
+    def _router(self):
+        return dict(agy_bin=str(self.bin_path), full_local=False, lane="quick",
+                    work_dir=self.tmp.name, env=dict(os.environ))
+
+    def test_warmup_defers_to_an_uninitialized_user_worker(self):
+        claimed = acp_client._acquire_worker(str(self.bin_path), full_local=False, lane="quick", env={})
+        try:
+            with patch.object(acp_client._AcpWorker, "ensure_started") as initialize:
+                acp_client._warmup_single_lane(**self._router())
+                initialize.assert_not_called()
+                self.assertEqual(len(acp_client.pool_status()), 1)
+        finally:
+            acp_client._release_worker(claimed)
+
+    def test_first_turn_joins_router_warmup_without_sharing_a_session(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        entered, release, joined = threading.Event(), threading.Event(), threading.Event()
+        calls = []
+        send = acp_client._AcpWorker._send
+        def observe(worker, payload):
+            calls.append(payload["method"])
+            if payload["method"] == "session/new" and not entered.is_set():
+                entered.set()
+                release.wait(5)
+            send(worker, payload)
+        with patch.object(acp_client._AcpWorker, "_send", observe), ThreadPoolExecutor(2) as pool:
+            warming = pool.submit(acp_client._warmup_single_lane, **self._router())
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(Problem) as exc:
+                    acp_client._acquire_worker(str(self.bin_path), full_local=False, lane="quick",
+                        env={}, deadline=time.monotonic()+0.05)
+                self.assertEqual(exc.exception.status, 504)
+                turn = pool.submit(acp_client.run_agy_acp_turn, **self._router(), tid="",
+                    prompt="first", no_tools=True, effort="low", prefer_fast_model=True,
+                    request_deadline=time.monotonic()+6, on_live_update=lambda *_: joined.set())
+                self.assertTrue(joined.wait(2))
+                self.assertEqual(len(acp_client.pool_status()), 1)
+                self.assertNotIn("session/prompt", calls)
+            finally:
+                release.set()
+            warming.result(timeout=4)
+            self.assertTrue(turn.result(timeout=4)["acp_warm"])
+        self.assertEqual(calls.count("initialize"), 1)
+        self.assertEqual(calls.count("session/new"), 2)
+        self.assertEqual(calls.count("session/prompt"), 1)
+        self.assertEqual(calls.count("session/close"), 2)
+
+    def test_router_retains_one_idle_sandbox_and_respects_user_ttl(self):
+        with patch.dict(os.environ, {"APLIOT_AGY_ACP_IDLE_SEC":"", "APLIOT_AGY_ACP_MAX_WORKERS":"0"}):
+            acp_client._warmup_single_lane(**self._router())
+            key = (str(self.bin_path), "sandbox", "quick")
+            first = acp_client._POOL[key][0]
+            self.assertTrue(first._router_standby)
+            # Real concurrency may still need a second worker.
+            with first.lock:
+                res = acp_client.run_agy_acp_turn(**self._router(), tid="", prompt="second",
+                    no_tools=True, effort="low", prefer_fast_model=True, request_deadline=time.monotonic()+5)
+            self.assertFalse(res["acp_warm"])
+            second = acp_client._POOL[key][1]
+            self.assertFalse(second._open_session_id)
+            for w in (first, second):
+                w._last_used -= 1200
+            self.assertEqual(acp_client.reap_expired_workers(), 1)
+            self.assertEqual(acp_client._POOL[key], [second])
+            self.assertFalse(second.is_expired())
+            with patch.dict(os.environ, {"APLIOT_AGY_ACP_IDLE_SEC":"900"}):
+                self.assertTrue(second.is_expired())
+            second._last_used -= acp_client._ROUTER_IDLE_SEC
+            self.assertEqual(acp_client.reap_expired_workers(), 1)
+
+    def test_bad_warmup_does_not_poison_following_turn(self):
+        with patch.object(acp_client._AcpWorker, "close_session_best_effort", return_value=False):
+            acp_client._warmup_single_lane(**self._router())
+        self.assertFalse(acp_client.pool_status()[0]["alive"])
+        result = acp_client.run_agy_acp_turn(**self._router(), tid="", prompt="retry",
+            no_tools=True, effort="low", prefer_fast_model=True, request_deadline=time.monotonic()+5)
+        self.assertFalse(result["acp_warm"])
+        self.assertEqual(result["model"], "gemini-4-hydrogen-low")
 
     def test_reap_expired_workers_closes_idle_and_preserves_fresh(self):
         import concurrent.futures, time

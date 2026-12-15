@@ -238,6 +238,10 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(fr_row.locator('.bot-row-meta')).to_have_count(0)
                 expect(fr_row.locator('.bot-matter-main')).to_have_attribute("data-tip-status", "待验收 · 目标终验")
                 fr_row_btn = fr_row.locator('.bot-row-quick-verify')
+                assert fr_row_btn.evaluate("el => parseFloat(getComputedStyle(el).opacity || '0')") == 0
+                fr_row.hover()
+                page.wait_for_timeout(150)
+                assert fr_row_btn.evaluate("el => parseFloat(getComputedStyle(el).opacity || '0')") > 0.7
                 expect(fr_row_btn).to_be_visible()
                 fr_row_btn.click()
                 # Both `终验` AND leftover milestone `结构化结论与行动方案产出` verify matters are archived automatically!

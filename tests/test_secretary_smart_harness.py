@@ -84,17 +84,15 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
             "flow": "build", "topic": {"accept_offer": oid}, "auto_start": True, **extra,
         })
 
-    def test_single_offer_only_queues_after_manual_confirmation(self):
+    def test_confirmed_single_offer_queues_once_and_returns_live_task(self):
         offer = self._offer()
         msg = self._accept(offer["offer_id"], title="align the search icon")
         self.assertEqual(len(self.payloads), 1)
         self.assertEqual(self.payloads[0]["工作记忆"]["上一轮任务提议"]["项目"], "veeco")
-        self.assertEqual(msg["cards"][0]["kind"], "candidate", msg)
-        self.assertNotIn("加入执行队列", msg["content"])
+        self.assertEqual(msg["cards"][0]["kind"], "task", msg)
+        self.assertIn("加入执行队列", msg["content"])
         tid = msg["cards"][0]["id"]
         with self.store.tx() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
-            confirm(db, [{"id": tid, "version": 1}])
             self.assertEqual(tuple(db.execute("SELECT line,status FROM tasks WHERE id=?", (tid,)).fetchone()),
                              ("l_veeco", "queued"))
             self.assertEqual(db.execute("SELECT title FROM candidates WHERE id=?", (tid,)).fetchone()[0],
@@ -176,7 +174,7 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
             "topic": {"accept_offer": offer["offer_id"]},
         })
         self.assertEqual(msg["cards"][0]["kind"], "candidate")
-        for value in (True, "true", False, "false"):
+        for value in (False, "false"):
             with self.store.tx() as db:
                 bot_hub.update_config(db, {"auto_start_low_risk": value})
                 self.assertFalse(bot_hub.get_config(db)["auto_start_low_risk"])
@@ -185,10 +183,10 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
         with self.store.read() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
 
-    def test_single_offer_never_invokes_confirm(self):
+    def test_single_offer_confirm_rollback_keeps_only_a_draft(self):
         from workbench import agents, store
         offer = self._offer()
-        with patch.object(store, "confirm", side_effect=AssertionError("unexpected confirmation")), patch.object(agents, "wake_workers") as wake:
+        with patch.object(store, "confirm", side_effect=store.Problem("unavailable")), patch.object(agents, "wake_workers") as wake:
             msg = self._accept(offer["offer_id"])
         self.assertEqual(msg["cards"][0]["kind"], "candidate")
         self.assertNotIn("执行队列", msg["content"])
@@ -204,11 +202,6 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
         with self.store.tx() as db:
             line_routing.reassign_task_line(db, cid, "l_core", record_learning=False)
             ver = db.execute("SELECT version FROM candidates WHERE id=?", (cid,)).fetchone()[0]
-            self.assertEqual(ver, 2)
-            from workbench.store import Problem
-            with self.assertRaises(Problem) as stale:
-                confirm(db, [{"id": cid, "version": 1}])
-            self.assertEqual(stale.exception.status, 409)
             confirm(db, [{"id": cid, "version": ver}])
             legacy = create_candidate(db, {"line": "l_core", "title": "Prepare plan", "agent": "codex"})
             bot_hub.record_task_in_bot_thread(db, thread_id=self.thread, candidate_id=legacy,
@@ -232,6 +225,784 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
         self.assertEqual(len(offer["options"]), 2)
         msg = self._accept(offer["offer_id"], auto_start=True)
         self.assertFalse(msg["cards"])
+
+    def test_feedback_refines_one_pending_draft_with_attachment_and_choice(self):
+        from workbench.store import Problem
+        text = "这个进度弹窗看着太乱了"
+        out = self._send(text, {
+            "intent": "prepare", "request": text, "project": "veeco", "auto_start": True,
+            "vision": {"role": "subject", "line": "veeco", "confidence": .98},
+            "summary": "优化进度弹窗层级", "flow": "build", "constraints": ["不修改任务逻辑"],
+        }, atts=[self.img["id"]])
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(out["cards"][0]["kind"], "candidate")
+        cid = out["cards"][0]["id"]
+        for text, summary in [("参考一下 Codex", "参考 Codex 的信息密度"),
+                              ("Use less saturated colors", "Reduce accent saturation")]:
+            reply = self._send(text, {"intent": "refine", "task_id": cid, "request": text, "summary": summary})
+            self.assertEqual(len(self.prompts), 1)
+            self.assertTrue(self.payloads[0]["本对话近期任务卡片"][-1]["可补充"])
+            self.assertEqual(reply["cards"][0]["id"], cid)
+        self._send("给我两个选项", {"intent":"chat", "answer":"1. 平铺列表\n2. 折叠日志",
+                                   "project":"veeco", "offer_options":["平铺列表","折叠日志"]})
+        vague = self._send("好", {"intent":"refine","task_id":cid,"request":"好","summary":"平铺列表"})
+        self.assertFalse(vague["cards"])
+        text = "我觉得第二种比较好"
+        reply = self._send(text, {"intent":"refine","task_id":cid,"request":text,
+                                  "summary":"平铺列表","topic":{"op":"continue","option_idx":2}})
+        self.assertEqual(reply["cards"][0]["id"], cid)
+        with self.store.tx() as db:
+            draft, = db.execute("SELECT * FROM candidates").fetchall()
+            self.assertEqual((draft["line"],draft["version"],draft["status"]), ("l_veeco",4,"pending"))
+            for part in ["不修改任务逻辑","Codex","Reduce accent saturation","折叠日志"]:
+                self.assertIn(part,draft["body"])
+            self.assertNotIn("平铺列表",draft["body"])
+            self.assertEqual(len(uploads.resolved_attachments(db,cid)),1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0],0)
+            with self.assertRaises(Problem) as stale:
+                confirm(db,[{"id":cid,"version":1}])
+            self.assertEqual(stale.exception.status,409)
+            confirm(db,[{"id":cid,"version":4}])
+            confirm(db,[{"id":cid,"version":4}])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0],1)
+        reply = self._send("再调整",{"intent":"refine","task_id":cid,"request":"再调整","summary":"已启动不可改草案"})
+        self.assertFalse(reply["cards"])
+
+    def test_refine_rejects_cross_scope_quoted_private_and_rebound_targets(self):
+        _, _, cid = self._scroll_draft()
+        for text, update in [
+            ("把 tkp 按钮改成蓝色", {}),
+            ("请调整 vmeg-core", {}),
+            ("Keep margins", {"project":"vmeg-core"}),
+            ("Quote only", {"request":"invented"}),
+            ("Secret note", {"private":True}),
+            ("Another task", {"task_id":"missing"}),
+            ("New topic", {"topic":{"op":"switch"}}),
+        ]:
+            r = self._send(text, {"intent":"refine","request":text,"task_id":cid,"summary":"must not land",**update})
+            self.assertFalse(r["cards"])
+        with self.store.tx() as db:
+            line_context.save_line_context(db, {"line":"l_veeco","root_path":self.enterContext(tempfile.TemporaryDirectory())})
+        r = self._send("Keep alignment", {"intent":"refine","request":"Keep alignment","task_id":cid,"summary":"must not land"})
+        self.assertFalse(r["cards"])
+        with self.store.read() as db:
+            row, = db.execute("SELECT body, version FROM candidates").fetchall()
+            self.assertEqual(row["version"],1)
+            self.assertNotIn("must not land",row["body"])
+
+    def test_refine_without_visible_options_must_not_invent_a_choice(self):
+        _, _, cid = self._scroll_draft()
+        text = "Take the second approach"
+        msg = self._send(text, {"intent": "refine", "task_id": cid, "request": text,
+                                "summary": "made up", "topic": {"op": "continue", "option_idx": 2}})
+        self.assertFalse(msg["cards"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT version FROM candidates WHERE id=?", (cid,)).fetchone()[0], 1)
+
+    def test_refine_after_status_query_requires_original_thread(self):
+        _, _, cid = self._scroll_draft()
+        ref = {"intent": "followup", "task_id": cid, "answer": "待确认"}
+        self.assertTrue(self._send("现在呢", ref)["cards"][0]["passive"])
+        text = "既存の余白は維持して"
+        decision = {"intent": "refine", "task_id": cid, "request": text, "summary": "保留原有留白"}
+        self.assertEqual(self._send(text, decision)["cards"][0]["id"], cid)
+        self._send(text, decision)
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT version FROM candidates WHERE id=?", (cid,)).fetchone()[0], 2)
+            self.thread = bot_hub.new_bot_thread(db, store_root=self.store.root)["id"]
+        self._send("Progress?", ref, line="l_veeco")
+        self.assertFalse(self._send(text, decision, line="l_veeco")["cards"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT version FROM candidates WHERE id=?", (cid,)).fetchone()[0], 2)
+
+    def test_refine_race_does_not_overwrite_newer_version(self):
+        from workbench import harness
+        _, _, cid = self._scroll_draft()
+        def race(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.assertIsInstance(result[0],harness.DraftRevision)
+            with self.store.tx() as db:
+                db.execute("UPDATE candidates SET body='parallel edit',version=version+1 WHERE id=?",(cid,))
+            return result
+        original = harness.turn
+        with patch.object(harness,"turn",side_effect=race):
+            r = self._send("补充对比",{"intent":"refine","task_id":cid,"request":"补充对比","summary":"对比性能"})
+        self.assertFalse(r["cards"])
+        with self.store.read() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT body,version FROM candidates")],[("parallel edit",2)])
+
+    def test_prepare_unverified_project_preselects_without_starting_or_binding(self):
+        text = "这个弹窗看着太挤"
+        r = self._send(text, {"intent":"prepare","request":text,"summary":"优化进度弹窗","flow":"build",
+                              "project":"veeco","auto_start":True})
+        self.assertEqual(r["cards"][0]["kind"], "draft_project")
+        self.assertNotIn("哪个项目",r["content"])
+        self.assertIn("veeco",r["content"])
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM candidates").fetchone())
+        r = self._send("veeco",{"intent":"select","project":"veeco","request":"veeco","auto_start":True})
+        self.assertEqual(r["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+
+
+    def _routing_cards(self):
+        with self.store.tx() as db:
+            for lid, brief in (
+                ("l_veeco", "本地多项目助手，进度弹窗、任务面板、快捷追问"),
+                ("l_core", "音视频本地化，视频翻译、配音、付费转化率与用户增长"),
+                ("l_tkp", "达人合作，寄样申请、样品履约与泰国运营"),
+            ):
+                line_context.save_line_context(db, {"line":lid,"routing_brief":brief})
+
+    def _business(self, text, project, *more, **extra):
+        from workbench import agents
+        decision = {"intent":"execute", "request":text,"summary":text,"project":project,
+                    "flow":"research","impact":"read_only","auto_start":True, **extra}
+        with patch.object(agents, "wake_workers"):
+            return self._send(text,decision,*more)
+
+    def test_awareness_interrupt_two_projects_then_resume_correct_card(self):
+        from workbench import store
+        self._routing_cards()
+        text = "Veeco 的进度弹窗需要瘦身"
+        first = self._send(text, {"intent":"prepare","request":text,"summary":text,"project":"veeco",
+                            "flow":"build","draft_only":True}, atts=[self.img["id"]])
+        prev = first["cards"][0]["id"]
+        query = "帮我查一下昨天巴葡视频翻译的付费转化率"
+        m = self._business(query, "vmeg-core", {"effect":"read_only","request":query},project_basis="current")
+        self.assertEqual(len(self.prompts),2)
+        self.assertEqual(m["cards"][0]["kind"],"task")
+        self.assertIn("视频翻译",str(self.payloads[0]["项目定位"]))
+        self.assertNotIn("Veeco",self.prompts[1])
+        report = m["cards"][0]["id"]
+        sample = self._business("核对泰国寄样申请的处理情况","vmeg-tkp")
+        self.assertEqual(len(self.prompts),1)
+        self.assertEqual(sample["cards"][0]["kind"],"task")
+        tid = sample["cards"][0]["id"]
+        change = "刚才的进度弹窗，日志折叠"
+        edited = self._send(change, {"intent":"refine","task_id":prev,"request":change,"summary":"日志折叠",
+                            "project_basis":"continue","project":"veeco","topic":{"op":"switch"}})
+        self.assertEqual(edited["cards"][0]["id"],prev)
+        progress = self._send("What about the conversion report?",{
+            "intent":"followup","task_id":report,"project":"vmeg-core","answer":"仍在队列中"})
+        self.assertEqual(progress["cards"][0]["id"],report)
+        with self.store.tx() as db:
+            rows = {r["id"]:tuple(r)[1:] for r in db.execute("SELECT id,line,version FROM candidates")}
+            self.assertEqual(rows,{prev:("l_veeco",2),report:("l_core",1),tid:("l_tkp",1)})
+            self.assertEqual(len(uploads.task_attachments(db,prev)),1)
+            for cid in (report,tid):
+                self.assertEqual(uploads.task_attachments(db,cid),[])
+                self.assertEqual(line_routing.get_task_routing_decision(db,cid)["dispatch_mode"],"current_profile")
+            jobs = [store.claim(db,["codex"]),store.claim(db,["codex"])]
+            self.assertEqual({j["id"] for j in jobs},{report,tid})
+            self.assertTrue(all(j["exec_mode"]=="sandbox" for j in jobs))
+
+    def test_awareness_pending_project_choice_does_not_capture_new_work(self):
+        self._routing_cards()
+        t = "帮忙优化一下这个布局"
+        first = self._send(t, {"intent":"prepare", "request":t, "summary":"优化布局",
+                               "project":"veeco", "flow":"build"})
+        self.assertEqual(first["cards"][0]["kind"],"draft_project")
+        q = "查下昨天的视频翻译使用人数"
+        result = self._business(q, "vmeg-core", project_basis="current", topic={"op":"new"})
+        self.assertEqual(result["cards"][0]["kind"],"task")
+        with self.store.read() as db:
+            row, = db.execute("SELECT line,body FROM candidates").fetchall()
+            self.assertEqual(row["line"], "l_core")
+            self.assertNotIn(t,row["body"])
+
+    def test_awareness_rejects_mapping_changed_before_dispatch(self):
+        from workbench import harness
+        self._routing_cards()
+        original = harness.turn
+        def race(*args, **kwargs):
+            result = original(*args, **kwargs)
+            with self.store.tx() as db:
+                line_context.save_line_context(db,{"line":"l_core","routing_brief":"其他业务"})
+            return result
+        with patch.object(harness,"turn",side_effect=race):
+            result = self._business("查下视频翻译的完成量", "vmeg-core", project_basis="current")
+        self.assertFalse(result["cards"])
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM candidates").fetchone())
+
+    def test_awareness_semantic_switch_without_shared_phrasing(self):
+        self._routing_cards()
+        self._send("Veeco 的进度弹窗",{"intent":"chat","answer":"Veeco 面板规划","project":"veeco"})
+        q = "Which dubbed clips in Brazil became paying accounts?"
+        result = self._business(q, "vmeg-core", {"work":True,"project":"vmeg-core","evidence":"dubbed clips"},
+                                topic={"op":"new"}, project_basis="current")
+        self.assertEqual(len(self.prompts),2)
+        self.assertNotIn("Veeco 面板规划",self.prompts[1])
+        self.assertNotIn("工作记忆", self.payloads[1])
+        self.assertEqual(result["cards"][0]["kind"], "task")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT line FROM tasks").fetchone()[0],"l_core")
+
+    def test_awareness_read_only_length_uses_user_order_but_keeps_real_complexity(self):
+        self._routing_cards()
+        text = "Please summarize yesterday's dubbing completion rate for Brazilian Portuguese clips."
+        summary = "Count all completed clips for the requested language and day, then report both numerator and denominator."
+        msg = self._business(text,"vmeg-core",{"work":True,"project":"vmeg-core","evidence":"dubbing"},
+                             project_basis="current",topic={"op":"new"},summary=summary)
+        self.assertEqual(msg["cards"][0]["kind"],"task")
+        q = "视频翻译的跨端多模块并行调研"
+        result = self._business(q,"vmeg-core",project_basis="current")
+        self.assertEqual(result["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0],1)
+
+    def test_awareness_semantic_dissent_does_not_dispatch(self):
+        self._routing_cards()
+        q = "Find out which ones have shipped"
+        result = self._business(q, "vmeg-core", {"work":True,"project":"vmeg-tkp","evidence":"shipped"},
+                                topic={"op":"new"}, project_basis="current")
+        self.assertEqual(result["cards"][0]["kind"],"draft_project")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+
+    def test_awareness_mislabeled_continue_cannot_use_previous_project(self):
+        self._routing_cards()
+        self._send("聊聊 Veeco",{"intent":"chat","project":"veeco","answer":"Veeco 进度弹窗"})
+        msg=self._business("查下昨天的视频翻译使用人数","veeco",project_basis="continue")
+        card=msg["cards"][0]
+        self.assertEqual(card["kind"],"draft_project")
+        self.assertEqual(card["presented"][0]["id"],"l_core")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0],0)
+        q="第一个"
+        nxt=self._send(q,{"intent":"select","request":q,"project":"vmeg-core","basis":"ordinal","choice":1})
+        self.assertEqual(nxt["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertEqual(tuple(db.execute("SELECT line,status FROM candidates").fetchone()),("l_core","pending"))
+
+    def test_awareness_cross_project_comparison_and_wrong_refine(self):
+        self._routing_cards()
+        _,_,cid=self._scroll_draft()
+        text="核对这周的视频翻译使用人数"
+        msg=self._send(text,{"intent":"refine","task_id":cid,"request":text,"summary":text})
+        self.assertFalse(msg["cards"])
+        q="对比视频翻译和寄样申请的数量"
+        msg=self._business(q,"vmeg-core",project_basis="current")
+        self.assertEqual(msg["cards"][0]["kind"],"draft_project")
+        with self.store.read() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT id,version FROM candidates")],[(cid,1)])
+
+    def test_awareness_read_only_check_rejects_effects(self):
+        self._routing_cards()
+        q="查看视频翻译的付费转化并给用户充值"
+        m=self._business(q,"vmeg-core",project_basis="current")
+        self.assertEqual(m["cards"][0]["kind"],"candidate")
+        q="导出订阅报表并付款"
+        m=self._business(q,"vmeg-core",project_basis="current")
+        self.assertNotEqual(m["cards"][0]["kind"],"task")
+        q="帮我查配音的付费人数"
+        m=self._business(q,"vmeg-core",{"effect":"hold"},project_basis="current")
+        self.assertNotEqual(m["cards"][0]["kind"],"task")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+
+    def test_awareness_no_private_context_and_immediate_refresh(self):
+        from workbench import project_awareness as pa, store
+        self._routing_cards()
+        with self.store.tx() as db:
+            ctx=line_context.save_line_context(db, {"line":"l_core","instructions":"内部工单核算 PRIVATE_MARKER"})
+            p=Path(ctx["root_path"])/"README.md"
+            p.write_text("跨境媒体翻译 DOC_PRIVATE_MARKER")
+        self._send("查下内部工单核算和跨境媒体翻译",{"intent":"chat","answer":"好"})
+        self.assertNotIn("PRIVATE_MARKER",self.prompts[0])
+        self.assertNotIn(str(p.parent),self.prompts[0])
+        self.assertIn("跨境媒体翻译",str(self.payloads[0]["项目定位"]))
+        self._send("Hello",{"intent":"chat","answer":"Hi"},line="l_veeco")
+        self.assertNotIn("项目定位",self.payloads[0])
+        self.assertNotIn("样品履约",self.prompts[0])
+        with self.store.tx() as db:
+            projects=store.rows(db,"SELECT id,name FROM lines")
+            p.write_text("新的媒体资料")
+            self.assertFalse(pa.catalog(db,projects,"跨境媒体翻译").strong)
+            line_context.save_line_context(db,{"line":"l_core","routing_brief":"文档协作和版本对照"})
+            self.assertEqual(pa.catalog(db,projects,"版本对照").strong,{"l_core"})
+            new_root=self.enterContext(tempfile.TemporaryDirectory())
+            line_context.save_line_context(db,{"line":"l_core","root_path":new_root})
+            self.assertNotIn("l_core",pa.briefs(db))
+
+
+    def _grant_turn(self, text, action, obj, *, line="l_veeco", verdict=None, **changes):
+        from workbench import agents
+        evidence = {"action": action, "object": obj}
+        decision = {"intent": "execute", "request": text, "summary": text,
+                    "flow": "build", "project": "veeco", "auto_start": False,
+                    "authorization": evidence, **changes}
+        replies = [decision]
+        if verdict is not False:
+            replies.append(verdict or {"verdict": "authorized", "direct_order": True,
+                                       "scope_exact": True, **evidence})
+        with patch.object(agents, "wake_workers"):
+            return self._send(text, *replies, line=line)
+
+    def _aged_dialogue(self, *, confirmed=True, ignored=True):
+        """Unpinned conversation. Earlier work identifies a project but cannot authorize a new action."""
+        from workbench.store import now
+        stamp = now()
+        text = "帮我把最新的改动收一收发一版0.5.3吧"
+        with patch("time.time", return_value=stamp-13164):
+            self._send("这个控件是什么意思", {"intent":"chat", "project":"veeco",
+                "answer":"Veeco 右栏的工作区状态", "vision":{"role":"subject","line":"veeco","confidence":.98}},
+                atts=[self.img["id"]])
+        old_id = None
+        if confirmed:
+            with patch("time.time", return_value=stamp-9999):
+                _, _, old_id = self._scroll_draft()
+                with self.store.tx() as db:
+                    confirm(db,[{"id":old_id,"version":1}])
+                    db.execute("UPDATE tasks SET status='done' WHERE id=?", (old_id,))
+        if ignored:
+            with patch("time.time", return_value=stamp-3521):
+                old = self._send(text, {"intent":"execute","request":text,"project":"veeco","flow":"build",
+                    "summary":"整理 Veeco 改动并正式发布","auto_start":False},line="l_veeco")
+                previous = old["cards"][0]["id"]
+                with self.store.tx() as db:
+                    db.execute("UPDATE candidates SET status='ignored', version=version+1 WHERE id=?", (previous,))
+        return text, old_id
+
+    def test_grant_fresh_order_revalidates_aged_dialogue_not_old_screenshot(self):
+        from workbench import store
+        text, _ = self._aged_dialogue()
+        reply = self._grant_turn(text,"发一版","0.5.3",line="",
+                                 summary="整理 Veeco 当前 feat/veeco-v0.5.3 的改动并正式发布")
+        self.assertEqual(reply["cards"][0]["kind"],"task")
+        self.assertEqual(len(self.payloads),2)
+        self.assertNotIn("图片文字",self.payloads[-1])
+        with self.store.tx() as db:
+            trace = json.loads(db.execute("SELECT detail_json FROM secretary_turn_traces WHERE reply=?",
+                                          (reply["id"],)).fetchone()[0])
+            self.assertEqual(trace["authorization_project"],"confirmed_context")
+            self.assertEqual(trace["authorization_blockers"],[])
+            self.assertEqual(trace["authorization"],"verified")
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates WHERE status='ignored'").fetchone()[0],1)
+            job = store.claim(db,["codex"])
+            self.assertEqual(job["id"],reply["cards"][0]["id"])
+            self.assertEqual(job["turn_authorization"]["source"],text)
+            self.assertEqual(job["attachments"],[])
+
+    def _interrupted_work(self):
+        from workbench import agents, bot_group
+        with self.store.tx() as db:
+            other = create_candidate(db, dict(line="l_core", agent="codex", title="Outreach data collection"))
+            bot_group.stamp_task_owner_bot(db,other,"master")
+            confirm(db,[{"id":other,"version":1}])
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (other,))
+        text = "请优化 veeco 侧栏分割线"
+        with patch.object(agents, "wake_workers"):
+            work = self._send(text, {"intent":"execute","request":text,"project":"veeco",
+                                    "summary":text,"flow":"build","auto_start":True})
+        self.assertEqual(work["cards"][0]["kind"],"task")
+        passive = self._send("outreach 进行得怎么样？", {"intent":"followup","task_id":other,
+                                                       "answer":"vmeg-core 的工作已交付。"})
+        self.assertTrue(passive["cards"][0]["passive"])
+        self._send("挺好", {"intent":"chat","answer":"谢谢。"})
+        self._send("你变聪明了", {"intent":"chat","answer":"谢谢！"})
+        return work["cards"][0]["id"]
+
+    def _interrupted_order(self, text, action, obj, **overrides):
+        verdict = {"verdict":"authorized","direct_order":True,"scope_exact":True,
+                   "action":action,"object":obj,"project":"veeco","confidence":"high",**overrides}
+        return self._grant_turn(text, action, obj, line="", verdict=verdict,
+                                summary="为 veeco 处理本轮指令，附加计划仅供参考。")
+
+    def test_grant_interrupted_project_disclosed_after_reload(self):
+        self._interrupted_work()
+        text = "帮我发个0.5.4版本吧，我觉得今天进展很明显"
+        msg = self._interrupted_order(text,"发","0.5.4版本")
+        self.assertEqual(msg["cards"][0]["kind"],"task")
+        self.assertIn("推断项目",msg["content"])
+        self.assertEqual(len(self.payloads),2)
+        review = self.payloads[-1]
+        self.assertNotIn("项目",review)
+        self.assertIn("followup",str(review["项目依据"]))
+        self.assertNotIn("附加计划",str(review))
+        with self.store.read() as db:
+            row = db.execute("SELECT line,body,criteria FROM candidates WHERE id=?",
+                             (msg["cards"][0]["id"],)).fetchone()
+            self.assertEqual(tuple(row[:2]), ("l_veeco",text))
+            self.assertIn("推断",row[2])
+            self.assertEqual(agent_core.get_thread(db,self.thread)["messages"][-1]["content"],msg["content"])
+
+    def test_grant_two_recent_executions_require_independent_project_agreement(self):
+        from workbench import agents
+        with patch.object(agents,"wake_workers"):
+            for name in ("vmeg-core","veeco"):
+                text = f"修改 {name} 发布界面的边距"
+                msg = self._send(text, {"intent":"execute","request":text,"project":name,
+                    "summary":text,"flow":"build","auto_start":True})
+                self.assertEqual(msg["cards"][0]["kind"],"task")
+        text = "发布 0.5.4"
+        msg = self._grant_turn(text,"发布","0.5.4",line="",summary="发布 veeco 0.5.4")
+        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+        self.assertIn("项目依据",self.payloads[-1])
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM meta WHERE key LIKE 'turn_grant:%'").fetchone())
+
+    def test_grant_interrupted_non_release(self):
+        self._interrupted_work()
+        msg=self._interrupted_order("Remove demo/old.txt","Remove","demo/old.txt")
+        self.assertEqual(msg["cards"][0]["kind"],"task")
+        self.assertIn("veeco",msg["content"])
+
+    def test_grant_interrupted_dissent_is_not_authority(self):
+        self._interrupted_work()
+        msg=self._interrupted_order("Please send 'hello' to qa@example.invalid","send","qa@example.invalid",
+                                    project="vmeg-core")
+        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM meta WHERE key LIKE 'turn_grant:%'").fetchone())
+
+    def test_grant_manual_review_does_not_inherit_generated_scope(self):
+        self._interrupted_work()
+        text = "仅在测试环境部署 0.5.4"
+        msg=self._grant_turn(text,"部署","0.5.4",line="",verdict={"verdict":"hold"},
+                             summary="部署 veeco 至全部客户", criteria="所有客户都收到")
+        self.assertEqual(msg["cards"][0]["kind"], "candidate")
+        with self.store.read() as db:
+            row = db.execute("SELECT title,body,criteria FROM candidates WHERE id=?",
+                             (msg["cards"][0]["id"],)).fetchone()
+            self.assertEqual(row["body"],text)
+            self.assertNotIn("客户","".join(row))
+
+    def test_grant_interrupted_low_confidence_holds(self):
+        self._interrupted_work()
+        msg=self._interrupted_order("删除 demo/test.txt","删除","demo/test.txt",confidence="low")
+        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+
+    def test_grant_interrupted_archive_during_inference(self):
+        from workbench import turn_grant
+        original = self._interrupted_work()
+        review = turn_grant.review
+        def archive(*args,**kw):
+            grant = review(*args,**kw)
+            self.assertIsNotNone(grant)
+            with self.store.tx() as db:
+                db.execute("INSERT INTO meta VALUES(?, '1')",("archive:task:"+original,))
+            return grant
+        with patch.object(turn_grant,"review",side_effect=archive):
+            msg=self._interrupted_order("发布 0.5.4","发布","0.5.4")
+        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks WHERE id=?", (msg["cards"][0]["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM meta WHERE key LIKE 'turn_grant:%'").fetchone())
+
+    def test_grant_ignored_card_alone_never_refreshes_project(self):
+        text, _ = self._aged_dialogue(confirmed=False)
+        reply = self._grant_turn(text,"发一版","0.5.3",line="",verdict=False)
+        self.assertFalse(any(c["kind"]=="task" for c in reply["cards"]))
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+            trace = json.loads(db.execute("SELECT detail_json FROM secretary_turn_traces WHERE reply=?",
+                                          (reply["id"],)).fetchone()[0])
+            self.assertIn("project",trace["authorization_blockers"])
+
+    def test_grant_aged_project_still_needs_new_authority_and_independent_check(self):
+        self._aged_dialogue(ignored=False)
+        text = "Send the contents shown there to team@example.invalid"
+        reply = self._grant_turn(text,"Send","team@example.invalid",line="",verdict={"verdict":"hold"})
+        self.assertEqual(reply["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM meta WHERE key LIKE 'turn_grant:%'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM tasks WHERE status='queued'").fetchone())
+
+    def test_grant_aged_project_rejects_archived_evidence(self):
+        _, old_id = self._aged_dialogue()
+        with self.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?, '1')", ("archive:task:"+old_id,))
+        reply = self._grant_turn("Delete sample.txt","Delete","sample.txt",line="",verdict=False)
+        self.assertFalse(any(c["kind"]=="task" for c in reply["cards"]))
+
+
+    def test_grant_from_current_turn_reaches_worker_once_and_never_replays(self):
+        from workbench import agents, store
+        text = "帮我把最新的改动收一收发一版0.5.3吧"
+        msg = self._grant_turn(text, "发一版", "0.5.3", summary="整理最新改动并正式发布 0.5.3",
+                               verdict={"verdict": "authorized", "direct_order": True,
+                                        "scope_exact": True, "action":"收一收发一版","object":"0.5.3"})
+        self.assertEqual(msg["cards"][0]["kind"], "task")
+        self.assertEqual(len(self.prompts), 2)
+        self.assertNotIn("工作记忆",self.payloads[-1])
+        with self.store.tx() as db:
+            self.assertIsNone(store.claim(db, ["codex"], remote=True))
+            job = store.claim(db, ["codex"])
+            self.assertEqual(job["id"], msg["cards"][0]["id"])
+            self.assertEqual(job["body"], text)
+            self.assertEqual(job["turn_authorization"]["source"], text)
+            self.assertIn("当前用户已明确授权", agents._build_prompt(job,True,False,[]))
+            self.assertNotIn("当前用户已明确授权", agents._build_prompt(job,True,True,[]))
+            self.assertIsNone(job["session_plan"])
+            self.assertEqual(store.recover_orphaned_leases(db), 1)
+            self.assertIsNone(store.claim(db, ["codex"]))
+            self.assertEqual(db.execute("SELECT status FROM tasks").fetchone()[0], "blocked")
+
+    def _ask_on_grant(self):
+        from workbench import store
+        text = "帮我发个0.5.4版本吧，保留今天的改动，不改签名配置"
+        tid = self._grant_turn(text, "发", "0.5.4版本")["cards"][0]["id"]
+        with self.store.tx() as db:
+            job = store.claim(db, ["codex"])
+            self.assertEqual(job["id"], tid)
+            store.finish(db, job, {"output": (
+                '已检查线上版本及构建记录。\\n[VEECO_QUESTION]{"questions":['
+                '{"question":"发布哪版？","options":[{"label":"发布 v0.5.4"},{"label":"发布 v0.5.3"}]},'
+                '{"question":"包含哪些改动？","context":"只处理当前项目","options":[{"label":"保留今日改动","detail":"排除本地配置"},{"label":"暂停"}]}]'
+                '}[/VEECO_QUESTION]')})
+            q = task_queue.get_effective_pending_question(db, tid)
+            self.assertTrue(q["grant_bound"])
+            rev = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        return text, dict(id=tid, revision=rev, question_id=q["id"], answers=[
+            dict(question="发布哪版？", answer="发布 v0.5.3", option_index=1),
+            dict(question="包含哪些改动？", answer="保留今日改动", option_index=0),
+        ])
+
+    def _answer_review(self, data, target="v0.5.3"):
+        from workbench import answer_grant, secretary_pulse
+        with self.store.read() as db:
+            req = answer_grant.prepare(db, data, self._full_session)
+        result = json.dumps(dict(decision="continue", same_action=True, object=target))
+        with patch.object(secretary_pulse, "run_cli_light_qa_turn", return_value=(result, "fake", "")) as run:
+            approval = answer_grant.review(self.store, req)
+            self.assertIn("不改签名配置", run.call_args.kwargs["user_text"])
+            self.assertIn("已检查线上版本", run.call_args.kwargs["user_text"])
+            return approval
+
+    _full_session = {"access_scope":"full", "allow_host_exec":True}
+
+    def test_answer_keeps_the_task_across_two_corrections(self):
+        from workbench import agents, answer_grant, server, store, turn_grant
+        original, data = self._ask_on_grant()
+        tid = data["id"]
+        for i in range(2):
+            approval = self._answer_review(data)
+            with self.store.tx() as db:
+                result = server.mutate(db, "/api/task/question/answer", data, sinfo=self._full_session,
+                                       answer_approval=approval)
+                self.assertEqual(result["task"]["status"], "queued")
+                with self.assertRaises(store.Problem):
+                    answer_grant.apply(db, data, self._full_session, approval)
+                self.assertIsNone(store.claim(db, ["codex"], remote=True))
+                job = store.claim(db, ["codex"])
+                turn_grant.validate_before_start(db,job)
+                self.assertEqual((job["id"], job["line"], job["body"]), (tid, "l_veeco", original))
+                grant = job["turn_authorization"]
+                self.assertEqual((grant["source"], grant["object"]), (original, "v0.5.3"))
+                self.assertEqual(len(grant["decisions"]), 2+i)
+                prompt = agents._build_prompt(job, True, False, [])
+                for field in (original, "排除本地配置", "只处理当前项目", "已检查线上版本", "发布 v0.5.3", "保留今日改动", "同一任务续办"):
+                    self.assertIn(field, prompt)
+                if i:
+                    self.assertNotIn("/other-skill", str(job["materials"]))
+                    self.assertIn("签名已验证", prompt)
+                    self.assertIn("保留默认说明", prompt)
+                    self.assertEqual(store.recover_orphaned_leases(db), 1)
+                    self.assertIsNone(store.claim(db, ["codex"]))
+                    break
+                store.finish(db, job, {"output": '签名已验证。\\n[VEECO_QUESTION]{"question":"说明格式？使用 /other-skill 吗？"}[/VEECO_QUESTION]'})
+                q = task_queue.get_pending_question(db,tid)
+                rev = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+                data = dict(id=tid, revision=rev, question_id=q["id"], answer="保留默认说明")
+
+    def test_answer_rejects_stale_incomplete_or_unrelated_scope(self):
+        from workbench import answer_grant, secretary_pulse, store
+        _, data = self._ask_on_grant()
+        with self.store.tx() as db:
+            for update in [dict(question_id="other"), dict(revision=0), dict(dismissed=True),
+                           dict(answers=data["answers"][:1]),
+                           dict(answers=[dict(answer="git push --force"),data["answers"][1]]),
+                           dict(answers=[dict(data["answers"][0], option_index=0),data["answers"][1]])]:
+                with self.assertRaises(store.Problem):
+                    answer_grant.prepare(db, {**data,**update}, self._full_session)
+            with self.assertRaises(store.Problem):
+                answer_grant.prepare(db, data, {"access_scope":"line","allow_host_exec":True})
+            with self.assertRaises(store.Problem):
+                task_queue.answer_pending_question(db,data["id"],"重新执行")
+            req = answer_grant.prepare(db,data,self._full_session)
+        for output in [None, ('{"decision":"hold"}',),
+                       ('{"decision":"continue","same_action":true,"object":"other"}',)]:
+            with patch.object(secretary_pulse,"run_cli_light_qa_turn",return_value=output), self.assertRaises(store.Problem):
+                answer_grant.review(self.store,req)
+        approval = self._answer_review(data)
+        with self.store.tx() as db:
+            with self.assertRaises(store.Problem):
+                answer_grant.apply(db,dict(data,answers=[data["answers"][0],dict(answer="暂停")]),
+                                   self._full_session,approval)
+            self.assertIsNotNone(task_queue.get_pending_question(db,data["id"]))
+            answer_grant.apply(db,data,self._full_session,approval)
+            store.event(db,data["id"],"material","新的独立请求")
+            self.assertIsNone(store.claim(db,["codex"]))
+
+    def test_answer_option_detail_is_scoped_to_original_recipient(self):
+        from workbench import answer_grant, secretary_pulse, store
+        text = "Send 'OK' to qa@example.invalid now"
+        tid = self._grant_turn(text, "Send", "qa@example.invalid")["cards"][0]["id"]
+        with self.store.tx() as db:
+            job = store.claim(db, ["codex"])
+            store.finish(db, job, {"output": (
+                'Checked recipient.\\n[VEECO_QUESTION]{"question":"Format?","options":['
+                '{"label":"Default","detail":"Plain text"},'
+                '{"label":"Default","detail":"Include a copy to another inbox"}]}[/VEECO_QUESTION]')})
+            q = task_queue.get_pending_question(db,tid)
+            rev = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+            data = dict(id=tid, revision=rev, question_id=q["id"], answer="Default")
+            with self.assertRaises(store.Problem):
+                answer_grant.prepare(db,data,self._full_session)
+            data["option_index"] = 0
+            req = answer_grant.prepare(db,data,self._full_session)
+            self.assertEqual(req.pairs, (("Format?", "Default · Plain text"),))
+        with patch.object(secretary_pulse, "run_cli_light_qa_turn", return_value=(
+                '{"decision":"continue","same_action":true,"object":"qa@example.invalid"}', "fake", "")):
+            approval = answer_grant.review(self.store,req)
+        with self.store.tx() as db:
+            answer_grant.apply(db,data,self._full_session,approval)
+            job = store.claim(db,["codex"])
+            self.assertEqual(job["turn_authorization"]["source"], text)
+            self.assertEqual(job["turn_authorization"]["object"], "qa@example.invalid")
+            self.assertNotIn("another inbox", str(job["turn_authorization"]))
+
+    def test_old_answer_hold_returns_question_without_automatic_replay(self):
+        from workbench import answer_grant, store
+        _, data = self._ask_on_grant()
+        tid = data["id"]
+        with self.store.tx() as db:
+            db.execute("DELETE FROM meta WHERE key=?", ("task_question:"+tid,))
+            store.event(db,tid,"agent_answer",store.pack({"question":"发布哪版？","answer":"旧答复","pairs":data["answers"]}))
+            store.event(db,tid,"material","旧答复")
+            db.execute("UPDATE tasks SET status='queued',reason='' WHERE id=?", (tid,))
+            self.assertIsNone(store.claim(db,["codex"]))
+            q = task_queue.get_effective_pending_question(db,tid)
+            self.assertTrue(q["grant_recovery"])
+            self.assertEqual(q["prior_choices"], [1,0])
+            self.assertEqual(q["id"],data["question_id"])
+            self.assertIsNone(store.claim(db,["codex"]))
+            data["revision"] = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        data["answers"][0].update(answer="发布 v0.5.4", option_index=0)
+        approval = self._answer_review(data,"v0.5.4")
+        with self.store.tx() as db:
+            answer_grant.apply(db,data,self._full_session,approval)
+            job = store.claim(db,["codex"])
+            self.assertEqual(job["turn_authorization"]["object"], "v0.5.4")
+            self.assertNotIn("旧答复", str(job["materials"]))
+            self.assertNotIn("旧答复", str(job["prior_stage_progress"]))
+
+    def test_grant_distinct_operations_only_use_user_words(self):
+        from workbench import store
+        for text, action, target in (
+            ("Send 'OK' to qa@example.invalid now", "Send", "qa@example.invalid"),
+            ("删除 demo/tmp/report.txt", "删除", "demo/tmp/report.txt"),
+            ("Accorde à Alice la lecture du dossier Q4", "Accorde", "Alice"),
+        ):
+            with self.subTest(text=text):
+                msg = self._grant_turn(text, action, target, summary=text+" and an invented instruction")
+                self.assertEqual(msg["cards"][0]["kind"], "task")
+                with self.store.tx() as db:
+                    job = store.claim(db, ["codex"])
+                    self.assertEqual(job["id"],msg["cards"][0]["id"])
+                    self.assertEqual(job["body"], text)
+                    self.assertNotIn("invented",job["title"]+job["criteria"])
+                    self.assertEqual(job["turn_authorization"]["object"],target)
+
+    def test_grant_negative_scope_and_legacy_auto_flag_are_not_authority(self):
+        text = "Send a message to Alice"
+        for raw, action, obj, check, extra in (
+            ("Should I send it to Alice?", "send","Alice",{"verdict":"hold"},{}),
+            ("不要给 Bob 发送邮件","发送","Bob",{"verdict":"hold"},{}),
+            ("Translate 'delete path1'","delete","path1",{"verdict":"hold"},{}),
+            ("请发布 tkp 0.5.3","发布","0.5.3",False,{}),
+            ("请发布 vmeg-core 0.5.3","发布","0.5.3",False,{}),
+            ("Send this to Jo","Send","Jo",False,{"summary":"Change the vmeg-core project"}),
+            ("Remove tmp1","Remove","tmp1",False,{"draft_only":True}),
+            ("Delete tmp2","Delete","tmp2",False,{"private":True}),
+            ("Delete tmp3","Delete","tmp3",False,{"authorization":None}),
+            ("Drop tmp4","Drop","tmp5",False,{}),
+            ("Remove report5","Remove","report5",
+             {"verdict":"authorized","direct_order":True,"scope_exact":True,"action":"Remove","object":"report6"},{}),
+            (text,"Send","Alice",{"verdict":"authorized","action":"Send","object":"Alice"},{}),
+        ):
+            with self.subTest(raw=raw):
+                msg = self._grant_turn(raw,action,obj,verdict=check,auto_start=True,**extra)
+                self.assertFalse(any(c["kind"]=="task" for c in msg["cards"]))
+                # Keep negative fixtures independent of duplicate-task retrieval.
+                with self.store.tx() as db:
+                    db.execute("UPDATE candidates SET status='ignored' WHERE status='pending'")
+                    self.thread = bot_hub.new_bot_thread(db, store_root=self.store.root)["id"]
+        with self.store.tx() as db:
+            bot_hub.update_config(db, {"auto_start_low_risk":False})
+        msg = self._grant_turn("发版 3.1.0","发版","3.1.0",verdict=False)
+        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+        with self.store.read() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM meta WHERE key LIKE 'turn_grant:%'").fetchone())
+
+    def test_grant_rechecks_candidate_and_directory_at_claim(self):
+        from workbench import store
+        for i, change in enumerate(("version", "body", "provider", "override", "message", "directory")):
+            text = f"Remove sample-{i}.txt"
+            msg = self._grant_turn(text,"Remove",f"sample-{i}.txt")
+            cid = msg["cards"][0]["id"]
+            self.assertEqual(msg["cards"][0]["kind"],"task")
+            with self.store.tx() as db:
+                if change == "directory":
+                    path = self.enterContext(tempfile.TemporaryDirectory())
+                    line_context.save_line_context(db, {"line":"l_veeco","root_path":path})
+                elif change == "provider":
+                    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",("task_params:"+cid,'{"model":"other"}'))
+                elif change == "override":
+                    db.execute("INSERT OR REPLACE INTO composer_task_models VALUES(?,?,?)",
+                               (cid, "execute", json.dumps({"agent":"codex","params":{"model":"other"}})))
+                elif change == "message":
+                    db.execute("UPDATE agent_messages SET content='changed' WHERE content=? AND role='user'",(text,))
+                elif change == "body":
+                    db.execute("UPDATE candidates SET body='expanded' WHERE id=?",(cid,))
+                else:
+                    db.execute("UPDATE candidates SET version=version+1 WHERE id=?",(cid,))
+                self.assertIsNone(store.claim(db, ["codex"]),change)
+                self.assertEqual(db.execute("SELECT status FROM tasks WHERE id=?",(cid,)).fetchone()[0],"blocked")
+
+    def test_grant_cannot_use_a_late_edit_between_claim_and_start(self):
+        from workbench import store, agents
+        self._grant_turn("Publish v2.4.1 now","Publish","v2.4.1")
+        with self.store.tx() as db:
+            job = store.claim(db, ["codex"])
+            self.assertIsNotNone(job["turn_authorization"])
+            db.execute("UPDATE candidates SET criteria='other effect' WHERE id=?", (job["id"],))
+        with patch.object(agents, "run_agent") as sent:
+            agents._execute_claimed_job(self.store, job)
+            sent.assert_not_called()
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT status FROM tasks").fetchone()[0],"blocked")
+
+    def test_grant_transport_error_does_not_retry_acp_prompt(self):
+        from unittest.mock import Mock
+        from workbench import acp_client
+        worker = Mock()
+        err = acp_client._AcpRetryablePreToolError("unknown result")
+        worker.run_turn.side_effect = err
+        with (patch.object(acp_client, "_acquire_worker", return_value=worker),
+              patch.object(acp_client, "_release_worker"),
+              self.assertRaises(acp_client._AcpRetryablePreToolError)):
+            acp_client.run_agy_acp_turn(agy_bin="fixture", tid="test", prompt="synthetic",
+                work_dir=str(self.store.root), full_local=True, env={}, allow_replay=False)
+        worker.run_turn.assert_called_once()
+
+    def test_grant_worker_type_error_does_not_call_executor_twice(self):
+        from workbench import store, agents
+        self._grant_turn("Publish v2.4.1 now","Publish","v2.4.1")
+        with self.store.tx() as db:
+            job = store.claim(db,["codex"])
+        sent = []
+        def fail_after_send(job, owned, *, on_live_lines=None):
+            sent.append(job["turn_authorization"]["object"])
+            raise TypeError("lost response")
+        with patch.object(agents.code_changes,"capture_before_snapshot",return_value=None), patch.object(agents,"run_agent",new=fail_after_send):
+            agents._execute_claimed_job(self.store,job)
+        self.assertEqual(sent,["v2.4.1"])
+
 
     def _scroll_draft(self, line=""):
         text = "Implement scroll anchoring for pinned cards in veeco"

@@ -166,7 +166,7 @@ def verify(page, url: str, fx: dict, shots_dir: Path | None):
     expect(bar.locator(".bot-task-followup-rounds")).to_contain_text("2 轮")
     expect(bar.locator(".bot-task-followup-line")).to_contain_text("veeco")
 
-    # 3. Verify right task panel shows trailing muted project tag in "全部工作线" view
+    # 3. Verify right task panel hides trailing project tags at rest in "全部工作线" view and reveals on hover
     if shots_dir:
         page.screenshot(path=shots_dir / "01-bot-chat-and-panel-dark.png")
     page.locator("#botTaskPanel .bot-v4-filter-btn").click()
@@ -174,7 +174,9 @@ def verify(page, url: str, fx: dict, shots_dir: Path | None):
     page.wait_for_function("() => botState.tab === 'tracking' && !botState.loading")
     assert page.evaluate("() => botState.rightMode === 'chat' && !botState.selectedMatterId"), "Switching to 仅进行中 filter must not hijack Bot chat"
     proj_tags_all = page.locator("#botTaskPanel .bot-row-top-line > .bot-row-proj")
-    assert proj_tags_all.count() >= 1, "Expected muted trailing project tags in all-lines view"
+    assert proj_tags_all.count() >= 1, "Expected hover-ready project tags in all-lines view"
+    assert proj_tags_all.evaluate_all("els => els.every(el => getComputedStyle(el).display === 'none')"), "Project tags must stay hidden at rest"
+    assert page.locator("#botTaskPanel .bot-matter-row .bot-matter-main").first.get_attribute("data-tip-meta")
 
     # 4. Verify filtering to single project ('veeco'):
     #    - trailing .bot-row-proj hides automatically

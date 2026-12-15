@@ -1017,6 +1017,16 @@ def execute_workspace_pulse(
         scope_label = f"此 Bot 在「{scope_label}」中" if scope_line else "此 Bot 当前"
     lead_clauses: list[str] = []
     cards: list[dict[str, Any]] = []
+    continuing = {}
+    if store_root and ("running" in slots or "deliverables" in slots):
+        from . import task_background
+        for tid, info in task_background.task_evidence(db, store_root).items():
+            if owned is not None and tid not in owned.items:
+                continue
+            if scope_line and info["line"] != scope_line:
+                continue
+            if info["turn_status"] == "done":
+                continuing[tid] = info["状态"] if info["active"] else ""
     if "running" in slots:
         # A point-in-time answer. The linked task cards may advance after this message.
         labels = {"running": "正在执行", "queued": "排队中", "publishing": "正在交付",
@@ -1030,6 +1040,11 @@ def execute_workspace_pulse(
                              AND NOT (t.status='waiting' AND t.reason IN ('plan_confirm','agent_question'))
                              AND NOT EXISTS (SELECT 1 FROM meta WHERE key='archive:task:' || t.id)
                              ORDER BY t.status='running' DESC,t.updated DESC""", (scope_line, scope_line))
+        for tid, label in continuing.items():
+            if not label:
+                continue
+            labels[label] = label
+            active.append({"id":tid, "status":label})
         counts = [f"{sum(t['status']==key for t in active)} 项{label}" for key, label in labels.items()
                   if any(t["status"] == key for t in active)]
         summary = "，".join(counts) or "暂无进行中的任务"
@@ -1081,7 +1096,7 @@ def execute_workspace_pulse(
                 lid = item["line"]
                 pending_cands_by_line[lid] = pending_cands_by_line.get(lid, 0) + 1
         line_rows = [r for r in line_rows if r["id"] in visible_lines]
-        recent_done_rows = [t for t in owned.items.values() if t["status"] == "done"][:3]
+        recent_done_rows = [t for t in owned.items.values() if t["status"] == "done" and t["id"] not in continuing][:3]
     else:
         if "decisions" not in slots:
             try:
@@ -1104,8 +1119,10 @@ def execute_workspace_pulse(
             recent_done_rows = rows(
                 db,
                 "SELECT t.id, t.line, t.updated, c.title, c.flow FROM tasks t JOIN candidates c ON c.id=t.id "
-                "WHERE t.status='done' AND (?='' OR t.line=?) ORDER BY t.updated DESC LIMIT 3",
-                (scope_line, scope_line),
+                "WHERE t.status='done' AND (?='' OR t.line=?) "
+                "AND NOT EXISTS (SELECT 1 FROM meta WHERE key='archive:task:'||t.id) "
+                "ORDER BY t.updated DESC LIMIT ?",
+                (scope_line, scope_line, 3 + len(continuing)),
             )
 
     # First compute normalized goals (shared input for today/projects collectors)
@@ -1232,6 +1249,7 @@ def execute_workspace_pulse(
         })
 
     if "deliverables" in slots:
+        recent_done_rows = [r for r in recent_done_rows if r["id"] not in continuing]
         if recent_done_rows:
             lead_clauses.append(
                 "最近已完成交付："
@@ -1389,6 +1407,7 @@ def run_cli_light_qa_turn(
     system_prompt: str = "",
     image_paths: list[str] | None = None,
     timeout_sec: float = 18.0,
+    fast_text: bool = False,
 ) -> tuple[str, str, str] | None:
     """Execute a fast, zero-tool, lowest-thinking single conversational turn on the bound CLI engine.
 
@@ -1467,7 +1486,7 @@ def run_cli_light_qa_turn(
         deadline,
         lambda: _light_transport(
             store.root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths,
-            model_params=model_params, state_out=transport_state,
+            model_params=model_params, state_out=transport_state, fast_text=fast_text,
         ),
         state_out=transport_state,
     )
@@ -1496,7 +1515,7 @@ def _unwrap_single_json_fence(raw: str) -> str:
     return s
 
 
-def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None):
+def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None, fast_text: bool = False):
     from . import line_routing, providers
 
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
@@ -1577,6 +1596,9 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                     image_blocks.append({"type": "image", "mimeType": mime, "data": b64})
             except OSError:
                 continue
+        # Never downgrade a visual question to an incomplete or text-only request.
+        if image_paths and len(image_blocks) != len(image_paths[:3]):
+            return None
         if acp_client.is_agy_acp_enabled():
             try:
                 acp_res = acp_client.run_agy_acp_turn(
@@ -1589,7 +1611,7 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                     model=eff_agy_model,
                     effort="low",
                     lane="quick",
-                    prefer_fast_model=False,
+                    prefer_fast_model=fast_text,
                     no_tools=True,
                     image_blocks=image_blocks or None,
                     max_wall=_remaining(deadline),
@@ -1607,6 +1629,8 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
                 if state_out is not None and _is_timeout_exc(exc):
                     state_out["result"] = "timeout"
                 return None
+        if image_blocks:
+            return None  # The compatibility CLI below cannot attach image blocks.
         timeout_sec = _remaining(deadline)
         cmd = [bin_path, "--sandbox", "--disable-slash-commands", "--effort", "low", "--print-timeout", f"{int(max(5, timeout_sec))}s"]
         if low_model:

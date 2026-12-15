@@ -155,8 +155,8 @@ def fixture_response(case, context, phase):
         vote = {"intent":"inspect","project":name,"relation":rel,"path":"messages.js"}
         if action=="read":
             vote["scope"] = "single"
-        if action=="offer_read" and case.get("screen_title"):
-            vote["vision"] = {"line":name,"confidence":0.95,"evidence":case["screen_title"]}
+        if action in ("read", "offer_read") and case.get("screen_title"):
+            vote["vision"] = {"line": name, "confidence": 0.95, "evidence": case["screen_title"]}
     elif action == "select":
         vote = {"intent":"select","project":name,"request":text,"choice":list(PROJECTS).index(name)+1}
     elif action == "append":

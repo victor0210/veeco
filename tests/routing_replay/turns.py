@@ -175,7 +175,7 @@ CASES = [
     Case("T06", "过期提议不能凭 yes 读项目", "仅对话", partial(conversation, expire=True)),
     Case("T07", "已确认后同项目新截图继续只读核查", "核查 Alpha",
          partial(conversation, followup="那这张图的消息样式呢？", ocr="Alpha 工作台")),
-    Case("T08", "改问新项目的截图不继承旧项目读取权限", "询问项目",
+    Case("T08", "改问新项目的清晰截图可直接切换目标核查", "核查 Bravo",
          partial(conversation, followup="另一个项目的样式呢？", ocr="Bravo 控制台", target="Bravo", relation="new")),
     Case("T09", "同一核查紧接着追问具体组件", "核查 Alpha",
          partial(conversation, followup="刚才那个组件也帮我查一下")),

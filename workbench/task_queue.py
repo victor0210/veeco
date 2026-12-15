@@ -632,6 +632,10 @@ def get_effective_pending_question(db, tid: str, task_row: dict | None = None) -
     reason = str(t.get("reason") or "").strip()
     if not reason:
         return None
+    from . import answer_grant
+    recovery = answer_grant.recovery_question(db,t)
+    if recovery:
+        return recovery
     has_review_reject = bool(_REVIEW_REASON_HINT_RE.search(reason))
     if not has_review_reject:
         last_reset = db.execute(
@@ -720,6 +724,9 @@ def answer_pending_question(
     q = get_effective_pending_question(db, tid, task_row=t)
     if not q:
         raise Problem("当前任务没有待回答的提问卡片", 409)
+    if q.get("kind") == "question" and db.execute(
+        "SELECT 1 FROM meta WHERE key=?", ("turn_grant:"+tid,)).fetchone():
+        raise Problem("这项操作需要核对本轮答复，请从原任务的提问卡提交。",409)
     q_items = q.get("questions") if isinstance(q.get("questions"), list) and q.get("questions") else [
         {"question": q["question"], "options": q.get("options") or []}
     ]

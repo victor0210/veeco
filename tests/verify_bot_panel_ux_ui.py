@@ -195,6 +195,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     perRowGlyphCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-glyph').length,
                     perRowProjSublineCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-body > .bot-row-proj').length,
                     perRowInlineProjCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj').length,
+                    perRowVisibleProjCount: Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj')).filter(el => getComputedStyle(el).display !== 'none').length,
                     metas,
                     rowHeight: r0 ? r0.height : 0,
                     rowPitch: (r0 && r1) ? (r1.top - r0.top) : 0,
@@ -213,7 +214,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert row_audit["rowCount"] >= 4, f"Expected >= 4 seeded rows: {row_audit}"
                 assert row_audit["perRowGlyphCount"] == 0, f"Per-row status glyph must be removed: {row_audit}"
                 assert row_audit["perRowProjSublineCount"] == 0, f"Per-row project sub-line must be removed: {row_audit}"
-                assert row_audit["perRowInlineProjCount"] >= 1, f"All-lines view should show inline muted trailing project tag: {row_audit}"
+                assert row_audit["perRowInlineProjCount"] >= 1, f"All-lines view should include inline project tag for hover reveal: {row_audit}"
+                assert row_audit["perRowVisibleProjCount"] == 0, f"Inline project tag must remain hidden at rest: {row_audit}"
                 assert "待验收" not in row_audit["metas"], f"Redundant '待验收' meta must be hidden: {row_audit}"
                 assert "待拍板" not in row_audit["metas"], f"Redundant '待拍板' meta must be hidden: {row_audit}"
                 assert "2条" in row_audit["metas"], f"Informative meta ('2条') should be preserved: {row_audit}"
@@ -236,6 +238,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                         caret.click()
                 page.wait_for_selector('#botTaskPanel .bot-tree-stage-row', timeout=5000)
                 assert page.evaluate("() => botState.rightMode === 'chat' && !botState.selectedMatterId"), "Expanding tree caret in 进行中 must stay in Bot chat"
+                page.mouse.move(0, 0)
                 page.wait_for_timeout(180)
                 track_audit = page.evaluate("""() => {
                   const filterBar = document.querySelector('#botTaskPanel .bot-v4-filter-bar');
@@ -285,6 +288,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     count: rows.length,
                     projSublineCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-body > .bot-row-proj').length,
                     inlineProjCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj').length,
+                    visibleInlineProjCount: Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj')).filter(el => getComputedStyle(el).display !== 'none').length,
                     hasTierText: texts.some(t => /\\bL[0-3]\\b/.test(t)),
                     metas,
                     hasSingleLiveGlyph: Boolean(singleGlyph),
@@ -308,7 +312,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert "执行中" in track_audit["runGrpHeadText"], f"Running group header must label '执行中': {track_audit}"
                 assert track_audit["count"] >= 4, f"Expected running matters in tracking tab: {track_audit}"
                 assert track_audit["projSublineCount"] == 0, f"Tracking rows must not render project sub-line: {track_audit}"
-                assert track_audit["inlineProjCount"] >= 1, f"Tracking rows in all-lines view should show inline trailing project tag: {track_audit}"
+                assert track_audit["inlineProjCount"] >= 1, f"Tracking rows in all-lines view should include inline project tag for hover reveal: {track_audit}"
+                assert track_audit["visibleInlineProjCount"] == 0, f"Tracking rows must hide inline project tag at rest: {track_audit}"
                 assert not track_audit["hasTierText"], f"Tracking rows must not show L1/L2/L3 badge text: {track_audit}"
                 assert "2/3" in track_audit["metas"], f"Clean shadow progress '2/3' should remain: {track_audit}"
                 assert track_audit["hasSingleLiveGlyph"] and track_audit["singleHasLiveCls"], f"Single running task must display animated a2ui SVG icon: {track_audit}"
@@ -345,6 +350,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 run_row.hover()
                 page.wait_for_selector('#apPreviewCard.is-card.is-open', timeout=3000)
                 page.wait_for_timeout(160)
+                expect(run_row.locator('.bot-row-proj')).to_be_visible()
+                expect(run_row.locator('.bot-row-proj')).to_have_text('vmeg-core')
                 card_audit = page.evaluate("""() => {
                   const panel = document.getElementById('botTaskPanel')?.getBoundingClientRect();
                   const cardEl = document.getElementById('apPreviewCard');

@@ -33,39 +33,49 @@ function isInfoSummaryTask(item){
 }
 function backgroundLabel(activity){
   if(!activity)return '';
-  if(activity.artifact_id)return '监控中';
+  if(activity.state==='failed')return '后台失败';
+  if(activity.state==='stale')return '心跳过期';
+  if(activity.artifact_id||activity.state==='live')return '监控中';
   if(activity.process_groups)return '后台运行中';
-  return activity.schedule_id?'定时已启用':'';
+  return '';
 }
 function backgroundSummary(activity){
-  if(activity.artifact_id){
+  if(activity.artifact_id||activity.updated_at){
     const count=activity.total?activity.completed.toLocaleString()+' / '+activity.total.toLocaleString()+' · ':'';
     return count+'进度更新于 '+time(activity.updated_at);
   }
   if(activity.process_groups)return '本机进程仍在运行';
-  return '下次执行 '+time(activity.next_run_at);
+  return '';
 }
 function backgroundButton(task,compact=false){
-  const activity=task?.background_activity;
+  const activity=task?.background_activity||task?.background_reports?.[0];
   const label=backgroundLabel(activity);
   if(!label)return '';
-  const action=activity.artifact_id?'查看进度':activity.process_groups?'查看运行状态':'查看计划';
+  const failed=activity.state==='failed';
+  const issue=failed||activity.state==='stale';
+  const action=issue?'查看状态':activity.process_groups&&!activity.artifact_id?'查看运行状态':'查看进度';
   const tip=backgroundSummary(activity);
-  return `<button type="button" class="task-background${compact?' is-compact':''}" data-cmd="taskbackground" data-key="${esc(task.id)}" title="${esc(tip)}" aria-label="${label}，${action}"><span>${label}</span>${compact?'':`<span class="task-background-action">${action} ›</span>`}</button>`;
+  return `<button type="button" class="task-background${issue?' is-alert':''}${failed?' is-failed':''}${compact?' is-compact':''}" data-cmd="taskbackground" data-key="${esc(task.id)}" title="${esc(tip)}" aria-label="${label}，${action}"><span>${label}</span>${compact?'':`<span class="task-background-action">${action} ›</span>`}</button>`;
 }
-async function openTaskBackground(id){
+async function openTaskBackground(id,artifactId="",index=-1){
   const task=await api('/api/task/'+encodeURIComponent(id));
-  const activity=task.background_activity;
+  const activity=artifactId ? task.background_reports?.find(r=>r.artifact_id===artifactId)
+    : task.background_reports?.[index]||task.background_activity||task.background_reports?.[0];
   if(!activity){
     toast('当前未检测到后台活动');
     await refresh(true);
     return;
   }
-  if(activity.artifact_id)return openArtifactPreviewModal(activity.artifact_id);
-  if(!activity.process_groups)return command('schedopen',activity.schedule_id);
+  if(activity.state==='stale'||activity.state==='failed'||(activity.state==='live'&&!activity.artifact_id)){
+    const note=activity.state==='stale'?'超过 90 秒没有有效心跳，暂时无法确认是否仍在运行。':
+      activity.state==='failed'?'后台作业报告失败。请在原任务里查看原因。':'检测到任务目录中的最新心跳，进度文件尚未进入产物列表。';
+    show(backgroundLabel(activity),'<strong>'+esc(task.title)+'</strong>'+hint(esc(backgroundSummary(activity)))+hint(note),{compact:true});
+    return;
+  }
+  if(activity.artifact_id)return openArtifactPreviewModal(activity.artifact_id,activity);
+  if(!activity.process_groups)return;
   const links=(task.artifacts||[]).filter(a=>a.previewable).map(a=>button(esc(a.name),'previewartifact',a.id,'btn-ghost btn-sm'));
-  if(activity.schedule_id)links.push(button('查看定时计划','schedopen',activity.schedule_id,'btn-ghost btn-sm'));
-  show('后台运行中',`<strong>${esc(task.title)}</strong>${hint('主回合已交付，本机仍有 '+activity.process_groups+' 个进程组在运行。')}${links.join('')}`,{compact:true});
+  show('后台运行中',`<strong>${esc(task.title)}</strong>${hint('检测到本机有 '+activity.process_groups+' 个进程组在运行。')}${links.join('')}`,{compact:true});
 }
 function getTaskStatusLabel(item,statusOverride=''){
   const st=String(statusOverride||item?.status||'').trim().toLowerCase();
@@ -75,7 +85,7 @@ function getTaskStatusLabel(item,statusOverride=''){
   const kind=getTaskSemanticKind(item);
   const flow=String(item?.flow||'').trim().toLowerCase();
   if(st==='done'){
-    if(item?.background_activity)return backgroundLabel(item.background_activity);
+    if(item?.background_activity||item?.background_reports?.length)return backgroundLabel(item.background_activity||item.background_reports[0]);
     if(kind==='qa')return '已回复';
     if(kind==='summary')return '已汇总';
     if(kind==='research')return '已整理';
@@ -622,6 +632,8 @@ function mergeTaskWithDetail(detail,live){
     ||(dRev===lRev&&dUpd===lUpd&&liveActive&&!detailActive);
   const merged=detailNewer?{...live,...detail}:{...detail,...live};
   merged.background_activity=live.background_activity;
+  merged.background_reports=live.background_reports;
+  merged.background_instruction_at=live.background_instruction_at;
   if(detailNewer&&live.acked_at&&Number(live.acked_at)>Number(merged.acked_at||0)){
     merged.acked_at=live.acked_at;
   }
@@ -4753,7 +4765,7 @@ async function sendAgentMessage(text,opts={}){
       ...(creatingNew?{create_new:true}:{}),
       ...(workspaceAction?{workspace_action:workspaceAction}:{}),
       ...(pinnedTask?{bot_member_id:sendingBotId}:{}),
-      ...(isBotMode?{page_context:'bot',remember_selection:false,inherit_project_exec:!botExec?.turn}:{}),
+      ...(isBotMode?{page_context:'bot',remember_selection:false,inherit_project_exec:!(botExec?.turn || botExec?.quickRule)}:{}),
       ...(focusedCtx?{focused_context:focusedCtx}:{}),...(providerId?{provider_id:providerId}:{}),...(cliAgentForChat?{cli_agent:cliAgentForChat}:{}),
       ...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{}),
       ...(refTaskIds.length?{referenced_task_ids:refTaskIds}:{}),
@@ -4899,7 +4911,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
   const isDraft=!isBotMode&&(!activeThread.id||Boolean(activeThread.isDraft));
   const ac=data?.agent_core||{};
   const botExec=isBotMode?(opts.botExec||resolveBotComposerExec(document.getElementById('agentForm')?.dataset.botExecKey)) : null;
-  const taskExec=botExec?.quickRule&&!botExec.turn?resolveBotComposerExec(botExec.scope,{task:true}):botExec;
+  const taskExec=botExec;
   const resolvedExec=taskExec||(typeof resolveThreadExecState==='function'
     ?resolveThreadExecState(activeThread,ac,isDraft)
     :{
@@ -5152,7 +5164,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
       ...(isBotMode?{
         owner_bot_id:effectiveOwnerBotId,
         remember_selection:false,
-        inherit_project_exec:!taskExec?.turn,
+        inherit_project_exec:!(taskExec?.turn || taskExec?.quickRule),
         auto_line:!isLineLocked,
         focused_line:String(focusedCtx?.line||''),
         thread_id:botThreadIdForRoute,
@@ -6050,8 +6062,100 @@ async function openArtifactPreviewInline(aid){
     }
   }
 }
-async function openArtifactPreviewModal(aid){
-  const res=await api('/api/artifact/'+encodeURIComponent(aid)+'/preview');
+// Match the decimal GB reported by macOS for disk capacity and file transfers.
+function progressSize(bytes){
+  const units=['B','KB','MB','GB','TB','PB'];
+  let index=0;
+  while(bytes>=1000&&index<units.length-1){bytes/=1000;index++;}
+  return bytes.toLocaleString('zh-CN',{maximumFractionDigits:2})+' '+units[index];
+}
+function taskProgressMeter(current,total,bytes){
+  if(!Number.isSafeInteger(current)||!Number.isSafeInteger(total)||current<0||current>total||total<=0)return '';
+  const percent=current/total*100;
+  const label=percent>0&&percent<0.1?'<0.1%':percent>99.9&&percent<100?'>99.9%':Number(percent.toFixed(1))+'%';
+  const format=bytes?progressSize:n=>n.toLocaleString('zh-CN');
+  return `<div class="progress-amount"><strong>${esc(label)}</strong><span>${format(current)} / ${format(total)}${bytes?'':' 项'}</span></div>
+    <progress aria-label="任务完成进度" value="${current}" max="${total}"></progress>`;
+}
+function taskProgressSnapshot(res,activity){
+  let p;
+  try{p=JSON.parse(res.content);}catch{return null;}
+  if(res.truncated||!p||typeof p!=='object'||Array.isArray(p))return null;
+  const valid=n=>Number.isSafeInteger(n)&&n>=0;
+  const text=v=>typeof v==='string'?v.trim():'';
+  const state=text(p.status).toLowerCase();
+  const running=['running','monitoring','active','in_progress'].includes(state);
+  const done=['done','completed','success'].includes(state);
+  const failed=['failed','error'].includes(state);
+  const status=running?'运行中':done?'已完成':failed?'失败':state||'监控中';
+  const stage=text(p.stage);
+  const stages={downloading:'下载中',verifying:'校验中',uploading:'上传中',processing:'处理中',extracting:'解压中'};
+  const stageLabel=Object.hasOwn(stages,stage)?stages[stage]:stage;
+  const stamp=valid(p.heartbeat_at)&&p.heartbeat_at>0&&p.heartbeat_at<1e11?p.heartbeat_at:activity.updated_at;
+  const updated=new Date(stamp*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  const byteMeter=taskProgressMeter(p.completed_bytes,p.total_bytes,true);
+  const meter=byteMeter||taskProgressMeter(p.completed??p.qualified,p.total??p.target,false);
+  const verified=Array.isArray(p.verified_datasets);
+  const list=verified?p.verified_datasets:p.completed_files;
+  const items=Array.isArray(list)?list.map(text).filter(Boolean):[];
+  const count=verified?p.dataset_count:p.file_count;
+  const row=(key,value)=>value?`<dt>${key}</dt><dd>${esc(value)}</dd>`:'';
+  const fields=row('当前文件',text(p.current_file))
+    +row('可用空间',valid(p.free_bytes_now)?progressSize(p.free_bytes_now):'')
+    +row('已处理',!byteMeter&&valid(p.completed_bytes)?progressSize(p.completed_bytes):'')
+    +row('错误信息',failed?text(p.error):'');
+  const html=`<div class="progress-heading">
+      ${pill(status,running?'run':done?'ok':failed?'warn':'muted')}
+      ${stageLabel?`<strong>${esc(stageLabel)}</strong>`:''}
+      <span>更新于 ${esc(updated)}</span>
+    </div>
+    ${meter}
+    ${fields?`<dl>${fields}</dl>`:''}
+    ${Array.isArray(list)?`<section><strong>${verified?'已校验数据集':'已完成文件'} · ${items.length}${valid(count)?' / '+count:''}</strong>
+      <ul>${items.map(name=>`<li>${ICONS.check}<span>${esc(name)}</span></li>`).join('')}</ul></section>`:''}`;
+  return {html,stamp,live:(running||!state)&&valid(p.heartbeat_at)};
+}
+// The workspace poll pauses while a dialog is open. Refresh only this artifact,
+// and discard in-flight responses once the dialog closes or its body changes.
+function watchTaskProgress(path,activity,res){
+  const panel=modal.querySelector('.task-progress');
+  const warning=panel.querySelector('.progress-warning');
+  const current=()=>modal.open&&panel.isConnected;
+  function replaceBlock(selector,scrollSelector,html){
+    const block=panel.querySelector(selector);
+    const before=block.querySelector(scrollSelector);
+    const x=before?.scrollLeft,y=before?.scrollTop;
+    block.innerHTML=html;
+    if(x||y)block.querySelector(scrollSelector)?.scrollTo(x,y);
+  }
+  async function check(){
+    if(!current())return;
+    if(!document.hidden){
+      try{
+        const next=await api(path);
+        if(!current())return;
+        const snapshot=taskProgressSnapshot(next,activity);
+        if(!snapshot)throw new Error('进度文件暂不可读');
+        if(next.content!==res.content){
+          replaceBlock('.progress-summary','ul',snapshot.html);
+          replaceBlock('.progress-source','.art-code-pre',buildArtifactPreviewBodyHtml(next,{inModal:true}));
+          res=next;
+        }
+        warning.textContent='';
+        if(!snapshot.live)return;
+        if(Date.now()/1000-snapshot.stamp>=90)warning.textContent='超过 90 秒未更新，显示上次进度';
+      }catch{
+        if(!current())return;
+        warning.textContent='刷新失败，显示上次进度';
+      }
+    }
+    setTimeout(check,10000);
+  }
+  setTimeout(check,10000);
+}
+async function openArtifactPreviewModal(aid,activity=null){
+  const path='/api/artifact/'+encodeURIComponent(aid)+'/preview';
+  const res=await api(path);
   const m=res.meta||{};
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
   const viewerHtml=buildArtifactPreviewBodyHtml(res,{inModal:true});
@@ -6063,7 +6167,22 @@ async function openArtifactPreviewModal(aid){
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativeopen" data-key="${esc(m.abs_path)}">系统打开</button>`:''}
     <button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">删除</button>
   </div></div>`;
-  show(m.name||'文件产物预览',`<div class="art-modal-sub">${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}<span>${esc(m.rel_path||'')}</span> · <span>${esc(formatBytes(m.size))}</span></div>${viewerHtml}${acts}`);
+  if(activity){
+    const snapshot=taskProgressSnapshot(res,activity);
+    show('任务进度',`<div class="task-progress">
+      <div class="progress-summary">${snapshot?.html||hint('暂时无法解析进度，请查看原始文件。')}</div>
+      <div class="progress-warning" role="status"></div>
+      <details class="progress-raw"${snapshot?'':' open'}>
+        <summary>原始 JSON · ${esc(m.name)}</summary>
+        ${m.task?button('查看所属任务','jumpcollabtask',m.task,'btn-ghost btn-sm'):''}
+        <div class="progress-source">${viewerHtml}</div>
+      </details>
+      ${acts}
+    </div>`);
+    if(snapshot?.live)watchTaskProgress(path,activity,res);
+  }else{
+    show(m.name||'文件产物预览',`<div class="art-modal-sub">${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}<span>${esc(m.rel_path||'')}</span> · <span>${esc(formatBytes(m.size))}</span></div>${viewerHtml}${acts}`);
+  }
   modal.classList.add('art-modal');
   modal.dataset.artifactTask=m.task||'';
   if(res.kind==='image')_imgLbCleanup=mountImageZoomStage(modal);
@@ -7210,6 +7329,7 @@ async function refresh(quiet=false,opts={}){
       ||(prevSesTask&&nextSesTask&&(
         prevSesTask.status!==nextSesTask.status
         ||JSON.stringify(prevSesTask.background_activity)!==JSON.stringify(nextSesTask.background_activity)
+        ||JSON.stringify(prevSesTask.background_reports)!==JSON.stringify(nextSesTask.background_reports)
         ||prevSesTask.stage!==nextSesTask.stage
         ||String(prevSesTask.reason||'')!==String(nextSesTask.reason||'')
         ||String(prevSesTask.pending_question?.id||'')!==String(nextSesTask.pending_question?.id||'')
@@ -8929,8 +9049,9 @@ function openLineModal(existingLine=null,initialTab='manual'){
   ]);
   const autoDocsCheck=`<label class="checkline"><input class="check" type="checkbox" name="auto_docs" ${ctx.auto_docs===false?'':'checked'}><span>自动加载根目录规范（AGENTS.md / CLAUDE.md / README.md）</span></label>`;
   const instField=field('项目补充规则（选填）','instructions',ctx.instructions||'',true,false,'例如：修改前先运行单元测试，回答使用中文…');
+  const profileField=field('项目定位（可选，供总 Bot 区分项目）','routing_brief',ctx.routing_brief||'',false,false,'一句话说明负责的产品和业务，请勿填入隐私或凭据');
   const advHtml=`<details class="line-ctx-adv"><summary>高级规则（默认并发，按需填写）</summary><div class="line-ctx-adv-body">${modePicker}${autoDocsCheck}${instField}</div></details>`;
-  const formHtml=form('lineform',field('项目名称','name',existingLine?.name||'',false,false,'例如：veeco、产品研发（选目录可自动命名）')+dirRow+defModelRow+advHtml,isEdit?'保存设置':'创建',{compact:true});
+  const formHtml=form('lineform',field('项目名称','name',existingLine?.name||'',false,false,'例如：veeco、产品研发（选目录可自动命名）')+dirRow+profileField+defModelRow+advHtml,isEdit?'保存设置':'创建',{compact:true});
   const manualPane=`<div id="lineManualPane" ${activeTab==='import'?'hidden':''}>${metaHeader}${formHtml}</div>`;
   const importPane=!isEdit?`<div id="lineImportPanel" class="line-imp-panel" ${activeTab==='import'?'':'hidden'}></div>`:'';
   const title=isEdit?`项目设置 · ${existingLine.name}`:'新建或导入项目';
@@ -15166,6 +15287,7 @@ document.addEventListener('submit',async e=>{
         root_path:String(d.root_path||'').trim(),
         git_mode:String(d.git_mode||'direct').trim()||'direct',
         instructions:String(d.instructions||'').trim(),
+        routing_brief:String(d.routing_brief||'').trim(),
         auto_docs:autoDocs,
         default_agent:cleanDefAgent,
         default_model_params:cleanDefParams,

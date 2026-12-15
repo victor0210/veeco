@@ -1927,6 +1927,13 @@
           skipped: false,
         })),
       };
+      if (q.grant_recovery && Array.isArray(q.prior_choices)) {
+        st.items.forEach((answer, i) => {
+          const idx = q.prior_choices[i];
+          const selected = Number.isInteger(idx) && items[i].options[idx];
+          if (selected) Object.assign(answer, { answer: selected.label, optionIndex: idx, optionId: selected.option_id || '' });
+        });
+      }
       _qaWizardStore.set(key, st);
       if (_qaWizardStore.size > 40) {
         const oldest = _qaWizardStore.keys().next().value;
@@ -2030,6 +2037,9 @@
     const subCtx = (curQ.context && curQ.context !== String(q.detail_body || '').trim())
       ? curQ.context
       : (total === 1 && !q.detail_body && q.context ? q.context : '');
+    const answerHint = q.grant_recovery
+      ? '上次答复已记录，任务尚未接续。请核对选项后提交，原任务的其他要求保持不变。'
+      : q.grant_bound ? '提交后接着原任务执行，只调整本次答复涉及的事项。' : '';
     const activeVal = String(curAns.custom || curAns.answer || '').trim();
     const anyAnswered = st.items.some(it => Boolean(String(it.custom || it.answer || '').trim()));
     const canPrimary = isLast ? (Boolean(activeVal) || anyAnswered) : true;
@@ -2055,15 +2065,16 @@
           ${pagerHtml}
           <span class="ap-qa-collapsed-meta">${_esc(collapsedMeta)}</span>
           <button type="button" class="ap-qa-toggle-btn" data-qa-toggle="1" aria-expanded="${isCollapsed ? 'false' : 'true'}" title="${isCollapsed ? '展开提问卡继续回答' : '收起提问卡，先查看上下文'}" aria-label="${isCollapsed ? '展开提问卡' : '收起提问卡'}"><span class="ap-qa-toggle-lbl">展开</span>${chevDown}</button>
-          <button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="跳过并按推荐继续" aria-label="关闭提问卡">${closeIco}</button>
+          ${q.grant_bound ? '' : `<button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="跳过并按推荐继续" aria-label="关闭提问卡">${closeIco}</button>`}
         </div>
       </header>
       ${subCtx ? `<p class="ap-qa-subctx">${_esc(subCtx)}</p>` : ''}
-      <form id="apQaDockForm" class="ap-qa-form" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}" data-qa-kind="${_esc(q.kind || '')}">
+      ${answerHint ? `<p class="ap-qa-subctx">${_esc(answerHint)}</p>` : ''}
+      <form id="apQaDockForm" class="ap-qa-form" data-qa-question-id="${_esc(q.id || '')}" data-qa-bound="${q.grant_bound ? '1' : '0'}" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}" data-qa-kind="${_esc(q.kind || '')}">
         ${opts.length ? `<div class="ap-qa-opt-list">
           ${opts.map((opt, idx) => {
             const { cleanLabel, detail, isRec } = _qaFormatOption(opt);
-            const isSel = !curAns.custom && curAns.answer === opt.label;
+            const isSel = !curAns.custom && curAns.optionIndex === idx && curAns.answer === opt.label;
             return `<button type="button" class="ap-qa-opt-row${isSel ? ' is-selected' : ''}${isRec ? ' is-rec' : ''}" data-qa-opt="${idx}" data-qa-opt-id="${_esc(opt.option_id || '')}" data-qa-label="${_esc(opt.label)}">
               <span class="ap-qa-opt-num" aria-hidden="true">${idx + 1}</span>
               <span class="ap-qa-opt-main">${isRec ? '<span class="ap-qa-opt-rec">推荐</span>' : ''}<span class="ap-qa-opt-lbl">${_esc(cleanLabel)}</span>${detail ? `<span class="ap-qa-opt-sep" aria-hidden="true">·</span><span class="ap-qa-opt-detail">${_esc(detail)}</span>` : ''}</span>
@@ -2075,9 +2086,9 @@
           <span class="ap-qa-inp-ico" aria-hidden="true">${pencilIco}</span>
           <input type="text" class="ap-qa-custom-inp" name="answer" maxlength="2000" value="${_esc(curAns.custom || '')}" placeholder="输入自定义回复…" autocomplete="off">
           ${(typeof data !== 'undefined' && data?.team?.line_bindings?.[t.line]) ? `<button type="button" class="ap-qa-skip-btn" data-cmd="teamescalate" data-key="${_esc(t.id)}">转问同事…</button>` : ''}
-          <button type="button" class="ap-qa-skip-btn" data-qa-skip="1">跳过</button>
+          ${q.grant_bound ? '' : '<button type="button" class="ap-qa-skip-btn" data-qa-skip="1">跳过</button>'}
           ${isLast
-            ? `<button type="submit" class="ap-qa-send-btn${canPrimary ? ' is-ready' : ''}">发送</button>`
+            ? `<button type="submit" class="ap-qa-send-btn${canPrimary ? ' is-ready' : ''}">${q.grant_bound ? '确认并继续' : '发送'}</button>`
             : `<button type="button" class="ap-qa-send-btn is-ready" data-qa-next="1">下一步</button>`}
         </div>
       </form>
@@ -2381,6 +2392,8 @@
           const lbl = qaOptBtn.dataset.qaLabel || '';
           if (st && st.items[idx]) {
             st.items[idx].answer = lbl;
+            st.items[idx].optionIndex = Number(qaOptBtn.dataset.qaOpt);
+            st.items[idx].optionId = qaOptBtn.dataset.qaOptId || '';
             st.items[idx].custom = '';
             st.items[idx].skipped = false;
           }
@@ -2399,7 +2412,10 @@
         if (st && st.items[idx]) {
           st.items[idx].custom = e.target.value;
           st.items[idx].skipped = false;
-          if (e.target.value.trim()) {
+          if (e.target.value) {
+            st.items[idx].answer = '';
+            delete st.items[idx].optionIndex;
+            delete st.items[idx].optionId;
             form.querySelectorAll('[data-qa-opt].is-selected').forEach(b => b.classList.remove('is-selected'));
           }
           const anyAns = st.items.some(it => Boolean(String(it.custom || it.answer || '').trim()));
@@ -2455,7 +2471,7 @@
         delete f.dataset.qaDismissed;
         delete f.dataset.qaForceSubmit;
 
-        const payload = { id: tid, revision: rev };
+        const payload = { id: tid, revision: rev, question_id: f.dataset.qaQuestionId || '' };
         if (isDismissed) {
           payload.dismissed = true;
           payload.answer = '';
@@ -2465,8 +2481,20 @@
           if (st.items[curIdx] && curCustom) st.items[curIdx].custom = curCustom;
           const answersList = st.items.map(it => {
             const val = String(it.custom || it.answer || '').trim();
-            return { question: it.question, answer: val, skipped: !val || Boolean(it.skipped) };
+            const reply = { question: it.question, answer: val, skipped: !val || Boolean(it.skipped) };
+            if (it.custom) reply.freeform = true;
+            if (!it.custom && Number.isInteger(it.optionIndex)) {
+              reply.option_index = it.optionIndex;
+              if (it.optionId) reply.option_id = it.optionId;
+            }
+            return reply;
           });
+          if (f.dataset.qaBound === '1' && answersList.some(a => a.skipped)) {
+            st.index = answersList.findIndex(a => a.skipped);
+            render();
+            toast('请先答完剩下的问题，再接着原任务执行');
+            return;
+          }
           const hasAny = answersList.some(a => Boolean(a.answer));
           if (!hasAny && !isForceSubmit) {
             toast('请先选择选项或输入答复，或点「跳过」');
@@ -2482,11 +2510,12 @@
           const picked = pickedItem?.answer || '';
           const ans = customTxt || picked;
           if (!ans && !isForceSubmit) {
-            toast('请选择一个选项或输入回复，或点「跳过」');
+            toast(f.dataset.qaBound === '1' ? '请选择一个选项或输入回复' : '请选择一个选项或输入回复，或点「跳过」');
             f.querySelector('.ap-qa-custom-inp')?.focus();
             return;
           }
           payload.answer = ans;
+          if (customTxt) payload.freeform = true;
           if (!customTxt && pickedItem) {
             if (Number.isInteger(pickedItem.optionIndex)) payload.option_index = pickedItem.optionIndex;
             if (pickedItem.optionId) payload.option_id = pickedItem.optionId;

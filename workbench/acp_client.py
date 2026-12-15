@@ -31,6 +31,43 @@ _ACP_INLINE_FATAL_RE = re.compile(
 )
 
 
+_LIGHT_MODEL = "gemini-4-hydrogen-low"
+
+
+class _ImageModelRejected(Problem):
+    """Explicit pre-output rejection of image input on a tool-free turn."""
+
+    def __init__(self, fallback: str):
+        super().__init__("当前轻量模型不支持图片输入")
+        self.fallback = fallback
+
+
+def _accepts_images(entry: dict) -> bool:
+    # Some ACP servers only advertise a model ID. Unknown means try the actual image.
+    if entry.get("supportsVision") is False or entry.get("supportsImages") is False:
+        return False
+    modalities = entry.get("inputModalities")
+    if isinstance(modalities, list) and modalities and all(isinstance(m, str) for m in modalities):
+        return "image" in {m.lower() for m in modalities}
+    return True
+
+
+def _image_rejected(error: dict) -> bool:
+    # Inspect RPC errors only. Neither assistant prose nor malformed image data can trigger replay.
+    data = error.get("data")
+    codes = [error.get("code")]
+    if isinstance(data, dict):
+        codes.extend([data.get("code"), data.get("reason")])
+    if any(str(code).lower() in ("model_does_not_support_images", "image_input_not_supported",
+                                 "unsupported_image_input", "vision_not_supported") for code in codes):
+        return True
+    return bool(re.fullmatch(
+        r"(?:this |the )?model(?: [\w.-]+)? (?:does not|doesn't) support (?:image inputs?|images|vision)"
+        r"|(?:image inputs?|images|vision) (?:is |are )?not supported (?:by|for) (?:this |the )?model(?: [\w.-]+)?",
+        str(error.get("message") or "").strip().rstrip("."), re.I,
+    ))
+
+
 class _AcpRetryablePreToolError(Problem):
     """Raised when a warm ACP worker fails with an inline fatal banner before executing any tools."""
 
@@ -46,6 +83,11 @@ def is_agy_acp_enabled() -> bool:
     if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return False
     return True
+
+
+# Keep at most one bootstrapped quick sandbox past the normal 15 minute TTL.
+_ROUTER_IDLE_SEC = 2 * 60 * 60
+_WARMUP_JOIN_SEC = 8.0
 
 
 def _idle_ttl_sec() -> float:
@@ -267,6 +309,8 @@ class _AcpWorker:
         self._initialized = False
         self._mcp_booted = False
         self._last_used = 0.0
+        self._router_standby = False
+        self._warming_until = 0.0
         self._agent_info: dict[str, Any] = {}
         self._open_session_id: str = ""
         self._last_session_meta: dict[str, Any] = {}
@@ -296,11 +340,16 @@ class _AcpWorker:
     def is_expired(self) -> bool:
         if not self.is_alive():
             return True
-        return (time.monotonic() - self._last_used) > _idle_ttl_sec()
+        ttl = _idle_ttl_sec()
+        if (self._router_standby and not self._open_session_id and self._mcp_booted
+                and not (os.getenv("APLIOT_AGY_ACP_IDLE_SEC") or "").strip()):
+            ttl = _ROUTER_IDLE_SEC
+        return (time.monotonic() - self._last_used) > ttl
 
     def close(self) -> None:
         proc = self.proc
         self.proc = None
+        self._router_standby = False
         self._initialized = False
         self._mcp_booted = False
         self._open_session_id = ""
@@ -579,7 +628,7 @@ class _AcpWorker:
                 "params": {"sessionId": session_id},
             })
             resp = self._wait_response(rid, timeout=max(0.5, float(timeout or 5.0)), allow_abort=False, allow_tools=False)
-            return isinstance(resp, dict)
+            return isinstance(resp, dict) and "error" not in resp
         except Exception:
             return False
 
@@ -633,6 +682,7 @@ class _AcpWorker:
                 init_timeout=_wall_timeout(25.0),
                 still_owned=still_owned,
             )
+            self._router_standby = False
             self._drain_queue()
             t_turn0 = time.monotonic()
 
@@ -721,6 +771,31 @@ class _AcpWorker:
                 clean_effort = "xhigh"
             effective_model = cur_model
 
+            # Restrict fresh secretary calls, including text checks after a screenshot.
+            # Task workers and resumed sessions keep their own model policy.
+            secretary_low = (no_tools and not self.full_local and clean_effort == "low"
+                             and not tid and not clean_resume_sid and not keep_session_open
+                             and request_deadline is not None)
+            image_fallback = ""
+            if secretary_low:
+                advertised = (s_res.get("models") or {}).get("availableModels") or []
+                capable = {m["modelId"] for m in advertised
+                           if isinstance(m, dict) and isinstance(m.get("modelId"), str)
+                           and (not eff_image_blocks or _accepts_images(m))}
+                # Missing capability metadata is common. Try the actual image once.
+                preferred = [_LIGHT_MODEL] if prefer_fast_model else []
+                requested = clean_model if clean_model.endswith("-low") else clean_model + "-low"
+                candidates = preferred + [requested, "gemini-4-neon-low", "gemini-4-carbon-low"]
+                choices = [m for m in dict.fromkeys(candidates) if m in capable]
+                if not avail_models and clean_model:
+                    choices = [requested]
+                if not choices:
+                    self.close_session_best_effort(session_id, timeout=1)
+                    raise Problem("没有可用的低推理档模型")
+                clean_model = choices[0]
+                if eff_image_blocks and prefer_fast_model and clean_model == _LIGHT_MODEL and len(choices) > 1:
+                    image_fallback = choices[1]
+
             try:
                 if plan_readonly:
                     rid_mode = self._next_id()
@@ -731,7 +806,15 @@ class _AcpWorker:
                     self._wait_response(rid_mode, timeout=_wall_timeout(10.0), allow_abort=False, allow_tools=False, session_id=session_id)
 
                 target_model_id = ""
-                if clean_model:
+                # Only the no-tool secretary can opt into a lighter advertised sibling.
+                # Keep the requested low model when the installation lacks Hydrogen.
+                if secretary_low:
+                    target_model_id = clean_model
+                elif (prefer_fast_model and no_tools and not self.full_local
+                        and clean_effort == "low" and not eff_image_blocks
+                        and _LIGHT_MODEL in avail_models):
+                    target_model_id = _LIGHT_MODEL
+                elif clean_model:
                     base_clean_m = clean_model
                     for suf in ("-xhigh", "-high", "-medium", "-low", "-max"):
                         if base_clean_m.endswith(suf):
@@ -829,7 +912,12 @@ class _AcpWorker:
                 # Config option failure is non-fatal; proceed with server default model
                 pass
 
+            if secretary_low and effective_model != clean_model:
+                self.close_session_best_effort(session_id, timeout=1)
+                raise Problem("低推理档切换失败，未向默认模型发送请求")
+
             # 3. session/prompt with streaming updates
+            closed_ok = False
             text_chunks: list[str] = []
             final_chunks: list[str] = []
             live_lines: list[str] = []
@@ -1063,6 +1151,9 @@ class _AcpWorker:
 
             if "error" in p_resp:
                 err_obj = p_resp.get("error") or {}
+                if (image_fallback and not first_output_mono and not saw_tool_call
+                        and isinstance(err_obj, dict) and _image_rejected(err_obj)):
+                    raise _ImageModelRejected(image_fallback)
                 err_msg = str(err_obj.get("message") or err_obj)
                 if session_resumed and not saw_tool_call:
                     self.close_session_best_effort(session_id)
@@ -1101,6 +1192,8 @@ class _AcpWorker:
                     on_stream_event("usage", {"usage": usage_norm, "model": effective_model})
                 except Exception:
                     pass
+            if secretary_low and closed_ok:
+                _retain_router(self)
             now_mono = time.monotonic()
             wall_ms = int((now_mono - t_turn0) * 1000)
             ttfo_ms = int((first_output_mono - t_prompt0) * 1000) if first_output_mono else int((now_mono - t_prompt0) * 1000)
@@ -1195,12 +1288,21 @@ def _ensure_reaper_started_locked() -> None:
     threading.Thread(target=_reaper_loop, daemon=True, name="veeco-acp-reaper").start()
 
 
+def _retain_router(worker: _AcpWorker) -> None:
+    # Retain the process, never a conversation. Concurrent bursts still shrink to one.
+    if worker.full_local or worker.include_default_customizations or worker._open_session_id:
+        return
+    with _POOL_COND:
+        for bucket in _POOL.values():
+            for other in bucket:
+                other._router_standby = other is worker
+
+
 def _release_worker(worker: _AcpWorker) -> None:
-    try:
+    with _POOL_COND:
+        worker._warming_until = 0.0
         worker.lock.release()
-    finally:
-        with _POOL_COND:
-            _POOL_COND.notify_all()
+        _POOL_COND.notify_all()
 
 
 def clear_open_session(session_id: str) -> None:
@@ -1256,6 +1358,10 @@ def _try_claim_worker_locked(
     for w in bucket:
         if w.is_alive() and not w.is_expired() and w.lock.acquire(blocking=False):
             return w
+    # A second cold process would just queue behind the first session bootstrap.
+    # Only join an actual warmup. Real parallel turns retain their normal concurrency.
+    if any(w._warming_until > time.monotonic() for w in bucket):
+        return None
     for w in bucket:
         if w.lock.acquire(blocking=False):
             return w
@@ -1286,6 +1392,7 @@ def _acquire_worker(
     still_owned: Callable[[], bool] | None = None,
     on_live_update: Callable[[str, list[str]], None] | None = None,
     wait_poll_sec: float = 1.0,
+    deadline: float = 0.0,
 ) -> _AcpWorker:
     mode_key = "full" if full_local else "sandbox"
     clean_lane = "quick" if str(lane or "").strip().lower() == "quick" else "main"
@@ -1293,6 +1400,8 @@ def _acquire_worker(
     poll = max(0.05, float(wait_poll_sec or 1.0))
     notified_wait = False
     while True:
+        if deadline and time.monotonic() >= deadline:
+            raise Problem("antigravity (ACP) 等待连接超时", 504)
         if still_owned is not None and not still_owned():
             raise Problem("任务已暂停或领取失效", 409)
         with _POOL_COND:
@@ -1315,7 +1424,7 @@ def _acquire_worker(
             )
             if w is not None:
                 return w
-            _POOL_COND.wait(timeout=poll)
+            _POOL_COND.wait(timeout=min(poll, max(0.0, deadline - time.monotonic())) if deadline else poll)
 
 
 def run_agy_acp_turn(
@@ -1330,6 +1439,7 @@ def run_agy_acp_turn(
     effort: str = "",
     lane: str = "main",
     prefer_fast_model: bool = False,
+    allow_replay: bool = True,
     plan_readonly: bool = False,
     no_tools: bool = False,
     resume_session_id: str = "",
@@ -1363,8 +1473,8 @@ def run_agy_acp_turn(
             env=env,
             lane=lane,
             preferred_session_id=cur_resume_sid,
-            still_owned=(still_owned if request_deadline is None else
-                         lambda: time.monotonic() < outer_deadline and (still_owned is None or still_owned())),
+            still_owned=still_owned,
+            deadline=outer_deadline if request_deadline is not None else 0.0,
             on_live_update=on_live_update,
         )
         try:
@@ -1395,9 +1505,16 @@ def run_agy_acp_turn(
                 on_stream_event=on_stream_event,
                 _lock_held=True,
             )
+        except _ImageModelRejected as exc:
+            # One fresh session, same image blocks and absolute deadline. No generic retry.
+            if attempt or not allow_replay or not prefer_fast_model or not no_tools or request_deadline is None:
+                raise
+            model = exc.fallback
+            prefer_fast_model = False
+            continue
         except (_AcpRetryablePreToolError, _AcpResumeFallbackError):
             # An inline model error is already a submitted prompt, even with no tools.
-            if request_deadline is not None:
+            if request_deadline is not None or not allow_replay:
                 raise
             if attempt == 0 and (outer_deadline <= 0 or (outer_deadline - time.monotonic()) >= 3.0):
                 if cur_resume_sid:
@@ -1431,9 +1548,12 @@ def _warmup_single_lane(agy_bin: str, *, full_local: bool, env: dict[str, str], 
     key = (str(agy_bin), mode_key, clean_lane)
     with _POOL_COND:
         bucket = _POOL.setdefault(key, [])
-        if any(w.is_alive() and not w.is_expired() for w in bucket):
+        # A user turn may already own the slot before its subprocess is alive.
+        if any(w.lock.locked() or (w.is_alive() and not w.is_expired()) for w in bucket):
             return
         worker = _try_claim_worker_locked(key, agy_bin, mode_key, clean_lane, full_local=full_local, env=env)
+        if worker is not None and not full_local and clean_lane == "quick":
+            worker._warming_until = time.monotonic() + _WARMUP_JOIN_SEC
     if worker is None:
         return
     try:
@@ -1451,12 +1571,14 @@ def _warmup_single_lane(agy_bin: str, *, full_local: bool, env: dict[str, str], 
             })
             resp = worker._wait_response(rid, timeout=30.0, allow_abort=False, allow_tools=False)
         sid = str(((resp.get("result") or {}).get("sessionId")) or "")
-        if sid:
-            worker._mcp_booted = True
-            worker.close_session_best_effort(sid)
+        if not sid or not worker.close_session_best_effort(sid):
+            worker.close()
+            return
+        worker._mcp_booted = True
         worker._last_used = time.monotonic()
+        _retain_router(worker)
     except Exception:
-        pass
+        worker.close()
     finally:
         _release_worker(worker)
 
@@ -1469,7 +1591,7 @@ def warmup_pool_async(
     work_dir: str = "",
     lanes: tuple[str, ...] = ("quick", "main"),
 ) -> None:
-    """Pre-start ACP workers and run one warmup session/new so the first user turn hits ~8ms instead of ~7s."""
+    """Pre-start only the requested lanes using an empty session, never a prompt."""
     if not is_agy_acp_enabled() or not str(agy_bin or "").strip():
         return
     clean_env = dict(env) if env is not None else {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}

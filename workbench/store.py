@@ -1817,6 +1817,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
     _meta_del_keys = (
         f"task_mode:{clean_id}",
+        f"turn_grant:{clean_id}",
         f"task_phases:{clean_id}",
         f"task_stage_specs:{clean_id}",
         f"task_params:{clean_id}",
@@ -3335,11 +3336,24 @@ def claim(db, available, line=None, *, remote=False):
                    else "当前节点缺少执行入口：" + str(agent or "自动调度"))
             db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?",(msg,c["id"],msg))
             continue
+        from . import turn_grant
+        lease = uid()
+        if remote and db.execute("SELECT 1 FROM meta WHERE key=?", (turn_grant.KEY + c["id"],)).fetchone():
+            continue
+        protected, authorization, hold = turn_grant.claim_scope(
+            db, c, execution=not (is_plan or is_review), remote=remote, mode=task_mode, runner=agent,
+            extra=bool(atts or c["target"]), has_material=bool(round_materials), lease=lease,
+        )
+        if hold:
+            db.execute("UPDATE tasks SET status='blocked',reason=?,updated=? WHERE id=?", (hold,stamp,c["id"]))
+            event(db, c["id"], "authorization_hold", hold)
+            continue
+        if protected and (is_plan or is_review):
+            task_mode = "sandbox"
         _claim_t0 = time.monotonic()
         _kb_trace = {"query_len": 0, "matched": [], "skipped": []}
         _task_row_ts = db.execute("SELECT updated FROM tasks WHERE id=?", (c["id"],)).fetchone()
         _queue_wait_ms = max(0, (stamp - int(_task_row_ts["updated"] or stamp)) * 1000) if _task_row_ts else 0
-        lease = uid()
         primary_concrete = bool(c["agent"] and not _is_routing_agent(c["agent"]) and c["agent"] != "local")
         switched_from_primary = bool(primary_concrete and agent != c["agent"])
         params_row = None if switched_from_primary else db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + c["id"],)).fetchone()
@@ -3481,7 +3495,12 @@ def claim(db, available, line=None, *, remote=False):
             if memory_trace:
                 event(db,c["id"],"memory",pack({"stage":stage,"items":memory_trace}))
             shared = meta_prefix_rows(db, "shared:", columns="key")
+        # A clarification can revise a parameter, never a skill or task reference.
+        routing_material = [] if protected else round_materials
         material = round_materials
+        if authorization and authorization.get("decisions"):
+            # Discard superseded legacy material from the prompt, never from the audit trail.
+            material = [{"body": "用户针对提问的答复：" + pack([x["answer"] for x in authorization["decisions"]])}]
         db.execute("UPDATE tasks SET status='running',lease=?,expires=?,tries=tries+1,reason='',wake=0,updated=? WHERE id=?",
                    (lease,stamp+90,stamp,c["id"]))
         event(db,c["id"],"start",phases[stage]+" · "+agent)
@@ -3538,6 +3557,9 @@ def claim(db, available, line=None, *, remote=False):
         proj_ctx = line_context.build_prompt_context(db, c["line"], include_excerpts=not is_direct_model_claim)
         raw_turns = task_turns(db, c["id"], candidate_row=c)
         prior_qa = _current_round_qa_context(db, c["id"]) if c["flow"] != "archive" else None
+        if prior_qa and authorization and authorization.get("decisions"):
+            prior_qa["user_answers"] = [x["answer"] for x in authorization["decisions"]]
+            prior_qa["earlier_checks"] = authorization.pop("earlier_checks", [])
         handoff_ctx = None
         if c["flow"] not in ("archive", "quick") and not is_direct_model_claim:
             try:
@@ -3555,7 +3577,7 @@ def claim(db, available, line=None, *, remote=False):
             try:
                 from . import skills as skill_hub, workflow_hub
                 skill_prompt_parts = [str(c["body"] or "")]
-                for m_row in material:
+                for m_row in routing_material:
                     if m_row.get("body"):
                         skill_prompt_parts.append(str(m_row["body"]))
                 for tr in reversed(raw_turns):
@@ -3623,7 +3645,7 @@ def claim(db, available, line=None, *, remote=False):
             user_mats = [
                 (int(r["id"] or 0), str(r["body"] or "").strip())
                 for r in all_mat_rows
-                if str(r["body"] or "").strip() and not str(r["body"] or "").strip().startswith(_internal_mat_prefixes)
+                if not protected and str(r["body"] or "").strip() and not str(r["body"] or "").strip().startswith(_internal_mat_prefixes)
             ]
             mats_by_raw_idx: dict[int, list[str]] = {}
             if user_mats:
@@ -3704,7 +3726,7 @@ def claim(db, available, line=None, *, remote=False):
             ref_text_parts = [str(c["body"] or "")]
             if latest_user_turn and latest_user_turn.get("text"):
                 ref_text_parts.append(str(latest_user_turn["text"]))
-            for m_row in material:
+            for m_row in routing_material:
                 if isinstance(m_row, dict) and m_row.get("body"):
                     ref_text_parts.append(str(m_row["body"]))
             ref_items_all = collab.extract_task_ref_items(
@@ -3822,7 +3844,12 @@ def claim(db, available, line=None, *, remote=False):
             authorized_local_browser = _b_auth_mod.effective_local_browser_domains(db, c["id"], c["line"])
         except Exception:
             authorized_local_browser = {"line": c["line"], "default_mode": "ask_on_auth_wall", "domains": [], "has_task_grant": False}
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
+        if protected:
+            session_plan = None
+            if authorization:
+                event(db, c["id"], "authorization_used", "本轮明确授权已用于当前执行阶段")
+        return {**c, "turn_authorization": authorization, "protected_turn": protected,
+                "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -4139,7 +4166,7 @@ def finish(db, job, result=None, error=None):
                 prior_auto_count=prior_auto,
             )
             q_obj["triage"] = verdict_pf
-            if verdict_pf.get("action") == "auto_resolve" and verdict_pf.get("chosen"):
+            if not job.get("protected_turn") and verdict_pf.get("action") == "auto_resolve" and verdict_pf.get("chosen"):
                 dec_payload = {
                     "question": str(q_obj.get("question") or "")[:240],
                     "chosen": str(verdict_pf.get("chosen") or "")[:120],
@@ -4169,6 +4196,8 @@ def finish(db, job, result=None, error=None):
                 _auto_sync_track(db, "task", tid)
                 emit_stream_signal(tid, "stage_done", {"tid": tid, "stage": stage, "status": "queued"})
                 return
+            if job.get("turn_authorization") and q_obj.get("kind") == "question":
+                q_obj["grant_bound"] = True
             task_queue.set_pending_question(db, tid, q_obj)
             event(db, tid, "agent_question", pack(q_obj))
             db.execute(
@@ -4344,6 +4373,7 @@ def finish(db, job, result=None, error=None):
         not last
         and not is_review
         and isinstance(result, dict)
+        and not job.get("protected_turn")
         and result.get("_turn_had_code_changes") is False
         and not result.get("_turn_had_new_artifacts")
         and not c["target"]

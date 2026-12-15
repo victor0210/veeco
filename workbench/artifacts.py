@@ -129,6 +129,11 @@ def _stream_sha256(path: Path, size: int) -> str:
     return h.hexdigest()
 
 
+def is_progress_file(name: str) -> bool:
+    name = name.lower()
+    return name == "progress.json" or name.endswith(("-progress.json", "_progress.json", ".progress.json"))
+
+
 def _should_ignore_name(name: str) -> bool:
     if not name or name.startswith(".") or name.startswith(".apliot_"):
         return True
@@ -196,8 +201,16 @@ def scan_and_sync_artifacts(
         for r in rows(db, "SELECT * FROM task_artifacts WHERE task=?", (tid,))
     }
     found: dict[str, Path] = {}
+    # Do not let a directory full of results hide a later heartbeat. Bound the
+    # extra traversal, retain the existing file/hash budget and all path checks.
+    extra_dirs = 0
+    progress: dict[str, Path] = {}
     if ws.is_dir():
         for cur_dir, dirnames, filenames in os.walk(ws, topdown=True, followlinks=False):
+            if len(found) >= MAX_SCAN_FILES:
+                extra_dirs += 1
+                if extra_dirs > 64:
+                    break
             cur_path = Path(cur_dir)
             try:
                 rel_dir = cur_path.relative_to(ws)
@@ -223,8 +236,8 @@ def scan_and_sync_artifacts(
                 dirnames[:] = kept_dirs
 
             for fname in sorted(filenames):
-                if len(found) >= MAX_SCAN_FILES:
-                    break
+                if len(found) >= MAX_SCAN_FILES and not is_progress_file(fname):
+                    continue
                 if _should_ignore_name(fname):
                     continue
                 fpath = cur_path / fname
@@ -239,9 +252,14 @@ def scan_and_sync_artifacts(
                 rel = resolved.relative_to(ws).as_posix()
                 if _is_ignored_rel_path(rel):
                     continue
-                found[rel] = resolved
-            if len(found) >= MAX_SCAN_FILES:
+                if is_progress_file(fname) and len(progress) < MAX_SCAN_FILES:
+                    progress[rel] = resolved
+                if len(found) < MAX_SCAN_FILES:
+                    found[rel] = resolved
+            if len(progress) >= MAX_SCAN_FILES:
                 break
+    if progress:
+        found = dict(list({**progress, **found}.items())[:MAX_SCAN_FILES])
 
     for rel, old_row in existing.items():
         if rel not in found:

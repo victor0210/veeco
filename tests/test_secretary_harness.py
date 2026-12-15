@@ -48,7 +48,7 @@ class SecretaryHarnessTests(unittest.TestCase):
         options = dict(page_context="bot", cli_agent="codex", line_override="", include_state=False)
         def respond(text, **kwargs):
             return agent_core.chat_turn(self.store, self.thread, text, **options, **kwargs)["assistant_message"]
-        with patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "demo OCR"}):
+        with patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "sample OCR"}):
             first = respond(original, attachment_ids=[photo["id"]], cli_qa_runner_fn=lambda **kw:
                             '{"intent":"inspect","relation":"new","project":"Veeco"}')
             self.assertEqual(first["cards"][0]["kind"], "inspect_project")
@@ -69,7 +69,7 @@ class SecretaryHarnessTests(unittest.TestCase):
             first_ctx = requests[1]
             self.assertEqual(first_ctx["项目"], "veeco")
             self.assertEqual(first_ctx["当前消息"], original)
-            self.assertEqual(first_ctx["图片文字"], "demo OCR")
+            self.assertEqual(first_ctx["图片文字"], "sample OCR")
             self.assertIn("messages.js:12001", str(first_ctx["只读结果"]))
             self.assertNotIn("hidden", str(first_ctx["只读结果"]))
             self.assertIn("12001: function renderMessage", requests[2]["只读结果"][-1])

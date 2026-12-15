@@ -89,6 +89,9 @@ def run() -> None:
                 providers.save_cli_settings(db, store.root, {"agent": "claude", "enabled": True})
                 providers.save_cli_settings(db, store.root, {"agent": "antigravity", "enabled": True})
                 providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
+                # orgnewthread must open the independent project composer in this test.
+                from workbench import bot_hub
+                bot_hub.update_config(db, {"single_entry": False})
                 set_ui_prefs(db, {"preferred_exec_agent": "antigravity", "line": ""})
 
                 ops = mutate(
@@ -140,6 +143,8 @@ def run() -> None:
                     page.wait_for_selector("dialog#modal[open] #lineform", timeout=8000)
                     _assert_no_naked_selects(page)
 
+                    profile = page.locator('#lineform [name="routing_brief"]')
+                    profile.fill("内容运营、渠道分析与用户增长")
                     def_wrap = page.locator("#lineform .line-default-model-picker")
                     assert def_wrap.get_attribute("data-cascade-agent") == "codex"
                     def_params = json.loads(def_wrap.get_attribute("data-cascade-params") or "{}")
@@ -173,6 +178,7 @@ def run() -> None:
                     page.wait_for_function("() => !isLoading", timeout=8000)
                     with store.read() as db:
                         ctx_cleared = line_context.get_line_context(db, ops_id)
+                        assert ctx_cleared["routing_brief"] == "内容运营、渠道分析与用户增长"
                         assert ctx_cleared["default_agent"] == "", ctx_cleared
                         assert ctx_cleared["default_model_params"] == {}, ctx_cleared
 

@@ -3757,7 +3757,7 @@ function composerDefaultTarget(st){
   if(st.scope==='bot'&&st.threadId&&!st.threadId.startsWith('matter:')){
     const member=_getActiveBotMember();
     const memberId=member?.id||'master';
-    return {memberId,name:(member?.name||'Vixi')+' 快答',rule:botState.workspace?.config?.quick_models?.[memberId]};
+    return {memberId,name:(member?.name||'Vixi')+' 执行默认',rule:botState.workspace?.config?.quick_models?.[memberId]};
   }
   if(['followup','session-active'].includes(st.scope)){
     const line=data?.lines?.find(item=>item.id===st.lineId);
@@ -4168,7 +4168,7 @@ async function updateComposerDefault(st,target,config,button){
         if(wrap){
           wrap.dataset.pickerTitle=resolved.turn
             ?'模型 · 当前对话'
-            :(resolved.quickRule?'模型 · Bot 快答':(resolved.saved?'模型 · Bot 默认':'模型 · 跟随工作台'));
+            :(resolved.quickRule?'模型 · Bot 执行默认':(resolved.saved?'模型 · Bot 默认':'模型 · 跟随工作台'));
         }
         st.trigger.classList.toggle('is-temp-override',Boolean(resolved.turn));
         if(typeof syncExecCascadeTrigger==='function'){
@@ -4810,7 +4810,7 @@ function renderTaskHistory({scopeLine='',botLine='',ownerBotId='',selectedId='',
   if(visPriority.length)sections.push({key:'priority',label:tr('sidebar.priority',{},'优先关注'),items:visPriority});
   for(const [bucket,group] of dayGroups)sections.push({key:bucket,label:group.label,items:group.items});
   const fullStatusMap={warn:'需处理',spin:'执行中',run:'排队中',paused:'已停止',waiting:'等待中',cand:'待拍板',review:'待验收',ok:'已完成',chat:'会话'};
-  const tagLabelMap={warn:'需处理',cand:'待拍板',review:'待验收',paused:'已停止',waiting:'等待中',chat:'会话'};
+  const tagLabelMap={warn:'需处理',cand:'待拍板',review:'待验收',paused:'已停止',waiting:'等待中'};
   const renderRow=it=>{
     const isThread=it.kind==='thread';
     const isCand=it.kind==='candidate';
@@ -4834,15 +4834,19 @@ function renderTaskHistory({scopeLine='',botLine='',ownerBotId='',selectedId='',
     const pinBtn=!it.archived
       ?`<button type="button" class="bot-recent-pin-btn${isPinned?' is-pinned':''}" data-cmd="togglepin" data-key="${esc(it.kind)}:${esc(it.id)}" title="${esc(pinLabel)}" aria-label="${esc(pinLabel)} ${esc(it.title)}" aria-pressed="${isPinned?'true':'false'}">${isPinned?`<span class="bot-pin-dual"><span class="is-pin-on">${ICONS.pin}</span><span class="is-pin-off">${ICONS.pinOff}</span></span>`:ICONS.pin}</button>`
       :'';
+    const projHtml=(!hideProject&&project)
+      ?`<span class="bot-recent-proj">${esc(project)}</span>`
+      :'';
+    const trailingMetaHtml=tagText
+      ?`<span class="bot-recent-meta">${projHtml}<span class="bot-recent-tag${tagCls}">${esc(tagText)}</span></span>`
+      :(ageText
+        ?`<span class="bot-recent-meta">${projHtml}<span class="bot-recent-age">${esc(ageText)}</span></span>`
+        :(projHtml?`<span class="bot-recent-meta is-hover-only">${projHtml}</span>`:''));
     return `<div class="bot-recent-row${isPinned?' is-pinned':''}" data-bot-key="recent-wrap:${it.kind}:${esc(it.id)}">`+
       `<button type="button" class="bot-recent-item${isSel?' is-active':''}${it.archived?' is-archived':''}${it.tone==='warn'&&!it.archived?' is-danger':''}" data-bot-key="recent:${it.kind}:${esc(it.id)}" data-cmd="${rowCmd}" data-key="${esc(it.id)}"${kindAttr} aria-current="${isSel?'true':'false'}" title="${esc(it.title)}" data-tip="${esc(it.title)}" data-tip-card="1" data-tip-meta="${esc(tipMeta)}" data-tip-snippet="${esc(it.excerpt||'')}" data-tip-ts="${esc(it.ts||'')}" data-tip-age="${esc(ageText)}" data-tip-status="${esc(fullStatus)}" data-tip-tone="${esc(it.archived?'archived':it.tone)}">`+
         `${glyphHtml}`+
         `<span class="bot-recent-title">${esc(it.title)}</span>`+
-        `<span class="bot-recent-meta">`+
-          `${tagText?`<span class="bot-recent-tag${tagCls}">${esc(tagText)}</span>`:''}`+
-          `${(!hideProject&&project)?`<span class="bot-recent-proj">${esc(project)}</span>`:''}`+
-          `${ageText?`<span class="bot-recent-age">${esc(ageText)}</span>`:''}`+
-        `</span>`+
+        `${trailingMetaHtml}`+
       `</button>${pinBtn}</div>`;
   };
   const list=sections.map(sec=>`<section class="bot-recent-sec" data-bot-key="history:${esc(sec.key)}">

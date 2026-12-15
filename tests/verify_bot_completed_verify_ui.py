@@ -314,10 +314,30 @@ def run_verify(out_dir: Path | None = None, *, verify_first: bool = False) -> No
                 expect(comp_grp.locator('[data-time-bucket="earlier"] .bot-completed-bucket-head')).to_have_text("更早")
                 expect(comp_grp).not_to_contain_text("纯闲聊会话不进历史")
                 expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(8)
-                expect(comp_grp.locator(".bot-verify-tag.is-auto")).to_have_text("智能验收")
-                expect(comp_grp.locator(".bot-verify-tag.is-implicit").first).to_have_text("默许通过")
-                expect(comp_grp.locator(".bot-verify-tag.is-qa").first).to_have_text("问答直出")
-                expect(comp_grp.locator(".bot-verify-tag.is-manual").first).to_have_text("手动验收")
+                expect(comp_grp.locator(".bot-verify-tag")).to_have_count(0)
+                assert comp_grp.locator(".bot-row-proj").evaluate_all(
+                    "els => els.length > 0 && els.every(el => getComputedStyle(el).display === 'none')"
+                )
+                first_comp_row = comp_grp.locator(".bot-matter-row.is-completed-row").first
+                first_comp_row.hover()
+                page.wait_for_timeout(120)
+                assert first_comp_row.evaluate(
+                    """row => {
+                        const proj = row.querySelector('.bot-row-proj');
+                        const meta = row.querySelector('.bot-row-meta');
+                        return Boolean(proj && getComputedStyle(proj).display !== 'none' && proj.getBoundingClientRect().width > 0)
+                            && (!meta || getComputedStyle(meta).display === 'none');
+                    }"""
+                )
+                page.mouse.move(0, 0)
+                page.wait_for_timeout(80)
+                completed_statuses = comp_grp.locator(".bot-matter-row.is-completed-row .bot-matter-main").evaluate_all(
+                    "els => els.map(el => el.dataset.tipStatus || '')"
+                )
+                assert any(s == "已完成 · 智能验收" for s in completed_statuses), completed_statuses
+                assert any(s == "已完成 · 默许通过" for s in completed_statuses), completed_statuses
+                assert any(s == "已完成 · 问答直出" for s in completed_statuses), completed_statuses
+                assert any(s == "已完成 · 手动验收" for s in completed_statuses), completed_statuses
                 # Remaining pending verify item must also surface manual verify action button
                 expect(page.locator('[data-cmd="botmatteract"][data-action="accept"]')).to_be_visible()
                 # Reload while expanded -> stays expanded

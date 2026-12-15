@@ -841,6 +841,7 @@ def run() -> None:
                         topRowGlyphCount: document.querySelectorAll('.bot-matter-row .bot-row-glyph').length,
                         sublineProjCount: Array.from(document.querySelectorAll('.bot-matter-row .bot-row-proj')).filter(el => !el.closest('.bot-row-top-line')).length,
                         inlineProjCount: document.querySelectorAll('.bot-matter-row .bot-row-top-line > .bot-row-proj').length,
+                        visibleInlineProjCount: Array.from(document.querySelectorAll('.bot-matter-row .bot-row-top-line > .bot-row-proj')).filter(el => getComputedStyle(el).display !== 'none').length,
                         grpGlyphCount: document.querySelectorAll('.bot-v4-grp-head .bot-grp-glyph').length,
                         titleDelta: (tTree && tSingle) ? Math.abs(tTree.left - tSingle.left) : 999,
                         metaRightSpan,
@@ -851,7 +852,7 @@ def run() -> None:
                     assert rail_align["hasBoth"], f"Missing tree/single rows for alignment check: {rail_align}"
                     assert rail_align["topRowGlyphCount"] == 0, f"Top-level matter rows must not repeat status glyphs: {rail_align}"
                     assert rail_align["sublineProjCount"] == 0, f"Top-level matter rows must not render redundant project sub-lines: {rail_align}"
-                    assert rail_align["inlineProjCount"] >= 1, f"All-lines view must show trailing muted project tags inline: {rail_align}"
+                    assert rail_align["inlineProjCount"] >= 1 and rail_align["visibleInlineProjCount"] == 0, f"All-lines view must keep inline project tags hidden until hover: {rail_align}"
                     assert rail_align["grpGlyphCount"] >= 1, f"Group headers must display status glyphs: {rail_align}"
                     assert rail_align["titleDelta"] <= 1.0, f"Top-level title columns misaligned: {rail_align}"
                     assert rail_align["metaRightSpan"] <= 1.0, f"Right-side meta columns misaligned: {rail_align}"

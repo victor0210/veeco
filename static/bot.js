@@ -115,6 +115,7 @@ const botState = {
   upstreamOpen: {},         // `${matterId}:${nodeId}` -> true
   liveLogsOpen: {},         // `${matterId}:${nodeId}` -> true (collapsed by default)
   cooldownPanelOpen: false,
+  expandedActivity: new Set(),
   rulesTab: 'bot',          // 'bot' (<当前Bot> 习惯) | 'global' (全局规则)
   botMemoryFoldOpen: false, // secondary weakened collapsible dialogue memory ref in Bot Habits tab
   taskTipsFoldOpen: false,
@@ -3179,6 +3180,67 @@ function _botFallbackSearchItems(ws, query, terms) {
 
 // Use the live task snapshot even when the matter response is cached (304).
 let _backgroundTasksSource, _backgroundByTask, _backgroundByMatter;
+function _botTaskActivityHtml(task, { inTree = false, reserveCaretSlot = false } = {}) {
+  if (!task) return '';
+  const jobs = task.background_reports || [];
+  const process = task.background_activity?.process_groups;
+  if (!jobs.length && !process) return '';
+  const clock = stamp => new Date(stamp * 1000).toLocaleTimeString('zh-CN', {hour12:false});
+  const failed = jobs.some(job => job.state === 'failed');
+  const issue = failed || jobs.some(job => job.state === 'stale');
+  const open = botState.expandedActivity.has(task.id);
+  const count = job => job.total ? job.completed.toLocaleString() + ' / ' + job.total.toLocaleString() : '';
+  const latest = jobs[0];
+  const latestClock = latest?.updated_at ? (latest.heartbeat ? '心跳 ' : '更新 ') + clock(latest.updated_at) : '';
+  const latestCount = latest ? count(latest) : '';
+  const singleStateLbl = latest?.state === 'failed' ? '后台失败' : (latest?.state === 'stale' ? '心跳过期' : '后台监控');
+  const primary = jobs.length > 1 ? jobs.length + ' 项后台作业' :
+    latest ? (latestCount ? '后台 ' + latestCount : singleStateLbl) :
+    '后台进程';
+  const meta = jobs.length > 1 ? (issue ? '有异常' : latestClock) :
+    latest ? latestClock :
+    (process > 1 ? process + ' 进程组' : '进程存活');
+  const overview = [primary, meta].filter(Boolean).join(' · ');
+  const details = open ? '<div class="bot-activity-details">' + (jobs.length ? jobs : [{}]).map((r, index) => {
+    const last = task.background_instruction_at;
+    const stamp = r.updated_at;
+    const status = r.state==='failed' ? '已报错' : r.state==='stale' ? '心跳过期' :
+      r.heartbeat ? '心跳正常' : stamp ? '文件有更新' : '进程存活';
+    const times = [];
+    if (r.started_at) times.push('启动 '+clock(r.started_at));
+    if (last) times.push('新指令 '+clock(last));
+    if (r.worker_at) times.push('工作进程心跳 '+clock(r.worker_at));
+    if (jobs.length > 1 && stamp) times.push('更新 '+clock(stamp));
+    const relation = r.state==='failed' ? '后台报告失败，需检查原因' :
+      r.worker_at && stamp-r.worker_at>=90 ? '监控仍在上报，工作进程心跳已过期' :
+      r.state==='stale' ? '超过 90 秒未收到有效心跳' :
+      last && stamp ? (stamp > last ? (r.started_at && r.started_at < last ? '原作业在新指令后仍有更新' : '新指令后仍有更新') : '等待新指令后的首次更新') :
+      process ? '已检测到进程，暂无进度数据' : '最近一次后台上报';
+    const heading = jobs.length > 1 ? ['作业 '+(index+1), status, count(r)].filter(Boolean).join(' · ') : status;
+    const detCls = r.state === 'failed' ? ' is-failed' : (r.state === 'stale' ? ' is-stale' : '');
+    return '<button type="button" class="bot-activity-detail'+detCls+'" data-bot-key="actdet:'+_botEsc(task.id)+':'+index+'" data-cmd="botactivityreport" data-key="'+_botEsc(task.id)+'" data-artifact="'+_botEsc(r.artifact_id || '')+'" data-report="'+index+'">'+
+      '<span class="bot-activity-detail-head"><strong>'+_botEsc(heading)+'</strong><span class="bot-activity-detail-link">查看详情 ›</span></span>'+
+      (times.length?'<small>'+_botEsc(times.join(' · '))+'</small>':'')+
+      '<small>'+_botEsc(relation)+'</small></button>';
+  }).join('') + '</div>' : '';
+  const cls = [
+    'bot-task-activity',
+    inTree ? 'is-in-tree' : 'is-standalone',
+    (!inTree && reserveCaretSlot) ? 'has-caret-slot' : '',
+    open ? 'is-open' : '',
+    issue ? 'is-alert' : '',
+    failed ? 'is-failed' : '',
+  ].filter(Boolean).join(' ');
+  return '<div class="'+cls+'" data-bot-key="activity:'+_botEsc(task.id)+'">'+
+    '<button type="button" class="bot-activity-toggle" data-cmd="botactivitytoggle" data-key="'+_botEsc(task.id)+'" aria-expanded="'+open+'" aria-label="'+_botEsc('后台状态，'+overview)+'" title="'+_botEsc(overview)+'">'+
+    '<span class="bot-activity-caret'+(open?' is-open':'')+'" aria-hidden="true">'+_botChevronSvg('bot-chev-ico is-sm')+'</span>'+
+    '<span class="bot-activity-glyph" aria-hidden="true"><span class="bot-activity-dot"></span></span>'+
+    '<span class="bot-activity-label">'+_botEsc(primary)+'</span>'+
+    (meta ? '<span class="bot-activity-meta'+(jobs.length > 1 && issue ? ' is-alert' : '')+'">'+_botEsc(meta)+'</span>' : '')+
+    '</button>'+details+'</div>';
+}
+
+
 function _botBackgroundTask(m, taskId = '') {
   const tasks = typeof data !== 'undefined' && data?.tasks;
   if (!Array.isArray(tasks)) return null;
@@ -3186,8 +3248,10 @@ function _botBackgroundTask(m, taskId = '') {
     _backgroundTasksSource = tasks;
     _backgroundByTask = new Map();
     _backgroundByMatter = new Map();
-    for (const t of tasks) {
-      if (!t.background_activity) continue;
+    for (const task of tasks) {
+      const t = !task.background_activity && task.background_reports?.length
+        ? {...task, background_activity:task.background_reports[0]} : task;
+      if (!backgroundLabel(t.background_activity)) continue;
       _backgroundByTask.set(t.id, t);
       for (const mid of t.background_activity.matter_ids || []) _backgroundByMatter.set(mid, t);
     }
@@ -3200,17 +3264,24 @@ function _botBackgroundTask(m, taskId = '') {
 
 function _botSearchStatusMeta(m) {
   const background = _botBackgroundTask(m);
-  if (background) return { label: backgroundLabel(background.background_activity), tone: 'active', time: '' };
-  const sm = m?.search_match;
-  if (sm && sm.status_label) {
-    return {
-      label: sm.status_label,
-      tone: sm.status_tone || 'muted',
-      time: sm.time_label || _botVisibleRowMeta(m, m.bucket === 'archived' ? 'completed' : (m.sub_bucket || '')),
-    };
-  }
   const b = String(m?.bucket || '').toLowerCase();
   const sb = String(m?.sub_bucket || '').toLowerCase();
+  if (background) {
+    const bgAct = background.background_activity || {};
+    const bgLbl = backgroundLabel(bgAct);
+    const bgTone = bgAct.state === 'failed' ? 'danger' : (bgAct.state === 'stale' ? 'warn' : 'active');
+    const fgActive = b !== 'archived' && (
+      (b === 'tracking' && (sb === 'running' || sb === 'blocked'))
+      || (b === 'todo' && (sb === 'urgent' || sb === 'decision'))
+    );
+    if (fgActive) {
+      const fgLbl = sb === 'blocked' ? '卡住' : (sb === 'urgent' ? '急件' : (sb === 'decision' ? '待拍板' : '进行中'));
+      const fgTone = (sb === 'blocked' || sb === 'urgent') ? 'danger' : (sb === 'decision' ? 'warn' : bgTone);
+      return { label: `${fgLbl} · ${bgLbl}`, tone: fgTone, time: '' };
+    }
+    return { label: bgLbl, tone: bgTone, time: '' };
+  }
+  const sm = m?.search_match;
   if (b === 'archived') return { label: '已完成', tone: 'muted', time: String(m?.one_line_meta || '') };
   if (b === 'todo') {
     if (sb === 'urgent') return { label: '急件', tone: 'danger', time: '' };
@@ -3823,18 +3894,30 @@ function _renderBotLeftRailHtml() {
   let archivedItems = (includeArchivedInPinned && pinnedIds.size > 0)
     ? scopedArchived.filter(m => !pinnedIds.has(m.id))
     : scopedArchived;
-  // Show continuing work outside the collapsed archive and bulk-archive buffer.
+  // Preserve the owner row and its pin. Reuse normal status groups, never clone
+  // a task into a second background section or mark an active job as delivered.
   if (canShowPinnedGrp) {
-    const continuing = [];
+    const moves = new Map();
     const keep = m => {
-      if (!_botBackgroundTask(m)) return true;
-      continuing.push(m);
+      const task = _botBackgroundTask(m);
+      if (!task) return true;
+      const a = task.background_activity;
+      const dest = ['failed','stale'].includes(a.state) ? 'blocked' : 'running';
+      if (!moves.has(dest)) moves.set(dest, new Map());
+      moves.get(dest).set(m.id,m);
       return false;
     };
     baseGroups = baseGroups.map(g => g.id === 'recent_done' ? { ...g, items: g.items.filter(keep) } : g);
     if (includeArchivedInPinned) archivedItems = archivedItems.filter(keep);
-    if (continuing.length) baseGroups.splice(pinnedItems.length ? 1 : 0, 0,
-      { id: 'background', label: '后台任务', items: continuing });
+    for (const [id, targets] of moves) {
+      const group = baseGroups.find(g => g.id === id);
+      if (group) {
+        group.items = [...group.items, ...Array.from(targets.values()).filter(m => !group.items.some(x => x.id === m.id))];
+      } else {
+        const label = id === 'running' ? '执行中' : '卡住 / 超时';
+        baseGroups.push({id, label, items:Array.from(targets.values())});
+      }
+    }
   }
   const completedOpenNow = Boolean(botState.completedOpen || botState.query);
   // Active-selection fallback: if the user is viewing an older/archived unpinned completed task while
@@ -4136,7 +4219,7 @@ function _botGroupGlyphHtml(grpId) {
   if (grpId === 'recent_done') {
     return `<span class="bot-grp-glyph is-ok" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
   }
-  if (grpId === 'running' || grpId === 'background') {
+  if (grpId === 'running') {
     return `<span class="bot-grp-glyph is-active" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('running'))}</span>`;
   }
   if (grpId === 'followup') {
@@ -4185,23 +4268,21 @@ function _groupBotCompletedByTime(items) {
 }
 
 function _botVisibleRowMeta(m, grpId) {
-  const fallbackPinnedMeta = () => {
-    if (grpId !== 'pinned' || !m || m.bucket === 'archived') return '';
-    const sb = String(m.sub_bucket || '').trim();
-    if (sb === 'urgent') return '急件';
-    if (sb === 'blocked') return '卡住';
-    if (sb === 'decision') return '待拍板';
-    if (sb === 'verify') return '待验收';
-    if (sb === 'followup') return '追踪中';
-    if (sb === 'waiting_ext') return '等回复';
-    return '';
-  };
   let raw = String(m?.one_line_meta || '').trim();
-  if (!raw) return fallbackPinnedMeta();
+  if (!raw) return '';
   // Strip dispatch tier prefixes/labels (L0/L1/L2/L3) so internal scheduler jargon never leaks into UI
   raw = raw.replace(/^L[0-3]\s*[·•]\s*/i, '').trim();
-  if (/^L[0-3](?:\s*(?:极速(?:直出)?|直出|单体(?:追踪|直出)?|双步(?:闭环)?|编排|协同))?$/i.test(raw) || raw === '单任务') return fallbackPinnedMeta();
+  if (
+    /^L[0-3](?:\s*(?:极速(?:直出)?|直出|单体(?:追踪|直出)?|双步(?:闭环)?|编排|协同))?$/i.test(raw)
+    || raw === '单任务'
+    || /^待确认(?:启动|\s*[·•]\s*.*)?$/.test(raw)
+  ) return '';
   const redundantByGrp = {
+    pinned: new Set([
+      '急件', '卡住', '待拍板', '待验收', '要求验收', '高风险', '目标终验', '待核验',
+      '执行中', '进行中', '默许通过', '已完成', '未竟追踪', '追踪中', '等外部回复',
+      '等待中', '信息摘要', '已折叠', '已静默', '已静默过滤',
+    ]),
     urgent: new Set(['急件']),
     decision: new Set(['待拍板']),
     verify: new Set(['待验收']),
@@ -4276,8 +4357,13 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
 
   const background = _botBackgroundTask(m);
   if (background) {
-    tipStatus = backgroundLabel(background.background_activity) + ' · ' + backgroundSummary(background.background_activity);
-    tipTone = 'spin';
+    const bgAct = background.background_activity || {};
+    const bgText = backgroundLabel(bgAct) + ' · ' + backgroundSummary(bgAct);
+    const hasLiveFg = !isArchived && (sb === 'running' || sb === 'blocked' || sb === 'urgent' || sb === 'decision');
+    tipStatus = hasLiveFg ? `${tipStatus} · ${bgText}` : bgText;
+    if (!hasLiveFg || sb === 'running') {
+      tipTone = ['failed', 'stale'].includes(bgAct.state) ? 'warn' : 'spin';
+    }
   }
 
   // Only surface concise step/stage progress inline inside the status row while active (never on finished/verify rows, and never append L0/L1/L2/L3 tier jargon)
@@ -4611,13 +4697,11 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const hasTree = !isArchived && _botMatterHasTree(m);
   const reserveCaretSlot = Boolean(opts.reserveCaretSlot) && !hasTree;
   const isExpanded = hasTree && _isBotMatterTreeExpanded(m.id);
-  const allTreeNodes = treeStages.length
-    ? treeStages.flatMap(stg => (Array.isArray(stg.nodes) ? stg.nodes : []))
-    : flatPreview;
-  const hasActiveChild = Boolean(isExpanded && isSel && botState.selectedNodeId && allTreeNodes.some(nd => nd.id === botState.selectedNodeId));
+  let hasVisibleActiveChild = false;
 
   const renderChildBtn = (nd, opts = {}) => {
     const ndSel = isSel && botState.selectedNodeId === nd.id;
+    if (ndSel) hasVisibleActiveChild = true;
     const ndBlk = nd.status === 'blocked' || nd.status === 'failed';
     const ndStatus = ndBlk ? 'blocked' : (nd.status === 'running' ? 'running' : (nd.status === 'done' ? 'done' : (nd.status === 'paused' ? 'paused' : 'waiting')));
     const ndKind = _botResolveNodeGlyphKind(nd, opts.stageLabel || nd.stage_label || '', m, ndStatus);
@@ -4644,6 +4728,10 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
 
   let treeHtml = '';
   if (isExpanded) {
+    const activityInTreeHtml = background ? _botTaskActivityHtml(background, { inTree: true }) : '';
+    const activityBranchHtml = activityInTreeHtml
+      ? `<div class="bot-tree-branch is-activity-branch" data-bot-key="br:act:${_botEsc(background.id)}">${activityInTreeHtml}</div>`
+      : '';
     if (treeStages.length > 0) {
       const stageRowsHtml = treeStages.map((stg, sIdx) => {
         const sNodes = Array.isArray(stg.nodes) ? stg.nodes : [];
@@ -4669,6 +4757,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
         const stgCount = `${Number(stg.done || 0)}/${Number(stg.total || sNodes.length)}`;
 
         let nestedHtml = '';
+        let stageRowActive = false;
         if (stageOpen) {
           const showAll = Boolean(botState.expandedTreeStageAll[stageKey]) || sNodes.length <= 5;
           let visibleNodes = sNodes;
@@ -4680,6 +4769,10 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
             for (const n of sNodes) if (n.status === 'running') picked.add(n.id);
             visibleNodes = sNodes.filter(n => picked.has(n.id));
             hiddenNodes = sNodes.filter(n => !picked.has(n.id));
+          }
+          if (hasFocused && hiddenNodes.some(n => n.id === botState.selectedNodeId)) {
+            stageRowActive = true;
+            hasVisibleActiveChild = true;
           }
           const childItemsHtml = visibleNodes.map(nd => `<div class="bot-tree-leaf" data-bot-key="leaf:${_botEsc(nd.id)}">${renderChildBtn(nd, { stripStage: cleanLbl, stageLabel: cleanLbl })}</div>`).join('');
           let moreHtml = '';
@@ -4693,10 +4786,13 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
             moreHtml = `<div class="bot-tree-leaf"><button type="button" class="bot-tree-more" data-cmd="botexpandtreestageall" data-key="${_botEsc(stageKey)}"><span class="bot-tree-more-caret" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-xs')}</span><span>${_botEsc(hdSummary)}</span></button></div>`;
           }
           nestedHtml = `<div class="bot-tree-stage-children">${childItemsHtml}${moreHtml}</div>`;
+        } else if (hasFocused) {
+          stageRowActive = true;
+          hasVisibleActiveChild = true;
         }
 
         return `<div class="bot-tree-branch is-stage-branch${stageOpen ? ' is-open' : ''}" data-bot-key="br:stg:${_botEsc(stageKey)}">
-          <button type="button" class="bot-tree-stage-row${stgBlk ? ' is-danger' : ''}${stgStatus === 'done' ? ' is-done' : ''}${stgStatus === 'waiting' ? ' is-waiting' : ''}" data-cmd="bottoggletreestage" data-matter="${_botEsc(m.id)}" data-stage="${_botEsc(stg.stage_idx)}" data-open="${stageOpen ? '1' : '0'}" aria-expanded="${stageOpen}">
+          <button type="button" class="bot-tree-stage-row${stageRowActive ? ' is-active' : ''}${stgBlk ? ' is-danger' : ''}${stgStatus === 'done' ? ' is-done' : ''}${stgStatus === 'waiting' ? ' is-waiting' : ''}" data-cmd="bottoggletreestage" data-matter="${_botEsc(m.id)}" data-stage="${_botEsc(stg.stage_idx)}" data-open="${stageOpen ? '1' : '0'}" aria-expanded="${stageOpen}">
             <span class="bot-tree-stage-caret${stageOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>
             ${stgGlyphHtml}
             <span class="bot-tree-step">${_botEsc(stepNum)}</span>
@@ -4706,26 +4802,30 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
           ${nestedHtml}
         </div>`;
       }).join('');
-      treeHtml = `<div class="bot-tree-children is-relational">${stageRowsHtml}</div>`;
+      treeHtml = `<div class="bot-tree-children is-relational">${activityBranchHtml}${stageRowsHtml}</div>`;
     } else {
       const childRows = flatPreview.map(nd => `<div class="bot-tree-branch" data-bot-key="br:node:${_botEsc(nd.id)}">${renderChildBtn(nd)}</div>`).join('');
       const foldedBtn = m.folded_nodes_count > 0
         ? `<div class="bot-tree-branch"><button type="button" class="bot-tree-more" data-cmd="botopenpano" data-key="${_botEsc(m.id)}"><span class="bot-tree-more-caret" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-xs')}</span><span>${_botEsc(m.folded_summary)}</span></button></div>`
         : '';
-      treeHtml = `<div class="bot-tree-children is-relational">${childRows}${foldedBtn}</div>`;
+      treeHtml = `<div class="bot-tree-children is-relational">${activityBranchHtml}${childRows}${foldedBtn}</div>`;
     }
   }
 
   const isPinned = Number(m.pinned_at || 0) > 0;
   const isRecentDone = !background && !isArchived && (isFallbackActive || m.sub_bucket === 'recent_done' || grpId === 'recent_done');
   const isRecentSeen = isRecentDone && (isFallbackActive || _isBotMatterSeen(m));
-  const isRunning = !isArchived && (grpId === 'running' || m.sub_bucket === 'running');
+  const isRunning = !isArchived && (m.sub_bucket === 'running' || (grpId === 'running' && !background));
   const hasLiveIco = !hasTree && isRunning;
   // A pinned tree loses the running section's spinner. Keep its disclosure button independent.
   const pinnedTreeStatus = hasTree && grpId === 'pinned' && isRunning
     ? `<span class="bot-grp-glyph is-active" role="img" aria-label="执行中">${_botStatusGlyphHtml('running')}</span>`
     : '';
+  const isVerifyRow = !isArchived && (m.sub_bucket === 'verify' || grpId === 'verify');
   const hasOkDot = isRecentDone && !hasTree && !hasLiveIco;
+  const pinnedStatusTone = (grpId === 'pinned' && !background && !hasTree && !hasLiveIco && !hasOkDot && !isArchived)
+    ? (isVerifyRow ? 'verify' : (isDanger ? 'danger' : (m.sub_bucket === 'decision' ? 'warn' : '')))
+    : '';
   const rowCls = [
     'bot-matter-row',
     background ? 'has-background' : '',
@@ -4735,31 +4835,28 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
     isRecentDone ? 'is-recent-done-row' : '',
     isRecentSeen ? 'is-seen-row' : '',
     isFallbackActive ? 'is-fallback-active' : '',
-    (isSel && hasActiveChild) ? 'has-active-child' : '',
+    (isSel && hasVisibleActiveChild) ? 'has-active-child' : '',
     (isDanger && !hasTree) ? 'is-danger-row' : '',
     hasTree ? 'has-tree' : '',
     reserveCaretSlot ? 'has-caret-slot' : '',
     hasLiveIco ? 'has-live-ico' : '',
     hasOkDot ? 'has-ok-dot' : '',
+    pinnedStatusTone ? 'has-status-dot' : '',
     isExpanded ? 'is-expanded' : '',
   ].filter(Boolean).join(' ');
   const metaDanger = isDanger && !hasTree;
-  const visibleMeta = background || grpId === 'verify' ? '' : _botVisibleRowMeta(m, grpId);
+  const visibleMeta = (background || isVerifyRow) ? '' : _botVisibleRowMeta(m, grpId);
   const metaWarnPill = !metaDanger && !isArchived && visibleMeta === '高风险';
   const metaCls = metaDanger ? ' is-danger' : (metaWarnPill ? ' is-warn-pill' : '');
-  const verifyTagHtml = ((isArchived || isFallbackActive) && m.verify_label)
-    ? `<span class="bot-verify-tag is-${_botVerifyTagClass(m.verify_source)}">${_botEsc(m.verify_label)}</span>`
-    : '';
-  const showRowProj = !botState.line && Boolean(m.line_name && m.line_name !== '全局');
-  const rowProjHtml = showRowProj
-    ? `<span class="bot-row-proj" title="所属项目：${_botEsc(m.line_name)}">${_botEsc(m.line_name)}</span>`
-    : '';
   const rowTitleText = _botMatterDisplayTitle(m);
   const goalTitle = _botMatterGoalTitle(m);
+  const showRowProj = !botState.line && Boolean(m.line_name && m.line_name !== '全局');
+  const rowProjHtml = showRowProj
+    ? `<span class="bot-row-proj">${_botEsc(m.line_name)}</span>`
+    : '';
   const rowInnerHtml = `<span class="bot-row-body">
         <span class="bot-row-top-line">
           ${_botGoalMarkedTitleHtml(`<span class="bot-row-title">${_botEsc(rowTitleText)}</span>`, goalTitle)}
-          ${verifyTagHtml}
           ${rowProjHtml}
           ${visibleMeta ? `<span class="bot-row-meta${metaCls}">${_botEsc(visibleMeta)}</span>` : ''}
         </span>
@@ -4768,7 +4865,9 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const previewAttrs = _botMatterPreviewAttrs(m, grpId, goalTitle);
   const liveIcoHtml = hasLiveIco ? _botSingleRunningGlyphHtml(m) : '';
   const okDotHtml = hasOkDot ? `<span class="bot-row-ok-slot" aria-hidden="true"><span class="bot-row-ok-dot${isRecentSeen ? ' is-seen' : ''}"></span></span>` : '';
-  const isVerifyRow = !isArchived && (m.sub_bucket === 'verify' || grpId === 'verify');
+  const statusDotHtml = pinnedStatusTone
+    ? `<span class="bot-row-ok-slot" aria-hidden="true"><span class="bot-row-status-dot is-${pinnedStatusTone}"></span></span>`
+    : '';
   const canQuickVerify = isVerifyRow || (isRecentDone && !isFallbackActive);
   const quickVerifyAction = isVerifyRow ? 'accept' : 'archive';
   const quickVerifyTip = isVerifyRow ? '直接验收通过并归档（无需进入任务详情）' : '确认归档';
@@ -4788,7 +4887,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
         ${quickVerifyBtnHtml}
       </div>`
     : `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
-        <button type="button" class="bot-matter-main is-flat-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${liveIcoHtml}${okDotHtml}${rowInnerHtml}</button>
+        <button type="button" class="bot-matter-main is-flat-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${liveIcoHtml}${okDotHtml}${statusDotHtml}${rowInnerHtml}</button>
         ${background ? backgroundButton(background, true) : ''}
         ${pinBtnHtml}
         ${quickVerifyBtnHtml}
@@ -4796,6 +4895,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
 
   return `<div class="bot-matter-wrap${isExpanded ? ' is-expanded' : ''}" data-bot-key="mat:${_botEsc(m.id)}">
     ${rowElHtml}
+    ${hasTree ? '' : _botTaskActivityHtml(background, { inTree: false, reserveCaretSlot })}
     ${treeHtml}
   </div>`;
 }
@@ -5570,6 +5670,37 @@ function _renderMobileBotSheetsHtml() {
     </section>`;
 }
 
+// Keep the text of each turn. Only the latest draft revision needs action buttons.
+// Project per visible session, without mutating history used by the secretary.
+function _botLatestDraftCards(messages) {
+  const amended = new Set();
+  const tasks = typeof data !== 'undefined' && Array.isArray(data?.tasks) ? data.tasks : [];
+  const pending = new Set(tasks.filter(t => t?.status === 'blocked' ||
+    (t?.status === 'waiting' && t.reason === 'agent_question')).map(t => t.id));
+  const shown = new Set();
+  const view = messages.slice();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== 'assistant' || !Array.isArray(msg.cards)) continue;
+    const cards = msg.cards.filter(c => {
+      if (!c) return true;
+      if (!c.passive && !c.attention && ['candidate', 'task'].includes(c.kind) && amended.has(c.id)) return false;
+      // Several messages may point at the same live question. Keep one actionable card.
+      const id = c.component === 'veeco.task_status' ? c.props?.id
+        : ['candidate', 'task', 'bot_task', 'deliverable'].includes(c.kind) ? c.id : null;
+      if (!id || !pending.has(id)) return true;
+      if (shown.has(id)) return false;
+      shown.add(id);
+      return true;
+    });
+    if (cards.length !== msg.cards.length) view[i] = { ...msg, cards };
+    for (const card of cards) {
+      if (card?.id && card.draft_revision && !card.passive) amended.add(card.id);
+    }
+  }
+  return view;
+}
+
 function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHistory = false, prevCreated = 0, isMob = false }) {
   const chatMsgKey = `${keyPrefix}:${_botEsc(msg.id || idx)}`;
   const histCls = isHistory ? ' is-history-msg' : '';
@@ -5659,7 +5790,7 @@ function _renderFreeChatRightHtml() {
       const sDivHtml = showSessStart
         ? `<div class="bot-session-divider is-history" data-bot-key="chat:${bidEsc}:sdiv:${sidEsc}"><span>${_botEsc(timeLbl ? `历史会话 · ${timeLbl}` : '历史会话')}</span></div>`
         : '';
-      const sMsgsHtml = sess.messages.map((msg, mIdx) => _renderBotChatMsgHtml(msg, mIdx, {
+      const sMsgsHtml = _botLatestDraftCards(sess.messages).map((msg, mIdx) => _renderBotChatMsgHtml(msg, mIdx, {
         activeBot,
         botAvHtml,
         keyPrefix: `chat:${bidEsc}:h:${sidEsc}`,
@@ -5733,7 +5864,7 @@ function _renderFreeChatRightHtml() {
         </div>`;
   }
 
-  const msgsHtml = effectiveMsgs.map((msg, idx) => _renderBotChatMsgHtml(msg, idx, {
+  const msgsHtml = _botLatestDraftCards(effectiveMsgs).map((msg, idx) => _renderBotChatMsgHtml(msg, idx, {
     activeBot,
     botAvHtml,
     keyPrefix: `chat:${bidEsc}`,
@@ -6947,7 +7078,7 @@ function _renderBotEmbeddedCoreShellHtml({
   const isRunning = ['running', 'queued', 'publishing', 'remote'].includes(live.status);
   const isArchived = Boolean(mat && mat.bucket === 'archived');
   const glyph = _botStatusGlyphHtml(isBlk ? 'blocked' : (isDone ? 'done' : (isRunning ? 'running' : 'waiting')));
-  const statusLbl = live.background_activity ? '主回合已交付' : (isWaiting && live.reason === 'agent_question')
+  const statusLbl = isDone && live.background_activity ? '主回合已交付' : (isWaiting && live.reason === 'agent_question')
     ? '等你回答'
     : (isWaiting && live.reason === 'plan_confirm')
       ? '方案待确认'
@@ -7955,6 +8086,24 @@ function _renderRulesRightHtml() {
 
   const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
 
+  const policyPicker = (id, title, options) => typeof richPicker === 'function' ? richPicker({
+    id, name: id, title, ariaLabel: title, layout: 'compact', extraClass: 'bot-rules-picker',
+    btnClass: 'bot-btn-ghost', options,
+  }) : '';
+  const routine = cfg.auto_start_feedback !== false;
+  const manual = cfg.auto_start_low_risk === false;
+  const startPicker = policyPicker('botStartPolicyPicker', '新任务启动方式', [
+    {value:'routine', label:'日常任务自动启动，敏感操作确认（默认）', shortLabel:'日常自动', selected: !manual && routine},
+    {value:'direct', label:'明确委托自动启动，反馈先起草', shortLabel:'明确委托自动', selected: !manual && !routine},
+    {value:'manual', label:'所有新任务先确认', shortLabel:'全部确认', selected: manual},
+  ]);
+  const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [
+    {value:'light', label:'优先用同一 CLI 的轻量模型（默认）', shortLabel:'轻量优先', selected: cfg.fast_text !== false},
+    {value:'same', label:'沿用所选模型的低推理档', shortLabel:'同模型低档', selected: cfg.fast_text === false},
+  ]);
+  const recentReply = [...(botState.thread?.messages || [])].reverse().find(
+    m => m.role === 'assistant' && m.model && String(m.runtime || '').startsWith('cli-light:'));
+  const recentModel = recentReply ? '上次识别 · ' + recentReply.model : '任务按输入框选择执行';
   const curCd = Number(cfg.cooldown_seconds || 120);
   const vp = (cfg.verify_policy && typeof cfg.verify_policy === 'object') ? cfg.verify_policy : {};
   const curVpMode = String(vp.mode || 'tier_a');
@@ -8152,6 +8301,16 @@ function _renderRulesRightHtml() {
     const tips = _renderRulesCard('项目返工检查项', taskTips.length, tipRows + tipsFooter, tipPicker);
     const approval = _renderRulesCard('自动外发审批', pendingProps.length + activeProps.length, proposalRows);
     tabBodyHtml = `<section class="bot-rules-sec bot-rules-settings" aria-label="全局控制">
+        <div class="bot-rule-row">
+          <div class="bot-rule-title">新任务</div>
+          <span class="bot-rules-meta">仅限明确、可逆的工作</span>
+          <div class="bot-rule-acts">${startPicker}</div>
+        </div>
+        <div class="bot-rule-row">
+          <div class="bot-rule-title">对话与意图识别</div>
+          <span class="bot-rules-meta" title="${cfg.fast_text === false ? '对话和配图沿用所选模型的低推理档' : 'Antigravity 图文优先用 Hydrogen Low'}">${_botEsc(recentModel)}</span>
+          <div class="bot-rule-acts">${speedPicker}</div>
+        </div>
         <div class="bot-rule-row bot-verify-policy-row">
           <div class="bot-rule-title">交付与归档</div>
           <span class="bot-rules-meta">${_botEsc(vpSummaryDesc)}</span>
@@ -8555,8 +8714,8 @@ const _BOT_STRUCT_CLASSES = [
   'bot-recent-list', 'bot-recent-sec', 'bot-recent-sec-head', 'bot-recent-rows',
   'bot-v4-grp-head', 'bot-v4-grp-right', 'bot-v4-grp-cnt', 'bot-v4-grp-list',
   'bot-completed-timeline', 'bot-completed-bucket', 'bot-completed-bucket-head', 'bot-completed-bucket-list',
-  'bot-matter-row', 'bot-matter-main', 'bot-tree-children', 'bot-tree-stage-children',
-  'bot-row-glyph', 'bot-row-live-ico', 'bot-row-ok-slot', 'bot-row-ok-dot', 'bot-row-body', 'bot-row-top-line', 'bot-row-title', 'bot-row-meta', 'bot-row-proj', 'bot-tree-step',
+  'bot-matter-row', 'bot-matter-main', 'bot-tree-children', 'bot-tree-stage-children', 'bot-activity-details',
+  'bot-row-glyph', 'bot-row-live-ico', 'bot-row-ok-slot', 'bot-row-ok-dot', 'bot-row-status-dot', 'bot-row-body', 'bot-row-top-line', 'bot-row-title', 'bot-row-meta', 'bot-row-proj', 'bot-tree-step',
   'bot-v4-main', 'bot-v4-topbar', 'bot-v4-top-left', 'bot-v4-top-right', 'bot-single-strategy-strip', 'bot-single-followups', 'bot-single-user-turn', 'bot-single-delivery-flow', 'bot-single-footer', 'bot-worked-fold', 'bot-worked-body',
   'bot-ov-stage', 'bot-ov-grid', 'bot-cross-card',
   'bot-create-backdrop', 'bot-create-modal',
@@ -10041,6 +10200,25 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
         }
       }
       loadBotWorkspace(true, { keepSelection: botState.rightMode === 'chat' || botState.rightMode === 'task' || !nextLine || activeMatLine === nextLine });
+    });
+  }
+  for (const id of ['botStartPolicyPicker', 'botTextPolicyPicker']) {
+    const picker = document.getElementById(id);
+    if (!picker || picker.dataset.botBound) continue;
+    picker.dataset.botBound = '1';
+    picker.addEventListener('change', async () => {
+      const patch = id === 'botStartPolicyPicker'
+        ? {auto_start_low_risk: picker.value !== 'manual', auto_start_feedback: picker.value === 'routine'}
+        : {fast_text: picker.value === 'light'};
+      try {
+        const result = await api('/api/bot/config', patch);
+        botState.workspace = {...botState.workspace, config: result.config};
+        toast('已更新，下一轮生效');
+      } catch (err) {
+        toast(err?.message || '保存失败，已还原');
+      } finally {
+        loadBotWorkspace(true);
+      }
     });
   }
   const cdSel = document.getElementById('botCooldownPicker');
@@ -12707,6 +12885,16 @@ async function handleBotCommand(cmd, key, el) {
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '节点控制失败');
     }
+    return;
+  }
+  if (cmd === 'botactivitytoggle') {
+    if (botState.expandedActivity.has(key)) botState.expandedActivity.delete(key);
+    else botState.expandedActivity.add(key);
+    render();
+    return;
+  }
+  if (cmd === 'botactivityreport') {
+    await openTaskBackground(key, el?.dataset?.artifact || '', Number(el?.dataset?.report));
     return;
   }
   if (cmd === 'botcooltogglepanel') {

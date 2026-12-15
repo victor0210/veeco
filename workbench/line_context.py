@@ -1054,7 +1054,10 @@ def get_line_context(
             out["doc_excerpts"] = []
         return out
     row = db.execute("SELECT * FROM line_contexts WHERE line=?", (clean_id,)).fetchone()
-    return _hydrate_context(dict(row) if row else None, clean_id, include_excerpts=include_excerpts, store_root=store_root)
+    from . import project_awareness
+    ctx = _hydrate_context(dict(row) if row else None, clean_id, include_excerpts=include_excerpts, store_root=store_root)
+    ctx["routing_brief"] = project_awareness.briefs(db).get(clean_id,"")
+    return ctx
 
 
 def all_line_contexts(db, *, store_root: Path | str | None = None) -> dict[str, dict]:
@@ -1063,8 +1066,11 @@ def all_line_contexts(db, *, store_root: Path | str | None = None) -> dict[str, 
         for r in rows(db, "SELECT * FROM line_contexts")
     }
     line_rows = rows(db, "SELECT id FROM lines")
+    from . import project_awareness
+    summaries = project_awareness.briefs(db)
     return {
-        l["id"]: _hydrate_context(by_line.get(l["id"]), l["id"], include_excerpts=False, store_root=store_root)
+        l["id"]: {**_hydrate_context(by_line.get(l["id"]), l["id"], include_excerpts=False, store_root=store_root),
+                  "routing_brief": summaries.get(l["id"], "")}
         for l in line_rows
     }
 
@@ -1158,6 +1164,14 @@ def save_line_context(db, data: dict) -> dict:
              updated=excluded.updated""",
         (line_id, root_path, git_mode, instructions, auto_docs, default_flow, default_agent, default_model_params_json, stamp),
     )
+    from . import project_awareness, line_routing
+    changed_root = root_path != existing["root_path"]
+    if "routing_brief" in data or changed_root:
+        summary = data.get("routing_brief","")
+        if changed_root and summary == existing.get("routing_brief"):
+            summary = ""
+        project_awareness.save_brief(db,line_id,summary,root_path)
+    line_routing.invalidate_cache()
     return get_line_context(db, line_id)
 
 
@@ -1548,6 +1562,8 @@ def delete_line(db, line_id: str, *, force: bool = True) -> dict:
     db.execute("DELETE FROM targets WHERE line=?", (clean_id,))
     db.execute("DELETE FROM goal_specs WHERE goal IN (SELECT id FROM goals WHERE line=?)", (clean_id,))
     db.execute("DELETE FROM goals WHERE line=?", (clean_id,))
+    from . import project_awareness
+    db.execute("DELETE FROM meta WHERE key=?", (project_awareness.PREFIX + clean_id,))
     db.execute("DELETE FROM line_contexts WHERE line=?", (clean_id,))
     db.execute("DELETE FROM meta WHERE key=?", (f"line_last_exec:{clean_id}",))
     db.execute("DELETE FROM lines WHERE id=?", (clean_id,))

@@ -1992,19 +1992,55 @@ def refresh_cli_models(db, store_root: Path | str | None, agent_id: str = "antig
     return commit_refresh_cli_models(db, store_root, plan, models)
 
 
+def _startup_chat_agent(db) -> str:
+    """One startup hint. Never change the user's engine or read conversation content."""
+    from . import composer_models
+    selected = composer_models.bot_default(db, "master")
+    if selected:
+        return str(selected.get("agent") or "").strip().lower()
+    latest = db.execute("""
+        SELECT a.runtime FROM secretary_turn_traces t JOIN agent_messages a ON a.id=t.reply
+        WHERE t.bot='master' AND t.outcome='ok'
+        ORDER BY t.created DESC, t.rowid DESC LIMIT 1
+    """).fetchone()
+    runtime = str(latest[0] or "") if latest else ""
+    return runtime.removeprefix("cli-light:") if runtime.startswith("cli-light:") else ""
+
+
+def _warm_chat_router(store, agent: str, executable: str, cfg: dict) -> None:
+    """Start at most one tool-free process. Execution lanes start with real work."""
+    from . import acp_client, codex_client
+    router = store.root / ".veeco_router_cwd"
+    if agent == "antigravity" and acp_client.is_agy_acp_enabled():
+        router.mkdir(mode=0o700, parents=True, exist_ok=True)
+        acp_client.warmup_pool_async(executable, full_local=False, work_dir=str(router), lanes=("quick",))
+    elif agent == "codex" and codex_client.is_enabled():
+        model = cli_agent_model("codex", cfg=cfg) or _codex_local_defaults().get("model", "")
+        codex_client.warmup_router_async(executable, base_dir=store.root, work_dir=str(router),
+                                        explicit_model=model)
+
+
 def warmup_cli_models(store, *, force: bool = False) -> None:
-    """Warm up installed local CLI model caches & untested custom-agent health without holding SQLite locks."""
+    """On startup prepare only the main chat CLI. Explicit refresh retains full discovery."""
     if store is None:
         return
     from . import custom_agents
-    with store.tx() as db:
+    with store.read() as db:
+        agent = "" if force else _startup_chat_agent(db)
         cfg = _load_config(db)
+        if not force and (agent not in ("codex", "antigravity", "claude")
+                          or not is_cli_agent_enabled(agent, cfg=cfg)):
+            return
         persisted = _load_persisted_cli_models(db)
-        custom_list = custom_agents.list_custom_agents(db, cfg)
+        custom_list = custom_agents.list_custom_agents(db, cfg) if force else []
     overrides = cfg.get("cli_overrides") or {}
     codex_exe = (os.getenv("APLIOT_CODEX_BIN") or str(overrides.get("codex") or "") or "codex").strip()
-    if _find_cli_binary(codex_exe):
-        _discover_codex_models(force_refresh=force)
+    if force or agent == "codex":
+        resolved = _find_cli_binary(codex_exe)
+        if resolved:
+            _discover_codex_models(force_refresh=force)
+            if not force:
+                _warm_chat_router(store, agent, resolved, cfg)
 
     cur_unix = int(now())
     targets = (
@@ -2013,9 +2049,13 @@ def warmup_cli_models(store, *, force: bool = False) -> None:
     )
     discovered: list[tuple[str, list[dict[str, str]], str]] = []
     for aid, exe in targets:
+        if not force and agent != aid:
+            continue
         resolved = _find_cli_binary(exe)
         if not resolved:
             continue
+        if not force and agent == "antigravity":
+            _warm_chat_router(store, agent, resolved, cfg)
         prev = persisted.get(aid)
         if not force and prev and prev.get("models") and (cur_unix - int(prev.get("updated") or 0)) < _CLI_MODEL_CACHE_TTL:
             _CLI_MODEL_CACHE[aid] = (time.monotonic(), [dict(x) for x in prev["models"]])
@@ -2024,15 +2064,11 @@ def warmup_cli_models(store, *, force: bool = False) -> None:
         if models:
             discovered.append((aid, models, resolved))
 
-    # Auto-discover models for enabled custom CLIs and probe untested ones so UI never shows fake-green badges.
+    # A custom health probe can submit a real prompt. Keep it out of automatic startup.
     enabled_custom = [c for c in custom_list if c.get("enabled") and c.get("installed")]
-    need_probe = [
-        c for c in enabled_custom
-        if force or str(c.get("health_status") or "untested") == "untested" or int(c.get("last_checked_at") or 0) == 0
-    ]
     probe_results: dict[str, dict] = {}
-    probe_plan = {"builtin_targets": [], "custom_targets": need_probe}
-    if need_probe:
+    probe_plan = {"builtin_targets": [], "custom_targets": enabled_custom}
+    if enabled_custom:
         try:
             probe_results = custom_agents.run_check_all_custom_agents_probes(probe_plan)
         except Exception:
