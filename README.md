@@ -28,7 +28,7 @@ Hand off a quick task or break a goal into steps you can review. Veeco tracks pr
   <img alt="Veeco chat drafting a bookshop invitation while the task panel tracks 168 of 240 field guide thumbnails." src="docs/assets/workbench-en-light.png" width="100%">
 </picture>
 
-<sub>Development build with fictional projects and conversations. Some interface labels are in Chinese. [Light](docs/assets/workbench-en-light.png) · [Dark](docs/assets/workbench-en-dark.png)</sub>
+<sub>English-language previews with fictional projects and conversations. Some labels were translated for these screenshots. [Light](docs/assets/workbench-en-light.png) · [Dark](docs/assets/workbench-en-dark.png)</sub>
 
 ## Core features
 
@@ -93,7 +93,7 @@ Point to the element you want to change. On this fictional Pine Books event page
 
 1. **Open a page.** Load a site or a local preview in the built-in browser on the right. Take over the isolated browser to sign in, then hand it back to the agent. To use an existing session, grant access to the relevant page through the [browser extension](extensions/veeco-tab-bridge/).
 2. **Mark the changes.** Turn on the annotation tool. Drag a box around the time and venue and enter “Reduce the line spacing.” Click the sign-up button and enter “Use ‘Reserve a seat’.” Hold `Space` to interact with the page and release it to resume annotating.
-3. **Send the edits.** Choose **带入对话** to review the notes in the composer or **发送** to send them immediately. The agent receives numbered comments with element selectors and region bounds. If the project has editable source code, ask the agent to implement the changes, then refresh the preview to check the result.
+3. **Send the edits.** Choose **Add to chat** to review the notes in the composer or **Send** to send them immediately. The agent receives numbered comments with element selectors and region bounds. If the project has editable source code, ask the agent to implement the changes, then refresh the preview to check the result.
 
 ## Phones and connected computers
 
@@ -101,11 +101,11 @@ Start a job on your desktop, review it on a laptop and answer a question from yo
 
 <table>
   <tr>
-    <td width="34%" align="center"><a href="docs/assets/mobile-board.png"><img src="docs/assets/mobile-board.png" width="250" alt="Mobile board with a pending decision from another computer, recent deliveries and active work"></a></td>
+    <td width="34%" align="center"><a href="docs/assets/mobile-board-en.png"><img src="docs/assets/mobile-board-en.png" width="250" alt="Mobile board with a pending decision from another computer, recent deliveries and active work"></a></td>
     <td width="66%" valign="top">
       <strong>One phone, multiple computers</strong><br>
       Tap a pending decision to open it on the right host. Use the mobile web app or build the <a href="ios/VeecoMobile/">iOS</a> or <a href="android/VeecoMobile/">Android</a> client from source.<br><br>
-      <img src="docs/assets/mobile-hosts.png" width="350" alt="Three paired computers with one decision waiting on the studio laptop"><br><br>
+      <img src="docs/assets/mobile-hosts-en.png" width="350" alt="Three paired computers with one decision waiting on the studio laptop"><br><br>
       <strong>Two-way pairing</strong><br>
       In device settings, generate a pairing code for your own devices. Connect from the other computer with reciprocal pairing enabled. Each can view tasks, assign work and approve plans on the other.
     </td>
@@ -124,9 +124,9 @@ Give each assistant a familiar face. A blink or a little head tilt makes it easy
 - **On macOS**, a little pet lives at the top of the screen. Hover for progress or click to open a task. Enable auto-expand in appearance settings for plan approvals, questions, blockers and new deliveries.
 - **On supported iPhones**, a Live Activity shows task status in the Dynamic Island. Tap it to return to the task.
 
-<p align="center"><img src="docs/assets/desktop-island.png" width="384" alt="Expanded macOS pet showing a pending plan, a new delivery and a running task"></p>
+<p align="center"><img src="docs/assets/desktop-island-en.png" width="384" alt="Expanded macOS pet showing a pending plan, a new delivery and a running task"></p>
 
-<sub>Mobile and desktop pet previews use fictional data and Chinese interface labels.</sub>
+<sub>Mobile and desktop pet previews use fictional tasks and devices.</sub>
 
 ## Team planning and collaboration
 
