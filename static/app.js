@@ -43,7 +43,7 @@ function backgroundLabel(activity){
 function backgroundSummary(activity){
   if(activity.artifact_id||activity.updated_at){
     const count=activity.total?activity.completed.toLocaleString()+' / '+activity.total.toLocaleString()+' · ':'';
-    return count+'进度更新于 '+time(activity.updated_at);
+    return count+(globalThis.ApliotI18n?.getLocale?.() === 'en' ? 'Updated ' : '进度更新于 ')+time(activity.updated_at);
   }
   if(activity.process_groups)return appUiText('本机进程仍在运行');
   return '';
@@ -563,7 +563,7 @@ async function navigateHistory(delta){
 const lineName=id=>data.lines.find(x=>x.id===id)?.name||id;
 const scoped=items=>items.filter(x=>!line||x.line===line);
 const linePairs=()=>data.lines.map(x=>[x.id,x.name]);
-const time=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const time=t=>new Date(t*1000).toLocaleString(globalThis.ApliotI18n?.getLocale?.() || 'zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let _streamProgrammaticScrollUntil=0;
 let _streamProgrammaticTarget=null;
 let _streamScrollPinSeq=0;
@@ -1759,9 +1759,9 @@ function renderZoomableImageStageHtml(url,label){
 }
 function renderImageZoomBarHtml(){
   return '<div class="img-lb-zoom-bar" role="toolbar" aria-label="图片缩放控制">'+
-    '<button type="button" class="img-lb-tool-btn" data-lb-zoom="out" title="缩小 (-)" aria-label="缩小">−</button>'+
+    `<button type="button" class="img-lb-tool-btn" data-lb-zoom="out" title="${appUiText('缩小')} (-)" aria-label="${appUiText('缩小')}">−</button>`+
     '<button type="button" class="img-lb-pct" data-lb-zoom="fit" title="重置适应窗口 (0)" aria-label="重置适应窗口">100%</button>'+
-    '<button type="button" class="img-lb-tool-btn" data-lb-zoom="in" title="放大 (+)" aria-label="放大">＋</button>'+
+    `<button type="button" class="img-lb-tool-btn" data-lb-zoom="in" title="${appUiText('放大')} (+)" aria-label="${appUiText('放大')}">＋</button>`+
     '<span class="img-lb-sep" aria-hidden="true"></span>'+
     '<button type="button" class="img-lb-mode-btn" data-lb-zoom="width" title="适应宽度并从顶部阅读">适宽</button>'+
     '<button type="button" class="img-lb-mode-btn" data-lb-zoom="actual" title="原始尺寸 1:1 (1)">1:1</button>'+
@@ -2150,7 +2150,7 @@ function openVideoLightbox(url,caption='视频预览',posterUrl=''){
 
 async function writeClipboardPng(makeCanvas){
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined'){
-    throw new Error('当前浏览器不支持复制图片');
+    throw new Error(appUiText('当前浏览器不支持复制图片'));
   }
   // Start the write within the user's click, even if decoding or PNG encoding takes time.
   const png=Promise.resolve().then(makeCanvas).then(canvas=>new Promise((resolve,reject)=>{
@@ -2172,7 +2172,7 @@ async function copyPreviewImage(img){
     });
     toast('已复制原图到剪贴板');
   }catch(err){
-    toast(err?.name==='NotAllowedError'?'剪贴板写入被浏览器阻止':err?.message||'复制图片失败');
+    toast(err?.name==='NotAllowedError'?'剪贴板写入被浏览器阻止':err?.message||appUiText('复制图片失败'));
   }
 }
 
@@ -2198,7 +2198,7 @@ document.addEventListener('contextmenu',ev=>{
   if(preview.closest('.skin-codex'))menu.classList.add('is-dark');
   // The right button can still be down when contextmenu fires on macOS.
   menu.setAttribute('popover','manual');
-  menu.innerHTML=`<button type="button" class="ap-org-menu-item" autofocus>${ICONS.copy}<span>复制图片</span></button>`;
+  menu.innerHTML=`<button type="button" class="ap-org-menu-item" autofocus>${ICONS.copy}<span>${appUiText('复制图片')}</span></button>`;
   menu.firstElementChild.addEventListener('click',()=>{
     copyPreviewImage(img);
     closeImageCopyMenu();
@@ -2220,7 +2220,7 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
   const cleanUrl=String(url||'').trim();
   if(!cleanUrl)return;
   const gallery=_collectLightboxGallery(cleanUrl,caption,triggerEl);
-  const first=gallery.items[gallery.index]||{url:cleanUrl,caption:caption||'图片预览'};
+  const first=gallery.items[gallery.index]||{url:cleanUrl,caption:caption||appUiText('图片预览')};
   const safeName=n=>String(n||'image').replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g,'_')||'image';
   const hasGallery=gallery.items.length>1;
   const studioHtml=`<div class="img-lb-studio">
@@ -2238,7 +2238,7 @@ function openImageLightbox(url,caption='图片预览',triggerEl=null){
       </div>
       <div class="img-lb-top-right">
         ${renderImageZoomBarHtml()}
-        <button type="button" class="img-lb-top-btn" data-lb-action="copy" title="复制图片到剪贴板 (⌘C)">${ICONS.copy}<span>${appUiText('复制')}</span></button>
+        <button type="button" class="img-lb-top-btn" data-lb-action="copy" title="${appUiText('复制图片到剪贴板 (⌘C)')}">${ICONS.copy}<span>${appUiText('复制')}</span></button>
         <button type="button" class="img-lb-top-btn" data-lb-action="download" title="下载图片">${ICONS.download}<span>${appUiText('下载')}</span></button>
         <button type="button" class="img-lb-top-btn img-lb-desktop-only" data-lb-action="sidepanel" title="在右侧面板打开，边看边聊">${ICONS.sidebar}<span>右侧打开</span></button>
         <button type="button" class="img-lb-icon-btn" data-lb-action="open" title="在右侧窗口打开原图（⌘/Ctrl+点击外部打开）" aria-label="在右侧窗口打开原图">${ICONS.external}</button>
@@ -4340,7 +4340,7 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
               ?`项目默认 · ${projDef.lineName}`
               :`本次临时切换（${projDef.lineName} 默认：${defLbl}）`;
           }else{
-            wrapEl.dataset.pickerTitle='调度模式与执行引擎';
+            wrapEl.dataset.pickerTitle=appUiText('调度模式与执行引擎');
           }
         }
         syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
@@ -4360,7 +4360,7 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
             ?`项目默认 · ${projDef.lineName}`
             :`本次临时切换（${projDef.lineName} 默认：${defLbl}）`;
         }else{
-          wrapEl.dataset.pickerTitle='调度模式与执行引擎';
+          wrapEl.dataset.pickerTitle=appUiText('调度模式与执行引擎');
         }
       }
       syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
@@ -6629,7 +6629,7 @@ function _buildSettingsQuickMenuModel(){
   const kbEnabled=kbAll.filter(s=>s&&s.enabled).length;
   const ws=typeof botState!=='undefined'?botState.workspace:null;
   const pending=Number(ws?.pending_proposals_count??ws?.proposals?.filter(p=>p.status==='pending').length??0);
-  const kbBadge=kbEnabled>0?`${kbEnabled} 启用`:(kbAll.length>0?`${kbAll.length} 项`:appUiText('配置'));
+  const kbBadge=kbEnabled>0?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `${kbEnabled} enabled` : `${kbEnabled} 启用`):(kbAll.length>0?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `${kbAll.length} sources` : `${kbAll.length} 项`):appUiText('配置'));
 
   const vuState=(typeof window!=='undefined'&&window.VeecoAppUpdate?.getState)?window.VeecoAppUpdate.getState():null;
   const vuSt=vuState?.status||null;
@@ -6644,31 +6644,31 @@ function _buildSettingsQuickMenuModel(){
   const highlights=_extractSqmReleaseHighlights(vuSt?.release_notes||'');
 
   const verRightHtml=isDlReady
-    ?`<span class="ap-sqm-ver-pill is-ready"><i class="ap-sqm-dot is-ok" aria-hidden="true"></i><span>v${esc(latestVer)} 待安装</span></span>`
+    ?`<span class="ap-sqm-ver-pill is-ready"><i class="ap-sqm-dot is-ok" aria-hidden="true"></i><span>v${esc(latestVer)} ${appUiText("待安装")}</span></span>`
     :(isDlBusy
-      ?`<span class="ap-sqm-ver-pill is-busy"><span>下载中 ${dlPct}%</span></span>`
+      ?`<span class="ap-sqm-ver-pill is-busy"><span>${appUiText('下载中')} ${dlPct}%</span></span>`
       :(hasUpd
-        ?`<span class="ap-sqm-ver-pill is-new"><i class="ap-sqm-dot is-accent" aria-hidden="true"></i><span>新版本 v${esc(latestVer)}</span></span>`
+        ?`<span class="ap-sqm-ver-pill is-new"><i class="ap-sqm-dot is-accent" aria-hidden="true"></i><span>${appUiText('新版本')} v${esc(latestVer)}</span></span>`
         :`<span class="ap-sqm-meta">v${esc(curVer)}</span>`));
 
   const connTone=String(_connLiveState.tone||'ok');
-  const connLbl=_connLiveState.tone==='ok'?'本机服务运行中':(_connLiveState.label||appUiText('连接中'));
+  const connLbl=_connLiveState.tone==='ok'?appUiText('本机服务运行中'):(_connLiveState.label||appUiText('连接中'));
   const platRaw=(typeof navigator!=='undefined'&&navigator?.platform)?String(navigator.platform):'';
   const platLbl=/linux/i.test(platRaw)?'Linux Desktop':(/win/i.test(platRaw)?'Windows Desktop':'macOS Desktop');
   const flyVerTitle=`Veeco v${hasUpd?latestVer:curVer}`;
-  const flyVerSub=hasUpd?`当前 v${curVer}`:platLbl;
-  const flyBadgeText=hasUpd?`发现 v${latestVer}`:'已是最新';
+  const flyVerSub=hasUpd?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Current v${curVer}` : `当前 v${curVer}`):platLbl;
+  const flyBadgeText=hasUpd?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `v${latestVer} available` : `发现 v${latestVer}`):appUiText('已是最新');
   const flyListHtml=highlights.map(item=>`<li><i class="ap-sqm-fly-bullet" aria-hidden="true"></i><span>${esc(item)}</span></li>`).join('');
-  const flyCheckText=checkingUpd?'正在检查更新…':'检查更新';
-  const flyModalText=hasUpd?`更新至 v${latestVer} 与镜像下载`:'版本与高速下载中心';
+  const flyCheckText=checkingUpd?appUiText('正在检查更新…'):appUiText('检查更新');
+  const flyModalText=hasUpd?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Update to v${latestVer}` : `更新至 v${latestVer} 与镜像下载`):appUiText('版本与高速下载中心');
 
   return {
     isDark,
     notchOn,
     tokText:`${tokLabel} tokens`,
-    enginesText:`${readyEngines} 已就绪`,
+    enginesText:(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `${readyEngines} ready` : `${readyEngines} 已就绪`),
     kbBadge,
-    habitsBadge:pending>0?`${pending} 项待审批`:'全局规则',
+    habitsBadge:pending>0?(globalThis.ApliotI18n?.getLocale?.() === 'en' ? `${pending} pending` : `${pending} 项待审批`):appUiText('全局规则'),
     curVer,
     latestVer,
     hasUpd,
@@ -6687,9 +6687,9 @@ function _buildSettingsQuickMenuModel(){
 
 function renderSettingsQuickMenuInnerHtml(model=null){
   const m=model||_buildSettingsQuickMenuModel();
-  const flyoutHtml=`<aside class="ap-sqm-flyout${_sqmFlyoutOpen?' is-open':''}" id="apSettingsQuickFlyout" aria-label="版本与更新动态">
+  const flyoutHtml=`<aside class="ap-sqm-flyout${_sqmFlyoutOpen?' is-open':''}" id="apSettingsQuickFlyout" aria-label="${appUiText('版本与更新动态')}">
     <div class="ap-sqm-fly-head">
-      <span class="ap-sqm-fly-kicker">版本动态 · What's new</span>
+      <span class="ap-sqm-fly-kicker">${appUiText("版本动态 · What's new")}</span>
       <span class="ap-sqm-fly-badge${m.hasUpd?' is-new':''}" data-sqm-slot="fly-badge">${esc(m.flyBadgeText)}</span>
     </div>
     <div class="ap-sqm-fly-ver">
@@ -6725,23 +6725,23 @@ function renderSettingsQuickMenuInnerHtml(model=null){
         <span class="ap-sqm-lbl">${appUiText('用量与额度')}</span>
         <span class="ap-sqm-trail" aria-hidden="true">${ICONS.chevronRight}</span>
       </div>
-      <div class="ap-sqm-usage-kv"><span>近 30 天消耗</span><strong data-sqm-slot="usage-tokens">${esc(m.tokText)}</strong></div>
-      <div class="ap-sqm-usage-kv"><span>可用执行引擎</span><strong data-sqm-slot="usage-engines">${esc(m.enginesText)}</strong></div>
+      <div class="ap-sqm-usage-kv"><span>${appUiText('近 30 天消耗')}</span><strong data-sqm-slot="usage-tokens">${esc(m.tokText)}</strong></div>
+      <div class="ap-sqm-usage-kv"><span>${appUiText('可用执行引擎')}</span><strong data-sqm-slot="usage-engines">${esc(m.enginesText)}</strong></div>
     </button>
     <div class="ap-sqm-sep" role="separator"></div>
     <div class="ap-sqm-ctrl-row" data-sqm-ctrl="pet">
-      <button type="button" class="ap-sqm-ctrl-lead" data-cmd="togglenotchpet" aria-label="切换灵动岛桌宠">
+      <button type="button" class="ap-sqm-ctrl-lead" data-cmd="togglenotchpet" aria-label="${appUiText('切换灵动岛桌宠')}">
         <span class="ap-sqm-ico" aria-hidden="true">${ICONS.pet}</span>
-        <span class="ap-sqm-lbl">灵动岛桌宠</span>
+        <span class="ap-sqm-lbl">${appUiText('灵动岛桌宠')}</span>
       </button>
-      <button type="button" role="switch" aria-checked="${m.notchOn}" aria-label="灵动岛桌宠开关" class="ap-switch ap-sqm-switch${m.notchOn?' is-on':''}" data-cmd="togglenotchpet"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+      <button type="button" role="switch" aria-checked="${m.notchOn}" aria-label="${appUiText('灵动岛桌宠开关')}" class="ap-switch ap-sqm-switch${m.notchOn?' is-on':''}" data-cmd="togglenotchpet"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
     </div>
     <div class="ap-sqm-ctrl-row" data-sqm-ctrl="theme">
       <div class="ap-sqm-ctrl-lead is-static">
         <span class="ap-sqm-ico" data-sqm-slot="theme-ico" data-theme-key="${m.isDark?'dark':'light'}" aria-hidden="true">${m.isDark?ICONS.moon:ICONS.sun}</span>
         <span class="ap-sqm-lbl">${appUiText('外观主题')}</span>
       </div>
-      <div class="ap-sqm-theme-seg" role="group" aria-label="外观主题模式">
+      <div class="ap-sqm-theme-seg" role="group" aria-label="${appUiText('外观主题模式')}">
         <button type="button" class="ap-sqm-seg-btn${!m.isDark?' is-active':''}" data-cmd="settheme" data-key="light" aria-pressed="${!m.isDark}">${ICONS.sun}<span>${appUiText('浅色')}</span></button>
         <button type="button" class="ap-sqm-seg-btn${m.isDark?' is-active':''}" data-cmd="settheme" data-key="dark" aria-pressed="${m.isDark}">${ICONS.moon}<span>${appUiText('暗色')}</span></button>
       </div>
@@ -6749,7 +6749,7 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     <div class="ap-sqm-sep" role="separator"></div>
     <button type="button" class="ap-sqm-row" data-cmd="botopenrules" data-key="bot">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.robot}</span>
-      <span class="ap-sqm-lbl">Bot 习惯</span>
+      <span class="ap-sqm-lbl">${appUiText('Bot 习惯')}</span>
       <span class="ap-sqm-meta" data-sqm-slot="habits-badge">${esc(m.habitsBadge)}</span>
     </button>
     <button type="button" class="ap-sqm-row" data-cmd="opensettings" data-key="set-sec-knowledge">
@@ -6759,13 +6759,13 @@ function renderSettingsQuickMenuInnerHtml(model=null){
     </button>
     <button type="button" class="ap-sqm-row" data-cmd="connectmobile">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.phone}</span>
-      <span class="ap-sqm-lbl">连接手机端</span>
-      <span class="ap-sqm-meta">扫码</span>
+      <span class="ap-sqm-lbl">${appUiText('连接手机端')}</span>
+      <span class="ap-sqm-meta">${appUiText('扫码')}</span>
     </button>
     <div class="ap-sqm-sep" role="separator"></div>
     <button type="button" class="ap-sqm-row ap-sqm-ver-trigger${_sqmFlyoutOpen?' is-open':''}" data-cmd="sqmtoggleflyout" aria-expanded="${_sqmFlyoutOpen}">
       <span class="ap-sqm-ico" aria-hidden="true">${ICONS.spark}</span>
-      <span class="ap-sqm-lbl">版本与更新</span>
+      <span class="ap-sqm-lbl">${appUiText('版本与更新')}</span>
       <span class="ap-sqm-ver-slot" data-sqm-slot="ver-right">${m.verRightHtml}</span>
       <span class="ap-sqm-trail" aria-hidden="true">${ICONS.chevronRight}</span>
     </button>
@@ -6951,7 +6951,7 @@ function toggleSettingsQuickMenu(triggerEl=null){
   const m=_buildSettingsQuickMenuModel();
   pop.className='ap-settings-quick-menu'+(m.isDark?' is-dark':'');
   pop.setAttribute('role','menu');
-  pop.setAttribute('aria-label','快捷设置菜单');
+  pop.setAttribute('aria-label',appUiText('快捷设置菜单'));
   pop.innerHTML=renderSettingsQuickMenuInnerHtml(m);
   const verSlot=pop.querySelector('[data-sqm-slot="ver-right"]');
   if(verSlot)verSlot._sqmHtml=m.verRightHtml;
@@ -7074,7 +7074,7 @@ async function toggleOverviewPopover(triggerEl=null){
   pop.id='apOverviewPopover';
   pop.className='ap-overview-pop';
   pop.setAttribute('role','dialog');
-  pop.setAttribute('aria-label','项目总览与文件产物');
+  pop.setAttribute('aria-label',appUiText('项目总览与文件产物'));
   pop.innerHTML=`<div class="ov-head">
       <div class="ov-head-left"><strong>${appUiText('总览')}</strong><span class="ctx-pill">${esc(scopeTitle)}</span>${branchTag}</div>
       ${scopeLine?`<button type="button" class="ov-head-btn" data-cmd="linecfg" data-key="${esc(scopeLine)}" title="项目上下文设置">${ICONS.sliders}</button>`:''}
@@ -7640,7 +7640,7 @@ function sourceCards(sources){
 function kbCards(){
   const sources=scoped(data.knowledge_sources||[]);
   if(!sources.length){
-    return `<div class="kb-empty-inline"><span>${appUiText('暂无知识源')}</span><small>点击上方「${appUiText('添加知识源')}」挂载本地文档、飞书知识库或网页参考资料，或在与 Bot 对话时直接发送文档链接接入</small></div>`;
+    return `<div class="kb-empty-inline"><span>${appUiText('暂无知识源')}</span><small>${appUiText('点击上方「添加知识源」挂载本地文档、飞书知识库或网页参考资料，或在与 Bot 对话时直接发送文档链接接入')}</small></div>`;
   }
   const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
   const lineBindings=data?.knowledge_bindings?.lines||{};
@@ -9784,7 +9784,7 @@ async function command(cmd,key,triggerEl=null){
       toast(r.auto_expand?'已开启新消息与任务完成自动展开':'已关闭灵动岛自动展开');
       break;}
     case 'toggletheme':{const next=currentTheme()==='dark'?'light':'dark';applyTheme(next);render();toast(next==='dark'?'已切换暗色皮肤':'已切回浅色模式');break;}
-    case 'settheme':{const next=key==='dark'?'dark':'light';applyTheme(next);render();toast(next==='dark'?'已切换暗色模式':'已切换浅色模式');break;}
+    case 'settheme':{const next=key==='dark'?'dark':'light';applyTheme(next);render();toast(appUiText(next==='dark'?'已切换暗色模式':'已切换浅色模式'));break;}
     case 'bubbleskin':{applyBubbleSkin(key||'auto');render();break;}
     case 'sessionmenu':{openSessionMenu(triggerEl);break;}
     case 'sessiontrace':{
@@ -16519,9 +16519,9 @@ document.addEventListener('keyup',e=>{
     const atMin=pct<=50;
     const atMax=pct>=200;
     hud.innerHTML=`<span class="app-zoom-pct">${pct}%</span>`+
-      `<button type="button" class="app-zoom-btn" data-zoom-op="out" aria-label="缩小" title="缩小 (⌘-)" ${atMin?'disabled':''}>−</button>`+
-      `<button type="button" class="app-zoom-btn" data-zoom-op="in" aria-label="放大" title="放大 (⌘+)" ${atMax?'disabled':''}>+</button>`+
-      `<button type="button" class="app-zoom-reset" data-zoom-op="reset" aria-label="重置为 100%" title="实际大小 (⌘0)" ${isDefault?'disabled':''}>Reset</button>`;
+      `<button type="button" class="app-zoom-btn" data-zoom-op="out" aria-label="${appUiText('缩小')}" title="${appUiText('缩小')} (⌘-)" ${atMin?'disabled':''}>−</button>`+
+      `<button type="button" class="app-zoom-btn" data-zoom-op="in" aria-label="${appUiText('放大')}" title="${appUiText('放大')} (⌘+)" ${atMax?'disabled':''}>+</button>`+
+      `<button type="button" class="app-zoom-reset" data-zoom-op="reset" aria-label="${appUiText('重置为 100%')}" title="${appUiText('实际大小')} (⌘0)" ${isDefault?'disabled':''}>Reset</button>`;
   }
 
   function clearHideTimer(){

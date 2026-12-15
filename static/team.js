@@ -379,7 +379,7 @@ function _renderSecondarySetupFormHtml(mode, { inModal = false } = {}) {
   return `<form id="teamSetupForm" class="team-inline-form${inModal ? ' is-modal' : ''}" data-setup-mode="${isJoin ? 'join' : 'create'}">
     ${inModal ? `<div class="team-mode-tabs" role="tablist">
       <button type="button" class="team-tab-btn${!isJoin ? ' is-active' : ''}" data-cmd="teamsetupmode" data-key="create">创建新团队</button>
-      <button type="button" class="team-tab-btn${isJoin ? ' is-active' : ''}" data-cmd="teamsetupmode" data-key="join">凭邀请码加入</button>
+      <button type="button" class="team-tab-btn${isJoin ? ' is-active' : ''}" data-cmd="teamsetupmode" data-key="join">${teamUiText('凭邀请码加入')}</button>
     </div>` : `<div class="team-inline-form-head">
       <strong>${isJoin ? '凭邀请码加入团队' : '创建团队空间'}</strong>
       <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">${teamUiText('收起')}</button>
@@ -442,12 +442,12 @@ function _renderTeamSetupHtml() {
   } else {
     const ctaText = teamState.feishuBusy
       ? '正在连接飞书并准备空间…'
-      : (feishu.user_logged_in && feishuLabel ? `一键用飞书连接（${feishuLabel}）` : '一键连接飞书');
+      : (feishu.user_logged_in && feishuLabel ? `一键用飞书连接（${feishuLabel}）` : teamUiText('一键连接飞书'));
     const ctaSub = feishu.user_logged_in
       ? '已检测到本机飞书登录态，点击即可开启团队协作并关联身份'
       : (feishu.app_configured
         ? '已检测到本机飞书应用凭证，点击即可自动开启团队空间'
-        : '点击后一键完成飞书授权，无需手动部署服务或填写地址');
+        : teamUiText('点击后一键完成飞书授权，无需手动部署服务或填写地址'));
 
     activeBody = `<div class="team-feishu-primary">
       ${feishuReady ? `<div class="team-feishu-detected">
@@ -463,7 +463,7 @@ function _renderTeamSetupHtml() {
       </button>
       <div class="team-feishu-subrow">
         <span class="team-feishu-sub">${_teamEsc(ctaSub)}</span>
-        ${!feishu.app_configured ? '<button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="feishu_app">改用企业应用凭证</button>' : ''}
+        ${!feishu.app_configured ? `<button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="feishu_app">${teamUiText('改用企业应用凭证')}</button>` : ''}
       </div>
     </div>`;
   }
@@ -475,24 +475,24 @@ function _renderTeamSetupHtml() {
         <span class="team-lockup-bridge"><i></i><i></i><i></i></span>
         <span class="team-lockup-tile is-feishu">${_teamIcon('feishu')}</span>
       </div>
-      <h2>连接飞书，开启团队协作</h2>
-      <p class="team-onboard-lead">Agent 遇到跨职能缺口自动找对人提问，同事 3 秒点选即唤醒任务；你的个人工作线始终保持私密。</p>
+      <h2>${teamUiText('连接飞书，开启团队协作')}</h2>
+      <p class="team-onboard-lead">${teamUiText('Agent 遇到跨职能缺口自动找对人提问，同事 3 秒点选即唤醒任务；你的个人工作线始终保持私密。')}</p>
     </div>
 
     <div class="team-connect-card">
       ${teamState.error ? `<div class="team-l2-banner">${_teamEsc(teamState.error)}</div>` : ''}
       ${activeBody}
 
-      <div class="team-divider" role="separator"><span>或者</span></div>
+      <div class="team-divider" role="separator"><span>${teamUiText('或者')}</span></div>
 
       <div class="team-alt-actions">
         <button type="button" class="team-alt-btn${panel === 'join' ? ' is-active' : ''}" data-cmd="teamsetuppanel" data-key="${panel === 'join' ? '' : 'join'}">
           ${_teamIcon('link')}
-          <span>凭邀请码加入</span>
+          <span>${teamUiText('凭邀请码加入')}</span>
         </button>
         <button type="button" class="team-alt-btn${panel === 'create' ? ' is-active' : ''}" data-cmd="teamsetuppanel" data-key="${panel === 'create' ? '' : 'create'}">
           ${_teamIcon('plus')}
-          <span>创建空白团队</span>
+          <span>${teamUiText('创建空白团队')}</span>
         </button>
       </div>
 
@@ -502,18 +502,18 @@ function _renderTeamSetupHtml() {
     <div class="team-value-strip">
       <div class="team-value-item">
         <span class="team-value-ico" aria-hidden="true">${_teamIcon('lock')}</span>
-        <strong>个人默认私密</strong>
-        <p>仅你显式开启共享的工作线参与协作，本地路径与密钥自动脱敏。</p>
+        <strong>${teamUiText('个人默认私密')}</strong>
+        <p>${teamUiText('仅你显式开启共享的工作线参与协作，本地路径与密钥自动脱敏。')}</p>
       </div>
       <div class="team-value-item">
         <span class="team-value-ico" aria-hidden="true">${_teamIcon('chat')}</span>
-        <strong>飞书内 3 秒拍板</strong>
-        <p>没装客户端的同事直接在飞书收交互卡片，点一下就能推进任务。</p>
+        <strong>${teamUiText('飞书内 3 秒拍板')}</strong>
+        <p>${teamUiText('没装客户端的同事直接在飞书收交互卡片，点一下就能推进任务。')}</p>
       </div>
       <div class="team-value-item">
         <span class="team-value-ico" aria-hidden="true">${_teamIcon('branch')}</span>
-        <strong>按职责自动找人</strong>
-        <p>绑定职责标签后，跨部门确认自动路由给负责人，不再满群追问。</p>
+        <strong>${teamUiText('按职责自动找人')}</strong>
+        <p>${teamUiText('绑定职责标签后，跨部门确认自动路由给负责人，不再满群追问。')}</p>
       </div>
     </div>
   </div>`;
@@ -1081,7 +1081,7 @@ function _renderTeamHubSectionHtml(org, ov, conn) {
             ${feishuReady
               ? `<button type="button" class="btn-sm" data-cmd="teamsetuppanel" data-key="${teamState.setupPanel === 'feishu_app' ? '' : 'feishu_app'}">${feishu.app_configured ? '更新企业应用' : '补充企业应用'}</button>
                  <button type="button" class="btn-sm" data-cmd="teamfeishotest" ${teamState.feishuBusy ? 'disabled' : ''}>检查连通</button>`
-              : `<button type="button" class="btn-sm primary" data-cmd="teamconnectfeishu" ${teamState.feishuBusy ? 'disabled' : ''}>${teamState.feishuBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>连接中…</span>' : '一键连接飞书'}</button>`}
+              : `<button type="button" class="btn-sm primary" data-cmd="teamconnectfeishu" ${teamState.feishuBusy ? 'disabled' : ''}>${teamState.feishuBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>连接中…</span>' : teamUiText('一键连接飞书')}</button>`}
           </div>
         </div>
         ${teamState.feishuOAuth ? `<div class="team-list-subpane">${_renderFeishuOAuthPanelHtml()}</div>` : ''}
@@ -1904,7 +1904,7 @@ function _renderTeamProxySectionHtml(org, ov) {
           <span>自动巡检</span>
         </button>
         ${feishu.user_logged_in
-          ? `<button type="button" class="btn-sm primary fp-scan-btn" data-cmd="fproxyscan" ${teamState.proxyBusy ? 'disabled' : ''}>${teamState.proxyBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : _teamIcon('refresh')}<span>${teamState.proxyBusy ? '扫描中…' : (unscannedInScope > 0 && totalChats > 0 ? `扫描 · ${unscannedInScope}新` : '扫描飞书')}</span></button>`
+          ? `<button type="button" class="btn-sm primary fp-scan-btn" data-cmd="fproxyscan" ${teamState.proxyBusy ? 'disabled' : ''}>${teamState.proxyBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : _teamIcon('refresh')}<span>${teamState.proxyBusy ? teamUiText('扫描中…') : (unscannedInScope > 0 && totalChats > 0 ? `扫描 · ${unscannedInScope}新` : '扫描飞书')}</span></button>`
           : `<button type="button" class="btn-sm primary" data-cmd="teamconnectfeishu">连接飞书</button>`}
       </div>
     </div>
@@ -2196,7 +2196,7 @@ function teamView() {
         <nav class="team-side-nav">${orgNav}</nav>
       </div>
       <div class="team-side-foot">
-        ${!feishu.ready ? `<button type="button" class="team-side-feishu-cta" data-cmd="teamconnectfeishu" ${teamState.feishuBusy ? 'disabled' : ''}>${_teamIcon('feishu')}<span>${teamState.feishuBusy ? '连接飞书中…' : '一键连接飞书'}</span></button>` : ''}
+        ${!feishu.ready ? `<button type="button" class="team-side-feishu-cta" data-cmd="teamconnectfeishu" ${teamState.feishuBusy ? 'disabled' : ''}>${_teamIcon('feishu')}<span>${teamState.feishuBusy ? '连接飞书中…' : teamUiText('一键连接飞书')}</span></button>` : ''}
         <button type="button" class="team-side-foot-btn" data-cmd="teamopenaddorg">${_teamIcon('plus')}<span>加入或新建团队</span></button>
       </div>
     </aside>

@@ -306,14 +306,14 @@ function renderSkillsPanelHtml(opts = {}) {
       `<div class="sk-toolbar-top">` +
         `<div class="sk-search-wrap">` +
           `${ICONS.search}` +
-          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="${skillsUiText('搜索')} Skill 名称、标识或说明…" autocomplete="off">` +
+          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="${skillsUiText('搜索 Skill 名称、标识或说明…')}" autocomplete="off">` +
         `</div>` +
         `<div class="sk-scope-wrap">` +
           richPicker({
             id: 'apSel_skillScope',
             name: 'skill_scope',
-            title: '作用域筛选',
-            ariaLabel: '作用域筛选',
+            title: skillsUiText('作用域筛选'),
+            ariaLabel: skillsUiText('作用域筛选'),
             layout: 'compact',
             extraClass: 'sk-scope-picker',
             btnClass: 'ap-form-picker-btn',
@@ -321,7 +321,7 @@ function renderSkillsPanelHtml(opts = {}) {
           }) +
         `</div>` +
       `</div>` +
-      `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent ${skillsUiText('筛选')}">` +
+      `<div class="sk-agent-tabs" role="tablist" aria-label="${skillsUiText('按 Agent 筛选')}">` +
         agentTabs.map(([k, lbl, cnt]) =>
           `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
         ).join('') +

@@ -562,7 +562,7 @@ function _botFmtSessionTime(ts) {
     const isYest = d.getFullYear() === yest.getFullYear()
       && d.getMonth() === yest.getMonth()
       && d.getDate() === yest.getDate();
-    if (isYest) return `昨天 ${hhmm}`;
+    if (isYest) return (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Yesterday ${hhmm}` : `昨天 ${hhmm}`);
     const mmdd = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
     if (d.getFullYear() === nowD.getFullYear()) return `${mmdd} ${hhmm}`;
     return `${d.getFullYear()}/${mmdd} ${hhmm}`;
@@ -2977,12 +2977,12 @@ function _renderBotGroupRailHtml(opts = {}) {
   const teamPendingCount = Number(teamSummary?.pending_count || 0);
   const teamConnected = Boolean(teamSummary?.enabled || teamSummary?.connected || (Array.isArray(teamSummary?.orgs) && teamSummary.orgs.length > 0));
   const teamTip = teamPendingCount > 0
-    ? `团队与飞书 · ${teamPendingCount} 项待处理`
-    : (teamConnected ? '团队与飞书 · 已连接' : botUiText('团队与飞书'));
+    ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Team and Feishu · ${teamPendingCount} pending` : `团队与飞书 · ${teamPendingCount} 项待处理`)
+    : (teamConnected ? botUiText('团队与飞书 · 已连接') : botUiText('团队与飞书'));
 
   const allSchedules = (typeof data !== 'undefined' && Array.isArray(data?.schedules)) ? data.schedules : [];
   const activeSchedulesCount = allSchedules.filter(s => s && s.status === 'active').length;
-  const schedTip = activeSchedulesCount > 0 ? `定时任务 · ${activeSchedulesCount} 项运行中` : botUiText('定时任务');
+  const schedTip = activeSchedulesCount > 0 ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Schedules · ${activeSchedulesCount} active` : `定时任务 · ${activeSchedulesCount} 项运行中`) : botUiText('定时任务');
 
   const vuSt = (typeof window !== 'undefined' && window.VeecoAppUpdate?.getState) ? window.VeecoAppUpdate.getState()?.status : null;
   const vuDl = vuSt?.download || {};
@@ -3005,14 +3005,14 @@ function _renderBotGroupRailHtml(opts = {}) {
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
   </button>`;
 
-  return `<${tag} class="bot-group-rail${_botShortcutHintVisible ? ' is-shortcut-armed' : ''}" aria-label="Bot 与工具导航">
+  return `<${tag} class="bot-group-rail${_botShortcutHintVisible ? ' is-shortcut-armed' : ''}" aria-label="${botUiText('Bot 与工具导航')}">
     <div class="bot-group-pinned">${pinnedHtml}</div>
     <div class="bot-group-list">${subsHtml}${addBotHtml}</div>
     <button type="button" id="vuRailUpdateBtn" class="${vuCls}" data-vu-action="open-modal" data-tip="${_botEsc(vuTip)}" data-tip-pos="right" aria-label="${_botEsc(vuTip)}" ${vuVisible ? '' : 'hidden'}>
       <span class="vu-rail-circle" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.4v7.1M4.85 6.85 8 10l3.15-3.15M3 11.4v1.1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1.1" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
     </button>
     <div class="bot-group-foot">
-      <button type="button" class="bot-group-action${isOverview ? ' is-active' : ''}" data-cmd="botgrouptoggleoverview" aria-label="${botUiText('全组')} Bot 进度总览" data-tip="${botUiText('全组')} Bot 进度总览" data-tip-pos="right" aria-pressed="${isOverview}">
+      <button type="button" class="bot-group-action${isOverview ? ' is-active' : ''}" data-cmd="botgrouptoggleoverview" aria-label="${botUiText('全组 Bot 进度总览')}" data-tip="${botUiText('全组 Bot 进度总览')}" data-tip-pos="right" aria-pressed="${isOverview}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="3.5" y="13.7" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="13.7" width="6.8" height="6.8" rx="1.6"/></svg>
       </button>
       <button type="button" id="railTeamBtn" class="bot-group-action${isTeam ? ' is-active' : ''}" data-cmd="page" data-key="team" aria-label="${_botEsc(teamTip)}" data-tip="${_botEsc(teamTip)}" data-tip-pos="right" ${isTeam ? 'aria-current="page"' : ''}>
@@ -3023,7 +3023,7 @@ function _renderBotGroupRailHtml(opts = {}) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M16 2.8v3.4M8 2.8v3.4M3.5 9.5h17"/><path d="m9.2 14.5 2 2 3.8-3.8"/></svg>
         ${activeSchedulesCount > 0 ? '<i class="bot-foot-dot is-ok" aria-hidden="true"></i>' : ''}
       </button>
-      <button type="button" id="settingsTriggerBtn" class="bot-group-action${isSettingsActive ? ' is-active' : ''}" data-cmd="togglesettingsmenu" aria-label="快捷设置与偏好" data-tip="${botUiText('设置')} (⌘,)" data-tip-pos="right" aria-haspopup="menu" aria-expanded="${settingsQuickOpen ? 'true' : 'false'}">
+      <button type="button" id="settingsTriggerBtn" class="bot-group-action${isSettingsActive ? ' is-active' : ''}" data-cmd="togglesettingsmenu" aria-label="${botUiText('快捷设置与偏好')}" data-tip="${botUiText('设置')} (⌘,)" data-tip-pos="right" aria-haspopup="menu" aria-expanded="${settingsQuickOpen ? 'true' : 'false'}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </button>
     </div>
@@ -3233,7 +3233,7 @@ function _botTaskActivityHtml(task, { inTree = false, reserveCaretSlot = false }
     failed ? 'is-failed' : '',
   ].filter(Boolean).join(' ');
   return '<div class="'+cls+'" data-bot-key="activity:'+_botEsc(task.id)+'">'+
-    '<button type="button" class="bot-activity-toggle" data-cmd="botactivitytoggle" data-key="'+_botEsc(task.id)+'" aria-expanded="'+open+'" aria-label="'+_botEsc('后台状态，'+overview)+'" title="'+_botEsc(overview)+'">'+
+    '<button type="button" class="bot-activity-toggle" data-cmd="botactivitytoggle" data-key="'+_botEsc(task.id)+'" aria-expanded="'+open+'" aria-label="'+_botEsc((globalThis.ApliotI18n?.getLocale?.() === 'en' ? 'Background: ' : '后台状态，') + overview)+'" title="'+_botEsc(overview)+'">'+
     '<span class="bot-activity-caret'+(open?' is-open':'')+'" aria-hidden="true">'+_botChevronSvg('bot-chev-ico is-sm')+'</span>'+
     '<span class="bot-activity-glyph" aria-hidden="true"><span class="bot-activity-dot"></span></span>'+
     '<span class="bot-activity-label">'+_botEsc(primary)+'</span>'+
@@ -3294,7 +3294,7 @@ function _botSearchStatusMeta(m) {
   if (b === 'tracking') {
     if (sb === 'blocked') return { label: botUiText('卡住'), tone: 'danger', time: '' };
     if (sb === 'running') return { label: botUiText('进行中'), tone: 'active', time: '' };
-    if (sb === 'followup') return { label: '未竟追踪', tone: 'muted', time: '' };
+    if (sb === 'followup') return { label: botUiText('未竟追踪'), tone: 'muted', time: '' };
     if (sb === 'waiting_ext') return { label: '等外部', tone: 'muted', time: '' };
     return { label: botUiText('进行中'), tone: 'active', time: '' };
   }
@@ -3508,8 +3508,8 @@ function _buildBotFilterMenuOptions(counts = {}, curTab = 'all', curSub = 'all')
     { tab: 'todo', sub: 'decision', label: botUiText('待拍板'), count: Number(counts.todo_decision || 0), tone: '' },
     { tab: 'todo', sub: 'verify', label: botUiText('待验收'), count: Number(counts.todo_verify || 0), tone: '' },
     { tab: 'tracking', sub: 'running', label: botUiText('执行中'), count: Number(counts.tracking_running || 0), tone: '' },
-    { tab: 'tracking', sub: 'followup', label: '未竟追踪', count: Number(counts.tracking_followup || 0), tone: '' },
-    { tab: 'tracking', sub: 'waiting_ext', label: '等外部回复', count: Number(counts.tracking_waiting_ext || 0), tone: '' },
+    { tab: 'tracking', sub: 'followup', label: botUiText('未竟追踪'), count: Number(counts.tracking_followup || 0), tone: '' },
+    { tab: 'tracking', sub: 'waiting_ext', label: botUiText('等外部回复'), count: Number(counts.tracking_waiting_ext || 0), tone: '' },
     { tab: 'todo', sub: 'recent_done', label: botUiText('近期完成'), count: Number(counts.todo_recent_done || 0), tone: 'ok' },
   ];
   const subCandidates = rawSubs.filter(opt => opt.count > 0 || (curSub && curSub !== 'all' && curSub === opt.sub));
@@ -3518,17 +3518,17 @@ function _buildBotFilterMenuOptions(counts = {}, curTab = 'all', curSub = 'all')
   const isTodoAggSel = curTab === 'todo' && (!curSub || curSub === 'all');
   const isTrackingAggSel = curTab === 'tracking' && (!curSub || curSub === 'all');
   const primaryOpts = [
-    { tab: 'all', sub: 'all', label: '全部任务', count: allN, tone: '' },
+    { tab: 'all', sub: 'all', label: botUiText('全部任务'), count: allN, tone: '' },
   ];
   const todoDistinctFromAll = allN <= 0 || todoN < allN;
   const trackingDistinctFromAll = allN <= 0 || trackingN < allN;
   const showTodoAgg = isTodoAggSel || (todoDistinctFromAll && (nonEmptyTodoSubs.length >= 2 || (todoN > 0 && nonEmptyTodoSubs.length === 0)));
   const showTrackingAgg = isTrackingAggSel || (trackingDistinctFromAll && (nonEmptyTrackingSubs.length >= 2 || (trackingN > 0 && nonEmptyTrackingSubs.length === 0)));
   if (showTodoAgg) {
-    primaryOpts.push({ tab: 'todo', sub: 'all', label: '仅待处理', count: todoN, tone: '' });
+    primaryOpts.push({ tab: 'todo', sub: 'all', label: botUiText('仅待处理'), count: todoN, tone: '' });
   }
   if (showTrackingAgg) {
-    primaryOpts.push({ tab: 'tracking', sub: 'all', label: '仅进行中', count: trackingN, tone: blockedN > 0 ? 'warn' : '' });
+    primaryOpts.push({ tab: 'tracking', sub: 'all', label: botUiText('仅进行中'), count: trackingN, tone: blockedN > 0 ? 'warn' : '' });
   }
   return { primaryOpts, subCandidates };
 }
@@ -3547,9 +3547,9 @@ function _botActiveFilterLabel(tab, sub) {
     recent_done: botUiText('近期完成'),
   };
   if (s && s !== 'all' && subLabels[s]) return subLabels[s];
-  if (t === 'todo') return '仅待处理';
-  if (t === 'tracking') return '仅进行中';
-  return '全部任务';
+  if (t === 'todo') return botUiText('仅待处理');
+  if (t === 'tracking') return botUiText('仅进行中');
+  return botUiText('全部任务');
 }
 
 function _botIsFilterActive() {
@@ -3791,8 +3791,8 @@ function _renderBotLeftRailHtml() {
     ? richPicker({
       id: 'botV4LinePicker',
       name: 'bot_v4_line',
-      title: '切换工作线',
-      ariaLabel: '切换工作线',
+      title: botUiText('切换工作线'),
+      ariaLabel: botUiText('切换工作线'),
       layout: 'compact',
       align: 'left',
       anchorSelector: '.bot-v4-line-shell',
@@ -3973,7 +3973,7 @@ function _renderBotLeftRailHtml() {
     const emptyMsg = (filterByBotOwner && !isInbox && (!botState.sub || botState.sub === 'all') && botState.tab === 'all')
       ? `「${_botEsc(activeBot.name)}」暂无待处理或进行中任务`
       : (isInbox
-        ? '信息箱暂无低优先信息'
+        ? botUiText('信息箱暂无低优先信息')
         : (botState.sub && botState.sub !== 'all'
           ? `「${_botEsc(activeFilterLbl)}」暂无任务`
           : (botState.tab === 'todo'
@@ -4018,10 +4018,10 @@ function _renderBotLeftRailHtml() {
     ? `<div class="bot-v4-inbox-bar" data-bot-key="inbox-bar">
         <span class="bot-v4-mode-title">
           <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
-          <span>信息箱</span>
+          <span>${botUiText('信息箱')}</span>
           <span class="bot-v4-mode-cnt">${filterByBotOwner ? visibleItemsCount : infoCount}</span>
         </span>
-        <button type="button" class="bot-v4-mode-reset is-inbox-exit" data-cmd="botv4toggleinbox" aria-label="退出信息箱，返回任务列表"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>返回任务</span></button>
+        <button type="button" class="bot-v4-mode-reset is-inbox-exit" data-cmd="botv4toggleinbox" aria-label="${botUiText('退出信息箱，返回任务列表')}"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>返回任务</span></button>
       </div>`
     : '';
 
@@ -4055,7 +4055,7 @@ function _renderBotLeftRailHtml() {
       : '';
     const moreCompletedHtml = completedOpen
       ? (hiddenCompletedCount > 0
-        ? `<button type="button" class="bot-completed-more" data-cmd="botexpandcompletedall">展开其余 ${hiddenCompletedCount} 项</button>`
+        ? `<button type="button" class="bot-completed-more" data-cmd="botexpandcompletedall">${globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Show ${hiddenCompletedCount} more` : `展开其余 ${hiddenCompletedCount} 项`}</button>`
         : (botState.completedShowAll && archivedItems.length > limitN
           ? '<button type="button" class="bot-completed-more" data-cmd="botcollapsecompletedall">收起历史</button>'
           : ''))
@@ -4080,16 +4080,16 @@ function _renderBotLeftRailHtml() {
   const newChatShortcut = (typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || ''))
     ? '⌘N'
     : 'Ctrl+N';
-  const filterTip = isFiltered ? `筛选任务（当前：${activeFilterLbl}）` : '筛选任务';
+  const filterTip = isFiltered ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Filter tasks (current: ${activeFilterLbl})` : `筛选任务（当前：${activeFilterLbl}）`) : botUiText('筛选任务');
   const inboxTip = isInbox
-    ? '信息箱已开启 · 点击退出并返回任务列表'
-    : (infoCount > 0 ? `信息箱（${infoCount} 条低优先信息）` : '信息箱（暂无低优先信息）');
+    ? botUiText('信息箱已开启 · 点击退出并返回任务列表')
+    : (infoCount > 0 ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Inbox · ${infoCount} low-priority items` : `信息箱（${infoCount} 条低优先信息）`) : botUiText('信息箱（暂无低优先信息）'));
   const railToolsHtml = `<div class="bot-v4-rail-tools">
     <button type="button" class="bot-icon-btn${botState.searchOpen ? ' is-active' : ''}" data-cmd="botv4togglesearch" aria-label="${botUiText('搜索任务')}" title="${botUiText('搜索任务')}" data-tip="${botUiText('搜索任务')}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
     <button type="button" class="bot-icon-btn bot-v4-filter-btn${isFiltered ? ' is-active is-filtered' : ''}" data-cmd="botv4filterpopover" data-active-filter="${isFiltered ? _botEsc(activeFilterLbl) : ''}" aria-haspopup="listbox" aria-expanded="false" aria-label="${_botEsc(filterTip)}" title="${_botEsc(filterTip)}" data-tip="${_botEsc(filterTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>${isFiltered ? '<span class="bot-tool-dot" aria-hidden="true"></span>' : ''}</button>
     <button type="button" class="bot-icon-btn bot-v4-inbox-btn${isInbox ? ' is-active' : ''}" data-cmd="botv4toggleinbox" aria-pressed="${isInbox ? 'true' : 'false'}" aria-label="${_botEsc(inboxTip)}" title="${_botEsc(inboxTip)}" data-tip="${_botEsc(inboxTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>${(!isInbox && infoCount > 0) ? `<span class="bot-tool-badge" aria-hidden="true">${infoCount > 99 ? '99+' : infoCount}</span>` : ''}</button>
-    <button type="button" class="bot-icon-btn bot-v4-newchat${isFreeChat ? ' is-active' : ''}" data-cmd="botnewchat" aria-label="${botUiText('新会话')} (${newChatShortcut})" title="新会话（开启新上下文，历史会话仍可上滑查看，${newChatShortcut}）" data-tip="${botUiText('新会话')} (${newChatShortcut})" aria-current="${isFreeChat ? 'page' : 'false'}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
-    <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="收起任务面板" title="收起任务面板"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    <button type="button" class="bot-icon-btn bot-v4-newchat${isFreeChat ? ' is-active' : ''}" data-cmd="botnewchat" aria-label="${botUiText('新会话')} (${newChatShortcut})" title="${globalThis.ApliotI18n?.getLocale?.() === 'en' ? `New chat · Scroll up for earlier chats (${newChatShortcut})` : `新会话（开启新上下文，历史会话仍可上滑查看，${newChatShortcut}）`}" data-tip="${botUiText('新会话')} (${newChatShortcut})" aria-current="${isFreeChat ? 'page' : 'false'}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+    <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="${botUiText('收起任务面板')}" title="${botUiText('收起任务面板')}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
   </div>`;
 
   const railCls = [
@@ -4117,7 +4117,7 @@ function _renderBotLeftRailHtml() {
     isMatterFiltered,
   });
   const railModeTabsHtml = (!hasActiveSearch && !isInbox)
-    ? `<div class="bgt-rail-tabs" data-bot-key="rail-mode-tabs" role="tablist" aria-label="右侧视图切换">
+    ? `<div class="bgt-rail-tabs" data-bot-key="rail-mode-tabs" role="tablist" aria-label="${botUiText('右侧视图切换')}">
         <button type="button" class="bgt-rail-tab${!isGoalsTab && !showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="matters" role="tab" aria-selected="${!isGoalsTab && !showHistory}">
           <span>${botUiText('任务')}</span>
           ${activeMattersCount > 0 ? `<span class="bgt-rail-tab-cnt">${activeMattersCount}</span>` : ''}
@@ -4127,15 +4127,15 @@ function _renderBotLeftRailHtml() {
           ${goalsSummary.count > 0 ? `<span class="bgt-rail-tab-cnt">${goalsSummary.count}</span>` : ''}
           ${goalsSummary.hasWarn ? '<span class="bgt-dot is-warn" aria-hidden="true"></span>' : ''}
         </button>
-        <button type="button" class="bgt-rail-tab bgt-rail-tab-recent${showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="recent" role="tab" aria-selected="${showHistory}" aria-controls="botTaskList" title="切换最近任务与会话历史">
+        <button type="button" class="bgt-rail-tab bgt-rail-tab-recent${showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="recent" role="tab" aria-selected="${showHistory}" aria-controls="botTaskList" title="${botUiText('切换最近任务与会话历史')}">
           <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           <span>${botUiText('最近任务')}</span>
         </button>
       </div>`
     : '';
 
-  return `<aside id="botTaskPanel" class="${railCls}" aria-label="任务与进度">
-    <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度，双击重置" tabindex="0"></div>
+  return `<aside id="botTaskPanel" class="${railCls}" aria-label="${botUiText('任务与进度')}">
+    <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="${botUiText('拖动调整右侧面板宽度，双击重置')}" tabindex="0"></div>
     <div class="bot-v4-rail-top">
       <div class="bot-v4-line-shell">
         <div class="bot-v4-line-wrap">${linePickerHtml}</div>
@@ -4256,7 +4256,7 @@ function _groupBotCompletedByTime(items) {
   const buckets = {
     today: { key: 'today', label: botUiText('今天'), items: [] },
     yesterday: { key: 'yesterday', label: botUiText('昨天'), items: [] },
-    earlier: { key: 'earlier', label: '更早', items: [] },
+    earlier: { key: 'earlier', label: botUiText('更早'), items: [] },
   };
   for (const m of (Array.isArray(items) ? items : [])) {
     if (!m) continue;
@@ -4315,41 +4315,44 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
   ].filter(Boolean);
   const tipMeta = metaParts.join(' · ') || 'Veeco';
 
+  const english = globalThis.ApliotI18n?.getLocale?.() === 'en';
   let tipStatus = botUiText('进行中');
   let tipTone = 'spin';
   if (isArchived) {
     tipStatus = m.verify_source === 'ignored'
-      ? '已忽略'
-      : (m.verify_label && m.verify_label !== '已完成' ? `已完成 · ${m.verify_label}` : botUiText('已完成'));
+      ? botUiText('已忽略')
+      : (m.verify_label && m.verify_label !== '已完成' ? `${botUiText('已完成')} · ${botUiText(m.verify_label)}` : botUiText('已完成'));
     tipTone = m.verify_source === 'ignored' ? 'archived' : 'ok';
   } else if (sb === 'urgent') {
-    tipStatus = '急件 · 需立即处理';
+    tipStatus = botUiText('急件 · 需立即处理');
     tipTone = 'warn';
   } else if (sb === 'decision') {
     tipStatus = botUiText('待拍板');
     tipTone = 'cand';
   } else if (sb === 'verify') {
     const cleanMeta = _botVisibleRowMeta(m, 'verify');
-    tipStatus = cleanMeta ? `待验收 · ${cleanMeta}` : botUiText('待验收');
+    tipStatus = cleanMeta ? `${botUiText('待验收')} · ${botUiText(cleanMeta)}` : botUiText('待验收');
     tipTone = 'review';
   } else if (sb === 'recent_done') {
-    const rdTag = m.verify_label || '默许通过';
-    tipStatus = _isBotMatterSeen(m) ? `近期完成 · 已读（${rdTag}）` : `近期完成 · 未读（${rdTag}）`;
+    const rdTag = botUiText(m.verify_label || '默许通过');
+    tipStatus = english
+      ? `Completed · ${_isBotMatterSeen(m) ? 'Read' : 'Unread'} (${rdTag})`
+      : _isBotMatterSeen(m) ? `近期完成 · 已读（${rdTag}）` : `近期完成 · 未读（${rdTag}）`;
     tipTone = 'ok';
   } else if (sb === 'blocked') {
-    tipStatus = '执行卡住';
+    tipStatus = botUiText('执行卡住');
     tipTone = 'warn';
   } else if (sb === 'running') {
     tipStatus = botUiText('进行中');
     tipTone = 'spin';
   } else if (sb === 'followup') {
-    tipStatus = m.one_line_meta === '暂缓' ? '暂缓跟进 · 无运行中 Agent' : '未竟追踪 · 无运行中 Agent';
+    tipStatus = m.one_line_meta === '暂缓' ? botUiText('暂缓跟进 · 无运行中 Agent') : botUiText('未竟追踪 · 无运行中 Agent');
     tipTone = 'waiting';
   } else if (sb === 'waiting_ext') {
-    tipStatus = '等待外部回复';
+    tipStatus = botUiText('等待外部回复');
     tipTone = 'waiting';
   } else if (sb === 'digest') {
-    tipStatus = '信息摘要';
+    tipStatus = botUiText('信息摘要');
     tipTone = 'archived';
   } else if (sb === 'muted') {
     tipStatus = '已静默';
@@ -4371,19 +4374,19 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
   const isActiveProgress = !isArchived && (sb === 'running' || sb === 'blocked' || sb === 'waiting_ext');
   const ns = m.node_stats;
   if (isActiveProgress && m.is_multi_task && ns && Number(ns.total || 0) > 0) {
-    const progText = `${Number(ns.done || 0)}/${Number(ns.total || 0)} 阶段${m.collab_summary ? ` · ${m.collab_summary}` : ''}`;
+    const progText = `${Number(ns.done || 0)}/${Number(ns.total || 0)} ${english ? 'stages' : '阶段'}${m.collab_summary ? ` · ${m.collab_summary}` : ''}`;
     tipStatus = `${tipStatus} · ${progText}`;
   } else if (isActiveProgress && m.shadow_progress && Number(m.shadow_progress.total || 0) > 0) {
     const doneN = Number(m.shadow_progress.done || 0);
     const totN = Number(m.shadow_progress.total || 0);
     if (doneN < totN || sb === 'running') {
-      tipStatus = `${tipStatus} · ${doneN}/${totN} 步`;
+      tipStatus = `${tipStatus} · ${doneN}/${totN} ${english ? 'steps' : '步'}`;
     }
   }
 
   let tipSnippet = '';
   if (isArchived && m.dismiss_note) {
-    tipSnippet = `备注：${String(m.dismiss_note).trim()}`;
+    tipSnippet = `${english ? 'Note: ' : '备注：'}${String(m.dismiss_note).trim()}`;
   }
   const isTaskMatter = Boolean(m.is_multi_task || m.shadow_progress || isArchived || sb === 'verify' || sb === 'recent_done' || sb === 'running' || sb === 'blocked');
   if (!tipSnippet && !goalTitle && !isTaskMatter && m.digest_md) {
@@ -4445,14 +4448,14 @@ function _botShortBlockTag(err) {
     .replace(/^[\s\-•·:：,，]+/, '')
     .trim();
   if (!s) return botUiText('卡住');
-  if (/权限|白名单|授权/.test(s)) return '缺权限';
-  if (/证书|过期/.test(s)) return '证书过期';
-  if (/超时|timeout/i.test(s)) return '已超时';
-  if (/返工|打回|重做/.test(s)) return '待返工';
-  if (/配额|限流|429/.test(s)) return '限流';
-  if (/登录|扫码|验证码|2fa/i.test(s)) return '待登录';
+  if (/权限|白名单|授权/.test(s)) return botUiText('缺权限');
+  if (/证书|过期/.test(s)) return botUiText('证书过期');
+  if (/超时|timeout/i.test(s)) return botUiText('已超时');
+  if (/返工|打回|重做/.test(s)) return botUiText('待返工');
+  if (/配额|限流|429/.test(s)) return botUiText('限流');
+  if (/登录|扫码|验证码|2fa/i.test(s)) return botUiText('待登录');
   if (/审批|审核|拍板|确认/.test(s)) return botUiText('待确认');
-  if (/报错|失败|异常|error|500/i.test(s)) return '执行报错';
+  if (/报错|失败|异常|error|500/i.test(s)) return botUiText('执行报错');
   return s.length > 5 ? s.slice(0, 4) + '…' : s;
 }
 
@@ -4648,7 +4651,7 @@ function _botSingleRunningGlyphHtml(matterOrId) {
   const phase = _botHashPhase(m.id || kind);
   const svg = _botLiveSvgByKind(kind);
   const semLbl = _BOT_SEMANTIC_LABELS[kind] || '';
-  const tip = semLbl ? `进行中 · ${semLbl}` : botUiText('进行中');
+  const tip = semLbl ? `${botUiText('进行中')} · ${semLbl}` : botUiText('进行中');
   return `<span class="bot-row-live-ico is-kind-${_botEsc(kind)} is-phase-${phase}" data-glyph-kind="${_botEsc(kind)}" title="${_botEsc(tip)}" aria-hidden="true">${svg}</span>`;
 }
 
@@ -4871,17 +4874,17 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
     : '';
   const canQuickVerify = isVerifyRow || (isRecentDone && !isFallbackActive);
   const quickVerifyAction = isVerifyRow ? 'accept' : 'archive';
-  const quickVerifyTip = isVerifyRow ? '直接验收通过并归档（无需进入任务详情）' : '确认归档';
+  const quickVerifyTip = isVerifyRow ? botUiText('直接验收通过并归档（无需进入任务详情）') : botUiText('确认归档');
   const quickVerifyBtnHtml = canQuickVerify
     ? `<button type="button" class="bot-row-quick-verify${isVerifyRow ? ' is-verify' : ''}" data-cmd="botrowquickverify" data-matter="${_botEsc(m.id)}" data-action="${quickVerifyAction}" data-rev="${m.revision}" data-inline="1" title="${quickVerifyTip}" aria-label="${quickVerifyTip}"><svg class="bot-qv-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3 6.6 11.4 12.6 4.8"/></svg></button>`
     : '';
-  const pinActionLabel = isPinned ? botUiText('取消置顶') : '置顶任务';
-  const pinTip = isPinned ? botUiText('取消置顶') : '置顶此任务，持续关注';
+  const pinActionLabel = isPinned ? botUiText('取消置顶') : botUiText('置顶任务');
+  const pinTip = isPinned ? botUiText('取消置顶') : botUiText('置顶此任务，持续关注');
   const pinBtnHtml = `<button type="button" class="bot-row-pin-btn${isPinned ? ' is-pinned' : ''}" data-cmd="bottogglepin" data-key="${_botEsc(m.id)}" title="${pinTip}" aria-label="${_botEsc(`${pinActionLabel} ${rowTitleText}`)}" aria-pressed="${isPinned ? 'true' : 'false'}">${_botPinDualGlyphHtml(isPinned)}</button>`;
   const rowClsFinal = canQuickVerify ? `${rowCls} has-quick-verify` : rowCls;
   const rowElHtml = hasTree
     ? `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
-        <button type="button" class="bot-tree-caret-btn${isExpanded ? ' is-open' : ''}" data-cmd="bottogglemattertree" data-key="${_botEsc(m.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? '收起子任务' : '展开子任务'}" title="${isExpanded ? '收起子任务' : '展开子任务'}">${_botChevronSvg()}</button>
+        <button type="button" class="bot-tree-caret-btn${isExpanded ? ' is-open' : ''}" data-cmd="bottogglemattertree" data-key="${_botEsc(m.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? botUiText('收起子任务') : botUiText('展开子任务')}" title="${isExpanded ? botUiText('收起子任务') : botUiText('展开子任务')}">${_botChevronSvg()}</button>
         <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${pinnedTreeStatus}${rowInnerHtml}</button>
         ${background ? backgroundButton(background, true) : ''}
         ${pinBtnHtml}
@@ -5082,7 +5085,31 @@ function clearBotQuickFollowupTarget({ focusInput = false } = {}) {
   setBotQuickFollowupTarget('', { toggle: false, focusInput });
 }
 
+// Stored reasons can contain older, generated prose. Localize the recorded routing
+// signal for the compact tooltip without rewriting the decision or the chat.
+function _botProjectTipReason(info, level, reason) {
+  if (info?.reassigned_from) return 'Reassigned manually';
+  if (info?.confirmed_by === 'user' || level === 'explicit') return 'Project selected by you';
+  if (info?.confirmed_by === 'countdown' || level === 'low') return 'Suggested project · Check assignment';
+  const first = Array.isArray(info?.signals) && info.signals.find(s => s?.kind);
+  switch (first?.kind) {
+    case 'ocr_name': case 'ocr_file': case 'ocr_alias': case 'ocr_profile': case 'ocr_habit':
+    case 'vision_llm': return 'Based on the attachment';
+    case 'explicit_name': case 'alias_segment': case 'shared_segment': return 'Project name matched';
+    case 'file_match': case 'path_match': return 'File or path matched';
+    case 'habit_match': case 'learned_correction': return 'Based on your preferences';
+    case 'profile_terms': return 'Project details matched';
+    case 'semantic_llm': return 'Based on your request';
+    case 'focused_context': case 'thread_continuity': return 'Based on this conversation';
+    case 'recent_active': case 'soft_scope': return 'Based on recent work';
+  }
+  if (!reason) return '';
+  const label = botUiText(reason);
+  return /[一-龥]/.test(label) ? 'Project assignment' : label;
+}
+
 function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
+  const english = globalThis.ApliotI18n?.getLocale?.() === 'en';
   const title = _botMatterDisplayTitle(item) || item.id;
   const status = isCandidate ? 'candidate' : (item.status || '');
   const needsReply = status === 'waiting' && item.reason === 'agent_question';
@@ -5112,12 +5139,12 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       ? getTaskStatusLabel(item, status)
       : (needsReply ? botUiText('等你回答') : needsPlanApproval ? botUiText('方案待确认') : ((typeof statuses !== 'undefined' && statuses[status]) || status || botUiText('推进中'))));
   const openLabel = isCandidate
-    ? '查看或编辑任务草案'
+    ? botUiText('查看或编辑任务草案')
     : (needsReply
-      ? '去回答此任务问题'
+      ? botUiText('去回答此任务问题')
       : (needsPlanApproval
-        ? '去确认执行方案'
-        : (isTakeover ? '去接管浏览器验证' : (isBlocked ? '查看受阻原因并处理' : '查看任务详情与上下文'))));
+        ? botUiText('去确认执行方案')
+        : (isTakeover ? botUiText('去接管浏览器验证') : (isBlocked ? botUiText('查看受阻原因并处理') : botUiText('查看任务详情与上下文')))));
   const needsTodo = status === 'done' || needsReply || needsPlanApproval;
   const jumpTab = linkedMat?.bucket || (needsTodo ? 'todo' : 'tracking');
   const stats = botState.workspace?.task_progress?.[`task:${item.id}`] ?? linkedMat?.node_stats;
@@ -5126,20 +5153,22 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
     : '';
   const turnsCnt = !isCandidate ? Number(item.turns_count || 1) : 1;
   const roundsBadge = turnsCnt > 1
-    ? `<span class="bot-task-followup-rounds" title="已完成或进行至第 ${turnsCnt} 轮对话">${_botEsc(turnsCnt)} 轮</span>`
+    ? `<span class="bot-task-followup-rounds" title="${english ? `${turnsCnt} conversation turns` : `已完成或进行至第 ${turnsCnt} 轮对话`}">${_botEsc(turnsCnt)} ${english ? 'turns' : '轮'}</span>`
     : '';
   const qLen = !isCandidate && Array.isArray(item.queued_messages) ? item.queued_messages.length : 0;
   const queuedBadge = qLen > 0
-    ? `<span class="bot-task-followup-queued" title="有 ${qLen} 条追加指令排队等待下一轮">+${_botEsc(qLen)} 排队</span>`
+    ? `<span class="bot-task-followup-queued" title="${english ? `Queued instructions: ${qLen}` : `有 ${qLen} 条追加指令排队等待下一轮`}">+${_botEsc(qLen)} ${english ? 'queued' : '排队'}</span>`
     : '';
   const itemLine = String(item.line || card?.line || '').trim();
-  const lineLabel = _botLineNameById(itemLine) || String(card?.line_name || '').trim();
+  const originalLineName = _botLineNameById(itemLine) || String(card?.line_name || '').trim();
+  const lineLabel = itemLine === 'personal' && originalLineName === '个人工作' ? botUiText('个人工作') : originalLineName;
   const rtInfo = (item.line_routing && typeof item.line_routing === 'object') ? item.line_routing : null;
   const rtLevel = String(rtInfo?.level || card?.routing_level || '').trim().toLowerCase();
   const rtReason = String(rtInfo?.reason || card?.routing_reason || '').trim();
   const isFallback = rtLevel === 'low';
   const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
-  const lineTip = rtReason
+  const tipReason = english ? _botProjectTipReason(rtInfo, rtLevel, rtReason) : rtReason;
+  const lineTip = english ? `Project: ${lineLabel}${tipReason ? ` (${tipReason})` : ''} · Switch project` : rtReason
     ? `所属项目：${lineLabel}（${rtReason}）· 点击切换项目`
     : `所属项目：${lineLabel} · 点击切换项目`;
   const lineBtn = (lineLabel && allLines.length > 1)
@@ -5149,17 +5178,20 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
     : '';
   const isInlineConfirming = isCandidate && _botInlineConfirmingIds.has(String(item.id || ''));
   const confirmBtn = isCandidate
-    ? `<button type="button" class="bot-task-followup-confirm${isInlineConfirming ? ' is-busy' : ''}" data-cmd="botinlineconfirmcand" data-key="${_botEsc(item.id)}" data-ver="${_botEsc(item.version ?? 1)}"${isInlineConfirming ? ' disabled aria-busy="true"' : ''} aria-label="${_botEsc(`在当前会话直接确认并启动：${title}`)}" title="在当前会话直接确认并启动">${isInlineConfirming ? '启动中…' : botUiText('确认启动')}</button>`
+    ? `<button type="button" class="bot-task-followup-confirm${isInlineConfirming ? ' is-busy' : ''}" data-cmd="botinlineconfirmcand" data-key="${_botEsc(item.id)}" data-ver="${_botEsc(item.version ?? 1)}"${isInlineConfirming ? ' disabled aria-busy="true"' : ''} aria-label="${_botEsc(english ? `Confirm and start: ${title}` : `在当前会话直接确认并启动：${title}`)}" title="${botUiText('在当前会话直接确认并启动')}">${isInlineConfirming ? botUiText('启动中…') : botUiText('确认启动')}</button>`
     : '';
   const isFollowupTargeted = !isCandidate && botState.rightMode === 'chat' && botState.followupTaskId === item.id;
-  const replyTip = isFollowupTargeted
+  const replyTip = english ? `${isFollowupTargeted ? 'Cancel follow-up on' : 'Ask about'} “${title}”` : isFollowupTargeted
     ? `取消定向追问「${title}」`
     : `向秘书追问「${title}」`;
   const replyBtn = !isCandidate
     ? `<button type="button" class="bot-task-followup-reply${isFollowupTargeted ? ' is-active' : ''}" data-cmd="botquickfollowup" data-key="${_botEsc(item.id)}" aria-label="${_botEsc(replyTip)}" title="${_botEsc(replyTip)}" aria-pressed="${isFollowupTargeted ? 'true' : 'false'}">${_botReplyIcoSvg('bot-task-followup-icon')}</button>`
     : '';
-  const statusTip = item.reason && !needsReply && !needsPlanApproval ? ` title="${_botEsc(String(item.reason).slice(0, 180))}"` : '';
-  const openDescription = `${openLabel}：${title}，${statusLabel}${turnsCnt > 1 ? `，共 ${turnsCnt} 轮` : ''}${progress ? `，已完成 ${stats.done} / ${stats.total} 项` : ''}${qLen > 0 ? `，排队 ${qLen} 条` : ''}`;
+  const statusTip = item.reason && !needsReply && !needsPlanApproval ? ` title="${_botEsc(item.reason === '已手动停止' ? botUiText('已手动停止') : String(item.reason).slice(0, 180))}"` : '';
+  const openDescription = english
+    ? [`${openLabel}: ${title}`, statusLabel, turnsCnt > 1 && `${turnsCnt} turns`,
+       progress && `${stats.done} of ${stats.total} completed`, qLen > 0 && `${qLen} queued`].filter(Boolean).join(', ')
+    : `${openLabel}：${title}，${statusLabel}${turnsCnt > 1 ? `，共 ${turnsCnt} 轮` : ''}${progress ? `，已完成 ${stats.done} / ${stats.total} 项` : ''}${qLen > 0 ? `，排队 ${qLen} 条` : ''}`;
 
   const isCompletionReplyCard = Boolean(card?.completion_summary);
   const isAttentionCard = Boolean(card?.attention);
@@ -5174,7 +5206,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       const bulletsHtml = sum.bullets.length
         ? `<ul class="bot-task-summary-list">${sum.bullets.slice(0, 3).map(b => `<li>${_botEsc(b)}</li>`).join('')}</ul>`
         : '';
-      const metaLbl = semKind === 'research' ? '整理要点' : (semKind === 'qa' ? '直接回复' : '关键信息汇总');
+      const metaLbl = semKind === 'research' ? botUiText('整理要点') : (semKind === 'qa' ? botUiText('直接回复') : botUiText('关键信息汇总'));
       summaryBlockHtml = `<div class="bot-task-followup-summary" data-bot-key="followup-summary:${_botEsc(item.id)}">
         ${leadHtml}
         ${bulletsHtml}
@@ -5189,11 +5221,11 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       if (changedFiles > 0 || artsCnt > 0) {
         summaryVariantCls = ' has-summary is-summary-outcome';
         const statParts = [];
-        if (changedFiles > 0) statParts.push(`改动 ${changedFiles} 个文件`);
-        if (artsCnt > 0) statParts.push(globalThis.ApliotI18n?.getLocale()==='en' ? `${artsCnt} ${artsCnt === 1 ? 'file' : 'files'}` : `产出 ${artsCnt} 项文件`);
+        if (changedFiles > 0) statParts.push(english ? `${changedFiles} ${changedFiles === 1 ? 'file' : 'files'} changed` : `改动 ${changedFiles} 个文件`);
+        if (artsCnt > 0) statParts.push(english ? `${artsCnt} ${artsCnt === 1 ? 'file' : 'files'}` : `产出 ${artsCnt} 项文件`);
         const statChip = `<span class="bot-task-outcome-stat">${_botEsc(statParts.join(' · '))}</span>`;
         const leadTxt = sum.headline ? `<span class="bot-task-outcome-text">${_botEsc(sum.headline)}</span>` : '';
-        summaryBlockHtml = `<button type="button" class="bot-task-followup-outcome" data-bot-key="followup-outcome:${_botEsc(item.id)}" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="task" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}" aria-label="${_botEsc(`查看成果明细：${title}`)}">
+        summaryBlockHtml = `<button type="button" class="bot-task-followup-outcome" data-bot-key="followup-outcome:${_botEsc(item.id)}" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="task" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}" aria-label="${_botEsc(english ? `View results: ${title}` : `查看成果明细：${title}`)}">
           ${statChip}
           ${leadTxt}
           <span class="bot-task-outcome-more">${changedFiles > 0 ? botUiText('查看改动') : botUiText('查看产物')}${_botChevronSvg('bot-task-summary-more-ico')}</span>
@@ -5208,7 +5240,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
   const attentionCls = attentionTone ? ` is-attention-active is-attention-${attentionTone}` : '';
   const attentionAttr = attentionTone ? ` data-attention="${_botEsc(attentionTone)}"` : '';
 
-  const headContent = `<button type="button" class="bot-task-followup-main" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="${isCandidate ? 'candidate' : 'task'}" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}" aria-label="${_botEsc(openDescription)}" title="${_botEsc(`${openLabel}：${title}`)}">
+  const headContent = `<button type="button" class="bot-task-followup-main" data-cmd="botopentaskdetail" data-key="${_botEsc(item.id)}" data-kind="${isCandidate ? 'candidate' : 'task'}" data-matter="${_botEsc(linkedMat?.id || '')}" data-tab="${_botEsc(jumpTab)}" aria-label="${_botEsc(openDescription)}" title="${_botEsc(english ? `${openLabel}: ${title}` : `${openLabel}：${title}`)}">
       <span class="bot-task-followup-status"${statusTip}><span class="bot-task-followup-glyph" aria-hidden="true">${String(_botStatusGlyphHtml(status) || '').replace(/<title>[^<]*<\/title>/g, '')}</span>${_botEsc(statusLabel)}</span>
       <span class="bot-task-followup-title">${_botEsc(title)}</span>
       ${roundsBadge}
@@ -5285,8 +5317,8 @@ function _botSparkleIcoSvg(cls) {
 
 function _renderBotRightPanelToggleHtml() {
   const open = _isBotRightPanelOpen();
-  const tip = open ? '收起任务与进度' : '展开任务与进度';
-  return `<button type="button" class="tb-btn${open ? ' is-active' : ''}" data-cmd="botgrouptogglerightpanel" aria-label="任务与进度" data-tip="${tip}" data-tip-pos="bottom" aria-expanded="${open}" aria-controls="botTaskPanel">${ICONS.clipboardCheck || ICONS.list}</button>`;
+  const tip = open ? botUiText('收起任务与进度') : botUiText('展开任务与进度');
+  return `<button type="button" class="tb-btn${open ? ' is-active' : ''}" data-cmd="botgrouptogglerightpanel" aria-label="${botUiText('任务与进度')}" data-tip="${tip}" data-tip-pos="bottom" aria-expanded="${open}" aria-controls="botTaskPanel">${ICONS.clipboardCheck || ICONS.list}</button>`;
 }
 
 function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', actions = '' } = {}) {
@@ -5351,7 +5383,7 @@ function _renderBotGroupOverviewHtml() {
   const canSortSubs = subCount >= 2;
   const sharedMems = _getBotSharedMemories();
   const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>${botUiText('任务')}</span></button>`;
-  const crumbHtml = `<h2 class="bot-v4-top-title">${botUiText('全组')} Bot 进度总览</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
+  const crumbHtml = `<h2 class="bot-v4-top-title">${botUiText('全组 Bot 进度总览')}</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
   const rightActionsHtml = `<button type="button" class="bot-btn-primary" data-cmd="botgroupopenmodal">+ 新建 Bot</button>`;
   _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml });
 
@@ -5536,12 +5568,16 @@ function _botFmtMobileDividerTime(ts) {
   const mm = String(d.getMinutes()).padStart(2, '0');
   const clock = `${hh}:${mm}`;
   const sameDay = d.getFullYear() === nowD.getFullYear() && d.getMonth() === nowD.getMonth() && d.getDate() === nowD.getDate();
-  if (sameDay) return `今天 ${clock}`;
+  if (sameDay) return (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Today ${clock}` : `今天 ${clock}`);
   const yest = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - 1);
   if (d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate()) {
-    return `昨天 ${clock}`;
+    return (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Yesterday ${clock}` : `昨天 ${clock}`);
   }
   const diffDays = Math.floor((nowD.getTime() - d.getTime()) / 86400000);
+  if (globalThis.ApliotI18n?.getLocale?.() === 'en') {
+    const fmt = diffDays >= 0 && diffDays < 7 ? {weekday:'long'} : {month:'short',day:'numeric'};
+    return `${d.toLocaleDateString('en',fmt)} ${clock}`;
+  }
   if (diffDays >= 0 && diffDays < 7) {
     const wk = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()];
     return `${wk} ${clock}`;
@@ -5572,12 +5608,12 @@ function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
   const heroPipHtml = otherTone ? `<i class="bot-grok-name-pip is-${otherTone}" aria-hidden="true"></i>` : '';
   const rightPipHtml = actReq > 0 ? `<i class="bot-grok-btn-pip" aria-hidden="true"></i>` : '';
   const backCmd = isSubMode ? 'botbacktochat' : 'mhome';
-  const backLbl = isSubMode ? botUiText('返回 Bot 对话') : '返回看板';
+  const backLbl = isSubMode ? botUiText('返回 Bot 对话') : botUiText('返回看板');
   return `<header class="bot-v4-topbar bot-grok-topbar" data-bot-mascot-color="${pillColor}">
     <button type="button" class="bot-grok-circle-btn" data-cmd="${backCmd}" aria-label="${backLbl}">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
     </button>
-    <button type="button" class="bot-grok-hero-btn" data-cmd="botmobswitcher" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileSwitcherOpen)}" aria-label="切换或新建协同 Bot：${botUiText('当前')} ${_botEsc(shortName)}">
+    <button type="button" class="bot-grok-hero-btn" data-cmd="botmobswitcher" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileSwitcherOpen)}" aria-label="${globalThis.ApliotI18n?.getLocale?.() === 'en' ? 'Switch or create bot · ' : '切换或新建协同 Bot：'}${botUiText('当前')} ${_botEsc(shortName)}">
       <span class="bot-grok-avatar-ring">${_renderBotMascot(bot.shape, bot.color, 'bot-grok-avatar-svg', isMaster)}</span>
       <span class="bot-grok-name-pill">
         <span class="bot-grok-name-txt">${_botEsc(shortName)}</span>
@@ -5585,7 +5621,7 @@ function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
         <svg class="bot-grok-name-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3"/></svg>
       </span>
     </button>
-    <button type="button" class="bot-grok-circle-btn" data-cmd="botmobmore" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileMoreOpen)}" aria-label="更多操作与任务面板">
+    <button type="button" class="bot-grok-circle-btn" data-cmd="botmobmore" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileMoreOpen)}" aria-label="${botUiText('更多操作与任务面板')}">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="1.45" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.45" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.45" fill="currentColor" stroke="none"/></svg>
       ${rightPipHtml}
     </button>
@@ -5775,7 +5811,7 @@ function _renderFreeChatRightHtml() {
     if (loadingHist) {
       historyTopHtml = `<div class="bot-history-top is-loading" data-bot-key="chat:${bidEsc}:hist-top"><span>正在加载更早会话…</span></div>`;
     } else if (hasMoreHist) {
-      historyTopHtml = `<div class="bot-history-top" data-bot-key="chat:${bidEsc}:hist-top"><button type="button" class="bot-history-more-btn" data-cmd="botloadmorehistory" aria-label="加载更早的历史会话">↑ 加载更早会话</button></div>`;
+      historyTopHtml = `<div class="bot-history-top" data-bot-key="chat:${bidEsc}:hist-top"><button type="button" class="bot-history-more-btn" data-cmd="botloadmorehistory" aria-label="${botUiText('加载更早的历史会话')}">${botUiText('↑ 加载更早会话')}</button></div>`;
     } else if (histSessions.length > 0) {
       historyTopHtml = `<div class="bot-history-top is-end" data-bot-key="chat:${bidEsc}:hist-top"><span>已显示全部历史会话</span></div>`;
     }
@@ -5789,7 +5825,7 @@ function _renderFreeChatRightHtml() {
       const timeLbl = _botFmtSessionTime(firstTs);
       const showSessStart = !sess.partial_top && (sIdx > 0 || !hasMoreHist);
       const sDivHtml = showSessStart
-        ? `<div class="bot-session-divider is-history" data-bot-key="chat:${bidEsc}:sdiv:${sidEsc}"><span>${_botEsc(timeLbl ? `历史会话 · ${timeLbl}` : botUiText('历史会话'))}</span></div>`
+        ? `<div class="bot-session-divider is-history" data-bot-key="chat:${bidEsc}:sdiv:${sidEsc}"><span>${_botEsc(timeLbl ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Earlier chat · ${timeLbl}` : `历史会话 · ${timeLbl}`) : botUiText('历史会话'))}</span></div>`
         : '';
       const sMsgsHtml = _botLatestDraftCards(sess.messages).map((msg, mIdx) => _renderBotChatMsgHtml(msg, mIdx, {
         activeBot,
@@ -5808,8 +5844,8 @@ function _renderFreeChatRightHtml() {
     const curStartTs = Number(activeTh?.created || msgs[0]?.created || 0);
     const curTimeLbl = _botFmtSessionTime(curStartTs);
     const divLbl = isFreshEmpty
-      ? '已开启新会话 · 上下文已重置 · 上滑查看历史'
-      : (curTimeLbl ? `新会话 · ${curTimeLbl} · 上下文已重置` : '新会话 · 上下文已重置');
+      ? botUiText('已开启新会话 · 上下文已重置 · 上滑查看历史')
+      : (curTimeLbl ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `New chat · ${curTimeLbl} · Context reset` : `新会话 · ${curTimeLbl} · 上下文已重置`) : botUiText('新会话 · 上下文已重置'));
     currentDividerHtml = `<div class="bot-session-divider is-current" data-bot-key="chat:${bidEsc}:sdiv:current:${_botEsc(activeTh?.id || 'active')}"><span>${_botEsc(divLbl)}</span></div>`;
   }
 

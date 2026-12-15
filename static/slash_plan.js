@@ -1056,7 +1056,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
       `</details>`;
     }
 
-    return `<section class="ap-todo-card" data-todo-task="${_esc(t.id)}" data-todo-ver="${_esc(todo.version || 1)}" aria-label="调度任务拆解清单">` +
+    return `<section class="ap-todo-card" data-todo-task="${_esc(t.id)}" data-todo-ver="${_esc(todo.version || 1)}" aria-label="${planUiText('调度任务拆解清单')}">` +
       `<header class="ap-todo-head">` +
         `<div class="ap-todo-head-l">` +
           `<span class="ap-todo-brain">${_esc(brainLabel)}</span>` +
@@ -2103,16 +2103,16 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
     const isActual = meter.source === 'actual';
-    const srcLabel = isActual ? '实测' : '估算';
+    const srcLabel = isActual ? planUiText('实测') : planUiText('估算');
     const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
-    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
+    const modelTip = meter.model ? ` · ${planUiText('模型')} ${meter.model}` : '';
     const handoffTip = meter.engine_switched
       ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
     const usedNum = Number(meter.used_tokens || 0);
     const maxNum = Number(meter.max_tokens || 0);
     const tipLines = [
-      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+      globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Context (${srcLabel}): ${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens (${meter.pct}%)${modelTip}${handoffTip}` : `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
     ];
     const taskTot = Number(meter.task_total_tokens || 0);
     if (taskTot > 0) {
@@ -2128,7 +2128,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     }
     const usedDisp = `${isActual ? '' : '~'}${_formatTokCount(usedNum)}`;
     const compactBtn = Number(meter.pct || 0) >= 60
-      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
+      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="${planUiText('压缩历史对话节省上下文')}">${planUiText('压缩')}</button>`
       : '';
     return `<span class="ap-ctx-pill ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
       <span>${_esc(usedDisp)} / ${_esc(_formatTokCount(maxNum))} · ${_esc(meter.pct)}%</span>
@@ -2146,9 +2146,9 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
     const isActual = meter.source === 'actual';
-    const srcLabel = isActual ? '实测' : '估算';
+    const srcLabel = isActual ? planUiText('实测') : planUiText('估算');
     const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
-    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
+    const modelTip = meter.model ? ` · ${planUiText('模型')} ${meter.model}` : '';
     const handoffTip = meter.engine_switched
       ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
@@ -2156,7 +2156,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     const maxNum = Number(meter.max_tokens || 0);
     const pct = Math.max(0, Math.min(100, Number(meter.pct || 0)));
     const tipLines = [
-      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+      globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Context (${srcLabel}): ${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens (${meter.pct}%)${modelTip}${handoffTip}` : `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
     ];
     const taskTot = Number(meter.task_total_tokens || 0);
     if (taskTot > 0) {
@@ -2176,7 +2176,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     const usedDisp = `${isActual ? '' : '~'}${_formatTokUpper(usedNum)}`;
     const maxDisp = _formatTokUpper(maxNum);
     const compactBtn = Number(meter.pct || 0) >= 60
-      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
+      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="${planUiText('压缩历史对话节省上下文')}">${planUiText('压缩')}</button>`
       : '';
     return `<span class="ap-footbar-ctx ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
       <svg class="ap-ctx-ring" viewBox="0 0 16 16" aria-hidden="true">

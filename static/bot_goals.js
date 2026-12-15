@@ -1525,7 +1525,7 @@ function renderBotGoalRightPanelHtml() {
   </div>`;
 
   return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项推进与节点详情">
-    <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度，双击重置" tabindex="0"></div>
+    <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="${goalUiText('拖动调整右侧面板宽度，双击重置')}" tabindex="0"></div>
     ${headHtml}
     ${bodyHtml}
     ${compHtml}

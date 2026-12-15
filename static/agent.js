@@ -452,7 +452,7 @@ function renderContextualAgentDock(pageCtx){
   const streamHtml=isOpen
     ?`<div class="ctx-agent-thread" data-ctx-drawer="${esc(ctx)}">
         <div class="ctx-agent-thread-bar">
-          <span class="ctx-agent-thread-meta">${esc(preset.label)}</span>
+          <span class="ctx-agent-thread-meta">${esc(agentUiText(preset.label))}</span>
           <div class="ctx-agent-thread-acts">
             ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">在会话中打开 ›</button>`:''}
             <button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentnew" data-key="${esc(ctx)}">${agentUiText('新对话')}</button>
@@ -474,7 +474,7 @@ function renderContextualAgentDock(pageCtx){
     ?`<div class="ctx-agent-chips">${preset.chips.map(ch=>`<button type="button" class="ctx-agent-chip" data-cmd="ctxagentchip" data-key="${esc(ctx)}" data-prompt="${esc(ch.text)}">${esc(agentUiText(ch.label))}</button>`).join('')}</div>`
     :'';
   const boundKbHtml=renderBoundKbChips({lineId:line||'',threadId:thread?.id||''});
-  return `<section class="ctx-agent-dock ${isOpen?'is-conversing':''}" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
+  return `<section class="ctx-agent-dock ${isOpen?'is-conversing':''}" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(agentUiText(preset.label))}">
     ${streamHtml}
     <div class="ctx-agent-composer-wrap">
       <div class="ctx-agent-composer-inner">
@@ -483,7 +483,7 @@ function renderContextualAgentDock(pageCtx){
         <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
           <div class="kb-mention-wrap">
             <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draft,{mode:'backdrop'})}</div>
-            <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" data-kb-mention="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+            <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" data-kb-mention="1" placeholder="${esc(agentUiText(preset.placeholder))}" aria-label="${esc(agentUiText(preset.label))}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
           </div>
           <div class="composer-bar">
             <div class="composer-meta"></div>
@@ -824,12 +824,12 @@ function renderStandardAgentComposerHtml(opts = {}){
   const projDef=(curLine&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(curLine):null;
   const isTempOverride=Boolean(projDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curExecAgent,curExecParams,projDef.agent,projDef.params));
   const execPickerTitle=botExecKey
-    ?(resolvedExec.turn?'模型 · 当前对话':(resolvedExec.quickRule?'模型 · Bot 执行默认':(resolvedExec.saved?'模型 · Bot 默认':'模型 · 跟随工作台')))
+    ?(resolvedExec.turn?agentUiText('模型 · 当前对话'):(resolvedExec.quickRule?agentUiText('模型 · Bot 执行默认'):(resolvedExec.saved?agentUiText('模型 · Bot 默认'):agentUiText('模型 · 跟随工作台'))))
     :projDef
     ?(isTempOverride
       ?`本次临时切换（${projDef.lineName} 默认：${typeof formatExecCascadeTrigger==='function'?formatExecCascadeTrigger(projDef.agent,projDef.params,{compact:true}).label:projDef.agent}）`
       :`项目默认 · ${projDef.lineName}`)
-    :'调度模式与执行引擎';
+    :agentUiText('调度模式与执行引擎');
   const willDispatchTask=curExecAgent!=='chat'&&(isDraftNew||!curExecAgent.startsWith('model:'));
   const isDirectModel=curExecAgent.startsWith('model:');
   const isModelCoreOn=isDirectModel&&typeof resolveModelAgentCoreEnabled==='function'&&resolveModelAgentCoreEnabled(curExecAgent,curExecParams);
@@ -876,18 +876,18 @@ function renderStandardAgentComposerHtml(opts = {}){
           <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
           <div class="kb-mention-wrap bot-pill-input-wrap">
             <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
-            <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="给 Veeco Bot 发消息">${esc(draftVal)}</textarea>
+            <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${agentUiText('给 Veeco Bot 发消息')}">${esc(draftVal)}</textarea>
           </div>
           <div class="session-composer-bar bot-pill-actions">
             <div class="composer-meta">
-              <button type="button" class="composer-plus-btn bot-pill-plus-btn${hasExecOverride?' has-exec-override':''}" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文或切换执行引擎" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}${hasExecOverride?'<i class="bot-plus-override-pip" aria-hidden="true"></i>':''}</button>
+              <button type="button" class="composer-plus-btn bot-pill-plus-btn${hasExecOverride?' has-exec-override':''}" data-cmd="agentplus" data-tip="${agentUiText('添加附件或引用')}" data-tip-pos="top" aria-label="${agentUiText('添加上下文或切换执行引擎')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}${hasExecOverride?'<i class="bot-plus-override-pip" aria-hidden="true"></i>':''}</button>
               ${inlineChipHtml}
               ${botExecKey?execSelectorHtml:''}
             </div>
             <div class="composer-actions">
               ${(isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
                 ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-                :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="发送消息" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+                :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
             </div>
           </div>
         </div>
@@ -900,10 +900,10 @@ function renderStandardAgentComposerHtml(opts = {}){
       <div class="composer-ctx-left">
         ${focusedChipHtml}
         ${(showApprovalAndEnv&&curExecAgent!=='local')
-          ?richPicker({id:'agentEnv',name:'env',title:'运行环境',ariaLabel:'切换运行环境',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
+          ?richPicker({id:'agentEnv',name:'env',title:agentUiText('运行环境'),ariaLabel:agentUiText('切换运行环境'),layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
           :`<span class="composer-ctx-item is-host">${ICONS.laptop}<span>${esc(localHostLabel)}</span></span>`}
         ${richPicker({
-          id:'agentLine',name:'line',title:'关联项目',ariaLabel:'切换项目上下文',layout:'compact',
+          id:'agentLine',name:'line',title:agentUiText('关联项目'),ariaLabel:agentUiText('切换项目上下文'),layout:'compact',
           extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,
           options:linePickerOpts
         })}
@@ -923,12 +923,12 @@ function renderStandardAgentComposerHtml(opts = {}){
       ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
       <div class="kb-mention-wrap">
         <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
-        <textarea id="agentInput" name="message" rows="${opts.rows||2}" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${isBot?'给 Veeco Bot 发消息':'向 Veeco 对话交办'}">${esc(draftVal)}</textarea>
+        <textarea id="agentInput" name="message" rows="${opts.rows||2}" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${isBot?agentUiText('给 Veeco Bot 发消息'):agentUiText('向 Veeco 对话交办')}">${esc(draftVal)}</textarea>
       </div>
       <div class="composer-bar">
         <div class="composer-meta">
           <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
-          <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="添加上下文与更多操作" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+          <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="${agentUiText('添加上下文与更多操作')}" data-tip-pos="top" aria-label="${agentUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
           ${execSelectorHtml}
         </div>
         <div class="composer-actions">
@@ -936,11 +936,11 @@ function renderStandardAgentComposerHtml(opts = {}){
             ?richPicker({id:'agentModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isModelCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isModelCoreOn?' mode-turbo':''}`,disabled:isChatSending,options:modelRuntimeModeOptions(isModelCoreOn)})
             :''}
           ${showApprovalAndEnv
-            ?richPicker({id:'agentExecMode',name:'exec_mode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
+            ?richPicker({id:'agentExecMode',name:'exec_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
             :''}
           ${isChatSending
             ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-            :`<button type="submit" id="agentSend" class="composer-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${willDispatchTask?'派发执行任务':'发送对话'}" data-tip="${willDispatchTask?'派发任务 (Enter)':'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
+            :`<button type="submit" id="agentSend" class="composer-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${willDispatchTask?agentUiText('派发执行任务'):'发送对话'}" data-tip="${willDispatchTask?agentUiText('派发任务 (Enter)'):'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
         </div>
       </div>
     </form>
@@ -968,11 +968,11 @@ function agentView(opts = {}){
         ?{icon:ICONS.alert,label:`排查当前 ${g.blocked.length} 项例外停靠任务`,cmd:'prompt',key:'排查例外停靠任务'}
         :(g.candidates.length
           ?{icon:ICONS.inbox,label:`梳理当前 ${g.candidates.length} 项待确认事项与周报线索`,cmd:'prompt',key:'梳理待确认与周报线索'}
-          :{icon:ICONS.spark,label:'梳理当前工作台进展与最新交付',cmd:'prompt',key:'梳理当前工作台进展与最新交付'}),
+          :{icon:ICONS.spark,label:agentUiText('梳理当前工作台进展与最新交付'),cmd:'prompt',key:'梳理当前工作台进展与最新交付'}),
       scheds.length
         ?{icon:ICONS.calendarCheck,label:`查看定时任务：${scheds[0].title}`,cmd:'schedopen',key:scheds[0].id}
-        :{icon:ICONS.calendarCheck,label:'新建定时任务，按周期自动执行',cmd:'schednew',key:''},
-      {icon:ICONS.cpu,label:'核对本机 Agent 引擎与工作台状态',cmd:'prompt',key:'核对本机 Agent 引擎与工作台状态'},
+        :{icon:ICONS.calendarCheck,label:agentUiText('新建定时任务，按周期自动执行'),cmd:'schednew',key:''},
+      {icon:ICONS.cpu,label:agentUiText('核对本机 Agent 引擎与工作台状态'),cmd:'prompt',key:'核对本机 Agent 引擎与工作台状态'},
     ];
   const heroTitle=opts.heroTitle||(typeof tr==='function'?tr('agent.heroTitle',{},'你好，接下来推进什么？'):'你好，接下来推进什么？');
   const heroSub=opts.heroSub||'';
@@ -991,7 +991,7 @@ function agentView(opts = {}){
     ?opts.headerHtml
     :`<header class="topbar agent-topbar mobile-only">
     <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-only mc-drawer-btn" data-cmd="mopendrawer" title="菜单" aria-label="打开菜单">${ICONS.mcMenu}</button>
+      <button type="button" class="icon-btn mobile-only mc-drawer-btn" data-cmd="mopendrawer" title="菜单" aria-label="${agentUiText('打开菜单')}">${ICONS.mcMenu}</button>
       ${thread.archived_at?pill(agentUiText('已归档'),'muted'):''}
       <h1 class="topbar-title truncate">${esc(thread.title||'Agent 工作台')}</h1>
     </div>
@@ -1030,7 +1030,7 @@ function agentView(opts = {}){
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
         <footer class="composer-dock">
           <div class="composer-inner">
-            ${isBlank?`<div class="agent-starters" aria-label="快捷起点">${starterRows.map(s=>`<button type="button" class="agent-starter-row" data-cmd="${esc(s.cmd)}" data-key="${esc(s.key)}"><span class="agent-starter-ico">${s.icon}</span><span class="agent-starter-label truncate">${esc(s.label)}</span></button>`).join('')}</div>`:''}
+            ${isBlank?`<div class="agent-starters" aria-label="${agentUiText('快捷起点')}">${starterRows.map(s=>`<button type="button" class="agent-starter-row" data-cmd="${esc(s.cmd)}" data-key="${esc(s.key)}"><span class="agent-starter-ico">${s.icon}</span><span class="agent-starter-label truncate">${esc(s.label)}</span></button>`).join('')}</div>`:''}
             ${composerShellHtml}
           </div>
         </footer>
@@ -1491,12 +1491,12 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     :{placeholder:defaultFollowupPh,suggestion:'',fp:'',source:''};
   const followupPh=composerPlaceholder||followupHint.placeholder||defaultFollowupPh;
   const composePh=composerPlaceholder||(isMob
-    ?(canResume?'补充说明，或直接点发送恢复执行':(embeddedInBot?'补充要求立即插话，或 /queue 排队…':`在 ${termAddr} 上工作`))
+    ?(canResume?agentUiText('补充说明，或直接点发送恢复执行'):(embeddedInBot?agentUiText('补充要求立即插话，或 /queue 排队…'):`在 ${termAddr} 上工作`))
     :(canResume
-      ?'补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…'
+      ?agentUiText('补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…')
       :(['running','remote','queued','publishing'].includes(t.status)
-        ?'补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…'
-        :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…')));
+        ?agentUiText('补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…')
+        :agentUiText('直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…'))));
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
@@ -1526,12 +1526,12 @@ function renderTaskCoreConversation(live, detail, opts = {}){
           <div class="composer-meta">
             <input id="sessionFollowupFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="${agentUiText('添加附件')}">${ICONS.plus}</button>
-            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="followup" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="followup" data-tip="${agentUiText('添加上下文（文件 / 目录 / @ / / / 浏览器）')}" data-tip-pos="top" aria-label="${agentUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
             ${isFollowDirectModel?richPicker({id:'sessionFollowupModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isFollowCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isFollowCoreOn?' mode-turbo':''}`,disabled:sessionFollowupBusy,options:modelRuntimeModeOptions(isFollowCoreOn)}):''}
-            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
+            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
             <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
@@ -1546,13 +1546,13 @@ function renderTaskCoreConversation(live, detail, opts = {}){
           <div class="composer-meta">
             <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="${agentUiText('添加附件')}">${ICONS.plus}</button>
-            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="supplement" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="supplement" data-tip="${agentUiText('添加上下文（文件 / 目录 / @ / / / 浏览器）')}" data-tip-pos="top" aria-label="${agentUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${activeExecHtml}
           </div>
           <div class="composer-actions">
             ${isActiveDirectModel?richPicker({id:'sessionActiveModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isActiveCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isActiveCoreOn?' mode-turbo':''}`,disabled:t.status==='publishing',options:modelRuntimeModeOptions(isActiveCoreOn)}):''}
-            ${(!isActiveDirectModel||isActiveCoreOn)?richPicker({id:'sessionActiveMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
-            ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
+            ${(!isActiveDirectModel||isActiveCoreOn)?richPicker({id:'sessionActiveMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
+            ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="${agentUiText('停止当前任务')}" data-tip-pos="top" aria-label="${agentUiText('停止当前任务')}">${ICONS.stop}</button>`:''}
             <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} data-tip="${canResume?'留空直接恢复执行，或补充并恢复 (Enter)':'追加材料给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume?'恢复执行或补充材料':'追加材料'}">${ICONS.send}</button>
           </div>
         </div>

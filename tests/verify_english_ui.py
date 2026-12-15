@@ -38,6 +38,16 @@ def check(page, url):
     page.evaluate("() => command('page', 'bot')")
     page.wait_for_function("() => botState.threadLoaded && botState.loaded")
     expect(page.locator("#botTaskPanel")).to_contain_text("Tasks")
+    # Accessible names and hover text are not covered by checking visible text.
+    expect(page.locator("#botTaskPanel")).to_have_attribute("aria-label", "Tasks and progress")
+    expect(page.locator('#botTaskPanel [data-cmd="botv4filterpopover"]').first).to_have_attribute(
+        "aria-label", "Filter tasks"
+    )
+    page.locator("#settingsTriggerBtn").first.click()
+    quick = page.locator("#apSettingsQuickMenu")
+    expect(quick).to_contain_text("Available engines")
+    expect(quick).to_contain_text("Version and updates")
+    page.keyboard.press("Escape")
     # This is a user message identical to a translated status, not a UI label.
     expect(page.locator(".bot-chat-msg").filter(has_text="已完成").first).to_be_visible()
 

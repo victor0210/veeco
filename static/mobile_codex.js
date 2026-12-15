@@ -541,7 +541,7 @@ function groupMobileItems(items) {
   }
   if (d7.length) groupsList.push({ id: 'past7', label: '过去 7 天', items: d7 });
   if (d30.length) groupsList.push({ id: 'past30', label: '过去 30 天', items: d30 });
-  if (older.length) groupsList.push({ id: 'older', label: '更早', items: older });
+  if (older.length) groupsList.push({ id: 'older', label: mobileUiText('更早'), items: older });
   return groupsList;
 }
 
@@ -987,12 +987,12 @@ function mobileHomeView() {
       `</button>`+
       (mobileCodexState.showArchived ? `<span class="mc-board-archive">${mobileUiText('已归档')}</span>` : '')+
       `<div class="mc-topbar-actions">`+
-        `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="搜索任务与页面">${ICONS.search}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="${mobileUiText('搜索任务与页面')}">${ICONS.search}</button>`+
         `<button type="button" class="mc-circle-btn" data-cmd="mopencompose" aria-label="${mobileUiText('新建任务')}">${ICONS.plus}</button>`+
         `<button type="button" class="mc-circle-btn" data-cmd="mhomemenu" aria-label="${mobileUiText('更多操作')}" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">${ICONS.moreDots}</button>`+
       `</div>`+
     `</header>`+
-    `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="看板视图">`+
+    `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="${mobileUiText('看板视图')}">`+
       tabs.map(([key, label]) => {
         const selected = filterVal === key || (filterVal === 'history' && key === 'all');
         return `<button type="button" class="mc-filter-pill ${selected ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="${key}" role="tab" aria-selected="${selected}">${label}</button>`;
@@ -1052,7 +1052,7 @@ function mobileDeliveriesView() {
 
   return `<div class="mc-page mc-deliveries-page">`+
     `<header class="mc-topbar">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="${mobileUiText('打开菜单')}">${ICONS.mcMenu}</button>`+
       `<span class="mc-topbar-label">交付与产物</span>`+
       `<button type="button" class="mc-circle-btn" data-cmd="artifacts" aria-label="${mobileUiText('产物文件库')}">${ICONS.folder}</button>`+
     `</header>`+
@@ -1127,12 +1127,12 @@ function mobileTerminalView() {
 
   return `<div class="mc-page mc-terminal-page">`+
     `<header class="mc-topbar">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="${mobileUiText('打开菜单')}">${ICONS.mcMenu}</button>`+
       `<span class="mc-topbar-label">${mobileUiText('工作台')}</span>`+
-      `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${mobileUiText(isDark ? '切换浅色模式' : '切换暗色模式')}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
     `</header>`+
     `<div class="mc-sub-scroll">`+
-      `<section class="mc-term-hero" aria-label="桌面终端连接状态">`+
+      `<section class="mc-term-hero" aria-label="${mobileUiText('桌面终端连接状态')}">`+
         `<div class="mc-term-hero-top">`+
           `<div class="mc-term-hero-id">`+
             `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.device_name || term.hostname || term.display_addr)}</span></span>`+
@@ -1176,7 +1176,7 @@ function mobileTerminalView() {
       `<section class="mc-quick-settings-card" aria-label="${mobileUiText('快捷设置')}">`+
         `<div class="mc-qs-row">`+
           `<span class="mc-qs-lead">${isDark ? ICONS.moon : ICONS.sun}<span>${mobileUiText('外观主题')}</span></span>`+
-          `<div class="mc-qs-seg" role="group" aria-label="切换外观主题">`+
+          `<div class="mc-qs-seg" role="group" aria-label="${mobileUiText('切换外观主题')}">`+
             `<button type="button" class="mc-qs-seg-btn ${!isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="light">${mobileUiText('浅色')}</button>`+
             `<button type="button" class="mc-qs-seg-btn ${isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="dark">${mobileUiText('暗色')}</button>`+
           `</div>`+
@@ -1217,7 +1217,7 @@ function renderMobileTabbar() {
     host = document.createElement('nav');
     host.id = 'mobileTabbarHost';
     host.className = 'mc-tabbar';
-    host.setAttribute('aria-label', '移动主导航');
+    host.setAttribute('aria-label', mobileUiText('移动主导航'));
     document.body.appendChild(host);
   }
   const term = terminalInfo();
@@ -1316,7 +1316,7 @@ function mobileComposeView() {
     plan: { icon: ICONS.list, cls: 'is-plan', title: '审批模式：先规划确认（点击切换）' },
     sandbox: { icon: ICONS.shield, cls: 'is-sandbox', title: '审批模式：沙盒只读（点击切换）' },
     turbo: { icon: ICONS.shieldAlert, cls: 'is-turbo', title: '审批模式：确认后自动推进（点击切换）' },
-  }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: '审批模式' };
+  }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: mobileUiText('审批模式') };
 
   const isPeerRemote = typeof activePeerId !== 'undefined' && Boolean(activePeerId);
   const peersList = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.peers) && peersOverviewState.peers.length)
@@ -1464,7 +1464,7 @@ function renderMobileDrawerHtml() {
       `<div class="mc-drawer-foot">`+
         `<button type="button" class="mc-drawer-cta" data-cmd="mopencompose">${ICONS.compose}<span>${mobileUiText('新建任务')}</span></button>`+
         `<div class="mc-drawer-foot-icons">`+
-          `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
+          `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${mobileUiText(isDark ? '切换浅色模式' : '切换暗色模式')}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
           `<button type="button" class="mc-circle-btn" data-cmd="mpairsheet" title="桌面终端与配对" aria-label="桌面终端与配对">${ICONS.laptop}</button>`+
         `</div>`+
       `</div>`+

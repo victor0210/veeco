@@ -2480,7 +2480,7 @@ function renderExecCascadePicker(cfg={}){
   const catalogScope=String(cfg.catalogScope||'');
   const includeAddAgent=Boolean(cfg.includeAddAgent);
   const align=cfg.align||'left';
-  const title=cfg.title||'调度模式与执行引擎';
+  const title=cfg.title||viewUiText('调度模式与执行引擎');
   const ariaLabel=cfg.ariaLabel||title;
   const avail=typeof engineAvailability==='function'?engineAvailability():{};
   const layout=typeof activeOfficeLayout==='function'?activeOfficeLayout():{profiles:{}};
@@ -3901,7 +3901,7 @@ function openExecCascadePopover(trigger){
     :'';
   _apCascadeState={
     trigger,
-    title:wrap.dataset.pickerTitle||'调度模式与执行引擎',
+    title:wrap.dataset.pickerTitle||viewUiText('调度模式与执行引擎'),
     scope:wrap.dataset.cascadeScope||'agent',
     scene:wrap.dataset.modelScene||'execute',
     taskId:wrap.dataset.cascadeTask||'',
@@ -4168,8 +4168,8 @@ async function updateComposerDefault(st,target,config,button){
         const wrap=st.trigger.closest?.('.select-pill.is-exec-cascade');
         if(wrap){
           wrap.dataset.pickerTitle=resolved.turn
-            ?'模型 · 当前对话'
-            :(resolved.quickRule?'模型 · Bot 执行默认':(resolved.saved?'模型 · Bot 默认':'模型 · 跟随工作台'));
+            ?viewUiText('模型 · 当前对话')
+            :(resolved.quickRule?viewUiText('模型 · Bot 执行默认'):(resolved.saved?viewUiText('模型 · Bot 默认'):viewUiText('模型 · 跟随工作台')));
         }
         st.trigger.classList.toggle('is-temp-override',Boolean(resolved.turn));
         if(typeof syncExecCascadeTrigger==='function'){
@@ -5353,10 +5353,10 @@ function _renderTaskIslandTriggerHtml(snap,{inCluster=false,islandOpen=false}={}
   const tipParts=[];
   if(snap.attnCount)tipParts.push(`${snap.attnCount} ${viewUiText('待处理')}`);
   if(snap.reviewCount)tipParts.push(`${snap.reviewCount} ${viewUiText('新交付')}`);
-  if(snap.runCount)tipParts.push(`${snap.runCount} 进行中`);
+  if(snap.runCount)tipParts.push(`${snap.runCount} ${viewUiText('进行中')}`);
   const tip=showFlashDetails
     ?`${flash.fullTitle||flash.text}（点击立即查看）`
-    :`任务动态：${tipParts.join(' · ')||'查看任务状态'}`;
+    :globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Task activity: ${tipParts.join(' · ') || 'View status'}` : `任务动态：${tipParts.join(' · ')||'查看任务状态'}`;
   const flashAttrs=showFlashDetails&&flash.taskId
     ?` data-island-flash-id="${esc(flash.taskId)}" data-island-flash-kind="${esc(flash.kind||'task')}"`
     :'';
@@ -5569,7 +5569,7 @@ function renderAppTitlebar(){
     : (slot?.customCrumbHtml
       ? slot.customCrumbHtml
       : `${backHtml}
-        ${rootLabel?`<button type="button" class="tb-crumb-root" data-cmd="page" data-key="bot" data-tip="回到 Veeco Bot" data-tip-pos="bottom">${esc(rootLabel)}</button><span class="tb-crumb-sep" aria-hidden="true">/</span>`:''}
+        ${rootLabel?`<button type="button" class="tb-crumb-root" data-cmd="page" data-key="bot" data-tip="${viewUiText('回到 Veeco Bot')}" data-tip-pos="bottom">${esc(rootLabel)}</button><span class="tb-crumb-sep" aria-hidden="true">/</span>`:''}
         <span class="tb-crumb-cur truncate" data-tip="${esc(curLabel)}" data-tip-pos="bottom">${esc(curLabel)}</span>
         ${metaHtml}`);
   const centerIslandHtml=showCenterIsland?_renderTaskIslandTriggerHtml(islandSnap,{inCluster:false,islandOpen}):'';
@@ -5587,7 +5587,7 @@ function renderAppTitlebar(){
     <div class="tb-nav-group">
       <button type="button" class="tb-btn" data-cmd="navback" data-tip="${viewUiText('后退')} (⌘[)" data-tip-pos="bottom" aria-label="${viewUiText('后退')}" ${canBack?'':'disabled'}>${ICONS.arrowLeft}</button>
       <button type="button" class="tb-btn" data-cmd="navforward" data-tip="${viewUiText('前进')} (⌘])" data-tip-pos="bottom" aria-label="${viewUiText('前进')}" ${canFwd?'':'disabled'}>${ICONS.arrowRight}</button>
-      ${showDefaultSearch?`<button type="button" class="tb-btn" data-cmd="jump" data-tip="快速跳转 (⌘K)" data-tip-pos="bottom" aria-label="搜索与快速跳转">${ICONS.search}</button>`:''}
+      ${showDefaultSearch?`<button type="button" class="tb-btn" data-cmd="jump" data-tip="${viewUiText('快速跳转 (⌘K)')}" data-tip-pos="bottom" aria-label="${viewUiText('搜索与快速跳转')}">${ICONS.search}</button>`:''}
     </div>
     ${sidebarRightHtml}
   </div>
@@ -5613,8 +5613,8 @@ function renderAppTitlebar(){
           const backBtn=peerActive?`<button type="button" class="tb-host-back-btn" data-cmd="switchpeer" data-key="" data-tip="一键切回本机工作台" data-tip-pos="bottom">${viewUiText('切回本机')}</button>`:'';
           return `<div class="tb-host-cluster">${backBtn}<button type="button" class="tb-host-pill ${peerActive?'is-remote':''} ${hostOpen?'is-active':''}" data-cmd="hostswitcher" data-tip="切换多端电脑工作台与跨机待拍板" data-tip-pos="bottom" aria-haspopup="dialog" aria-expanded="${hostOpen}"><i class="tb-host-dot ${peerActive?'is-remote':'is-local'}" aria-hidden="true"></i><span class="tb-host-lbl truncate">${esc(pillLbl)}</span>${attnChip}${ICONS.chevronDown}</button></div>`;
         })()}
-        ${(page==='session'||page==='agent')?`<button type="button" class="tb-btn ${sessionMenuOpen?'is-active':''}" data-cmd="sessionmenu" data-tip="当前会话更多操作" data-tip-pos="bottom" aria-label="当前会话更多操作" aria-expanded="${sessionMenuOpen}">${ICONS.moreDots}</button>`:''}
-        <button type="button" class="tb-btn ${overviewOpen?'is-active':''}" data-cmd="artifacts" data-tip="项目总览与文件产物" data-tip-pos="bottom" aria-label="项目总览与文件产物" aria-expanded="${overviewOpen}">${ICONS.overview}</button>
+        ${(page==='session'||page==='agent')?`<button type="button" class="tb-btn ${sessionMenuOpen?'is-active':''}" data-cmd="sessionmenu" data-tip="${viewUiText('当前会话更多操作')}" data-tip-pos="bottom" aria-label="${viewUiText('当前会话更多操作')}" aria-expanded="${sessionMenuOpen}">${ICONS.moreDots}</button>`:''}
+        <button type="button" class="tb-btn ${overviewOpen?'is-active':''}" data-cmd="artifacts" data-tip="${viewUiText('项目总览与文件产物')}" data-tip-pos="bottom" aria-label="${viewUiText('项目总览与文件产物')}" aria-expanded="${overviewOpen}">${ICONS.overview}</button>
         ${(page==='office'||page==='skins')?`<button type="button" class="tb-btn ${omniOpen?'is-active':''}" data-cmd="tbofficeomni" data-tip="${viewUiText('展开')}/收起底部指令栏" data-tip-pos="bottom" aria-label="展开或收起底部指令栏" aria-pressed="${omniOpen}">${ICONS.panelBottom}</button>`:''}
         ${(page==='office'||page==='skins')?`<button type="button" class="tb-btn ${officeDrawerOpen?'is-active':''}" data-cmd="tbofficedrawer" data-tip="切换办公室指挥抽屉" data-tip-pos="bottom" aria-label="切换办公室指挥抽屉" aria-pressed="${officeDrawerOpen}">${ICONS.officeDrawer}</button>`:''}
         ${(()=>{
@@ -5622,8 +5622,8 @@ function renderAppTitlebar(){
           const bpList=Array.isArray(data?.browser_pool?.slots)?data.browser_pool.slots:[];
           const activeTabs=bpList.reduce((acc,s)=>acc+(s.running?Number(s.tabs_count||0):0),0);
           const hasActive=activeTabs>0;
-          const tip=hasActive?`展开右侧面板查看运行中的浏览器 (${activeTabs} 页 · ⇧⌘B)`:'切换项目上下文面板 (⇧⌘B)';
-          return `<button type="button" class="tb-btn ${hasActive?'has-live-dot':''}" data-cmd="tbrightpanel" data-tip="${esc(tip)}" data-tip-pos="bottom" aria-label="切换项目上下文面板" aria-pressed="false">${ICONS.sidebar}${hasActive?'<i class="tb-live-dot" aria-hidden="true"></i>':''}</button>`;
+          const tip=hasActive?globalThis.ApliotI18n?.getLocale?.() === 'en' ? `View browser tabs (${activeTabs} · ⇧⌘B)` : `展开右侧面板查看运行中的浏览器 (${activeTabs} 页 · ⇧⌘B)`:viewUiText('切换项目上下文面板 (⇧⌘B)');
+          return `<button type="button" class="tb-btn ${hasActive?'has-live-dot':''}" data-cmd="tbrightpanel" data-tip="${esc(tip)}" data-tip-pos="bottom" aria-label="${viewUiText('切换项目上下文面板')}" aria-pressed="false">${ICONS.sidebar}${hasActive?'<i class="tb-live-dot" aria-hidden="true"></i>':''}</button>`;
         })()}
       </div>
     </div>
@@ -6451,7 +6451,7 @@ function isSafeLocalImageUrl(url){
   return /^\/api\/(?:peers\/[^/?#]+\/proxy\/api\/)?office\/upload\/[0-9a-f]{24}(?:\?[^#]*)?$/.test(url)||/^\/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i.test(url);
 }
 function withImageCopy(preview,variant=''){
-  return `<span class="image-copy-wrap${variant?' '+variant:''}">${preview}<button type="button" class="image-copy-btn" data-image-copy aria-label="复制图片" data-tip="复制图片"><span aria-hidden="true">${ICONS.copy}</span></button></span>`;
+  return `<span class="image-copy-wrap${variant?' '+variant:''}">${preview}<button type="button" class="image-copy-btn" data-image-copy aria-label="${viewUiText('复制图片')}" data-tip="${viewUiText('复制图片')}"><span aria-hidden="true">${ICONS.copy}</span></button></span>`;
 }
 function _tokenizeCodeParts(raw,lang=''){
   const src=String(raw||'');
@@ -7213,7 +7213,7 @@ function markdown(text,opts={}){
       const url=cleanMdUrlSpec(rawSpec);
       if(isSafeLocalImageUrl(url)){
         const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
-        return stash(withImageCopy(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img-inline" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`,'is-inline'),alt);
+        return stash(withImageCopy(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||viewUiText('图片预览'))}" title="${viewUiText('点击查看大图')}"><img class="md-img-inline" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`,'is-inline'),alt);
       }
       if(/^https?:\/\//i.test(url))return stash(`<a class="md-ext-img" href="${esc(url)}" target="_blank" rel="noopener noreferrer">🖼 ${esc(alt||'查看图片')} ↗</a>`,alt);
       return stash(esc(full),alt);
@@ -7304,7 +7304,7 @@ function markdown(text,opts={}){
         const alt=altRaw.trim(),url=cleanMdUrlSpec(specRaw);
         if(isSafeLocalImageUrl(url)){
           const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
-          const preview=withImageCopy(`<button type="button" class="md-img-trigger" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`);
+          const preview=withImageCopy(`<button type="button" class="md-img-trigger" data-cmd="imgpreview" data-key="${esc(resolvedUrl)}" data-caption="${esc(alt||viewUiText('图片预览'))}" title="${viewUiText('点击查看大图')}"><img class="md-img" src="${esc(resolvedUrl)}" alt="${esc(alt)}" loading="lazy"></button>`);
           return `<figure class="md-figure">${preview}${alt?`<figcaption title="${esc(alt)}">${esc(alt)}</figcaption>`:''}</figure>`;
         }
         return null;
@@ -7551,8 +7551,8 @@ function renderUsagePanelHtml(opts={}){
   ];
   const linePickerHtml=richPicker({
     id:'usageLinePicker',
-    title:'按组织线筛选用量',
-    ariaLabel:'按组织线筛选用量',
+    title:viewUiText('按组织线筛选用量'),
+    ariaLabel:viewUiText('按组织线筛选用量'),
     layout:'compact',
     align:'right',
     extraClass:'usage-line-picker',
@@ -7699,31 +7699,31 @@ function renderUsageQuotasSection(){
   return `<div class="${embedded?'usage-page is-embedded':'page-pad usage-page'}" id="usagePage">`+
       renderUsageQuotasSection()+
       `<div class="usage-toolbar">`+
-        `<div class="usage-seg" role="group" aria-label="统计时间范围">${rangeBtns}</div>`+
+        `<div class="usage-seg" role="group" aria-label="${viewUiText('统计时间范围')}">${rangeBtns}</div>`+
         `<div class="usage-toolbar-right">${linePickerHtml}</div>`+
       `</div>`+
-      `<section class="usage-summary-strip" aria-label="用量核心指标">`+
+      `<section class="usage-summary-strip" aria-label="${viewUiText('用量核心指标')}">`+
         `<div class="usage-metric"><span>${viewUiText('总 Token')}</span><strong>${esc(formatCompactTokens(uTok))}</strong><small>${viewUiText('输入')} ${esc(formatCompactTokens(uIn))} · ${viewUiText('输出')} ${esc(formatCompactTokens(uOut))}</small></div>`+
         `<div class="usage-metric"><span>${viewUiText('预估费用')}</span><strong>${esc(uCostLbl)}</strong><small>${viewUiText('USD 基准 · 本地免费')}</small></div>`+
         `<div class="usage-metric"><span>${viewUiText('缓存命中率')}</span><strong>${esc(uHitLbl)}</strong><small>${uTot.cache_reported_records?`已节省 ${esc(uSavedLbl)}`:viewUiText('未上报缓存不计入分母')}</small></div>`+
-        `<div class="usage-metric"><span>${viewUiText('调用次数')}</span><strong>${Number(uTot.records||0)}</strong><small>近 ${Number(uSum.days||curDays)} 天${curLine?' · '+esc(lineName(curLine)):''}</small></div>`+
+        `<div class="usage-metric"><span>${viewUiText('调用次数')}</span><strong>${Number(uTot.records||0)}</strong><small>${tr('usage.window',{days:Number(uSum.days||curDays)},'近 '+Number(uSum.days||curDays)+' 天')}${curLine?' · '+esc(lineName(curLine)):''}</small></div>`+
       `</section>`+
       `<section class="usage-section">`+
-        `<div class="usage-section-head"><h2>${viewUiText('每日消耗趋势')}</h2><span class="usage-section-meta">${peakDayTok>0?`单日峰值 ${esc(formatCompactTokens(peakDayTok))} tokens`:`近 ${Number(uSum.days||curDays)} 天`}</span></div>`+
+        `<div class="usage-section-head"><h2>${viewUiText('每日消耗趋势')}</h2><span class="usage-section-meta">${peakDayTok>0?`单日峰值 ${esc(formatCompactTokens(peakDayTok))} tokens`:`${tr('usage.window',{days:Number(uSum.days||curDays)},'近 '+Number(uSum.days||curDays)+' 天')}`}</span></div>`+
         `${renderUsageTrendSvg(uByDay)}`+
       `</section>`+
       `<section class="usage-split">`+
         `<div class="usage-section">`+
-          `<div class="usage-section-head"><h2>${viewUiText('按模型消耗')}</h2><span class="usage-section-meta">${uByModel.length} 个模型</span></div>`+
+          `<div class="usage-section-head"><h2>${viewUiText('按模型消耗')}</h2><span class="usage-section-meta">${uByModel.length} ${viewUiText('个模型')}</span></div>`+
           `${modelsHtml}`+
         `</div>`+
         `<div class="usage-section">`+
-          `<div class="usage-section-head"><h2>${viewUiText('按组织线消耗')}</h2><span class="usage-section-meta">${uByLine.length} 条组织线</span></div>`+
+          `<div class="usage-section-head"><h2>${viewUiText('按组织线消耗')}</h2><span class="usage-section-meta">${uByLine.length} ${viewUiText('条组织线')}</span></div>`+
           `${linesHtml}`+
         `</div>`+
       `</section>`+
       `<section class="usage-section">`+
-        `<div class="usage-section-head"><h2>${viewUiText('近期调用明细')}</h2><span class="usage-section-meta">${uRecent.length} 条记录</span></div>`+
+        `<div class="usage-section-head"><h2>${viewUiText('近期调用明细')}</h2><span class="usage-section-meta">${uRecent.length} ${viewUiText('条记录')}</span></div>`+
         `${recentHtml}`+
       `</section>`+
     `</div>`;
@@ -8233,7 +8233,7 @@ function settingsView(opts={}){
     icon:ICONS.laptop,
     name:platInfo.os==='linux'?'Linux 工作站 / 服务环境':viewUiText('macOS 桌面环境'),
     tag:platInfo.manager||'launchd',
-    desc:`${platInfo.native_shell||'Web 工作台'} · ${platInfo.chrome_available?'已检测到 Chrome':'未检测到 Chrome'}`,
+    desc:`${platInfo.native_shell||'Web 工作台'} · ${platInfo.chrome_available?viewUiText('已检测到 Chrome'):'未检测到 Chrome'}`,
     tone:'ok',
     label:platInfo.os==='linux'?'Linux':'macOS',
   };
@@ -8263,7 +8263,7 @@ function settingsView(opts={}){
     tag:relayCfg.enabled?viewUiText('已启用'):viewUiText('私网优先'),
     desc:relayCfg.enabled
       ?`推送目标：${relayCfg.device_label||'Veeco Mobile'} · ${relayCfg.push_webhook_url?'Webhook 已配置':'仅中继'}`
-      :'默认零中心服务器成本（LAN QR + Tailscale Serve），可按需配置 HTTPS 推送与中继',
+      :viewUiText('默认零中心服务器成本（LAN QR + Tailscale Serve），可按需配置 HTTPS 推送与中继'),
     tone:relayCfg.enabled?'ok':'info',
     label:relayCfg.enabled?viewUiText('已启用'):viewUiText('默认直连'),
     action:button(viewUiText('配置'),'relaycfg','','btn-sm')+(relayCfg.enabled&&relayCfg.push_webhook_url?button('测试推送','relaytest','','btn-sm'):''),
@@ -8282,7 +8282,7 @@ function settingsView(opts={}){
   const mcpSummary=data?.mcp_hub?.summary||{};
   const mcpEnabledCount=Number(mcpSummary.enabled||0);
   const mcpHeadActions=(Number(mcpSummary.total||0)>0?`<button type="button" class="btn-sm" data-cmd="mcpprobeall" ${mcpHubUi.probingAll?'disabled':''}>${mcpHubUi.probingAll?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':ICONS.check}<span>${mcpHubUi.probingAll?'检测中…':viewUiText('健康检查')}</span></button>`:'')
-    +`<button type="button" class="btn-sm" data-cmd="mcpdiscover" ${mcpHubUi.discovering?'disabled':''}>${mcpHubUi.discovering?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':ICONS.refresh}<span>${mcpHubUi.discovering?'扫描中…':viewUiText('扫描发现')}</span></button>`
+    +`<button type="button" class="btn-sm" data-cmd="mcpdiscover" ${mcpHubUi.discovering?'disabled':''}>${mcpHubUi.discovering?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':ICONS.refresh}<span>${mcpHubUi.discovering?viewUiText('扫描中…'):viewUiText('扫描发现')}</span></button>`
     +`<button type="button" class="btn-sm primary" data-cmd="mcpopenform"><span>${viewUiText('接入新 MCP +')}</span></button>`;
   const mcpHubSection=renderMcpHubSection();
   const skillsTotalCount=typeof skillsState!=='undefined'&&skillsState?.loaded?Number(skillsState.summary?.total||0):0;
@@ -8297,7 +8297,7 @@ function settingsView(opts={}){
       foot:''},
     {id:'set-sec-models',navLabel:viewUiText('独立模型'),navIcon:ICONS.server,navCount:enabledModels.length?String(enabledModels.length):'',
       title:viewUiText('独立模型'),desc:viewUiText('自动发现本机运行中的模型一键智能接入；云端模型 API 可按需手动添加'),
-      actions:`<button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?'disabled':''}>${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':ICONS.refresh}<span>${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?'扫描中…':viewUiText('重新扫描')}</span></button>`
+      actions:`<button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?'disabled':''}>${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':ICONS.refresh}<span>${typeof onboardingUi!=='undefined'&&(onboardingUi.localModelsScanBusy||onboardingUi.scanBusy)?viewUiText('扫描中…'):viewUiText('重新扫描')}</span></button>`
         +(typeof onboardingUi!=='undefined'&&onboardingUi.modelFormOpen
           ?'<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>'
           :`<button type="button" class="btn-sm" data-cmd="openmodelform">${viewUiText('+ 手动配置')}</button>`),
@@ -8399,7 +8399,7 @@ function settingsView(opts={}){
           <div class="set-mesh-top">
             <div class="set-mesh-self">
               <strong>${viewUiText('多端电脑互联')}</strong>
-              <small>${viewUiText('本机名称：')}<span class="mono">${selfDisp}</span> <button type="button" class="set-inline-act" data-cmd="setdevicename">改名</button> · 切换查看其他电脑时，本机后台任务与桌宠保持独立运行</small>
+              <small>${viewUiText('本机名称：')}<span class="mono">${selfDisp}</span> <button type="button" class="set-inline-act" data-cmd="setdevicename">${viewUiText('改名')}</button> · 切换查看其他电脑时，本机后台任务与桌宠保持独立运行</small>
             </div>
             <div class="set-mesh-top-acts">
               ${!isPeerRemote
@@ -8585,9 +8585,9 @@ function settingsView(opts={}){
       <button type="button" class="btn-sm set-wizard-btn" data-cmd="launchwizard">${ICONS.spark}<span>${viewUiText('配置向导')}</span></button>
       <button type="button" class="btn-sm subtle set-sim-ob-btn" data-cmd="botobsimstart"><span>${viewUiText('模拟新用户')}</span></button>
     </div>`;
-    return `<aside class="settings-modal-nav" aria-label="设置目录">
+    return `<aside class="settings-modal-nav" aria-label="${viewUiText('设置目录')}">
         <div class="set-modal-kicker">${viewUiText('设置')}</div>
-        <nav class="settings-nav-list" role="tablist" aria-label="设置分类">${navItemsHtml}</nav>
+        <nav class="settings-nav-list" role="tablist" aria-label="${viewUiText('设置分类')}">${navItemsHtml}</nav>
         ${navFootHtml}
       </aside>
       <div class="settings-modal-body">
@@ -8822,8 +8822,8 @@ function renderArtifactStrip(task,detail,opts={}){
     ?`<div class="cf-art-thumbs">${previewImages.map(img=>{
       const imgUrl=img.raw_url||img.download_url||'';
       const imgName=String(img.name||'').trim();
-      const caption=imgName||'图片预览';
-      const tip=imgName?`${imgName} · 点击查看大图`:'点击查看大图';
+      const caption=imgName||viewUiText('图片预览');
+      const tip=imgName?`${imgName} · ${viewUiText('点击查看大图')}`:viewUiText('点击查看大图');
       return withImageCopy(`<button type="button" class="cf-art-thumb-card" data-cmd="imgpreview" data-key="${esc(imgUrl)}" data-caption="${esc(caption)}" data-artifact-id="${esc(img.id)}" title="${esc(tip)}">
         <img src="${esc(imgUrl)}" alt="${esc(imgName)}" loading="lazy">
       </button>`,'is-art-thumb');
@@ -9082,7 +9082,7 @@ function renderCfAttachments(atts){
       return `<button type="button" class="cf-user-att is-video" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'视频')}" data-poster="${esc(a.poster_url||'')}" title="点击播放视频：${esc(a.filename||'视频')}">${thumbHtml}<span class="att-video-play is-lg" aria-hidden="true">${ICONS.play}</span>${badgeTxt?`<span class="att-video-dur">${esc(badgeTxt)}</span>`:''}</button>`;
     }
     if(isImageAttachment(a)){
-      return withImageCopy(`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||viewUiText('图片'))}" decoding="async"></button>`);
+      return withImageCopy(`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="${viewUiText('点击查看大图')}"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||viewUiText('图片'))}" decoding="async"></button>`);
     }
     const sz=formatAttSize(a.size);
     return `<a class="cf-user-file" href="${esc(a.url)}" download="${esc(a.filename||'file')}" title="${esc(a.filename||viewUiText('附件'))}${sz?` (${sz})`:''}">${ICONS.fileText}<span class="truncate">${esc(a.filename||viewUiText('文件'))}</span>${sz?`<small>${esc(sz)}</small>`:''}</a>`;
@@ -10943,7 +10943,7 @@ function renderComposerAttItemHtml(a,rmAttrName,rmAttrVal){
   }
   if(isImageAttachment(a)){
     return `<div class="composer-att-item">
-      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="点击查看大图"><img src="${esc(aUrl)}" alt="${esc(a.filename||viewUiText('图片'))}"></button>
+      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="${viewUiText('点击查看大图')}"><img src="${esc(aUrl)}" alt="${esc(a.filename||viewUiText('图片'))}"></button>
       <button type="button" class="composer-att-rm" ${rmAttrName}="${esc(rmAttrVal)}" data-att-id="${esc(a.id)}" aria-label="移除附件">×</button>
     </div>`;
   }

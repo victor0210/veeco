@@ -2013,10 +2013,10 @@ function cliDisplayName(c) {
 
 function cliRoleShortDesc(c) {
   if (!c) return '';
-  if (c.id === 'codex') return '擅长代码编写、脚本执行与工作区交付';
-  if (c.id === 'claude') return '擅长深度分析、长文档整理与研发协作';
-  if (c.id === 'antigravity') return '支持桌面应用控制与专属浏览器任务';
-  if (c.id === 'gemini' || c.id === 'gemini_cli') return '轻量命令行助手，安装后开启即可使用';
+  if (c.id === 'codex') return setupUiText('擅长代码编写、脚本执行与工作区交付');
+  if (c.id === 'claude') return setupUiText('擅长深度分析、长文档整理与研发协作');
+  if (c.id === 'antigravity') return setupUiText('支持桌面应用控制与专属浏览器任务');
+  if (c.id === 'gemini' || c.id === 'gemini_cli') return setupUiText('轻量命令行助手，安装后开启即可使用');
   return c.desc || '';
 }
 
@@ -2063,7 +2063,7 @@ function renderProviderHubSection(opts = {}) {
       const tip = [item.health_summary || item.last_error || '健康检查异常', '点击复检'].filter(Boolean).join(' · ');
       return `<button type="button" class="lw-health-badge is-err" data-cmd="testcustomagent" data-key="${esc(aid)}" title="${esc(tip)}"><i class="rc-dot is-err"></i><span>异常</span></button>`;
     }
-    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未检查，点击开始健康检查"><i class="rc-dot is-off"></i><span>${setupUiText('待检查')}</span></button>`;
+    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="${setupUiText('尚未检查，点击开始健康检查')}"><i class="rc-dot is-off"></i><span>${setupUiText('待检查')}</span></button>`;
   };
 
   const buildCliInlineModelControls = (c, title, { showModelRow, isOn, isBad, includeTrailingSep = true }) => {
@@ -2119,15 +2119,15 @@ function renderProviderHubSection(opts = {}) {
         : effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: fallbackEff === e }));
       const isFast = savedSpeed === 'fast';
       paramsHtml = `<div class="lw-agent-params-row">
-        ${effList.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} 思考深度`, ariaLabel: `${title} 思考深度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
-        ${hasFast ? `<button type="button" class="lw-speed-chip ${isFast ? 'is-fast' : ''}" role="switch" aria-checked="${isFast}" data-cmd="toggleclispeed" data-key="${esc(c.id)}" title="1.5× 加速">${ICONS.bolt}<span>1.5×</span></button>` : ''}
+        ${effList.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} ${setupUiText('思考深度')}`, ariaLabel: `${title} ${setupUiText('思考深度')}`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
+        ${hasFast ? `<button type="button" class="lw-speed-chip ${isFast ? 'is-fast' : ''}" role="switch" aria-checked="${isFast}" data-cmd="toggleclispeed" data-key="${esc(c.id)}" title="${setupUiText('1.5× 加速')}">${ICONS.bolt}<span>1.5×</span></button>` : ''}
       </div>`;
     }
     const modelPickerHtml = supportsModelSelect
       ? pickerFn({
           id: 'cliModel_' + c.id,
-          title: `${title} 运行模型`,
-          ariaLabel: `${title} 运行模型`,
+          title: `${title} ${setupUiText('运行模型')}`,
+          ariaLabel: `${title} ${setupUiText('运行模型')}`,
           layout: 'compact',
           align: 'right',
           extraClass: 'select-pill-inline select-pill-ghost lw-cli-model-picker',
@@ -2136,7 +2136,7 @@ function renderProviderHubSection(opts = {}) {
         })
       : '';
     const refreshModelBtnHtml = supportsModelRefresh
-      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="${setupUiText('刷新')} ${esc(title)} 模型列表">${ICONS.refresh}</button>`
+      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="${setupUiText('刷新可用模型列表')}" aria-label="${setupUiText('刷新')} ${esc(title)} ${setupUiText('模型列表')}">${ICONS.refresh}</button>`
       : '';
     if (!modelPickerHtml && !paramsHtml && !refreshModelBtnHtml) {
       return { inlineCtrlsHtml: '', customRowHtml: '' };
@@ -2778,7 +2778,7 @@ function renderStandaloneModelsSection(opts = {}) {
       </div>
     </div>
     <div class="lw-model-head-acts">
-      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${scanBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ICONS.refresh}<span>${scanBusy ? '扫描中…' : setupUiText('重新扫描')}</span></button>
+      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${scanBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ICONS.refresh}<span>${scanBusy ? setupUiText('扫描中…') : setupUiText('重新扫描')}</span></button>
       ${formOpen
         ? `<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>`
         : `<button type="button" class="btn-sm" data-cmd="openmodelform">${setupUiText('+ 手动配置')}</button>`}
@@ -2822,7 +2822,7 @@ function renderStandaloneModelsSection(opts = {}) {
     : '';
 
   const smartMetaText = scanBusy
-    ? '正在探测本机服务…'
+    ? setupUiText('正在探测本机服务…')
     : (runningRuntimes.length
       ? `发现 ${runningRuntimes.length} 个运行中服务`
       : setupUiText('支持 oMLX / Ollama / LM Studio'));
@@ -2921,7 +2921,7 @@ function renderStandaloneModelsSection(opts = {}) {
           }).join('')}
         </div>`
       : `<div class="lw-smart-local-empty">
-          <span>${scanBusy ? '正在自动扫描本机 oMLX / Ollama / LM Studio…' : '暂未检测到运行中的本机模型服务（支持 oMLX / Ollama / LM Studio）'}</span>
+          <span>${scanBusy ? setupUiText('正在自动扫描本机 oMLX / Ollama / LM Studio…') : '暂未检测到运行中的本机模型服务（支持 oMLX / Ollama / LM Studio）'}</span>
           ${!scanBusy ? `<button type="button" class="btn-sm" data-cmd="scanlocalmodels">${ICONS.refresh}<span>${setupUiText('重新扫描')}</span></button>` : ''}
         </div>`}
   </section>`;
@@ -3083,7 +3083,7 @@ function renderStandaloneModelsSection(opts = {}) {
         })}${isCustomCtx ? `<input id="standaloneContextCustom" class="lw-ctx-custom-input" type="text" value="${esc(cur.context_window || '')}" placeholder="输入如 64k / 256k / 2m" autocomplete="off">` : ''}</div>` : ''}
         ${hasFast && pickerFn ? `<label class="lw-field"><span>生成速度</span>${pickerFn({
           id: 'standaloneSpeed', title: '生成速度', ariaLabel: '生成速度', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-          options: [{ value: '', label: '标准速度', shortLabel: '标准', selected: !cur.speed || cur.speed === 'standard' }, { value: 'fast', label: '1.5× 加速模式', shortLabel: '1.5× 加速', selected: cur.speed === 'fast' }],
+          options: [{ value: '', label: '标准速度', shortLabel: '标准', selected: !cur.speed || cur.speed === 'standard' }, { value: 'fast', label: '1.5× 加速模式', shortLabel: setupUiText('1.5× 加速'), selected: cur.speed === 'fast' }],
         })}</label>` : ''}
         <div class="lw-field lw-field-span">
           <span>同连接额外挂载模型（可选，逗号分隔批量添加）</span>
