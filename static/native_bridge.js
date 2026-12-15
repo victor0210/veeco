@@ -324,7 +324,7 @@
     browserNav: op => invoke('browserNav', { op: String(op || '') }),
     browserReset: () => invoke('browserReset', {}),
     browserState: () => invoke('browserState', {}),
-    browserAnnotateSet: active => invoke('browserAnnotateSet', { active: Boolean(active) }),
+    browserAnnotateSet: active => invoke('browserAnnotateSet', { active: Boolean(active), locale: globalThis.ApliotI18n?.getLocale() || 'zh-CN' }),
     browserAnnotateState: () => invoke('browserAnnotateState', {}),
     browserPopupMenu: (items, x, y) => invoke('browserPopupMenu', { items: Array.isArray(items) ? items : [], x: Number(x || 0), y: Number(y || 0) }),
     haptic: (style = 'light') => invoke('haptic', { style: String(style || 'light') }),

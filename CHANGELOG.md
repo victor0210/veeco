@@ -4,6 +4,22 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.4] - 2026-12-15
+
+### Highlights (English)
+
+- English interface preview for the main workbench, task status and review controls, the mobile web board, browser annotations and the Electron desktop pet. Choose English under Settings, Appearance. Project names and conversation content remain in their original language.
+- New mobile relay connections on a fresh desktop default to CN. Existing installations keep their previous relay. Choose CN, US or a self-hosted relay in Pair phone, then scan the new QR code after switching regions.
+- Fixed two delays when connecting a phone. Simultaneous startup requests now share one node identity, and switching regions interrupts the old connection immediately.
+
+### 更新摘要（简体中文）
+
+- 扩展英语界面预览，覆盖工作台常用操作、任务状态与审批、手机网页看板、浏览器批注和 Electron 桌宠。在设置的「外观与界面」里切换，项目名称与对话内容保留原文。
+- 新安装的桌面端默认使用 CN 中继。已有配置保留原线路。在「连接手机端」的「中继设置」中可选 CN、US 或自托管，切换后用手机重新扫码即可。
+- 修复首次启动时多个请求同时创建节点导致的连接失败，以及切换区域时长时间等待旧连接退出的问题。
+
+---
+
 ## [v0.5.3] - 2026-12-15
 
 ### Highlights (English)

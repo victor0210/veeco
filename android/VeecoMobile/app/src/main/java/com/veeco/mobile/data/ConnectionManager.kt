@@ -174,7 +174,7 @@ class ConnectionManager(
                 pendingPairCode = null,
                 sessionToken = savedTok,
                 requiresPairing = savedTok.isNullOrBlank(),
-                statusMessage = "正在切换至 ${target.hostname}…"
+                statusMessage = "正在切换至 ${target.displayHostname}…"
             )
         }
         onHostSwitched?.invoke()
@@ -213,7 +213,7 @@ class ConnectionManager(
                 if (probe.health != EndpointHealth.READY || probe.base.isBlank()) return@async emptyList()
                 val tempClient = makeScopedAPIClient(hid, fixedBaseURL = probe.base)
                 val st = runCatching { tempClient.fetchState(etag = null) }.getOrNull()?.state ?: return@async emptyList()
-                val hostLabel = st.terminal?.hostname?.ifBlank { host.hostname } ?: host.hostname
+                val hostLabel = st.terminal?.hostname?.ifBlank { host.displayHostname } ?: host.displayHostname
                 val items = mutableListOf<CrossHostAttentionItem>()
                 for (t in st.tasks) {
                     if (!t.isArchived && t.needsDecision) {
@@ -321,7 +321,7 @@ class ConnectionManager(
                 sessionToken = existingTok,
                 pendingPairCode = clean.ifEmpty { null },
                 requiresPairing = clean.isNotEmpty() || existingTok.isNullOrBlank(),
-                statusMessage = "正在连接 ${saved.hostname}…"
+                statusMessage = "正在连接 ${saved.displayHostname}…"
             )
         }
         if (prevHostId != null && prevHostId != saved.stableId) {
@@ -384,7 +384,7 @@ class ConnectionManager(
             true
         } catch (e: Exception) {
             if (probeRevision != revision) return false
-            _state.update { it.copy(requiresPairing = true, statusMessage = e.message ?: "配对码校验失败") }
+            _state.update { it.copy(requiresPairing = true, statusMessage = RelayEndpoint.displayError(e.message ?: "配对码校验失败")) }
             false
         } finally {
             _state.update { it.copy(isPairing = false) }
@@ -461,7 +461,7 @@ class ConnectionManager(
                     _state.update {
                         it.copy(
                             requiresPairing = true,
-                            statusMessage = "已连通 ${current.hostname}，请输入桌面配对码完成授权"
+                            statusMessage = "已连通 ${current.displayHostname}，请输入桌面配对码完成授权"
                         )
                     }
                     return
@@ -475,7 +475,7 @@ class ConnectionManager(
                 EndpointHealth.INVALID_RELAY -> RelayEndpoint.ADDRESS_HELP
                 EndpointHealth.OFFLINE -> "目标 Mac 当前离线，请检查电脑网络和云中继连接。"
                 EndpointHealth.TIMED_OUT -> "连接超时，请重试或切换到局域网。"
-                else -> "无法连回 ${current.hostname}。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+                else -> "无法连回 ${current.displayHostname}。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
             }
             _state.update {
                 it.copy(

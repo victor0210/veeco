@@ -77,6 +77,8 @@ data class HostProfile(
             return sanitized.ifEmpty { "host_default" }.take(48)
         }
 
+    val displayHostname: String get() = RelayEndpoint.regionForHost(hostname) ?: hostname
+
     val hasAnyEndpoint: Boolean
         get() = lanURL.trim().isNotEmpty() || tailscaleURL.trim().isNotEmpty()
 
@@ -114,9 +116,17 @@ object RelayEndpoint {
 
     private val nodePathRegex = Regex("^/t/[A-Za-z0-9_-]{16,64}/?$")
 
-    private fun isBuiltInHost(host: String?): Boolean {
-        val h = host?.lowercase(Locale.ROOT) ?: return false
-        return h == "m.veeco.dev" || h == "m.veeco.dev."
+    private val regions = mapOf("m.veeco.dev" to "US", "veeco-test.oneday.xin" to "CN")
+
+    fun regionForHost(host: String?): String? =
+        host?.lowercase(Locale.ROOT)?.trimEnd('.')?.let { regions[it] }
+
+    fun region(base: String): String? = regionForHost(runCatching { URI(base.trim()).host }.getOrNull())
+
+    fun displayError(message: String): String {
+        val region = regions.entries.firstOrNull { message.contains(it.key, ignoreCase = true) }?.value
+            ?: return message
+        return "云中继 $region 连接失败，请检查网络后重试。"
     }
 
     fun isRelay(base: String): Boolean {
@@ -124,16 +134,16 @@ object RelayEndpoint {
         if (trimmed.isEmpty()) return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         val path = uri.rawPath.orEmpty()
-        return isBuiltInHost(uri.host) || path.contains("/t/")
+        return regionForHost(uri.host) != null || path.contains("/t/")
     }
 
-    // Only the built-in relay has a fixed public origin. A self-hosted proxy may add a prefix.
+    // Both official regions require a node path. Self-hosted proxies can add prefixes.
     fun isInvalid(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return false
         val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: return trimmed.lowercase(Locale.ROOT).contains("m.veeco.dev")
-        if (!isBuiltInHost(uri.host)) return false
+            ?: return regions.keys.any { trimmed.contains(it, ignoreCase = true) }
+        if (regionForHost(uri.host) == null) return false
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
         if (scheme != "https") return true
         if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return true

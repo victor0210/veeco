@@ -95,6 +95,96 @@ class TestRelayTunnelAndStability(unittest.TestCase):
             with self.assertRaises(ValueError):
                 relay_client.update_relay_tunnel_config(root, enabled=True, relay_base_url="not-a-valid-url")
 
+    def test_tunnel_and_first_snapshots_share_one_node(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=12) as pool:
+            root = Path(tmp)
+            start = threading.Barrier(12)
+
+            def open_endpoint(i):
+                start.wait(timeout=10)
+                if i == 0:
+                    return relay_client.RelayTunnelClient(root).status_snapshot()["node_id"]
+                return relay_client.get_relay_tunnel_status(root)["node_id"]
+
+            ids = set(pool.map(open_endpoint, range(12)))
+            path = root / "relay-node.json"
+            self.assertEqual(ids, {json.loads(path.read_text())["node_id"]})
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(list(root.glob("relay-node.json.*")))
+
+    def test_region_change_wakes_reader_before_old_socket_is_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = relay_client.RelayTunnelClient(Path(tmp))
+            ws = relay_client._StdlibWSClient("ws://127.0.0.1/_relay/connect")
+            reader, peer = socket.socketpair()
+            with reader, peer:
+                reader.settimeout(6)
+                ws.sock = reader
+                client._ws = ws
+                entered = threading.Event()
+                def receive():
+                    entered.set()
+                    try:
+                        ws.recv_message()
+                    except (EOFError, OSError):
+                        pass
+                thread = threading.Thread(target=receive, daemon=True)
+                thread.start()
+                self.assertTrue(entered.wait(2))
+                client.notify_config_changed()
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(ws.closed)
+                ws.close()
+                self.assertEqual(reader.fileno(), -1)
+
+    def test_region_migration_and_explicit_switch(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "APLIOT_RELAY_URL": "", "APLIOT_REMOTE_URL": "", "APLIOT_TAILSCALE_URL": "",
+            "APLIOT_DISABLE_RELAY": "0",
+        }):
+            root = Path(tmp)
+            cfg = relay_client.load_or_create_node_config(root)
+            self.assertEqual(cfg["region"], "CN")
+            path = root / "relay-node.json"
+            legacy = json.loads(path.read_text())
+            legacy.pop("region")
+            path.write_text(json.dumps(legacy))
+            self.assertEqual(relay_client.load_or_create_node_config(root)["region"], "US")
+            for code in ("CN", "US", "CN"):
+                status = relay_client.update_relay_tunnel_config(root, region=code.lower())
+                origin = relay_client.RELAY_REGIONS[code]
+                terminal = _terminal_info(agents=[], cu_enabled=False, data_root=root)
+                self.assertEqual(terminal["remote_region"], code)
+                self.assertEqual(terminal["remote_url"], origin + "/t/" + cfg["node_id"])
+                self.assertTrue(_is_invalid_builtin_relay_url(origin))
+                self.assertFalse(_is_invalid_builtin_relay_url(terminal["remote_url"]))
+                status["last_error"] = "Timeout: " + status["public_url"]
+                ui = relay_client.format_relay_ui_status(status)
+                self.assertEqual(ui["region"], code)
+                self.assertNotIn(origin, json.dumps(ui))
+                self.assertNotIn(cfg["node_id"], json.dumps(ui))
+                self.assertFalse(ui["is_custom_relay"])
+                relay_client.update_relay_tunnel_config(root, enabled=False)
+                self.assertEqual(relay_client.load_or_create_node_config(root)["region"], code)
+                relay_client.update_relay_tunnel_config(root, enabled=True)
+                self.assertEqual(relay_client.load_or_create_node_config(root)["node_secret"], cfg["node_secret"])
+            before = path.read_bytes()
+            for kw in (dict(region="other"), dict(region="US", relay_base_url="https://example.com"),
+                       dict(relay_base_url=origin + "/t/bad")):
+                with self.assertRaises(ValueError):
+                    relay_client.update_relay_tunnel_config(root, **kw)
+            with patch.dict(os.environ, {"APLIOT_RELAY_URL": relay_client.RELAY_REGIONS["US"]}):
+                ui = relay_client.format_relay_ui_status(relay_client.get_relay_tunnel_status(root))
+                self.assertEqual(ui["region"], "US")
+                self.assertTrue(ui["managed"])
+                with self.assertRaises(ValueError):
+                    relay_client.update_relay_tunnel_config(root, region="CN")
+            self.assertEqual(path.read_bytes(), before)
+
     def test_terminal_info_and_pair_uri_reject_bare_builtin_relay_override(self):
         valid_node = "https://m.veeco.dev/t/Ab_c-123Ab_c-123"
         for bad in (
@@ -143,7 +233,7 @@ class TestRelayTunnelAndStability(unittest.TestCase):
                     os.environ.pop("APLIOT_TAILSCALE_URL", None)
                 else:
                     os.environ["APLIOT_TAILSCALE_URL"] = old_env[1]
-            self.assertTrue(info["tailscale_url"].startswith("https://m.veeco.dev/t/"), info)
+            self.assertTrue(info["tailscale_url"].startswith(relay_client.RELAY_REGIONS["CN"] + "/t/"))
             self.assertEqual(info["remote_kind"], "relay")
 
     def test_mask_bytes_edge_lengths(self):

@@ -223,7 +223,7 @@ fun TasksScreen(
                                 conn.savedHosts.forEach { host ->
                                     val isCur = conn.profile?.stableId == host.stableId
                                     DropdownMenuItem(
-                                        text = { Text("电脑：${host.hostname}") },
+                                        text = { Text("电脑：${host.displayHostname}") },
                                         leadingIcon = {
                                             Icon(if (isCur) Icons.Rounded.CheckCircle else Icons.Rounded.LaptopMac, null)
                                         },

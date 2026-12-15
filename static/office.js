@@ -1,4 +1,6 @@
 'use strict';
+function officeUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
+function officeUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 /* ============================================================================
    Apliot Pixel Office & Shared Station Engine (static/office.js)
@@ -519,7 +521,7 @@ function renderOfficeAttachments(list) {
       ? isImageAttachment(a)
       : String(a?.mime || '').toLowerCase().startsWith('image/');
     if (isImg) {
-      return withImageCopy(`<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="点击查看大图">
+      return withImageCopy(`<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="${officeUiText('点击查看大图')}">
         <img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename || '图片附件')}">
         <span>${esc(a.filename || '图片')}</span>
       </button>`);
@@ -6916,7 +6918,7 @@ function resolveLiveWorkTitle(profAlias, opts = {}) {
   if (total > 0) {
     return `${profAlias} 执行中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
   }
-  return `${profAlias} 思考中`;
+  return `${profAlias} ${globalThis.ApliotI18n?.label?.('思考中') || '思考中'}`;
 }
 
 function renderWorkStepsHtml(stepsInfo, t) {
@@ -6953,13 +6955,13 @@ function renderWorkStepsHtml(stepsInfo, t) {
       const verb = rows.length > 0 ? '推进' : '思考';
       rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${verb}</span><span class="cf-step-target truncate" title="${esc(thHead)}">${esc(thHead)}</span></div>`);
     } else {
-      const tailVerb = rows.length > 0 ? '处理结果并推进下一步…' : '思考中…';
+      const tailVerb = rows.length > 0 ? officeUiText('处理结果并推进下一步…') : officeUiText('思考中…');
       rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
     }
   }
   if (!rows.length) {
     if (t?.status === 'running' || t?.status === 'queued' || t?.status === 'publishing') {
-      const idleLabel = thHead || (t?.flow === 'quick' ? '正在组织回复…' : '正在分析需求并准备上下文…');
+      const idleLabel = thHead || (t?.flow === 'quick' ? officeUiText('正在组织回复…') : officeUiText('正在分析需求并准备上下文…'));
       return `<div class="cf-step-list"><div class="cf-step-row is-thinking"><span class="cf-step-verb">${esc(idleLabel)}</span></div></div>`;
     }
     return '';
@@ -7074,9 +7076,9 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     } else if (stepsInfo.hasRunningTool || stepsInfo.totalSteps > 0) {
       liveLineText = cleanCurrentLine || '正在推进任务步骤…';
     } else if (isQuickFlow) {
-      liveLineText = cleanCurrentLine || '正在组织回复…';
+      liveLineText = cleanCurrentLine || officeUiText('正在组织回复…');
     } else {
-      liveLineText = cleanCurrentLine || '正在读取上下文并分析要求…';
+      liveLineText = cleanCurrentLine || globalThis.ApliotI18n?.label?.('正在读取上下文并分析要求…') || '正在读取上下文并分析要求…';
     }
   } else if (isBackoff) {
     summaryTitle = `等待 ${profAlias} 自动重试`;
@@ -7376,12 +7378,12 @@ function renderOfficeTheater(g, avail) {
               ${typeof renderComposerAttStrip === 'function' ? renderComposerAttStrip('supplement', { taskId: t.id }) : ''}
               <div class="kb-mention-wrap">
                 <div class="kb-mention-backdrop" aria-hidden="true"></div>
-                <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${canResume ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…' : '直接补充参数、城市、背景材料或粘贴截图 (⌘V)…'}"></textarea>
+                <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${canResume ? officeUiText('补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…') : '直接补充参数、城市、背景材料或粘贴截图 (⌘V)…'}"></textarea>
               </div>
               <div class="theater-composer-bar">
                 <div class="actions">
                   <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
-                  <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="supplement" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+                  <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="supplement" title="${officeUiText('添加上下文（文件 / 目录 / @ / / / 浏览器）')}" aria-label="${officeUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
                   ${canResume && verifyReceipt ? button('重新核对回执', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
                   ${canPause ? button('暂停后续动作', 'officetaskaction', 'pause:' + t.id, 'btn-sm') : ''}
                 </div>
@@ -8026,8 +8028,8 @@ function renderOfficeOmniDock(avail) {
     <div class="composer-shell omni-shell">
       <div class="composer-context-bar omni-context-bar">
         <div class="composer-ctx-left">
-          ${richPicker({ id: 'officeOmniEnv', name: 'env', title: '运行环境', ariaLabel: '切换运行环境', layout: 'detailed', extraClass: 'select-pill-ctx', btnClass: 'composer-ctx-picker omni-ctx-picker', disabled: busy, options: envPickerOpts })}
-          ${richPicker({ id: 'officeOmniLine', name: 'line', title: '关联项目', ariaLabel: '切换项目上下文', layout: 'compact', extraClass: 'select-pill-ctx select-pill-project', btnClass: 'composer-ctx-picker omni-ctx-picker', disabled: busy, options: linePickerOpts })}
+          ${richPicker({ id: 'officeOmniEnv', name: 'env', title: officeUiText('运行环境'), ariaLabel: officeUiText('切换运行环境'), layout: 'detailed', extraClass: 'select-pill-ctx', btnClass: 'composer-ctx-picker omni-ctx-picker', disabled: busy, options: envPickerOpts })}
+          ${richPicker({ id: 'officeOmniLine', name: 'line', title: officeUiText('关联项目'), ariaLabel: officeUiText('切换项目上下文'), layout: 'compact', extraClass: 'select-pill-ctx select-pill-project', btnClass: 'composer-ctx-picker omni-ctx-picker', disabled: busy, options: linePickerOpts })}
           ${gitPickerOpts.length
             ? richPicker({ id: 'officeOmniGitMode', name: 'git_mode', title: activeLineObj.name, ariaLabel: '切换项目分支与隔离模式', layout: 'detailed', extraClass: 'select-pill-ctx', btnClass: 'composer-ctx-picker omni-ctx-picker', disabled: busy, options: gitPickerOpts })
             : ''}
@@ -8074,7 +8076,7 @@ function renderOfficeOmniDock(avail) {
         <div class="composer-bar omni-bar">
           <div class="composer-meta omni-left">
             <input id="officeOmniFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
-            <button type="button" class="composer-plus-btn omni-icon-btn" data-cmd="composerctx" data-key="omni" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+            <button type="button" class="composer-plus-btn omni-icon-btn" data-cmd="composerctx" data-key="omni" data-tip="${officeUiText('添加上下文（文件 / 目录 / @ / / / 浏览器）')}" data-tip-pos="top" aria-label="${officeUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${typeof renderExecCascadePicker === 'function'
               ? (() => {
                 const oLine = selectedOmniLine();
@@ -8085,7 +8087,7 @@ function renderOfficeOmniDock(avail) {
               : richPicker({ id: 'officeOmniAgent', title: '执行 Agent', ariaLabel: '选择执行 Agent', layout: 'compact', extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', options: agentPickerOpts })}
           </div>
           <div class="composer-actions omni-right">
-            ${richPicker({ id: 'officeOmniMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', align: 'right', extraClass: `select-pill-inline select-pill-ghost select-pill-omni select-pill-mode mode-${esc(omniMode)}`, btnClass: `composer-picker-btn composer-ghost-picker omni-mode-select mode-${esc(omniMode)}`, options: officeModeOptions(cu.enabled, true, omniMode) })}
+            ${richPicker({ id: 'officeOmniMode', title: officeUiText('审批模式'), ariaLabel: officeUiText('审批模式'), layout: 'detailed', align: 'right', extraClass: `select-pill-inline select-pill-ghost select-pill-omni select-pill-mode mode-${esc(omniMode)}`, btnClass: `composer-picker-btn composer-ghost-picker omni-mode-select mode-${esc(omniMode)}`, options: officeModeOptions(cu.enabled, true, omniMode) })}
             ${stopTask ? `<button type="button" id="officeOmniStop" class="composer-stop-btn omni-stop-btn" data-cmd="stoptask" data-key="${esc(stopTask.id)}" data-tip="停止任务：${esc(stopTask.title)}" data-tip-pos="top" aria-label="停止任务 ${esc(stopTask.title)}">${ICONS.stop}</button>` : ''}
             <button type="submit" id="officeOmniSend" class="composer-send-btn omni-send-btn" data-tip="发送指令" data-tip-pos="top" ${busy ? 'disabled' : ''} aria-label="发送指令">${ICONS.send}</button>
           </div>
@@ -8347,9 +8349,9 @@ function renderOfficeBriefingBubble(g, avail) {
     })
     : '';
   const composerLeft = `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
-     <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+     <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="${officeUiText('添加上下文（文件 / 目录 / @ / / / 浏览器）')}" aria-label="${officeUiText('添加上下文')}" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
      ${briefingExecHtml}
-     ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, disabled: t.status === 'publishing', options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`;
+     ${richPicker({ id: 'briefingReplyMode', title: officeUiText('审批模式'), ariaLabel: officeUiText('审批模式'), layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, disabled: t.status === 'publishing', options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`;
 
   if (t.status === 'done' && !t.acked_at && typeof autoAckDeliveredTask === 'function') {
     autoAckDeliveredTask(t.id);
@@ -8411,8 +8413,8 @@ function renderOfficeBriefingBubble(g, avail) {
           const defaultBrPh = t.status === 'done'
             ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…'
             : (canResume
-              ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…'
-              : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…');
+              ? officeUiText('补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…')
+              : officeUiText('补充要求立即插话（/queue 排队接续，/steer 显式插话）…'));
           const brHint = (t.status === 'done' && typeof resolveFollowupPlaceholder === 'function')
             ? resolveFollowupPlaceholder(t, detail, { isMobile: false, defaultPlaceholder: defaultBrPh })
             : { placeholder: defaultBrPh, suggestion: '', fp: '' };
@@ -8422,7 +8424,7 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="briefing-composer-left">${composerLeft}</div>
           <div class="briefing-composer-right">
             ${acceptAct}
-            ${canStop ? `<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>` : ''}
+            ${canStop ? `<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="${officeUiText('停止当前任务')}" data-tip-pos="top" aria-label="${officeUiText('停止当前任务')}">${ICONS.stop}</button>` : ''}
             <button type="submit" class="composer-send-btn" ${officeState.briefingUploading ? 'disabled' : ''} data-tip="${canResume ? '留空直接恢复执行，或补充并恢复 (Enter)' : '发送给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume ? '恢复执行或补充材料' : '发送给员工'}">${ICONS.send}</button>
           </div>
         </div>

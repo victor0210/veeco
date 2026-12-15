@@ -1,5 +1,6 @@
 /* My Workflows (Workflow IR v2): Multi-Workflow Manager, Schema-Driven Inspector, Canvas/List Editor & Run Gate UI */
 'use strict';
+function workflowUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 const myWorkflowsState = {
   surface: 'my', // 'my' | 'system_hub'
@@ -399,9 +400,9 @@ async function _mwApplyPlan(createNew = false) {
 
 function _mwStatusPillHtml(status) {
   const map = {
-    done: ['ok', '已完成'],
+    done: ['ok', workflowUiText('已完成')],
     waiting_gate: ['warn', '待人工审核'],
-    running: ['accent', '运行中'],
+    running: ['accent', workflowUiText('运行中')],
     failed: ['err', '执行失败'],
     rejected: ['warn', '已打回'],
   };
@@ -410,9 +411,9 @@ function _mwStatusPillHtml(status) {
 }
 
 function _mwTriggerTag(tt) {
-  if (tt === 'cron') return '定时';
+  if (tt === 'cron') return workflowUiText('定时');
   if (tt === 'channel') return '订阅';
-  return '手动';
+  return workflowUiText('手动');
 }
 
 const AP_SHIELD_CHECK_SVG = '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8-4-1.5-7-5.3-7-9.8V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg>';
@@ -522,7 +523,7 @@ function _mwRenderAddNodePopoverHtml() {
   return `<div class="mw-node-palette" role="menu" aria-label="选择要添加的节点类型">
     <div class="mw-palette-head">
       <strong>添加节点</strong>
-      <button type="button" class="icon-btn-xs" data-cmd="mwtoggleaddmenu" aria-label="关闭">×</button>
+      <button type="button" class="icon-btn-xs" data-cmd="mwtoggleaddmenu" aria-label="${workflowUiText('关闭')}">×</button>
     </div>
     <div class="mw-palette-body">
       ${kinds.map(k => {
@@ -831,10 +832,10 @@ function myWorkflowsView() {
           </div>
         </div>
         <div class="mw-toolbar-right">
-          <button type="button" class="btn-sm subtle" data-cmd="mwdup" data-key="${esc(draft.id)}">复制</button>
-          <button type="button" class="btn-sm subtle" data-cmd="mwdel" data-key="${esc(draft.id)}">删除</button>
+          <button type="button" class="btn-sm subtle" data-cmd="mwdup" data-key="${esc(draft.id)}">${workflowUiText('复制')}</button>
+          <button type="button" class="btn-sm subtle" data-cmd="mwdel" data-key="${esc(draft.id)}">${workflowUiText('删除')}</button>
           <button type="button" class="btn-sm" data-cmd="mwdryrun" ${myWorkflowsState.runBusy ? 'disabled' : ''}>试跑</button>
-          <button type="button" class="btn-sm primary" data-cmd="mwsave" ${myWorkflowsState.busy ? 'disabled' : ''}>${myWorkflowsState.busy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>保存中…</span>' : '保存'}</button>
+          <button type="button" class="btn-sm primary" data-cmd="mwsave" ${myWorkflowsState.busy ? 'disabled' : ''}>${myWorkflowsState.busy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>保存中…</span>' : workflowUiText('保存')}</button>
         </div>
       </div>`
     : '';

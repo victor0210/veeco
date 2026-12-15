@@ -123,6 +123,11 @@ class PlanParserAndNotchTests(unittest.TestCase):
             self.assertEqual(entry["status"], "pending")
             self.assertNotIn("DSML", entry["activity"])
             self.assertIn("待批准", entry["activity"])
+            server.set_ui_prefs(db, {"locale": "en"})
+            translated = server.build_notch_status(db, self.store.root)["tasks"][0]
+            self.assertEqual(translated["activity"], "Plan ready · Review")
+            for key in ("id", "title", "status", "attention_sig"):
+                self.assertEqual(translated[key], entry[key])
 
     def test_legacy_corrupted_plan_row_auto_heals_on_read(self) -> None:
         with self.store.connect() as db:

@@ -339,7 +339,7 @@ class WorkbenchStore(
             throw e
         } catch (e: Exception) {
             android.util.Log.w("VeecoStore", "refresh failed: ${e.message}", e)
-            _ui.update { it.copy(lastError = e.message ?: "刷新失败") }
+            _ui.update { it.copy(lastError = RelayEndpoint.displayError(e.message ?: "刷新失败")) }
             consecutiveRefreshFailures += 1
             val ch = connection.state.value.activeChannel
             val isLan = ch == ActiveChannel.LAN || ch == ActiveChannel.BONJOUR || ch == ActiveChannel.LOCAL
@@ -354,7 +354,8 @@ class WorkbenchStore(
 
     fun showToast(message: String, isError: Boolean = false) {
         toastJob?.cancel()
-        _ui.update { it.copy(toast = ToastNotice(message = message, isError = isError)) }
+        val text = if (isError) RelayEndpoint.displayError(message) else message
+        _ui.update { it.copy(toast = ToastNotice(message = text, isError = isError)) }
         toastJob = scope.launch {
             delay(2600L)
             _ui.update { it.copy(toast = null) }

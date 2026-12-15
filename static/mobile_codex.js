@@ -1,4 +1,5 @@
 'use strict';
+function mobileUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 function encodeQrMatrix(text) {
   const bytes = new TextEncoder().encode(String(text || ''));
@@ -314,17 +315,17 @@ function mobileActiveChannelMeta(term) {
   const nc = mobileNativeConn();
   if (nc && nc.channel) {
     const ch = String(nc.channel).toLowerCase();
-    if (ch === 'tailscale') return { kind: 'tailscale', label: 'Tailscale 远程', tone: 'remote' };
-    if (ch === 'lan' || ch === 'bonjour') return { kind: 'lan', label: ch === 'bonjour' ? '局域网自动发现' : '局域网直连', tone: 'ok' };
+    if (ch === 'tailscale') return { kind: 'tailscale', label: mobileUiText('Tailscale 远程'), tone: 'remote' };
+    if (ch === 'lan' || ch === 'bonjour') return { kind: 'lan', label: ch === 'bonjour' ? '局域网自动发现' : mobileUiText('局域网直连'), tone: 'ok' };
   }
   const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname.toLowerCase() : '';
-  if (host.endsWith('.ts.net')) return { kind: 'tailscale', label: 'Tailscale 远程', tone: 'remote' };
+  if (host.endsWith('.ts.net')) return { kind: 'tailscale', label: mobileUiText('Tailscale 远程'), tone: 'remote' };
   const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.0\.1$|localhost$)/.test(host);
-  if (host && !isPrivateIp) return { kind: 'remote', label: 'Cloudflare 远程直连', tone: 'remote' };
-  if (host && host !== '127.0.0.1' && host !== 'localhost') return { kind: 'lan', label: '局域网 HTTPS', tone: 'ok' };
-  if (term?.tailscale_url) return { kind: 'dual', label: '局域网 + 远程就绪', tone: 'ok' };
-  if (term?.lan_listening) return { kind: 'lan', label: '局域网就绪', tone: 'ok' };
-  return { kind: 'local', label: '本机终端', tone: 'muted' };
+  if (host && !isPrivateIp) return { kind: 'remote', label: mobileUiText('Cloudflare 远程直连'), tone: 'remote' };
+  if (host && host !== '127.0.0.1' && host !== 'localhost') return { kind: 'lan', label: mobileUiText('局域网 HTTPS'), tone: 'ok' };
+  if (term?.tailscale_url) return { kind: 'dual', label: mobileUiText('局域网 + 远程就绪'), tone: 'ok' };
+  if (term?.lan_listening) return { kind: 'lan', label: mobileUiText('局域网就绪'), tone: 'ok' };
+  return { kind: 'local', label: mobileUiText('本机终端'), tone: 'muted' };
 }
 
 function terminalInfo() {
@@ -335,7 +336,7 @@ function terminalInfo() {
   const base = {
     hostname: t?.hostname || host,
     lan_ip: t?.lan_ip || '',
-    display_addr: t?.display_addr || host || '本机终端',
+    display_addr: t?.display_addr || host || mobileUiText('本机终端'),
     platform: t?.platform || 'darwin',
     agents,
     computer_use_enabled: Boolean(cu),
@@ -344,7 +345,7 @@ function terminalInfo() {
     lan_listening: Boolean(t?.lan_listening),
     lan_cert_sha256: t?.lan_cert_sha256 || '',
     bonjour_service: t?.bonjour_service || '',
-    tailscale_url: t?.tailscale_url || '',
+    tailscale_url: ['CN','US'].includes(t?.remote_region) ? t.remote_region : (t?.remote_kind==='relay' ? mobileUiText('自定义') : t?.tailscale_url || ''),
     local_url: t?.local_url || '',
   };
   base.channel = mobileActiveChannelMeta(base);
@@ -475,9 +476,9 @@ function mobileFeedItems(filter = mobileCodexState.filter) {
     out.push({
       kind: 'thread',
       id: th.id,
-      title: th.title || '新会话',
+      title: th.title || mobileUiText('新会话'),
       line: th.line || '',
-      lineLabel: th.line ? lineName(th.line) : '对话',
+      lineLabel: th.line ? lineName(th.line) : mobileUiText('对话'),
       status: 'thread',
       priority: 1,
       ts: Number(th.updated || th.created || 0),
@@ -540,25 +541,25 @@ function groupMobileItems(items) {
   }
   if (d7.length) groupsList.push({ id: 'past7', label: '过去 7 天', items: d7 });
   if (d30.length) groupsList.push({ id: 'past30', label: '过去 30 天', items: d30 });
-  if (older.length) groupsList.push({ id: 'older', label: '更早', items: older });
+  if (older.length) groupsList.push({ id: 'older', label: mobileUiText('更早'), items: older });
   return groupsList;
 }
 
 function renderMobileRowRight(it) {
   if (it.archivedAt) {
-    return `<span class="mc-row-meta"><span class="mc-row-tag">恢复</span></span>`;
+    return `<span class="mc-row-meta"><span class="mc-row-tag">${mobileUiText('恢复')}</span></span>`;
   }
   const parts = [];
   if (it.kind === 'workflow_gate') parts.push('<span class="mc-row-badge is-warn">待审核</span>');
-  else if (it.kind === 'candidate') parts.push('<span class="mc-row-badge is-cand">待确认</span>');
-  else if (it.kind === 'thread') parts.push('<span class="mc-row-tag">对话</span>');
+  else if (it.kind === 'candidate') parts.push(`<span class="mc-row-badge is-cand">${mobileUiText('待确认')}</span>`);
+  else if (it.kind === 'thread') parts.push(`<span class="mc-row-tag">${mobileUiText('对话')}</span>`);
   else if (it.isQuestion) parts.push('<span class="mc-row-badge is-warn">待回答</span>');
-  else if (it.isPlanConfirm) parts.push('<span class="mc-row-badge is-cand">待批计划</span>');
+  else if (it.isPlanConfirm) parts.push(`<span class="mc-row-badge is-cand">${mobileUiText('待批计划')}</span>`);
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
   else if (it.task?.background_activity) parts.push(`<span class="mc-row-badge is-run">${backgroundLabel(it.task.background_activity)}</span>`);
-  else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
-  else if (it.isRunning) parts.push('<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>进行中</span></span>');
-  else if (it.status === 'paused') parts.push('<span class="mc-row-tag">已暂停</span>');
+  else if (it.isReview) parts.push(`<span class="mc-row-badge is-ok">${mobileUiText('新交付')}</span>`);
+  else if (it.isRunning) parts.push(`<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>${mobileUiText('进行中')}</span></span>`);
+  else if (it.status === 'paused') parts.push(`<span class="mc-row-tag">${mobileUiText('已暂停')}</span>`);
   if (it.collabCount > 0) parts.push(`<span class="mc-row-branch" title="存在协作关联">${ICONS.branch}</span>`);
   return parts.length ? `<span class="mc-row-meta">${parts.join('')}</span>` : '';
 }
@@ -611,12 +612,12 @@ function collectMobileActionDeck() {
         openCmd: 'session',
         task: t,
         openKey: `task:${t.id}`,
-        tag: '待批计划',
+        tag: mobileUiText('待批计划'),
         tone: 'cand',
         title: t.title,
-        sub: '只读调研已完成，请审阅执行方案后放行',
+        sub: mobileUiText('只读调研已完成，请审阅执行方案后放行'),
         lineLabel: lineName(t.line),
-        primaryLabel: '审阅计划',
+        primaryLabel: mobileUiText('审阅计划'),
         primaryCmd: 'session',
         primaryKey: `task:${t.id}`,
       });
@@ -632,7 +633,7 @@ function collectMobileActionDeck() {
         title: t.title,
         sub: t.error || t.reason || '任务已停靠，需要检查或接管',
         lineLabel: lineName(t.line),
-        primaryLabel: '去处理',
+        primaryLabel: mobileUiText('去处理'),
         primaryCmd: 'session',
         primaryKey: `task:${t.id}`,
       });
@@ -650,7 +651,7 @@ function collectMobileActionDeck() {
       title: c.title,
       sub: String(c.body || '').replace(/\s+/g, ' ').slice(0, 72) || '请确认是否启动执行',
       lineLabel: lineName(c.line),
-      primaryLabel: '确认执行',
+      primaryLabel: mobileUiText('确认执行'),
       primaryCmd: 'confirm',
       primaryKey: c.id,
       secondaryLabel: '详情',
@@ -667,10 +668,10 @@ function renderMobileActionDeckHtml(deck) {
   const limit = mobileCodexState.actionDeckExpanded ? deck.length : 3;
   const visible = deck.slice(0, limit);
   const moreCount = deck.length - visible.length;
-  return `<section class="mc-action-deck" aria-label="待确认">`+
+  return `<section class="mc-action-deck" aria-label="${mobileUiText('待确认')}">`+
     `<div class="mc-deck-head">`+
-      `<span class="mc-deck-title"><i class="mc-att-dot" aria-hidden="true"></i>待确认 (${deck.length})</span>`+
-      (deck.length > 3 ? `<button type="button" class="mc-deck-toggle" data-cmd="mdecktoggle">${mobileCodexState.actionDeckExpanded ? '收起' : `展开全部 +${moreCount}`}</button>` : '')+
+      `<span class="mc-deck-title"><i class="mc-att-dot" aria-hidden="true"></i>${mobileUiText('待确认')} (${deck.length})</span>`+
+      (deck.length > 3 ? `<button type="button" class="mc-deck-toggle" data-cmd="mdecktoggle">${mobileCodexState.actionDeckExpanded ? mobileUiText('收起') : `展开全部 +${moreCount}`}</button>` : '')+
     `</div>`+
     `<div class="mc-deck-list">`+
       visible.map(card => mobileSwipeRow(card.task, `<article class="mc-action-card is-${card.tone}">`+
@@ -699,8 +700,8 @@ function _renderMobileInlineDeliveriesHtml() {
   const items = curFilter === 'unacked' ? unacked : (curFilter === 'artifacts' ? withArts : allDone);
 
   const subFilterHtml = `<div class="mc-subfilter-row" role="tablist" aria-label="交付子筛选">`+
-    `<button type="button" class="mc-subfilter-chip ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">待验收${unacked.length ? ` (${unacked.length})` : ''}</button>`+
-    `<button type="button" class="mc-subfilter-chip ${curFilter === 'all' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="all">全部 (${allDone.length})</button>`+
+    `<button type="button" class="mc-subfilter-chip ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">${mobileUiText('待验收')}${unacked.length ? ` (${unacked.length})` : ''}</button>`+
+    `<button type="button" class="mc-subfilter-chip ${curFilter === 'all' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="all">${mobileUiText('全部')} (${allDone.length})</button>`+
     `<button type="button" class="mc-subfilter-chip ${curFilter === 'artifacts' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="artifacts">含产物 (${withArts.length})</button>`+
   `</div>`;
 
@@ -714,8 +715,8 @@ function _renderMobileInlineDeliveriesHtml() {
         const tsTxt = typeof relativeTime === 'function' ? relativeTime(t.delivered_at || t.updated) : '';
         const artCount = Number(t.artifacts_count || 0);
         const isInfo = typeof isInfoSummaryTask === 'function' && isInfoSummaryTask(t);
-        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
-        const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
+        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : mobileUiText('已交付');
+        const newBadgeLbl = isInfo ? doneSemLbl : mobileUiText('新交付');
         const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
         return mobileSwipeRow(t, `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
           `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
@@ -754,7 +755,7 @@ function _renderMobileInlineGoalsHtml(goals) {
     return `<div class="mc-empty">`+
       `<strong>当前工作线还没有专项</strong>`+
       `<p>切到 Bot 对话直接描述跨阶段工作，Vixi 会自动拆解里程碑与任务推进树。</p>`+
-      `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">找 Vixi 发起专项</button>`+
+      `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">找 Vixi ${mobileUiText('发起专项')}</button>`+
     `</div>`;
   }
   return `<div class="mc-goal-list">` + goals.map(g => {
@@ -764,13 +765,13 @@ function _renderMobileInlineGoalsHtml(goals) {
     const pct = Math.max(0, Math.min(100, Math.round(Number(g.pct ?? g.progress ?? (total > 0 ? (done * 100) / total : 0)))));
     const blk = Number(g.blocked_count || 0);
     const pend = Number(g.pending_approvals_count || 0);
-    let badgeTxt = '推进中';
+    let badgeTxt = mobileUiText('推进中');
     let badgeCls = '';
-    if (g.status === 'done') { badgeTxt = '已达成'; badgeCls = 'is-ok'; }
+    if (g.status === 'done') { badgeTxt = mobileUiText('已达成'); badgeCls = 'is-ok'; }
     else if (g.status === 'planning') { badgeTxt = '方案共创中'; badgeCls = 'is-accent'; }
     else if (blk > 0) { badgeTxt = `${blk} 处卡点`; badgeCls = 'is-warn'; }
     else if (pend > 0) { badgeTxt = `${pend} 项待确认`; badgeCls = 'is-warn'; }
-    else if (g.status === 'paused') { badgeTxt = '已暂停'; badgeCls = 'is-muted'; }
+    else if (g.status === 'paused') { badgeTxt = mobileUiText('已暂停'); badgeCls = 'is-muted'; }
     const lineLbl = g.line ? lineName(g.line) : (g.scope === 'org' ? '团队专项' : '个人专项');
     const daysTxt = (typeof g.days_left === 'number' && g.status !== 'done')
       ? (g.days_left >= 0 ? ` · 剩 ${g.days_left} 天` : ` · 逾期 ${Math.abs(g.days_left)} 天`)
@@ -797,13 +798,13 @@ function mobileSwipeRow(task, html) {
     `<button type="button" data-cmd="${cmd}" data-key="${esc(id)}">${icon}<span>${label}</span></button>`;
   const actions = [];
   if (task.status === 'done' && !task.acked_at) {
-    actions.push(action('mackdelivery', '完成', ICONS.check, task.id));
+    actions.push(action('mackdelivery', mobileUiText('完成'), ICONS.check, task.id));
   }
-  actions.push(action('togglepin', task.pinned_at ? '取消置顶' : '置顶', task.pinned_at ? ICONS.pinOff : ICONS.pin));
+  actions.push(action('togglepin', task.pinned_at ? mobileUiText('取消置顶') : mobileUiText('置顶'), task.pinned_at ? ICONS.pinOff : ICONS.pin));
   if (['done', 'waiting', 'paused', 'blocked'].includes(task.status)) {
-    actions.push(action('archive', '归档', ICONS.archive));
+    actions.push(action('archive', mobileUiText('归档'), ICONS.archive));
   }
-  actions.push(action('deleteitem', '删除', ICONS.trash));
+  actions.push(action('deleteitem', mobileUiText('删除'), ICONS.trash));
   return `<div class="mc-swipe"><div class="mc-swipe-track">${html}<div class="mc-swipe-actions" inert>${actions.join('')}</div></div></div>`;
 }
 
@@ -928,18 +929,18 @@ function mobileBoardOverview(deck, goals) {
   const paused = items.filter(it => it.status === 'paused');
   const section = (label, content, action = '') => `<section class="mc-action-deck" aria-label="${label}">`+
     `<div class="mc-deck-head"><span class="mc-deck-title">${label}</span>${action}</div>${content}</section>`;
-  const more = '<button type="button" class="mc-deck-toggle" data-cmd="mdelivfilter" data-key="all">查看全部 ›</button>';
+  const more = `<button type="button" class="mc-deck-toggle" data-cmd="mdelivfilter" data-key="all">${mobileUiText('查看全部')} ›</button>`;
   const peerAttnItems = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.attention_items))
     ? peersOverviewState.attention_items.filter(it => it && it.peer_id !== (typeof activePeerId !== 'undefined' ? activePeerId : ''))
     : [];
   const peerAttnHtml = peerAttnItems.length
-    ? section(`其他电脑待拍板 (${peerAttnItems.length})`, `<div class="mc-peer-attn-list">${peerAttnItems.slice(0, 4).map(it => `<button type="button" class="mc-feed-row mc-peer-attn-row" data-cmd="peerjumpitem" data-key="${esc(it.peer_id)}:${esc(it.kind === 'candidate' ? 'candidate' : 'task')}:${esc(it.id)}"><span class="mc-row-left"><span class="mc-peer-chip">${esc(it.peer_name)}</span><span class="mc-row-title truncate">${esc(it.title)}</span></span><span class="mc-row-meta"><span class="mc-row-badge is-warn">${esc(it.badge || '待拍板')}</span></span></button>`).join('')}</div>`)
+    ? section(`${mobileUiText('其他电脑待拍板')} (${peerAttnItems.length})`, `<div class="mc-peer-attn-list">${peerAttnItems.slice(0, 4).map(it => `<button type="button" class="mc-feed-row mc-peer-attn-row" data-cmd="peerjumpitem" data-key="${esc(it.peer_id)}:${esc(it.kind === 'candidate' ? 'candidate' : 'task')}:${esc(it.id)}"><span class="mc-row-left"><span class="mc-peer-chip">${esc(it.peer_name)}</span><span class="mc-row-title truncate">${esc(it.title)}</span></span><span class="mc-row-meta"><span class="mc-row-badge is-warn">${esc(mobileUiText(it.badge || '待拍板'))}</span></span></button>`).join('')}</div>`)
     : '';
-  return peerAttnHtml + (recent.length ? section('近期完成', recent.map(renderMobileFeedRow).join(''), more) : '') +
+  return peerAttnHtml + (recent.length ? section(mobileUiText('近期完成'), recent.map(renderMobileFeedRow).join(''), more) : '') +
     renderMobileActionDeckHtml(deck) +
-    (running.length ? section('进行中', running.map(renderMobileFeedRow).join('')) : '') +
-    (paused.length ? section('已暂停', paused.map(renderMobileFeedRow).join('')) : '') +
-    (goals.length ? section('专项', _renderMobileInlineGoalsHtml(goals)) : '');
+    (running.length ? section(mobileUiText('进行中'), running.map(renderMobileFeedRow).join('')) : '') +
+    (paused.length ? section(mobileUiText('已暂停'), paused.map(renderMobileFeedRow).join('')) : '') +
+    (goals.length ? section(mobileUiText('专项'), _renderMobileInlineGoalsHtml(goals)) : '');
 }
 
 function mobileHomeView() {
@@ -970,28 +971,28 @@ function mobileHomeView() {
           `<strong>${mobileCodexState.showArchived ? '没有已归档任务' : (filterVal === 'active' ? '当前没有正在执行的任务' : (filterVal === 'attention' ? '暂无待确认任务' : '暂无任务或专项'))}</strong>`+
           `<p>可切到中间 Bot 对话随时提问，或直接新建一项工作台任务。</p>`+
           `<div class="mc-empty-actions">`+
-            `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">进入 Bot 对话</button>`+
-            `<button type="button" class="mc-empty-btn is-ghost" data-cmd="mopencompose">新建任务</button>`+
+            `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">进入 Bot ${mobileUiText('对话')}</button>`+
+            `<button type="button" class="mc-empty-btn is-ghost" data-cmd="mopencompose">${mobileUiText('新建任务')}</button>`+
           `</div>`+
         `</div>`;
 
     bodyHtml = overview || (filterVal === 'attention' ? renderMobileActionDeckHtml(deck) : '') + listHtml;
   }
 
-  const tabs = [['all', '全部'], ['deliveries', '已完成'], ['attention', '待确认'], ['active', '进行中'], ['goals', '专项']];
+  const tabs = [['all', mobileUiText('全部')], ['deliveries', mobileUiText('已完成')], ['attention', mobileUiText('待确认')], ['active', mobileUiText('进行中')], ['goals', mobileUiText('专项')]];
   return `<div class="mc-page mc-home-page">`+
     `<header class="mc-topbar is-board-topbar">`+
       `<button type="button" class="mc-title-btn ${mobileCodexState.activePopover === 'projectmenu' ? 'is-open' : ''}" data-cmd="mprojectmenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'projectmenu'}">`+
-        `<span>${line ? esc(lineName(line)) : '全部项目'}</span>${ICONS.chevronDown}`+
+        `<span>${line ? esc(lineName(line)) : mobileUiText('全部项目')}</span>${ICONS.chevronDown}`+
       `</button>`+
-      (mobileCodexState.showArchived ? '<span class="mc-board-archive">已归档</span>' : '')+
+      (mobileCodexState.showArchived ? `<span class="mc-board-archive">${mobileUiText('已归档')}</span>` : '')+
       `<div class="mc-topbar-actions">`+
-        `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="搜索任务与页面">${ICONS.search}</button>`+
-        `<button type="button" class="mc-circle-btn" data-cmd="mopencompose" aria-label="新建任务">${ICONS.plus}</button>`+
-        `<button type="button" class="mc-circle-btn" data-cmd="mhomemenu" aria-label="更多操作" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">${ICONS.moreDots}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="${mobileUiText('搜索任务与页面')}">${ICONS.search}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="mopencompose" aria-label="${mobileUiText('新建任务')}">${ICONS.plus}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="mhomemenu" aria-label="${mobileUiText('更多操作')}" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">${ICONS.moreDots}</button>`+
       `</div>`+
     `</header>`+
-    `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="看板视图">`+
+    `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="${mobileUiText('看板视图')}">`+
       tabs.map(([key, label]) => {
         const selected = filterVal === key || (filterVal === 'history' && key === 'all');
         return `<button type="button" class="mc-filter-pill ${selected ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="${key}" role="tab" aria-selected="${selected}">${label}</button>`;
@@ -1021,8 +1022,8 @@ function mobileDeliveriesView() {
         const tsTxt = typeof relativeTime === 'function' ? relativeTime(t.delivered_at || t.updated) : '';
         const artCount = Number(t.artifacts_count || 0);
         const isInfo = typeof isInfoSummaryTask === 'function' && isInfoSummaryTask(t);
-        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
-        const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
+        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : mobileUiText('已交付');
+        const newBadgeLbl = isInfo ? doneSemLbl : mobileUiText('新交付');
         const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
         return mobileSwipeRow(t, `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
           `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
@@ -1051,12 +1052,12 @@ function mobileDeliveriesView() {
 
   return `<div class="mc-page mc-deliveries-page">`+
     `<header class="mc-topbar">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="${mobileUiText('打开菜单')}">${ICONS.mcMenu}</button>`+
       `<span class="mc-topbar-label">交付与产物</span>`+
-      `<button type="button" class="mc-circle-btn" data-cmd="artifacts" aria-label="产物文件库">${ICONS.folder}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="artifacts" aria-label="${mobileUiText('产物文件库')}">${ICONS.folder}</button>`+
     `</header>`+
     `<div class="mc-filter-bar" role="tablist" aria-label="交付筛选">`+
-      `<button type="button" class="mc-filter-pill ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">待验收${unacked.length ? ` (${unacked.length})` : ''}</button>`+
+      `<button type="button" class="mc-filter-pill ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">${mobileUiText('待验收')}${unacked.length ? ` (${unacked.length})` : ''}</button>`+
       `<button type="button" class="mc-filter-pill ${curFilter === 'all' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="all">全部交付 (${allDone.length})</button>`+
       `<button type="button" class="mc-filter-pill ${curFilter === 'artifacts' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="artifacts">含产物 (${withArts.length})</button>`+
     `</div>`+
@@ -1070,7 +1071,7 @@ function mobileTerminalView() {
   const isIosApp = Boolean(typeof window !== 'undefined' && window.apliotNative?.isNative && window.apliotNative?.platform === 'ios');
   const activeRunCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
   const enginesList = Array.isArray(term.agents) ? term.agents : [];
-  const enginesTxt = enginesList.length ? enginesList.map(a => names[a] || a).join(' · ') : '本机默认';
+  const enginesTxt = enginesList.length ? enginesList.map(a => a === 'local' ? mobileUiText('本机') : names[a] || a).join(' · ') : mobileUiText('本机默认');
   const isDark = currentTheme() === 'dark';
   const activeSchedCount = scoped(data?.schedules || []).filter(s => s.status === 'active').length;
   const kbCount = scoped(data?.knowledge_sources || []).length;
@@ -1082,10 +1083,10 @@ function mobileTerminalView() {
   const appVer = String(data?.terminal?.version || window.apliotAppUpdate?.state?.currentVersion || '0.1.2').replace(/^v/i, '');
 
   const tools = [
-    { label: '定时任务', desc: activeSchedCount ? `${activeSchedCount} 项运行中` : '周期巡检与提醒', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
-    { label: '团队与飞书', desc: teamConnected ? '协同已连接' : '飞书连接与共享线', cmd: 'page', key: 'team', icon: ICONS.users },
-    { label: '产物文件库', desc: '浏览交付与原型', cmd: 'artifacts', key: '', icon: ICONS.folder },
-    { label: 'Skills 技能', desc: '已装技能与模板', cmd: 'page', key: 'skills', icon: ICONS.skills },
+    { label: mobileUiText('定时任务'), desc: activeSchedCount ? `${activeSchedCount} 项运行中` : mobileUiText('周期巡检与提醒'), cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
+    { label: mobileUiText('团队与飞书'), desc: teamConnected ? '协同已连接' : mobileUiText('飞书连接与共享线'), cmd: 'page', key: 'team', icon: ICONS.users },
+    { label: mobileUiText('产物文件库'), desc: mobileUiText('浏览交付与原型'), cmd: 'artifacts', key: '', icon: ICONS.folder },
+    { label: mobileUiText('Skills 技能'), desc: mobileUiText('已装技能与模板'), cmd: 'page', key: 'skills', icon: ICONS.skills },
   ];
 
   const nativeControlsHtml = isIosApp
@@ -1101,23 +1102,23 @@ function mobileTerminalView() {
     : (typeof localPeersRoster !== 'undefined' && Array.isArray(localPeersRoster) ? localPeersRoster : []);
   const selfName = (typeof peersOverviewState !== 'undefined' && peersOverviewState.self?.display_name)
     || (typeof localHostTerminal !== 'undefined' && (localHostTerminal?.device_name || localHostTerminal?.hostname))
-    || term.hostname || term.display_addr || '主连接电脑';
+    || term.hostname || term.display_addr || mobileUiText('主连接电脑');
   const peerSwitcherHtml = (peersList.length > 0 || isPeerRemote)
     ? `<section class="mc-peer-roster-card" aria-label="多电脑快速切换">`+
-        `<div class="mc-sec-heading">已互联电脑 (${peersList.length + 1})</div>`+
+        `<div class="mc-sec-heading">${mobileUiText('已互联电脑')} (${peersList.length + 1})</div>`+
         `<div class="mc-peer-roster-list">`+
           `<button type="button" class="mc-peer-host-row ${!isPeerRemote ? 'is-active' : ''}" data-cmd="switchpeer" data-key="">`+
-            `<span class="mc-peer-host-main"><i class="mc-ch-dot is-ok" aria-hidden="true"></i><strong>${esc(selfName)}</strong><small>主连接电脑</small></span>`+
-            `<span class="mc-row-badge ${!isPeerRemote ? 'is-ok' : ''}">${!isPeerRemote ? '当前' : '切换'}</span>`+
+            `<span class="mc-peer-host-main"><i class="mc-ch-dot is-ok" aria-hidden="true"></i><strong>${esc(selfName)}</strong><small>${mobileUiText('主连接电脑')}</small></span>`+
+            `<span class="mc-row-badge ${!isPeerRemote ? 'is-ok' : ''}">${!isPeerRemote ? mobileUiText('当前') : mobileUiText('切换')}</span>`+
           `</button>`+
           peersList.map(p => {
             const act = typeof activePeerId !== 'undefined' && activePeerId === p.id;
             const on = p.status === 'online';
             const attn = Number(p.attention_count || 0);
-            const chTxt = p.active_channel === 'lan' ? '局域网' : (p.active_channel === 'relay' ? '云中继' : (p.active_channel === 'remote' ? 'Tailscale' : '离线'));
+            const chTxt = p.active_channel === 'lan' ? mobileUiText('局域网') : (p.active_channel === 'relay' ? mobileUiText('云中继') : (p.active_channel === 'remote' ? 'Tailscale' : mobileUiText('离线')));
             return `<button type="button" class="mc-peer-host-row ${act ? 'is-active' : ''}" data-cmd="switchpeer" data-key="${esc(p.id)}">`+
-              `<span class="mc-peer-host-main"><i class="mc-ch-dot is-${on ? 'ok' : 'muted'}" aria-hidden="true"></i><strong>${esc(p.name)}</strong><small>${esc(chTxt)}${attn > 0 ? ` · ${attn} 待拍板` : ''}</small></span>`+
-              `<span class="mc-row-badge ${act ? 'is-ok' : (attn > 0 ? 'is-warn' : '')}">${act ? '当前' : (attn > 0 ? `${attn} 待拍板` : '切换')}</span>`+
+              `<span class="mc-peer-host-main"><i class="mc-ch-dot is-${on ? 'ok' : 'muted'}" aria-hidden="true"></i><strong>${esc(p.name)}</strong><small>${esc(chTxt)}${attn > 0 ? ` · ${attn} ${globalThis.ApliotI18n?.getLocale()==='en'?'pending':'待拍板'}` : ''}</small></span>`+
+              `<span class="mc-row-badge ${act ? 'is-ok' : (attn > 0 ? 'is-warn' : '')}">${act ? mobileUiText('当前') : (attn > 0 ? `${attn} ${globalThis.ApliotI18n?.getLocale()==='en'?'pending':'待拍板'}` : mobileUiText('切换'))}</span>`+
             `</button>`;
           }).join('')+
         `</div>`+
@@ -1126,26 +1127,26 @@ function mobileTerminalView() {
 
   return `<div class="mc-page mc-terminal-page">`+
     `<header class="mc-topbar">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
-      `<span class="mc-topbar-label">工作台</span>`+
-      `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="${mobileUiText('打开菜单')}">${ICONS.mcMenu}</button>`+
+      `<span class="mc-topbar-label">${mobileUiText('工作台')}</span>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${mobileUiText(isDark ? '切换浅色模式' : '切换暗色模式')}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
     `</header>`+
     `<div class="mc-sub-scroll">`+
-      `<section class="mc-term-hero" aria-label="桌面终端连接状态">`+
+      `<section class="mc-term-hero" aria-label="${mobileUiText('桌面终端连接状态')}">`+
         `<div class="mc-term-hero-top">`+
           `<div class="mc-term-hero-id">`+
             `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.device_name || term.hostname || term.display_addr)}</span></span>`+
-            `<span class="mc-ch-pill is-${isPeerRemote ? 'info' : (term.channel?.tone || 'muted')}"><i class="mc-ch-dot is-${isPeerRemote ? 'ok' : (term.channel?.tone || 'muted')}" aria-hidden="true"></i>${esc(isPeerRemote ? '互联电脑' : (term.channel?.label || '本机'))}</span>`+
+            `<span class="mc-ch-pill is-${isPeerRemote ? 'info' : (term.channel?.tone || 'muted')}"><i class="mc-ch-dot is-${isPeerRemote ? 'ok' : (term.channel?.tone || 'muted')}" aria-hidden="true"></i>${esc(isPeerRemote ? '互联电脑' : (term.channel?.label || mobileUiText('本机')))}</span>`+
           `</div>`+
-          `<small class="mc-term-engines">在线引擎：${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}${activeRunCount ? ` · ${activeRunCount} 个任务执行中` : ''}</small>`+
+          `<small class="mc-term-engines">${mobileUiText('在线引擎：')}${esc(enginesTxt)}${term.computer_use_enabled ? ' · '+mobileUiText('Cua 就绪') : ''}${activeRunCount ? ` · ${activeRunCount} ${mobileUiText('个任务执行中')}` : ''}</small>`+
         `</div>`+
         `<div class="mc-term-channels">`+
           `<div class="mc-term-ch-row">`+
-            `<span class="mc-term-ch-k">局域网直连</span>`+
+            `<span class="mc-term-ch-k">${mobileUiText('局域网直连')}</span>`+
             `<span class="mc-term-ch-v mono truncate">${esc(term.lan_url || '未检测到 Wi-Fi IP')}</span>`+
           `</div>`+
           `<div class="mc-term-ch-row">`+
-            `<span class="mc-term-ch-k">外出远程直连</span>`+
+            `<span class="mc-term-ch-k">${mobileUiText('外出远程直连')}</span>`+
             `<span class="mc-term-ch-v ${term.tailscale_url ? 'mono' : ''} truncate">${esc(term.tailscale_url || '未配置远程入口')}</span>`+
           `</div>`+
           (term.lan_cert_sha256 ? `<div class="mc-term-ch-row">`+
@@ -1155,41 +1156,42 @@ function mobileTerminalView() {
         `</div>`+
         `<div class="mc-term-actions">`+
           ((typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname))
-            ? `<button type="button" class="mc-action-btn is-secondary" data-cmd="connectpeer">${ICONS.plus} 连接另一台电脑</button>`
+            ? `<button type="button" class="mc-action-btn is-secondary" data-cmd="connectpeer">${ICONS.plus} ${mobileUiText('连接另一台电脑')}</button>`
             : '')+
-          `<button type="button" class="mc-action-btn is-secondary" data-cmd="mpairsheet">${ICONS.link} 配对与切换</button>`+
-          `<button type="button" class="mc-action-btn is-secondary" data-cmd="menurefresh">${ICONS.refresh} 刷新</button>`+
+          `<button type="button" class="mc-action-btn is-secondary" data-cmd="mpairsheet">${ICONS.link} ${mobileUiText('配对与切换')}</button>`+
+          `<button type="button" class="mc-action-btn is-secondary" data-cmd="menurefresh">${ICONS.refresh} ${mobileUiText('刷新')}</button>`+
         `</div>`+
         nativeControlsHtml+
-        `<p class="mc-term-note">支持同时连接多台 Mac / PC 并一键切换处理跨电脑任务；数据与执行均保留在各台电脑本机。</p>`+
+        `<p class="mc-term-note">${mobileUiText('支持同时连接多台 Mac / PC 并一键切换处理跨电脑任务；数据与执行均保留在各台电脑本机。')}</p>`+
       `</section>`+
       peerSwitcherHtml+
-      `<div class="mc-sec-heading">工作台模块</div>`+
+      `<div class="mc-sec-heading">${mobileUiText('工作台模块')}</div>`+
       `<div class="mc-tool-grid">`+
         tools.map(tl => `<button type="button" class="mc-tool-tile" data-cmd="${tl.cmd}" data-key="${esc(tl.key)}">`+
           `<span class="mc-tool-tile-ico">${tl.icon}</span>`+
           `<span class="mc-tool-tile-txt"><strong>${esc(tl.label)}</strong><small>${esc(tl.desc)}</small></span>`+
         `</button>`).join('')+
       `</div>`+
-      `<div class="mc-sec-heading">快捷设置</div>`+
-      `<section class="mc-quick-settings-card" aria-label="快捷设置">`+
+      `<div class="mc-sec-heading">${mobileUiText('快捷设置')}</div>`+
+      `<section class="mc-quick-settings-card" aria-label="${mobileUiText('快捷设置')}">`+
         `<div class="mc-qs-row">`+
-          `<span class="mc-qs-lead">${isDark ? ICONS.moon : ICONS.sun}<span>外观主题</span></span>`+
-          `<div class="mc-qs-seg" role="group" aria-label="切换外观主题">`+
-            `<button type="button" class="mc-qs-seg-btn ${!isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="light">浅色</button>`+
-            `<button type="button" class="mc-qs-seg-btn ${isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="dark">暗色</button>`+
+          `<span class="mc-qs-lead">${isDark ? ICONS.moon : ICONS.sun}<span>${mobileUiText('外观主题')}</span></span>`+
+          `<div class="mc-qs-seg" role="group" aria-label="${mobileUiText('切换外观主题')}">`+
+            `<button type="button" class="mc-qs-seg-btn ${!isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="light">${mobileUiText('浅色')}</button>`+
+            `<button type="button" class="mc-qs-seg-btn ${isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="dark">${mobileUiText('暗色')}</button>`+
           `</div>`+
         `</div>`+
+        (typeof languagePicker === 'function' ? `<div class="mc-qs-row"><span class="mc-qs-lead">${ICONS.globe}${mobileUiText('界面语言')}</span>${languagePicker('mobileLocalePicker')}</div>` : '')+
         `<button type="button" class="mc-qs-row is-link" data-cmd="mopensettingssec" data-key="set-sec-usage">`+
-          `<span class="mc-qs-lead">${ICONS.activity || ICONS.cpu}<span>近 30 天用量与额度</span></span>`+
-          `<span class="mc-qs-val">${esc(tokensTxt)} · ${enginesList.length || 1} 引擎 ${ICONS.chevronRight}</span>`+
+          `<span class="mc-qs-lead">${ICONS.activity || ICONS.cpu}<span>${mobileUiText('近 30 天用量与额度')}</span></span>`+
+          `<span class="mc-qs-val">${esc(tokensTxt)} · ${enginesList.length || 1} ${mobileUiText('引擎')} ${ICONS.chevronRight}</span>`+
         `</button>`+
         `<button type="button" class="mc-qs-row is-link" data-cmd="mopensettingssec" data-key="set-sec-knowledge">`+
-          `<span class="mc-qs-lead">${ICONS.book}<span>上下文与知识库</span></span>`+
-          `<span class="mc-qs-val">${kbCount ? `${kbCount} 个源` : '配置'} ${ICONS.chevronRight}</span>`+
+          `<span class="mc-qs-lead">${ICONS.book}<span>${mobileUiText('上下文与知识库')}</span></span>`+
+          `<span class="mc-qs-val">${kbCount ? `${kbCount} 个源` : mobileUiText('配置')} ${ICONS.chevronRight}</span>`+
         `</button>`+
         `<button type="button" class="mc-qs-row is-link" data-cmd="page" data-key="settings">`+
-          `<span class="mc-qs-lead">${ICONS.settings}<span>全部设置…</span></span>`+
+          `<span class="mc-qs-lead">${ICONS.settings}<span>${mobileUiText('全部设置…')}</span></span>`+
           `<span class="mc-qs-val mono">v${esc(appVer)} ${ICONS.chevronRight}</span>`+
         `</button>`+
       `</section>`+
@@ -1215,7 +1217,7 @@ function renderMobileTabbar() {
     host = document.createElement('nav');
     host.id = 'mobileTabbarHost';
     host.className = 'mc-tabbar';
-    host.setAttribute('aria-label', '移动主导航');
+    host.setAttribute('aria-label', mobileUiText('移动主导航'));
     document.body.appendChild(host);
   }
   const term = terminalInfo();
@@ -1227,9 +1229,9 @@ function renderMobileTabbar() {
   const activeTab = (page === 'mhome' || page === 'mdeliveries') ? 'mhome'
     : ((page === 'bot' || page === 'today' || page === 'agent') ? 'bot' : 'mterminal');
   const tabs = [
-    { id: 'mhome', label: '看板', cmd: 'mhome', key: '', icon: ICONS.mobileBoardTab, activeIcon: ICONS.mobileBoardTabActive, badge: attentionCount, subDot: !attentionCount && unackedCount > 0 },
+    { id: 'mhome', label: mobileUiText('看板'), cmd: 'mhome', key: '', icon: ICONS.mobileBoardTab, activeIcon: ICONS.mobileBoardTabActive, badge: attentionCount, subDot: !attentionCount && unackedCount > 0 },
     { id: 'bot', label: 'Bot', cmd: 'page', key: 'bot', icon: ICONS.mobileBotTab, activeIcon: ICONS.mobileBotTabActive, badge: 0 },
-    { id: 'mterminal', label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.mobileWorkbenchTab, activeIcon: ICONS.mobileWorkbenchTabActive, channelTone: term.channel?.tone || 'muted' },
+    { id: 'mterminal', label: mobileUiText('工作台'), cmd: 'mterminal', key: '', icon: ICONS.mobileWorkbenchTab, activeIcon: ICONS.mobileWorkbenchTabActive, channelTone: term.channel?.tone || 'muted' },
   ];
   host.hidden = false;
   host.innerHTML = tabs.map(tb => {
@@ -1284,10 +1286,10 @@ function mobileComposeAgentOptions(avail, selectedAgent) {
   const rMeta = typeof routingAutoSummary === 'function' ? routingAutoSummary() : { effective: false, summary: '', shortBadge: '' };
   const modelEntries = typeof enabledModelAgentEntries === 'function' ? enabledModelAgentEntries() : [];
   return [
-    { value: 'auto', label: rMeta.effective ? `自动调度 · ${rMeta.summary}` : '自动调度', shortLabel: rMeta.effective ? `自动 · ${rMeta.shortBadge}` : '自动调度 (Auto)', badge: rMeta.effective ? '角色分工' : '推荐', badgeTone: 'accent', icon: 'spark', selected: selectedAgent === 'auto', disabled: false },
-    { value: 'antigravity', label: `${layout.profiles?.antigravity?.alias || 'Antigravity'}${avail.antigravity ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.antigravity?.alias || 'Antigravity', badge: avail.antigravity ? '' : '未配置', dot: avail.antigravity ? 'ok' : 'off', selected: selectedAgent === 'antigravity', disabled: !avail.antigravity },
-    { value: 'codex', label: `${layout.profiles?.codex?.alias || 'Codex'}${avail.codex ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.codex?.alias || 'Codex', badge: avail.codex ? '' : '未配置', dot: avail.codex ? 'ok' : 'off', selected: selectedAgent === 'codex', disabled: !avail.codex },
-    { value: 'claude', label: `${layout.profiles?.claude?.alias || 'Claude Code'}${avail.claude ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.claude?.alias || 'Claude Code', badge: avail.claude ? '' : '未配置', dot: avail.claude ? 'ok' : 'off', selected: selectedAgent === 'claude', disabled: !avail.claude },
+    { value: 'auto', label: rMeta.effective ? `自动调度 · ${rMeta.summary}` : mobileUiText('自动调度'), shortLabel: rMeta.effective ? `自动 · ${rMeta.shortBadge}` : '自动调度 (Auto)', badge: rMeta.effective ? '角色分工' : mobileUiText('推荐'), badgeTone: 'accent', icon: 'spark', selected: selectedAgent === 'auto', disabled: false },
+    { value: 'antigravity', label: `${layout.profiles?.antigravity?.alias || 'Antigravity'}${avail.antigravity ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.antigravity?.alias || 'Antigravity', badge: avail.antigravity ? '' : mobileUiText('未配置'), dot: avail.antigravity ? 'ok' : 'off', selected: selectedAgent === 'antigravity', disabled: !avail.antigravity },
+    { value: 'codex', label: `${layout.profiles?.codex?.alias || 'Codex'}${avail.codex ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.codex?.alias || 'Codex', badge: avail.codex ? '' : mobileUiText('未配置'), dot: avail.codex ? 'ok' : 'off', selected: selectedAgent === 'codex', disabled: !avail.codex },
+    { value: 'claude', label: `${layout.profiles?.claude?.alias || 'Claude Code'}${avail.claude ? '' : ' (未配置)'}`, shortLabel: layout.profiles?.claude?.alias || 'Claude Code', badge: avail.claude ? '' : mobileUiText('未配置'), dot: avail.claude ? 'ok' : 'off', selected: selectedAgent === 'claude', disabled: !avail.claude },
     { value: 'local', label: `${layout.profiles?.local?.alias || 'Local 本机'} (归档)`, shortLabel: 'Local 本机', badge: '', dot: 'muted', selected: selectedAgent === 'local', disabled: false },
     ...(avail.deepseek ? [{ value: 'deepseek', label: layout.profiles?.deepseek?.alias || 'DeepSeek', shortLabel: 'DeepSeek', badge: '', dot: 'ok', selected: selectedAgent === 'deepseek', disabled: false }] : []),
     ...modelEntries.map(p => ({
@@ -1314,7 +1316,7 @@ function mobileComposeView() {
     plan: { icon: ICONS.list, cls: 'is-plan', title: '审批模式：先规划确认（点击切换）' },
     sandbox: { icon: ICONS.shield, cls: 'is-sandbox', title: '审批模式：沙盒只读（点击切换）' },
     turbo: { icon: ICONS.shieldAlert, cls: 'is-turbo', title: '审批模式：确认后自动推进（点击切换）' },
-  }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: '审批模式' };
+  }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: mobileUiText('审批模式') };
 
   const isPeerRemote = typeof activePeerId !== 'undefined' && Boolean(activePeerId);
   const peersList = (typeof peersOverviewState !== 'undefined' && Array.isArray(peersOverviewState.peers) && peersOverviewState.peers.length)
@@ -1324,12 +1326,12 @@ function mobileComposeView() {
     || (typeof localHostTerminal !== 'undefined' && (localHostTerminal?.device_name || localHostTerminal?.hostname))
     || `${term.display_addr} (${term.hostname})`;
   const termOpts = [
-    { value: 'host', label: selfDisp, shortLabel: selfDisp, badge: !isPeerRemote ? '当前' : '在线', badgeTone: 'accent', icon: 'laptop', desc: '主连接电脑工作台', selected: !isPeerRemote },
+    { value: 'host', label: selfDisp, shortLabel: selfDisp, badge: !isPeerRemote ? mobileUiText('当前') : mobileUiText('在线'), badgeTone: 'accent', icon: 'laptop', desc: mobileUiText('主连接电脑工作台'), selected: !isPeerRemote },
     ...peersList.map(p => ({
       value: `peer:${p.id}`,
       label: p.name,
       shortLabel: p.name,
-      badge: activePeerId === p.id ? '当前' : (p.status === 'online' ? '在线' : '离线'),
+      badge: activePeerId === p.id ? mobileUiText('当前') : (p.status === 'online' ? mobileUiText('在线') : mobileUiText('离线')),
       badgeTone: activePeerId === p.id ? 'accent' : '',
       icon: 'laptop',
       desc: p.access_scope === 'lines' ? `协作线 (${(p.allowed_lines || []).join(', ')})` : '互联电脑 · 全部工作线',
@@ -1352,7 +1354,7 @@ function mobileComposeView() {
 
   return `<div class="mc-page mc-compose-page">`+
     `<header class="mc-compose-head">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mback" aria-label="返回">${ICONS.back}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mback" aria-label="${mobileUiText('返回')}">${ICONS.back}</button>`+
       `<button type="button" class="mc-ghost-pill" data-cmd="new">完整表单</button>`+
     `</header>`+
     `<div class="mc-compose-spacer"></div>`+
@@ -1379,16 +1381,16 @@ function mobileComposeView() {
               return `<div class="mc-att-item is-video"><button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频">${thumb}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur">${esc(dur)}</span>` : ''}</button><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
             }
             if (typeof isImageAttachment === 'function' && !isImageAttachment(a)) {
-              return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span><button type="button" class="composer-ctx-chip-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
+              return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || mobileUiText('文件'))}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || mobileUiText('文件'))}</span><button type="button" class="composer-ctx-chip-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
             }
-            return `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+            return `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || mobileUiText('图片'))}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
           }).join('')+
           (cmp.uploading ? '<span class="mc-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传中…</span></span>' : '')+
         `</div>` : '')+
         `<div class="kb-mention-wrap"><div class="kb-mention-backdrop" aria-hidden="true">${typeof formatKbMentionsHtml === 'function' ? formatKbMentionsHtml(cmp.body || '', { mode: 'backdrop', lineId: cmp.line || '' }) : ''}</div><textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea></div>`+
         `<div class="mc-compose-bar">`+
           `<div class="mc-compose-tools">`+
-            `<button type="button" class="mc-tool-btn" data-cmd="mattachmenu" data-key="compose" aria-label="添加附件">${ICONS.plus}</button>`+
+            `<button type="button" class="mc-tool-btn" data-cmd="mattachmenu" data-key="compose" aria-label="${mobileUiText('添加附件')}">${ICONS.plus}</button>`+
             `<button type="button" class="mc-tool-btn ${modeMeta.cls}" data-cmd="mapprovalsheet" title="${esc(modeMeta.title)}" aria-label="选择操作审批方式">${modeMeta.icon}</button>`+
           `</div>`+
           `<div class="mc-compose-tools">`+
@@ -1412,11 +1414,11 @@ function renderMobileDrawerHtml() {
   const navItems = [
     { label: '任务看板', cmd: 'mhome', key: '', icon: ICONS.inbox, active: (page === 'mhome' || page === 'mdeliveries') && !mobileCodexState.showArchived, count: Number(data?.bot?.counts?.action_required ?? todoCount) },
     { label: 'Veeco Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.spark || ICONS.chat, active: page === 'bot' || page === 'today' },
-    { label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.sliders || ICONS.laptop, active: page === 'mterminal' },
-    { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
-    { label: '团队与飞书', cmd: 'page', key: 'team', icon: ICONS.users, active: page === 'team', count: 0 },
-    { label: '产物文件库', cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
-    { label: '上下文与知识库', cmd: 'mopensettingssec', key: 'set-sec-knowledge', icon: ICONS.book, active: page === 'settings' && typeof settingsSection !== 'undefined' && settingsSection === 'set-sec-knowledge' },
+    { label: mobileUiText('工作台'), cmd: 'mterminal', key: '', icon: ICONS.sliders || ICONS.laptop, active: page === 'mterminal' },
+    { label: mobileUiText('定时任务'), cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
+    { label: mobileUiText('团队与飞书'), cmd: 'page', key: 'team', icon: ICONS.users, active: page === 'team', count: 0 },
+    { label: mobileUiText('产物文件库'), cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
+    { label: mobileUiText('上下文与知识库'), cmd: 'mopensettingssec', key: 'set-sec-knowledge', icon: ICONS.book, active: page === 'settings' && typeof settingsSection !== 'undefined' && settingsSection === 'set-sec-knowledge' },
     { label: '全部设置', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' && (typeof settingsSection === 'undefined' || settingsSection !== 'set-sec-knowledge') },
   ];
 
@@ -1427,7 +1429,7 @@ function renderMobileDrawerHtml() {
     ...(data?.agent_threads || []).filter(t => !t.archived_at && Number(t.pinned_at || 0) > 0).map(t => ({ kind: 'thread', cmd: 'thread', key: t.id, title: t.title, icon: ICONS.chat, pinnedAt: Number(t.pinned_at || 0) })),
   ].sort((a, b) => (b.pinnedAt - a.pinnedAt));
   const pinnedHtml = pinnedEntries.length
-    ? `<div class="mc-drawer-sec-label">置顶</div><div class="mc-drawer-pinned">${pinnedEntries.map(p =>
+    ? `<div class="mc-drawer-sec-label">${mobileUiText('置顶')}</div><div class="mc-drawer-pinned">${pinnedEntries.map(p =>
       `<button type="button" class="mc-drawer-recent-row mc-drawer-pin-row" data-cmd="${p.cmd}" data-key="${esc(p.key)}">${p.icon}<span class="truncate">${esc(p.title)}</span></button>`
     ).join('')}</div><div class="mc-drawer-sep"></div>`
     : '';
@@ -1456,13 +1458,13 @@ function renderMobileDrawerHtml() {
         `</nav>`+
         `<div class="mc-drawer-sep"></div>`+
         pinnedHtml+
-        `<div class="mc-drawer-sec-label">最近</div>`+
+        `<div class="mc-drawer-sec-label">${mobileUiText('最近')}</div>`+
         `<div class="mc-drawer-recents">${recentHtml || '<div class="mc-drawer-empty">暂无最近会话</div>'}</div>`+
       `</div>`+
       `<div class="mc-drawer-foot">`+
-        `<button type="button" class="mc-drawer-cta" data-cmd="mopencompose">${ICONS.compose}<span>新建任务</span></button>`+
+        `<button type="button" class="mc-drawer-cta" data-cmd="mopencompose">${ICONS.compose}<span>${mobileUiText('新建任务')}</span></button>`+
         `<div class="mc-drawer-foot-icons">`+
-          `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
+          `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${mobileUiText(isDark ? '切换浅色模式' : '切换暗色模式')}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
           `<button type="button" class="mc-circle-btn" data-cmd="mpairsheet" title="桌面终端与配对" aria-label="桌面终端与配对">${ICONS.laptop}</button>`+
         `</div>`+
       `</div>`+
@@ -1479,7 +1481,7 @@ function renderMobilePopMenuHtml() {
     posCls = 'is-top-left is-board-menu';
     const lines = Array.isArray(data?.lines) ? data.lines : [];
     content = `<div class="mc-pop-sec-label">筛选项目</div>`+
-      `<button type="button" class="mc-pop-item ${!line ? 'is-selected' : ''}" data-cmd="msetline" data-key="">${ICONS.inbox}<span>全部项目</span><span class="mc-pop-check">${!line ? ICONS.check : ''}</span></button>`+
+      `<button type="button" class="mc-pop-item ${!line ? 'is-selected' : ''}" data-cmd="msetline" data-key="">${ICONS.inbox}<span>${mobileUiText('全部项目')}</span><span class="mc-pop-check">${!line ? ICONS.check : ''}</span></button>`+
       lines.map(l => `<button type="button" class="mc-pop-item ${line === l.id ? 'is-selected' : ''}" data-cmd="msetline" data-key="${esc(l.id)}">${ICONS.folder}<span>${esc(l.name)}</span><span class="mc-pop-check">${line === l.id ? ICONS.check : ''}</span></button>`).join('');
   } else if (kind === 'homemenu') {
     posCls = 'is-top-right is-board-menu';
@@ -1513,7 +1515,7 @@ function renderMobilePopMenuHtml() {
       const targetObj = t || c;
       if (targetObj && !targetObj.archived_at) {
         const isPinnedObj = Boolean(targetObj.pinned_at);
-        items.push(`<button type="button" class="mc-pop-item" data-cmd="togglepin" data-key="${esc(kindItem + ':' + tid)}">${isPinnedObj ? ICONS.pinOff : ICONS.pin}<span>${isPinnedObj ? '取消置顶' : '置顶'}</span></button>`);
+        items.push(`<button type="button" class="mc-pop-item" data-cmd="togglepin" data-key="${esc(kindItem + ':' + tid)}">${isPinnedObj ? ICONS.pinOff : ICONS.pin}<span>${isPinnedObj ? mobileUiText('取消置顶') : mobileUiText('置顶')}</span></button>`);
       }
     }
     items.push(`<button type="button" class="mc-pop-item" data-cmd="artifacts">${ICONS.folder}<span>产物文件与原型</span></button>`);
@@ -1531,7 +1533,7 @@ function renderMobilePopMenuHtml() {
       if (t.status === 'done') {
         items.push(`<button type="button" class="mc-pop-item" data-cmd="sessiontrace" data-key="${esc(t.id)}">${ICONS.clock}<span>执行过程与依据校验</span></button>`);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="copy">${ICONS.copy}<span>复制交付正文</span></button>`);
-        items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="download">${ICONS.download}<span>下载 .md</span></button>`);
+        items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="download">${ICONS.download}<span>${mobileUiText('下载')} .md</span></button>`);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="feedback">${ICONS.feedback}<span>记录使用反馈</span></button>`);
       }
       if (t.archived_at) {
@@ -1596,7 +1598,7 @@ function openMcApprovalSheet() {
   const cmp = ensureComposeDefaults();
   const cur = cmp.execMode || 'turbo';
   const rows = [
-    { id: 'turbo', icon: ICONS.bolt, title: '自动推进', desc: '确认后在已授权任务边界内自动推进（含 Cua 与浏览器）', tone: 'warn' },
+    { id: 'turbo', icon: ICONS.bolt, title: mobileUiText('自动推进'), desc: '确认后在已授权任务边界内自动推进（含 Cua 与浏览器）', tone: 'warn' },
     { id: 'plan', icon: ICONS.list, title: '先规划确认', desc: '先只读调研输出执行方案表单，批准后再动手修改' },
     { id: 'review', icon: ICONS.hand, title: '请求批准', desc: '先存入「待我确认」，编辑外部文件或启动任务前始终询问' },
     { id: 'sandbox', icon: ICONS.shield, title: '沙盒只读', desc: '仅只读分析与起草，不改动本机文件或外部系统' },
@@ -1628,13 +1630,13 @@ function openMobilePairSheet() {
   const html = `<div class="mc-sheet-box mc-pair-sheet">`+
     `<div class="mc-sheet-grip" aria-hidden="true"></div>`+
     `<div class="mc-sheet-topacts">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="closemodal" aria-label="关闭">${ICONS.close}</button>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="closemodal" aria-label="${mobileUiText('关闭')}">${ICONS.close}</button>`+
     `</div>`+
     `<div class="mc-pair-hero">`+
       `<div class="mc-pair-badge">${ICONS.laptop}<span>${esc(term.display_addr)}</span></div>`+
-      `<p class="mc-sheet-sub">主机 ${esc(term.hostname)} · ${esc(term.channel?.label || '本机')} · 引擎 ${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</p>`+
-      (term.lan_url ? `<p class="mc-pair-url mono">局域网：${esc(term.lan_url)}</p>` : '')+
-      (term.tailscale_url ? `<p class="mc-pair-url mono">远程私网：${esc(term.tailscale_url)}</p>` : '')+
+      `<p class="mc-sheet-sub">主机 ${esc(term.hostname)} · ${esc(term.channel?.label || mobileUiText('本机'))} · 引擎 ${esc(enginesTxt)}${term.computer_use_enabled ? ' · '+mobileUiText('Cua 就绪') : ''}</p>`+
+      (term.lan_url ? `<p class="mc-pair-url mono">${mobileUiText('局域网')}：${esc(term.lan_url)}</p>` : '')+
+      (term.tailscale_url ? `<p class="mc-pair-url mono">${mobileUiText('远程')} · ${esc(term.tailscale_url)}</p>` : '')+
       (term.lan_cert_sha256 ? `<p class="mc-sheet-sub mono">TLS SHA-256 ${esc(term.lan_cert_sha256.slice(0, 16))}…</p>` : '')+
     `</div>`+
     `<div class="mc-pair-gen">`+

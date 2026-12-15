@@ -1,16 +1,17 @@
 /* Unified Slash Commands, Plan Confirmation Form, and Goals 2.0 */
 (function () {
   'use strict';
+function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
   const AP_SLASH_COMMANDS = [
     { name: 'queue', label: '/queue', argHint: '<后续指令>', desc: '加入运行队列，待当前回合完成后自动接续执行', badge: '排队', icon: 'clock', keywords: '排队 队列 等待 接续 queue' },
     { name: 'steer', label: '/steer', argHint: '<插话要求>', desc: '立即插话并调整当前任务方向（不排队等待）', badge: '立即插话', icon: 'bolt', keywords: '插话 转向 立即 打断 steer' },
     { name: 'plan', label: '/plan', argHint: '<任务需求>', desc: '只读梳理步骤并弹出方案确认卡片，批准后再动手', badge: '方案规划', icon: 'list', keywords: '规划 方案 只读 计划' },
     { name: 'goal', label: '/goal', argHint: '<一句话目标>', desc: '生成成功标准与里程碑，批准后全自动推进', badge: '目标模式', icon: 'target', keywords: '目标 里程碑 全自动' },
-    { name: 'schedule', label: '/schedule', argHint: '<周期与事项>', desc: '创建一次或周期性定时任务', badge: '定时', icon: 'calendarCheck', keywords: '定时 周期 调度 cron' },
-    { name: 'ask', label: '/ask', argHint: '<问题>', desc: '只读快速问答或调研分析，不改代码', badge: '只读', icon: 'chat', keywords: '问答 咨询 分析 只读' },
+    { name: 'schedule', label: '/schedule', argHint: '<周期与事项>', desc: '创建一次或周期性定时任务', badge: planUiText('定时'), icon: 'calendarCheck', keywords: '定时 周期 调度 cron' },
+    { name: 'ask', label: '/ask', argHint: '<问题>', desc: '只读快速问答或调研分析，不改代码', badge: planUiText('只读'), icon: 'chat', keywords: '问答 咨询 分析 只读' },
     { name: 'review', label: '/review', argHint: '[核查重点]', desc: '独立视角核查当前任务或交付物', badge: '验收', icon: 'eye', keywords: '核查 验收 评审 检查' },
-    { name: 'compact', label: '/compact', argHint: '', desc: '压缩当前会话上下文，保留关键结论与待办', badge: '会话', icon: 'archive', keywords: '压缩 上下文 整理' },
+    { name: 'compact', label: '/compact', argHint: '', desc: '压缩当前会话上下文，保留关键结论与待办', badge: planUiText('会话'), icon: 'archive', keywords: '压缩 上下文 整理' },
     { name: 'stop', label: '/stop', argHint: '', desc: '立即停止当前运行中的任务', badge: '控制', icon: 'stop', keywords: '停止 中止 取消' },
   ];
 
@@ -249,7 +250,7 @@
     const hasAltTitle = displayName && displayName.toLowerCase() !== slug.toLowerCase();
     const rawDesc = String(it.description || '').replace(/\s+/g, ' ').trim();
     const desc = hasAltTitle && rawDesc ? `${displayName} · ${rawDesc}` : (rawDesc || displayName || '本地 Skill');
-    const rightTag = it.scope === 'project' ? (it.line_name || '项目') : '';
+    const rightTag = it.scope === 'project' ? (it.line_name || planUiText('项目')) : '';
     return {
       kind: 'skill',
       section: sectionKey,
@@ -1038,22 +1039,24 @@
     const resolved = resolveTaskTodolist(t, detail);
     if (!resolved) return '';
     const { todo, items, doneCount, total } = resolved;
-    const brainLabel = String(todo.brain_label || '调度大脑').trim();
-    const summaryText = String(todo.summary || '').trim();
+    const brainLabel = planUiText(String(todo.brain_label || '调度大脑').trim());
+    const suggested = todo.source === 'heuristic' && globalThis.ApliotI18n?.getLocale() === 'en';
+    const summaryText = suggested ? 'Suggested steps' : String(todo.summary || '').trim();
+    const displayItems = suggested ? items.map(item => ({...item, title: planUiText(item.title)})) : items;
     const isComplete = t.status === 'done';
 
     if (isComplete) {
       const isOpen = _openTodoCards.has(t.id);
       return `<details class="ap-todo-card is-complete" data-todo-done="${_esc(t.id)}" ${isOpen ? 'open' : ''}>` +
         `<summary class="ap-todo-complete-sum">` +
-          `<span class="ap-todo-complete-l">${_todoStatusIconHtml('done')}<span>${_esc(brainLabel)}已完成 ${doneCount}/${total} 环节</span></span>` +
+          `<span class="ap-todo-complete-l">${_todoStatusIconHtml('done')}<span>${_esc(brainLabel)}${planUiText('已完成')} ${doneCount}/${total} 环节</span></span>` +
           `<span class="ap-todo-complete-chev" aria-hidden="true">›</span>` +
         `</summary>` +
-        `<div class="ap-todo-complete-body">${_renderTodoRowsHtml(items)}</div>` +
+        `<div class="ap-todo-complete-body">${_renderTodoRowsHtml(displayItems)}</div>` +
       `</details>`;
     }
 
-    return `<section class="ap-todo-card" data-todo-task="${_esc(t.id)}" data-todo-ver="${_esc(todo.version || 1)}" aria-label="调度任务拆解清单">` +
+    return `<section class="ap-todo-card" data-todo-task="${_esc(t.id)}" data-todo-ver="${_esc(todo.version || 1)}" aria-label="${planUiText('调度任务拆解清单')}">` +
       `<header class="ap-todo-head">` +
         `<div class="ap-todo-head-l">` +
           `<span class="ap-todo-brain">${_esc(brainLabel)}</span>` +
@@ -1061,7 +1064,7 @@
         `</div>` +
         `<span class="ap-todo-ratio">${doneCount}/${total}</span>` +
       `</header>` +
-      `${_renderTodoRowsHtml(items)}` +
+      `${_renderTodoRowsHtml(displayItems)}` +
     `</section>`;
   }
 
@@ -1093,7 +1096,7 @@
     if (plan.status === 'approved' || plan.status === 'executing') {
       const enabledSteps = (plan.steps || []).filter(s => s.enabled !== false);
       return `<details class="cf-trace ap-plan-approved-trace">
-        <summary>已批准执行方案 · ${enabledSteps.length} 个步骤（${plan.autonomy === 'step_confirm' ? '关键节点提示' : '自动推进'}）›</summary>
+        <summary>已批准执行方案 · ${enabledSteps.length} 个步骤（${plan.autonomy === 'step_confirm' ? '关键节点提示' : planUiText('自动推进')}）›</summary>
         <div class="cf-trace-body">
           ${plan.summary ? `<p class="hint">${_esc(plan.summary)}</p>` : ''}
           <ol class="ap-plan-approved-list">${enabledSteps.map(s => `<li><strong>${_esc(s.title)}</strong>${s.detail && s.detail !== s.title ? `<small>${_esc(s.detail)}</small>` : ''}</li>`).join('')}</ol>
@@ -1131,7 +1134,7 @@
               value: 'auto',
               label: '自动执行',
               shortLabel: '自动执行',
-              badge: '默认',
+              badge: planUiText('默认'),
               icon: 'shieldAlert',
               desc: '批准后按方案自动推进直至完成，无需逐步确认。',
               selected: draft.autonomy !== 'step_confirm',
@@ -1146,7 +1149,7 @@
     const criteriaBlock = (draft.criteria.length || draft.critOpen)
       ? `<details class="ap-plan-crit-fold" data-plan-crit-fold="${_esc(t.id)}" ${draft.critOpen ? 'open' : ''}>
           <summary class="ap-plan-crit-sum">
-            <span>验收标准 (${draft.criteria.length})</span>
+            <span>${planUiText('验收标准')} (${draft.criteria.length})</span>
             <span class="ap-plan-crit-hint">可选调整 ›</span>
           </summary>
           <div class="ap-plan-crit-body">
@@ -1167,7 +1170,7 @@
       <header class="ap-plan-head">
         <div class="ap-plan-head-l">
           <span class="ap-plan-head-ico" aria-hidden="true">${planIcon}</span>
-          <strong class="ap-plan-title">执行方案</strong>
+          <strong class="ap-plan-title">${planUiText('执行方案')}</strong>
           <span class="ap-plan-ver">v${_esc(plan.revision)}</span>
         </div>
         <span class="ap-plan-readonly">待你确认</span>
@@ -1201,7 +1204,7 @@
               ${(q.options || []).map((opt, oi) => {
                 const { cleanLabel, isRec } = _qaFormatOption(opt);
                 return `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-plan-q="${qi}" data-plan-opt="${oi}">
-                  ${isRec ? '<span class="ap-rec-tag">推荐</span>' : ''}
+                  ${isRec ? `<span class="ap-rec-tag">${planUiText('推荐')}</span>` : ''}
                   <span>${_esc(cleanLabel)}</span>
                 </button>`;
               }).join('')}
@@ -1221,7 +1224,7 @@
       <footer class="ap-plan-foot">
         <div class="ap-plan-foot-l">${permPickerHtml}</div>
         <div class="ap-plan-actions">
-          <button type="button" class="btn-ghost btn-sm" data-plan-action="cancel">取消</button>
+          <button type="button" class="btn-ghost btn-sm" data-plan-action="cancel">${planUiText('取消')}</button>
           <button type="button" class="btn-ghost btn-sm ${showRevise ? 'is-active' : ''}" data-plan-revise-toggle="1">${showRevise ? '收起修改' : '修改方案'}</button>
           <button type="button" class="primary btn-sm" data-plan-action="approve">批准并执行</button>
         </div>
@@ -1395,13 +1398,13 @@
   function _goalStatusMeta(st) {
     return {
       planning: { label: '方案共创中', tone: 'run' },
-      active: { label: '推进中', tone: 'run' },
-      blocked: { label: '待拍板', tone: 'warn' },
+      active: { label: planUiText('推进中'), tone: 'run' },
+      blocked: { label: planUiText('待拍板'), tone: 'warn' },
       review: { label: '待终验', tone: 'run' },
-      paused: { label: '已暂停', tone: 'muted' },
-      done: { label: '已达成', tone: 'ok' },
-      archived: { label: '已归档', tone: 'muted' },
-    }[st] || { label: '推进中', tone: 'run' };
+      paused: { label: planUiText('已暂停'), tone: 'muted' },
+      done: { label: planUiText('已达成'), tone: 'ok' },
+      archived: { label: planUiText('已归档'), tone: 'muted' },
+    }[st] || { label: planUiText('推进中'), tone: 'run' };
   }
 
   function goalsView() {
@@ -1425,11 +1428,11 @@
     const filterBar = `<div class="goals-toolbar">
       <div class="goals-filters">
         ${[
-          ['all', `进行与待办 (${counts.all})`],
-          ['active', `推进中 (${counts.active})`],
-          ['blocked', `待拍板/终验 (${counts.blocked})`],
-          ['done', `已达成 (${counts.done})`],
-          ['archived', `已归档 (${counts.archived})`],
+          ['all', `${planUiText('进行与待办')} (${counts.all})`],
+          ['active', `${planUiText('推进中')} (${counts.active})`],
+          ['blocked', `${planUiText('待拍板/终验')} (${counts.blocked})`],
+          ['done', `${planUiText('已达成')} (${counts.done})`],
+          ['archived', `${planUiText('已归档')} (${counts.archived})`],
         ].map(([k, lbl]) => `<button type="button" class="goals-filter-pill ${_goalFilter === k ? 'is-active' : ''}" data-goal-filter="${k}">${_esc(lbl)}</button>`).join('')}
       </div>
     </div>`;
@@ -1443,27 +1446,27 @@
       const activeChip = g.blocked_task_id
         ? `<button type="button" class="goal-live-chip is-warn" data-cmd="session" data-key="task:${_esc(g.blocked_task_id)}">遇卡点 · 点此拍板</button>`
         : (g.active_task_id
-          ? `<button type="button" class="goal-live-chip" data-cmd="session" data-key="task:${_esc(g.active_task_id)}">推进中：${_esc(g.active_task_title || '查看子任务')}</button>`
+          ? `<button type="button" class="goal-live-chip" data-cmd="session" data-key="task:${_esc(g.active_task_id)}">${planUiText('推进中')}：${_esc(g.active_task_title || '查看子任务')}</button>`
           : '');
       const mainBtn = g.status === 'planning'
         ? `<button type="button" class="primary btn-sm" data-cmd="botgoalopen" data-key="${_esc(g.id)}">在树图定稿</button>
-           <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+           <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>`
         : (g.status === 'review'
           ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-             <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>
+             <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>
              <button type="button" class="btn-ghost btn-sm" data-cmd="goalreopen" data-key="${_esc(g.id)}">补充返工</button>`
           : (g.status === 'blocked' && g.blocked_task_id
             ? `<button type="button" class="primary btn-sm" data-cmd="session" data-key="task:${_esc(g.blocked_task_id)}">处理卡点</button>
                <button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-               <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+               <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>`
             : (g.status === 'paused'
               ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="resume:${_esc(g.id)}">恢复推进</button>
-                 <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+                 <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>`
               : (g.status === 'done'
                 ? `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>
-                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>`
                 : `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
-                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`))));
+                   <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">${planUiText('查看详情')}</button>`))));
 
       return `<article class="block goal-card is-${_esc(g.status)}" data-goal-id="${_esc(g.id)}">
         <div class="goal-card-top">
@@ -1500,11 +1503,11 @@
     const bodyHtml = `<section class="page-pad goals-page has-ctx-dock">
       <div class="goals-main-body">
         ${filterBar}
-        ${cardsHtml ? `<div class="grid goals-grid">${cardsHtml}</div>` : empty('尚无匹配的目标', '直接在下方输入一句话目标，系统会自动补全成功标准与推进里程碑，全程自主推进只在卡点或终验时叫你。')}
+        ${cardsHtml ? `<div class="grid goals-grid">${cardsHtml}</div>` : empty(planUiText('尚无匹配的目标'), planUiText('直接在下方输入一句话目标，系统会自动补全成功标准与推进里程碑，全程自主推进只在卡点或终验时叫你。'))}
       </div>
       ${dockHtml}
     </section>`;
-    return topbar('目标', button('新增目标', 'goal', '', 'primary')) + bodyHtml;
+    return topbar(planUiText('目标'), button(planUiText('新增目标'), 'goal', '', 'primary')) + bodyHtml;
   }
 
   function openGoalNewModal(presetLine) {
@@ -1525,7 +1528,7 @@
         <button type="submit" class="primary">AI 生成标准与里程碑</button>
       </div>
     </form>`;
-    show('发起专项', html, { compact: true });
+    show(planUiText('发起专项'), html, { compact: true });
     if (typeof setVal === 'function') setVal('line', chosenLine);
   }
 
@@ -1572,11 +1575,11 @@
       show('确认开始跟踪', `<form id="goalLaunchForm"><strong>${_esc(draft.title)}</strong>
         <p>每周本人打卡 ${proposal.weekly_target} 次${draft.due ? ` · 截止 ${_esc(draft.due)}` : ''}</p>
         <input type="hidden" name="due" value="${_esc(draft.due)}">
-        <div class="modal-actions"><button type="button" data-cmd="closemodal">取消</button>
+        <div class="modal-actions"><button type="button" data-cmd="closemodal">${planUiText('取消')}</button>
         <button type="submit" class="primary">确认开始跟踪</button></div></form>`);
       return;
     }
-    const flowNames = { research: '调研', build: '研发', brief: '文稿', auto: '自动' };
+    const flowNames = { research: '调研', build: '研发', brief: '文稿', auto: planUiText('自动') };
     const html = `<form id="goalLaunchForm" class="goal-propose-form">
       <div class="goal-propose-meta">
         ${org(draft.line)}
@@ -1607,7 +1610,7 @@
               ${(q.options || []).map((opt, oi) => {
                 const { cleanLabel, isRec } = _qaFormatOption(opt);
                 return `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-gp-q="${qi}" data-gp-opt="${oi}">
-                  ${isRec ? '<span class="ap-rec-tag">推荐</span>' : ''}
+                  ${isRec ? `<span class="ap-rec-tag">${planUiText('推荐')}</span>` : ''}
                   <span>${_esc(cleanLabel)}</span>
                 </button>`;
               }).join('')}
@@ -1623,7 +1626,7 @@
             <label class="ap-plan-step-main">
               <input type="checkbox" data-gp-ms-chk="${mi}" ${m.enabled !== false ? 'checked' : ''}>
               <span class="ap-plan-step-title">${mi + 1}. ${_esc(m.title)}</span>
-              <span class="chip">${_esc(flowNames[m.flow] || '自动')}</span>
+              <span class="chip">${_esc(flowNames[m.flow] || planUiText('自动'))}</span>
             </label>
             <div class="ap-plan-step-detail">${_esc(m.criteria || m.body)}</div>
           </div>`).join('')}
@@ -1651,7 +1654,7 @@
       </div>
 
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" data-cmd="closemodal">取消</button>
+        <button type="button" class="btn-ghost" data-cmd="closemodal">${planUiText('取消')}</button>
         <button type="submit" class="primary">批准并全自动推进</button>
       </div>
     </form>`;
@@ -1671,7 +1674,7 @@
         <h3>${_esc(g.title)}</h3>
         ${g.summary ? `<p class="hint">${_esc(g.summary)}</p>` : ''}
         <div class="goal-prop-sec">
-          <strong>成功标准</strong>
+          <strong>${planUiText('成功标准')}</strong>
           <ul class="goal-criteria-preview">${(g.criteria || []).map(c => `<li>${_ico('check')}<span>${_esc(c.text)}</span></li>`).join('')}</ul>
         </div>
         ${ms.length ? `<div class="goal-prop-sec">
@@ -1679,7 +1682,7 @@
           <div class="ap-plan-step-list">${ms.map((m, i) => `<div class="ap-plan-step-row">
             <div class="ap-plan-step-main">
               <span class="ap-plan-step-title">${i + 1}. ${_esc(m.title)}</span>
-              <span class="chip">${_esc({ pending: '待启动', running: '推进中', done: '已完成', blocked: '受阻' }[m.status] || m.status)}</span>
+              <span class="chip">${_esc({ pending: '待启动', running: planUiText('推进中'), done: planUiText('已完成'), blocked: '受阻' }[m.status] || m.status)}</span>
               ${m.task_id ? `<button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${_esc(m.task_id)}">打开任务</button>` : ''}
             </div>
             ${m.excerpt ? `<div class="ap-plan-step-detail">${_esc(m.excerpt)}</div>` : ''}
@@ -1717,8 +1720,8 @@
           <label class="goal-chk-inline"><input type="checkbox" name="auto_schedule_review" ${g.schedule_id ? 'checked' : ''}><span>自动创建复盘任务</span></label>
         </div>
         <div class="modal-actions">
-          <button type="button" class="btn-ghost" data-cmd="closemodal">取消</button>
-          <button type="submit" class="primary">保存修改</button>
+          <button type="button" class="btn-ghost" data-cmd="closemodal">${planUiText('取消')}</button>
+          <button type="submit" class="primary">${planUiText('保存修改')}</button>
         </div>
       </form>`;
       show('编辑专项', html, { compact: true });
@@ -1754,7 +1757,7 @@
           ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="goalaction" data-key="pause:${_esc(g.id)}">${_ico('pause')}<span>暂停推进</span></button>`
           : ''),
       g.status === 'archived'
-        ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="goalaction" data-key="unarchive:${_esc(g.id)}">${_ico('restore')}<span>取消归档</span></button>`
+        ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="goalaction" data-key="unarchive:${_esc(g.id)}">${_ico('restore')}<span>${planUiText('取消归档')}</span></button>`
         : `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="goalaction" data-key="archive:${_esc(g.id)}">${_ico('archive')}<span>归档目标</span></button>`,
       `<div class="ap-org-menu-sep" role="separator"></div>`,
       `<button type="button" class="ap-org-menu-item is-danger" role="menuitem" data-cmd="goalaction" data-key="delete:${_esc(g.id)}">${_ico('trash')}<span>删除目标</span></button>`,
@@ -1845,7 +1848,7 @@
     if (collapsed) {
       return `<div class="ap-queue-collapsed" data-queue-task="${_esc(t.id)}" aria-label="排队中的指令（已收起）">
         <button type="button" class="ap-queue-pill" data-cmd="queuetoggle" data-key="${_esc(t.id)}" title="展开排队中的指令">
-          <span class="ap-queue-pill-lbl">排队中</span>
+          <span class="ap-queue-pill-lbl">${planUiText('排队中')}</span>
           <span class="ap-queue-pill-cnt">${items.length}</span>
         </button>
       </div>`;
@@ -1860,7 +1863,7 @@
       <div class="ap-queue-list">
         ${items.map((it) => {
           const attCnt = Array.isArray(it.attachment_ids) ? it.attachment_ids.length : 0;
-          const attBadge = attCnt > 0 ? `<span class="ap-queue-att-badge" title="附带 ${attCnt} 个附件">${attCnt} 附件</span>` : '';
+          const attBadge = attCnt > 0 ? `<span class="ap-queue-att-badge" title="附带 ${attCnt} 个附件">${attCnt} ${planUiText('附件')}</span>` : '';
           const parsedQ = typeof parseComposerCtxFromText === 'function' ? parseComposerCtxFromText(it.text || '') : { cleanText: it.text || '', taskRefs: [] };
           const qRefs = Array.isArray(parsedQ.taskRefs) ? parsedQ.taskRefs : [];
           const qRefHtml = qRefs.length
@@ -1991,8 +1994,8 @@
     const btn = card.querySelector('[data-qa-toggle]');
     if (btn) {
       btn.setAttribute('aria-expanded', next ? 'false' : 'true');
-      btn.setAttribute('aria-label', next ? '展开提问卡' : '收起提问卡');
-      btn.setAttribute('title', next ? '展开提问卡继续回答' : '收起提问卡，先查看上下文');
+      btn.setAttribute('aria-label', next ? planUiText('展开提问卡') : planUiText('收起提问卡'));
+      btn.setAttribute('title', next ? planUiText('展开提问卡继续回答') : planUiText('收起提问卡，先查看上下文'));
     }
     const footer = card.closest('.session-composer');
     if (footer && '_botDockTemplateHtml' in footer) {
@@ -2038,16 +2041,16 @@
       ? curQ.context
       : (total === 1 && !q.detail_body && q.context ? q.context : '');
     const answerHint = q.grant_recovery
-      ? '上次答复已记录，任务尚未接续。请核对选项后提交，原任务的其他要求保持不变。'
-      : q.grant_bound ? '提交后接着原任务执行，只调整本次答复涉及的事项。' : '';
+      ? planUiText('上次答复已记录，任务尚未接续。请核对选项后提交，原任务的其他要求保持不变。')
+      : q.grant_bound ? planUiText('提交后接着原任务执行，只调整本次答复涉及的事项。') : '';
     const activeVal = String(curAns.custom || curAns.answer || '').trim();
     const anyAnswered = st.items.some(it => Boolean(String(it.custom || it.answer || '').trim()));
     const canPrimary = isLast ? (Boolean(activeVal) || anyAnswered) : true;
     const pagerHtml = total > 1
       ? `<div class="ap-qa-pager" aria-label="问题翻页">
-          <button type="button" class="ap-qa-nav-btn" data-qa-step="-1" ${curIdx <= 0 ? 'disabled' : ''} aria-label="上一题">${chevL}</button>
+          <button type="button" class="ap-qa-nav-btn" data-qa-step="-1" ${curIdx <= 0 ? 'disabled' : ''} aria-label="${planUiText('上一题')}">${chevL}</button>
           <span class="ap-qa-pager-cnt">${curIdx + 1} / ${total}</span>
-          <button type="button" class="ap-qa-nav-btn" data-qa-step="1" ${curIdx >= total - 1 ? 'disabled' : ''} aria-label="下一题">${chevR}</button>
+          <button type="button" class="ap-qa-nav-btn" data-qa-step="1" ${curIdx >= total - 1 ? 'disabled' : ''} aria-label="${planUiText('下一题')}">${chevR}</button>
         </div>`
       : '';
     const riskBadgeHtml = isHighRisk
@@ -2064,8 +2067,8 @@
         <div class="ap-qa-dock-head-r">
           ${pagerHtml}
           <span class="ap-qa-collapsed-meta">${_esc(collapsedMeta)}</span>
-          <button type="button" class="ap-qa-toggle-btn" data-qa-toggle="1" aria-expanded="${isCollapsed ? 'false' : 'true'}" title="${isCollapsed ? '展开提问卡继续回答' : '收起提问卡，先查看上下文'}" aria-label="${isCollapsed ? '展开提问卡' : '收起提问卡'}"><span class="ap-qa-toggle-lbl">展开</span>${chevDown}</button>
-          ${q.grant_bound ? '' : `<button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="跳过并按推荐继续" aria-label="关闭提问卡">${closeIco}</button>`}
+          <button type="button" class="ap-qa-toggle-btn" data-qa-toggle="1" aria-expanded="${isCollapsed ? 'false' : 'true'}" title="${isCollapsed ? planUiText('展开提问卡继续回答') : planUiText('收起提问卡，先查看上下文')}" aria-label="${isCollapsed ? planUiText('展开提问卡') : planUiText('收起提问卡')}"><span class="ap-qa-toggle-lbl">${planUiText('展开')}</span>${chevDown}</button>
+          ${q.grant_bound ? '' : `<button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="${planUiText('跳过并按推荐继续')}" aria-label="${planUiText('关闭提问卡')}">${closeIco}</button>`}
         </div>
       </header>
       ${subCtx ? `<p class="ap-qa-subctx">${_esc(subCtx)}</p>` : ''}
@@ -2077,19 +2080,19 @@
             const isSel = !curAns.custom && curAns.optionIndex === idx && curAns.answer === opt.label;
             return `<button type="button" class="ap-qa-opt-row${isSel ? ' is-selected' : ''}${isRec ? ' is-rec' : ''}" data-qa-opt="${idx}" data-qa-opt-id="${_esc(opt.option_id || '')}" data-qa-label="${_esc(opt.label)}">
               <span class="ap-qa-opt-num" aria-hidden="true">${idx + 1}</span>
-              <span class="ap-qa-opt-main">${isRec ? '<span class="ap-qa-opt-rec">推荐</span>' : ''}<span class="ap-qa-opt-lbl">${_esc(cleanLabel)}</span>${detail ? `<span class="ap-qa-opt-sep" aria-hidden="true">·</span><span class="ap-qa-opt-detail">${_esc(detail)}</span>` : ''}</span>
+              <span class="ap-qa-opt-main">${isRec ? `<span class="ap-qa-opt-rec">${planUiText('推荐')}</span>` : ''}<span class="ap-qa-opt-lbl">${_esc(cleanLabel)}</span>${detail ? `<span class="ap-qa-opt-sep" aria-hidden="true">·</span><span class="ap-qa-opt-detail">${_esc(detail)}</span>` : ''}</span>
               <span class="ap-qa-opt-arrow" aria-hidden="true">${arrowIco}</span>
             </button>`;
           }).join('')}
         </div>` : ''}
         <div class="ap-qa-input-row">
           <span class="ap-qa-inp-ico" aria-hidden="true">${pencilIco}</span>
-          <input type="text" class="ap-qa-custom-inp" name="answer" maxlength="2000" value="${_esc(curAns.custom || '')}" placeholder="输入自定义回复…" autocomplete="off">
+          <input type="text" class="ap-qa-custom-inp" name="answer" maxlength="2000" value="${_esc(curAns.custom || '')}" placeholder="${planUiText('输入自定义回复…')}" autocomplete="off">
           ${(typeof data !== 'undefined' && data?.team?.line_bindings?.[t.line]) ? `<button type="button" class="ap-qa-skip-btn" data-cmd="teamescalate" data-key="${_esc(t.id)}">转问同事…</button>` : ''}
-          ${q.grant_bound ? '' : '<button type="button" class="ap-qa-skip-btn" data-qa-skip="1">跳过</button>'}
+          ${q.grant_bound ? '' : `<button type="button" class="ap-qa-skip-btn" data-qa-skip="1">${planUiText('跳过')}</button>`}
           ${isLast
-            ? `<button type="submit" class="ap-qa-send-btn${canPrimary ? ' is-ready' : ''}">${q.grant_bound ? '确认并继续' : '发送'}</button>`
-            : `<button type="button" class="ap-qa-send-btn is-ready" data-qa-next="1">下一步</button>`}
+            ? `<button type="submit" class="ap-qa-send-btn${canPrimary ? ' is-ready' : ''}">${q.grant_bound ? planUiText('确认并继续') : planUiText('发送')}</button>`
+            : `<button type="button" class="ap-qa-send-btn is-ready" data-qa-next="1">${planUiText('下一步')}</button>`}
         </div>
       </form>
     </section>`;
@@ -2100,16 +2103,16 @@
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
     const isActual = meter.source === 'actual';
-    const srcLabel = isActual ? '实测' : '估算';
+    const srcLabel = isActual ? planUiText('实测') : planUiText('估算');
     const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
-    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
+    const modelTip = meter.model ? ` · ${planUiText('模型')} ${meter.model}` : '';
     const handoffTip = meter.engine_switched
       ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
     const usedNum = Number(meter.used_tokens || 0);
     const maxNum = Number(meter.max_tokens || 0);
     const tipLines = [
-      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+      globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Context (${srcLabel}): ${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens (${meter.pct}%)${modelTip}${handoffTip}` : `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
     ];
     const taskTot = Number(meter.task_total_tokens || 0);
     if (taskTot > 0) {
@@ -2125,7 +2128,7 @@
     }
     const usedDisp = `${isActual ? '' : '~'}${_formatTokCount(usedNum)}`;
     const compactBtn = Number(meter.pct || 0) >= 60
-      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
+      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="${planUiText('压缩历史对话节省上下文')}">${planUiText('压缩')}</button>`
       : '';
     return `<span class="ap-ctx-pill ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
       <span>${_esc(usedDisp)} / ${_esc(_formatTokCount(maxNum))} · ${_esc(meter.pct)}%</span>
@@ -2143,9 +2146,9 @@
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
     const isActual = meter.source === 'actual';
-    const srcLabel = isActual ? '实测' : '估算';
+    const srcLabel = isActual ? planUiText('实测') : planUiText('估算');
     const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
-    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
+    const modelTip = meter.model ? ` · ${planUiText('模型')} ${meter.model}` : '';
     const handoffTip = meter.engine_switched
       ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
@@ -2153,7 +2156,7 @@
     const maxNum = Number(meter.max_tokens || 0);
     const pct = Math.max(0, Math.min(100, Number(meter.pct || 0)));
     const tipLines = [
-      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+      globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Context (${srcLabel}): ${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens (${meter.pct}%)${modelTip}${handoffTip}` : `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
     ];
     const taskTot = Number(meter.task_total_tokens || 0);
     if (taskTot > 0) {
@@ -2173,7 +2176,7 @@
     const usedDisp = `${isActual ? '' : '~'}${_formatTokUpper(usedNum)}`;
     const maxDisp = _formatTokUpper(maxNum);
     const compactBtn = Number(meter.pct || 0) >= 60
-      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
+      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="${planUiText('压缩历史对话节省上下文')}">${planUiText('压缩')}</button>`
       : '';
     return `<span class="ap-footbar-ctx ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
       <svg class="ap-ctx-ring" viewBox="0 0 16 16" aria-hidden="true">

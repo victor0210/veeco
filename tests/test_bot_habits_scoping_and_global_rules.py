@@ -259,7 +259,7 @@ class BotHabitsScopingAndGlobalRulesTests(unittest.TestCase):
         self.assertNotIn("_renderBotTopbarHabitsBtnHtml", bot_js)
         self.assertNotIn("bot-tb-habits", bot_js)
         self.assertIn('class="ap-sqm-row" data-cmd="botopenrules" data-key="bot"', app_js)
-        self.assertIn("navLabel:'Bot 习惯'", views_js)
+        self.assertIn("navLabel:viewUiText('Bot 习惯')", views_js)
         self.assertIn("'botopenrules','bot'", views_js)
         self.assertIn("'botopenrules','global'", views_js)
         # Right-rail footer habits button is removed from _renderBotLeftRailHtml

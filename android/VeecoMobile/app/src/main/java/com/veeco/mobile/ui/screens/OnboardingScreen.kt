@@ -22,6 +22,8 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.veeco.mobile.data.ConnectionManager
 import com.veeco.mobile.model.SemanticTone
+import com.veeco.mobile.model.RelayEndpoint
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.veeco.mobile.ui.components.SecondaryCapsuleButton
 import com.veeco.mobile.ui.components.StatusPill
 import com.veeco.mobile.ui.components.VeecoBrandBadge
@@ -201,7 +203,7 @@ fun PairAuthorizationScreen(
                     showDot = true
                 )
                 Text(
-                    "授权连接 ${connState.profile?.hostname ?: "Veeco Mac"}",
+                    "授权连接 ${connState.profile?.displayHostname ?: "Veeco Mac"}",
                     color = c.ink,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
@@ -304,7 +306,7 @@ fun ManualConfigSheet(
     val existing = connection.state.collectAsState().value.profile
     var pasteURI by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
-    var hostname by remember { mutableStateOf(initialHost.ifBlank { existing?.hostname.orEmpty() }) }
+    var hostname by remember { mutableStateOf(initialHost.ifBlank { existing?.displayHostname.orEmpty() }) }
     var lanURL by remember { mutableStateOf(initialLan.ifBlank { existing?.lanURL.orEmpty() }) }
     var remoteURL by remember { mutableStateOf(existing?.tailscaleURL.orEmpty()) }
     var certFP by remember { mutableStateOf(existing?.certSHA256.orEmpty()) }
@@ -343,6 +345,7 @@ fun ManualConfigSheet(
 
             OutlinedTextField(
                 value = pasteURI,
+                visualTransformation = PasswordVisualTransformation(),
                 onValueChange = { pasteURI = it },
                 label = { Text("一键粘贴配对链接（veeco:// 或 https://）") },
                 singleLine = true,
@@ -385,7 +388,11 @@ fun ManualConfigSheet(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
+            val region = RelayEndpoint.region(remoteURL)
+            if (region != null) {
+                Text("云中继 · $region")
+                TextButton(onClick = { remoteURL = "" }) { Text("更换远程地址") }
+            } else OutlinedTextField(
                 value = remoteURL,
                 onValueChange = { remoteURL = it },
                 label = { Text("远程地址（云中继需含 /t/节点 ID）") },

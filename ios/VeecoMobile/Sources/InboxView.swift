@@ -311,7 +311,7 @@ struct InboxView: View {
                             Haptics.selection()
                             store.connection.switchHost(host.stableID)
                         } label: {
-                            Label(host.hostname, systemImage: isCur ? "checkmark.circle.fill" : "laptopcomputer")
+                            Label(host.displayHostname, systemImage: isCur ? "checkmark.circle.fill" : "laptopcomputer")
                         }
                     }
                 }

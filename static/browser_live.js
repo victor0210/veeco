@@ -1,4 +1,8 @@
 'use strict';
+function annotationCount(n) {
+  return globalThis.ApliotI18n?.getLocale() === 'en' ? `${n} saved` : `已标 ${n} 处`;
+}
+function browserUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
 let _apLiveSlot = 'shared';
 let _apLiveMode = 'cdp';
@@ -101,7 +105,7 @@ function liveSlotDisplayName(slotId, short = false) {
   if (short && s === 'antigravity') return 'AGY';
   if (short && s === 'claude') return 'Claude';
   if (short && s === 'shared') return '共享真浏览器';
-  return _AP_LIVE_SLOT_NAMES[s] || slotId || '浏览器';
+  return _AP_LIVE_SLOT_NAMES[s] || slotId || browserUiText('浏览器');
 }
 
 function resolveLineSlotId(lineId) {
@@ -232,7 +236,7 @@ function _browserProjectDisplayName(lineId) {
     const found = data.lines.find(l => l && (l.id === lid || (lid.length >= 12 && String(l.id || '').startsWith(lid))));
     if (found?.name) return String(found.name);
   }
-  if (lid === 'personal') return '个人工作';
+  if (lid === 'personal') return browserUiText('个人工作');
   return lid.length > 14 ? lid.slice(0, 12) : lid;
 }
 
@@ -1041,14 +1045,14 @@ function _grpColorClass(color) {
 function _buildBrowserScopeToggleHtml(viewState) {
   if (_apLiveEngine !== 'pool' || !viewState?.activeLine) return '';
   const isAll = viewState.scope === 'all';
-  const projName = _browserProjectDisplayName(viewState.activeLine) || '当前项目';
+  const projName = _browserProjectDisplayName(viewState.activeLine) || browserUiText('当前项目');
   const projCount = viewState.totalTabsCount - viewState.otherTabsCount;
   const allBadge = !isAll && viewState.otherTabsCount > 0
     ? `<span class="ap-live-scope-cnt is-has-other">${viewState.otherTabsCount}</span>`
     : (isAll && viewState.totalTabsCount > 0 ? `<span class="ap-live-scope-cnt">${viewState.totalTabsCount}</span>` : '');
   return `<div class="ap-live-scope-seg" role="tablist" aria-label="标签页过滤范围">
-      <button type="button" class="ap-live-scope-btn ${!isAll ? 'is-active' : ''}" role="tab" aria-selected="${!isAll ? 'true' : 'false'}" data-live-scope-view="project" title="仅显示「${esc(projName)}」项目的标签页（${projCount} 页）">当前</button>
-      <button type="button" class="ap-live-scope-btn ${isAll ? 'is-active' : ''}" role="tab" aria-selected="${isAll ? 'true' : 'false'}" data-live-scope-view="all" title="显示全部项目的浏览器标签页（共 ${viewState.totalTabsCount} 页${viewState.otherTabsCount > 0 ? `，含其他项目 ${viewState.otherTabsCount} 页` : ''}）">全部${allBadge}</button>
+      <button type="button" class="ap-live-scope-btn ${!isAll ? 'is-active' : ''}" role="tab" aria-selected="${!isAll ? 'true' : 'false'}" data-live-scope-view="project" title="仅显示「${esc(projName)}」项目的标签页（${projCount} 页）">${browserUiText('当前')}</button>
+      <button type="button" class="ap-live-scope-btn ${isAll ? 'is-active' : ''}" role="tab" aria-selected="${isAll ? 'true' : 'false'}" data-live-scope-view="all" title="显示全部项目的浏览器标签页（共 ${viewState.totalTabsCount} 页${viewState.otherTabsCount > 0 ? `，含其他项目 ${viewState.otherTabsCount} 页` : ''}）">${browserUiText('全部')}${allBadge}</button>
     </div>`;
 }
 
@@ -1077,7 +1081,7 @@ function _buildBrowserTabsListHtml(tabsSource, activeTab, viewStateOverride = nu
         <button type="button" class="ap-live-tab-x" data-live-closetab="${esc(tb.id)}" aria-label="关闭标签页">×</button>
       </div>`;
   }).join('')
-    + `<button type="button" class="ap-live-newtab" data-live-act="new_tab" title="新建标签页" aria-label="新建标签页">＋</button>`;
+    + `<button type="button" class="ap-live-newtab" data-live-act="new_tab" title="${browserUiText('新建标签页')}" aria-label="${browserUiText('新建标签页')}">＋</button>`;
 }
 
 function _buildBrowserTabsInnerHtml(isInline, tabsSource, activeTab, viewStateOverride = null) {
@@ -1118,7 +1122,7 @@ function _buildExtConsoleHtml() {
     return `<div class="ap-ext-console">
       <div class="ap-ext-setup-card">
         <div class="ap-ext-head">
-          <strong>本机 Chrome 标签组引擎未连接</strong>
+          <strong>${browserUiText('本机')} Chrome 标签组引擎未连接</strong>
           <span class="ap-ext-pill"><i class="ap-opt-dot dot-off"></i>待加载扩展</span>
         </div>
         <p class="hint">复用你日常 Chrome / Edge / Brave / Arc 的 100% 原生顺滑渲染与已登录态；Agent 仅能访问专属 <strong>Veeco · *</strong> 彩色标签组，不碰其他个人页面。</p>
@@ -1177,9 +1181,9 @@ function _buildExtConsoleHtml() {
     <div class="ap-ext-status-bar">
       <span class="ap-ext-pill is-on"><i class="ap-opt-dot dot-ok"></i>${esc(client.browser || 'Chrome')} 已连接 · ${groups.length} 组 · ${tabs.length} 页</span>
       <div class="ap-ext-group-pick">
-        ${['个人', 'AGY', 'Codex', 'Claude'].map(g => `<button type="button" class="ap-live-grp-chip ${_apExtActiveGroup === g ? 'is-active' : ''}" data-ext-group="${esc(g)}">${esc(g)}</button>`).join('')}
+        ${[browserUiText('个人'), 'AGY', 'Codex', 'Claude'].map(g => `<button type="button" class="ap-live-grp-chip ${_apExtActiveGroup === g ? 'is-active' : ''}" data-ext-group="${esc(g)}">${esc(g)}</button>`).join('')}
       </div>
-      <button type="button" class="btn-sm" data-ext-cmd="refresh">刷新</button>
+      <button type="button" class="btn-sm" data-ext-cmd="refresh">${browserUiText('刷新')}</button>
     </div>
     ${tabsHtml}
     ${previewHtml}
@@ -1216,10 +1220,10 @@ function _buildLiveBodyHtml(isInline) {
 
   const toolbarHtml = `<div class="ap-live-toolbar ${isInline ? 'is-inline' : ''}">
       ${!isExtEngine ? `<div class="ap-live-nav">
-        <button type="button" class="icon-btn" data-live-act="back" title="后退" aria-label="后退" ${canBack ? '' : 'disabled'}>${ICONS.arrowLeft}</button>
-        <button type="button" class="icon-btn" data-live-act="forward" title="前进" aria-label="前进" ${canForward ? '' : 'disabled'}>${ICONS.arrowRight}</button>
-        <button type="button" class="icon-btn" data-live-act="reload" title="刷新" aria-label="刷新" ${canReload ? '' : 'disabled'}>${ICONS.refresh}</button>
-        <button type="button" class="icon-btn ap-live-ann-toggle ${_apLiveAnnActive ? 'is-active' : ''}" data-live-cmd="annotate" title="批注页面元素与区域（单击选元素，拖拽框选，按住 Space 临时操作网页）" aria-label="批注页面元素与区域" aria-pressed="${_apLiveAnnActive ? 'true' : 'false'}" ${canAnnotate ? '' : 'disabled'}>${ICONS.annotate}</button>
+        <button type="button" class="icon-btn" data-live-act="back" title="${browserUiText('后退')}" aria-label="${browserUiText('后退')}" ${canBack ? '' : 'disabled'}>${ICONS.arrowLeft}</button>
+        <button type="button" class="icon-btn" data-live-act="forward" title="${browserUiText('前进')}" aria-label="${browserUiText('前进')}" ${canForward ? '' : 'disabled'}>${ICONS.arrowRight}</button>
+        <button type="button" class="icon-btn" data-live-act="reload" title="${browserUiText('刷新')}" aria-label="${browserUiText('刷新')}" ${canReload ? '' : 'disabled'}>${ICONS.refresh}</button>
+        <button type="button" class="icon-btn ap-live-ann-toggle ${_apLiveAnnActive ? 'is-active' : ''}" data-live-cmd="annotate" title="${browserUiText('批注页面元素与区域（单击选元素，拖拽框选，按住 Space 临时操作网页）')}" aria-label="${browserUiText('批注页面元素与区域')}" aria-pressed="${_apLiveAnnActive ? 'true' : 'false'}" ${canAnnotate ? '' : 'disabled'}>${ICONS.annotate}</button>
       </div>` : ''}
       <form id="apLiveUrlForm" class="ap-live-url-form">
         <input id="apLiveUrlInput" type="text" value="${isExtEngine ? '' : esc(curUrl)}" placeholder="${isExtEngine ? `输入网址后台静默打开至「Veeco · ${_apExtActiveGroup}」…` : '输入网址后按 Enter 打开…'}" aria-label="网页地址">
@@ -1279,20 +1283,20 @@ function _buildLiveBodyHtml(isInline) {
           <div id="apLiveAnnPins" class="ap-live-ann-pins"></div>
           <div id="apLiveAnnBanner" class="ap-live-ann-banner">
             <div id="apLiveAnnHint" class="ap-live-ann-hint ${_apLiveAnnPassthrough ? 'is-passthrough' : ''}">
-              <span>${_apLiveAnnPassthrough ? '已临时穿透 · 可正常点击或滚动网页（松开' : '单击元素或拖拽框选区域 · 按住'}</span>
+              <span>${_apLiveAnnPassthrough ? browserUiText('已临时穿透 · 可正常点击或滚动网页（松开') : browserUiText('单击元素或拖拽框选区域 · 按住')}</span>
               <span class="ap-live-ann-kbd">Space</span>
-              <span>${_apLiveAnnPassthrough ? '恢复批注）' : '临时操作网页'}</span>
+              <span>${_apLiveAnnPassthrough ? browserUiText('恢复批注）') : browserUiText('临时操作网页')}</span>
             </div>
             <div id="apLiveAnnBatch" class="ap-live-ann-batch" ${_apLiveAnnPins.length ? '' : 'hidden'}>
-              <span id="apLiveAnnBatchCount" class="ap-live-ann-batch-count">已标 ${_apLiveAnnPins.length} 处</span>
-              <button type="button" class="btn-sm" data-ann-cmd="batch-attach">带入对话</button>
-              <button type="button" class="btn-sm primary" data-ann-cmd="batch-send">发送</button>
-              <button type="button" class="btn-sm btn-ghost" data-ann-cmd="batch-clear">清空</button>
+              <span id="apLiveAnnBatchCount" class="ap-live-ann-batch-count">${annotationCount(_apLiveAnnPins.length)}</span>
+              <button type="button" class="btn-sm" data-ann-cmd="batch-attach">${browserUiText('带入对话')}</button>
+              <button type="button" class="btn-sm primary" data-ann-cmd="batch-send">${browserUiText('发送')}</button>
+              <button type="button" class="btn-sm btn-ghost" data-ann-cmd="batch-clear">${browserUiText('清空')}</button>
             </div>
           </div>
           <div id="apLiveAnnComposer" class="ap-live-ann-composer">
-            <input id="apLiveAnnInput" class="ap-live-ann-input" type="text" placeholder="添加批注…" autocomplete="off" aria-label="输入页面批注意见">
-            <button type="button" class="ap-live-ann-send-btn" data-ann-cmd="send" title="直接发送到当前对话 (Enter) · 点击他处可继续标下一处" aria-label="发送到当前对话">↑</button>
+            <input id="apLiveAnnInput" class="ap-live-ann-input" type="text" placeholder="${browserUiText('添加批注…')}" autocomplete="off" aria-label="${browserUiText('输入页面批注意见')}">
+            <button type="button" class="ap-live-ann-send-btn" data-ann-cmd="send" title="${browserUiText('直接发送到当前对话 (Enter) · 点击他处可继续标下一处')}" aria-label="${browserUiText('发送到当前对话')}">↑</button>
           </div>
         </div>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
@@ -1307,7 +1311,7 @@ function _buildLiveBodyHtml(isInline) {
   } else {
     stageHtml = `<div class="ap-live-empty">
       <strong>浏览器尚未启动</strong>
-      <p class="hint">点击下方立即启动，或直接在上方地址栏输入网址。</p>
+      <p class="hint">${browserUiText('点击下方立即启动，或直接在上方地址栏输入网址。')}</p>
       <div class="actions">
         <button type="button" class="primary" data-live-act="start">立即启动</button>
       </div>
@@ -1318,7 +1322,7 @@ function _buildLiveBodyHtml(isInline) {
       <input id="apLiveTextInput" type="text" placeholder="${cur.running ? '粘贴或输入文本后按 Enter 发送到当前聚焦输入框…' : '浏览器启动后可发送文本'}" ${cur.running ? '' : 'disabled'}>
       <button type="button" class="btn-sm" data-live-key="Enter" ${cur.running ? '' : 'disabled'}>Enter</button>
       <button type="button" class="btn-sm" data-live-key="Backspace" ${cur.running ? '' : 'disabled'}>退格</button>
-      <button type="submit" class="btn-sm primary" ${cur.running ? '' : 'disabled'}>发送</button>
+      <button type="submit" class="btn-sm primary" ${cur.running ? '' : 'disabled'}>${browserUiText('发送')}</button>
     </form>` : '';
 
   return `${taskbarHtml}${tabsHtml}${toolbarHtml}<div id="apLiveStage" class="ap-live-stage ${isInline ? 'is-inline' : ''}">${stageHtml}</div>${imeBarHtml}`;
@@ -1332,9 +1336,9 @@ function renderBrowserLiveView() {
       <header class="ap-live-head">
         <div class="ap-live-title">
           ${ICONS.globe}
-          <strong>${esc(liveSlotDisplayName(_apLiveSlot).replace(/\s*浏览器$/, ''))} 浏览器</strong>
+          <strong>${esc(liveSlotDisplayName(_apLiveSlot).replace(/\s*浏览器$/, ''))} ${browserUiText('浏览器')}</strong>
         </div>
-        <button type="button" class="icon-btn" data-live-cmd="close" title="关闭 (Esc)" aria-label="关闭">${ICONS.close}</button>
+        <button type="button" class="icon-btn" data-live-cmd="close" title="${browserUiText('关闭')} (Esc)" aria-label="${browserUiText('关闭')}">${ICONS.close}</button>
       </header>
       ${_buildLiveBodyHtml(false)}
     </div>`;
@@ -1642,8 +1646,8 @@ function _renderCdpAnnotateLayer() {
     hint.classList.toggle('is-passthrough', Boolean(_apLiveAnnPassthrough));
     const spans = hint.querySelectorAll('span');
     if (spans.length >= 3) {
-      spans[0].textContent = _apLiveAnnPassthrough ? '已临时穿透 · 可正常点击或滚动网页（松开' : '单击元素或拖拽框选区域 · 按住';
-      spans[2].textContent = _apLiveAnnPassthrough ? '恢复批注）' : '临时操作网页';
+      spans[0].textContent = _apLiveAnnPassthrough ? browserUiText('已临时穿透 · 可正常点击或滚动网页（松开') : browserUiText('单击元素或拖拽框选区域 · 按住');
+      spans[2].textContent = _apLiveAnnPassthrough ? browserUiText('恢复批注）') : browserUiText('临时操作网页');
     }
   }
   const pinsEl = root.querySelector('#apLiveAnnPins');
@@ -1671,7 +1675,7 @@ function _renderCdpAnnotateLayer() {
   const batchBar = root.querySelector('#apLiveAnnBatch');
   const batchCount = root.querySelector('#apLiveAnnBatchCount');
   if (batchBar) batchBar.hidden = savedCount === 0;
-  if (batchCount) batchCount.textContent = `已标 ${savedCount} 处`;
+  if (batchCount) batchCount.textContent = annotationCount(savedCount);
 
   const composer = root.querySelector('#apLiveAnnComposer');
   const active = _apLiveAnnPins.find(p => p.id === _apLiveAnnActivePinId);
@@ -1919,7 +1923,7 @@ async function toggleBrowserAnnotate(forceVal) {
   const curUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
   const next = typeof forceVal === 'boolean' ? forceVal : !_apLiveAnnActive;
   if (next && !curUrl) {
-    toast('请先打开一个网页再开启批注');
+    toast(browserUiText('请先打开一个网页再开启批注'));
     return false;
   }
   if (isNativeMode) {
@@ -2197,7 +2201,7 @@ async function openBrowserLiveMenu(kind, triggerEl) {
     </button>`;
     const extOpt = `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-engine="ext">
         <i class="ap-opt-dot ${_apExtState?.connected ? 'dot-ok' : 'dot-off'}"></i>
-        <span>本机 Chrome 扩展 (专属标签组)</span>
+        <span>${browserUiText('本机')} Chrome 扩展 (专属标签组)</span>
       </button>`;
     const nativeOpt = isNativeBrowserCapable()
       ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-slot="__native__">
@@ -2790,7 +2794,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
     const extGrpBtn = e.target.closest?.('[data-ext-group]');
     if (extGrpBtn) {
-      _apExtActiveGroup = extGrpBtn.dataset.extGroup || '个人';
+      _apExtActiveGroup = extGrpBtn.dataset.extGroup || browserUiText('个人');
       renderBrowserLiveView();
       return;
     }

@@ -12,6 +12,15 @@ struct RelayPairingTests {
         let node = "Ab_c-123Ab_c-123"
         let base = prefix + node
 
+        let cn = "https://veeco-test.oneday.xin"
+        precondition(RelayEndpoint.region(for: base) == "US")
+        precondition(RelayEndpoint.region(for: cn + "/t/" + node) == "CN")
+        let masked = RelayEndpoint.displayError("Failed to connect to " + cn + "/t/" + node)
+        precondition(masked.contains("CN") && !masked.contains("oneday.xin") && !masked.contains(node))
+        precondition(RelayEndpoint.displayError("Invalid code") == "Invalid code")
+        precondition(RelayEndpoint.isInvalid(cn))
+        precondition(!RelayEndpoint.isInvalid(cn + "/t/" + node))
+        precondition(RelayEndpoint.region(for: cn + ".example.org/t/" + node) == nil)
         for length in [15, 16, 64, 65] {
             let address = prefix + String(repeating: "a", count: length)
             precondition(RelayEndpoint.isInvalid(address) == !(16...64).contains(length))
