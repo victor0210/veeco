@@ -157,12 +157,13 @@ def run_verify(out_dir: Path | None = None) -> None:
                     metas,
                     projSublineCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-body > .bot-row-proj').length,
                     inlineProjCount: document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj').length,
+                    visibleInlineProjCount: Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-top-line > .bot-row-proj')).filter(el => getComputedStyle(el).display !== 'none').length,
                   };
                 }""")
                 assert rail_info["count"] == 1, f"Expected parallel branch nested under live translation, got {rail_info}"
                 assert rail_info["titles"] == ["live translation"], rail_info
                 assert rail_info["projSublineCount"] == 0, rail_info
-                assert rail_info["inlineProjCount"] >= 1, rail_info
+                assert rail_info["inlineProjCount"] >= 1 and rail_info["visibleInlineProjCount"] == 0, rail_info
                 assert not any("L1" in m or "L2" in m or "L3" in m for m in rail_info["metas"]), rail_info
                 assert page.locator(".bot-dispatch-tier-tag").count() == 0, "Dispatch tier tag must not appear in DAG view"
                 dag_header_txt = page.evaluate("() => ((document.getElementById('desktopTitlebar')?.innerText || '') + ' ' + (document.querySelector('.bot-node-status-bar')?.innerText || ''))")

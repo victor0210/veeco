@@ -914,21 +914,8 @@ def extract_structured_options_from_reply(reply_text: str, *, intent: str = "") 
     return []
 
 
-def check_multi_option_offer_ambiguity(
-    state: dict[str, Any],
-    *,
-    user_text: str,
-    topic_delta: dict[str, Any] | None,
-    locked_line: str,
-    scope,
-    now_ts: int,
-    draft_summary: str = "",
-) -> str | None:
-    """Deterministic host disambiguation guard (`CRITICAL-1.2` & `P0-3` — zero keyword lists).
-
-    Returns a clarification prompt string if an active `len(options) >= 2` OpenOffer is unresolved,
-    or `None` if unambiguous.
-    """
+def pending_multi_option(state, *, locked_line, scope, now_ts):
+    """Use the same live, binding-checked offer for ambiguity and for a chosen label."""
     offers = state.get("open_offers") or {}
     pending_multi: list[dict[str, Any]] = []
     for off in offers.values():
@@ -948,9 +935,27 @@ def check_multi_option_offer_ambiguity(
         if isinstance(opts, list) and len(opts) >= 2:
             pending_multi.append(off)
 
-    if not pending_multi:
+    return max(pending_multi, key=lambda item: int(item.get("created_at") or 0), default=None)
+
+
+def check_multi_option_offer_ambiguity(
+    state: dict[str, Any],
+    *,
+    user_text: str,
+    topic_delta: dict[str, Any] | None,
+    locked_line: str,
+    scope,
+    now_ts: int,
+    draft_summary: str = "",
+) -> str | None:
+    """Deterministic host disambiguation guard (`CRITICAL-1.2` & `P0-3` — zero keyword lists).
+
+    Returns a clarification prompt string if an active `len(options) >= 2` OpenOffer is unresolved,
+    or `None` if unambiguous.
+    """
+    latest_off = pending_multi_option(state, locked_line=locked_line, scope=scope, now_ts=now_ts)
+    if not latest_off:
         return None
-    latest_off = max(pending_multi, key=lambda item: int(item.get("created_at") or 0))
     opts = latest_off["options"]
     opt_summary = " / ".join(f"{op.get('idx', i + 1)}. {op.get('label', '')}" for i, op in enumerate(opts[:5]))
 

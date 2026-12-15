@@ -216,3 +216,48 @@ test('explicit escalation and pending onboarding both go through secretary chat'
   assert.equal(calls[1].endpoint, '/api/agent/chat');
   assert.equal(calls[1].body.attachment_ids[0], 'first-image');
 });
+
+test('a revised draft has one action card per conversation and keeps every reply', () => {
+  const { ctx } = chat();
+  const card = { kind: 'candidate', id: 'draft' };
+  const revision = { ...card, draft_revision: true };
+  const other = { kind: 'candidate', id: 'other' };
+  const messages = [[card, other], [revision], [revision]].map((cards, i) =>
+    ({ role: 'assistant', content: 'turn '+i, cards }));
+  const before = JSON.stringify(messages);
+  const view = ctx._botLatestDraftCards(messages);
+  assert.deepEqual(view.map(m => m.content), ['turn 0', 'turn 1', 'turn 2']);
+  assert.deepEqual(view.map(m => m.cards), [[other], [], [revision]]);
+  assert.equal(JSON.stringify(messages), before);
+  assert.deepEqual(ctx._botLatestDraftCards(messages.slice(0, 1))[0].cards, [card, other]);
+});
+
+test('one pending action per task leaves all turns and unrelated cards intact', () => {
+  const { ctx } = chat();
+  ctx.data = { tasks: [{ id: 'blocked', status: 'blocked' }, { id: 'other', status: 'running' }] };
+  const original = { kind: 'task', id: 'blocked' };
+  const other = { kind: 'task', id: 'other' };
+  const latest = { ...original, passive: true };
+  const messages = [[original, other], [{ ...original, kind: 'bot_task', attention: 'agent_question' }], [latest, other]]
+    .map((cards, i) => ({ role: 'assistant', content: String(i), cards }));
+  const view = ctx._botLatestDraftCards(messages);
+  assert.deepEqual(view.map(m => m.content), ['0','1','2']);
+  assert.deepEqual(view.map(m => m.cards), [[other], [], [latest, other]]);
+  assert.equal(messages[0].cards.length, 2);
+});
+
+test('new Bot work keeps the explicitly selected or saved composer engine', async () => {
+  for (const key of ['turn', 'quickRule', 'fallback']) {
+    const { ctx, calls, submitBot } = chat();
+    ctx.resolveBotComposerExec = () => ({ agent: 'antigravity', [key]: {},
+      params: {model: 'gemini-pro-orchestrator-neon', effort: 'high'} });
+    ctx.compactClientModelParams = x => x;
+    ctx.hasEnabledCliAgent = () => true;
+    await submitBot('Test the selected model');
+    const payload = calls.find(c => c.endpoint === '/api/agent/chat').body;
+    assert.equal(payload.inherit_project_exec, key === 'fallback');
+    assert.equal(payload.cli_agent, 'antigravity');
+    assert.equal(payload.model_params.model, 'gemini-pro-orchestrator-neon');
+    assert.equal(payload.model_params.effort, 'high');
+  }
+});

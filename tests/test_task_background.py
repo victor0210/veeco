@@ -48,6 +48,68 @@ class BackgroundActivityTests(unittest.TestCase):
             return obj
         return next(t for t in obj["tasks"] if t["id"] == self.tid)
 
+    def test_active_report_beyond_file_limit_agrees_with_workspace_and_recall(self):
+        from workbench import bot_hub, secretary_pulse, secretary_scope, task_recall
+        bulk = self.file.parent / "a-data"
+        bulk.mkdir()
+        for i in range(110):
+            (bulk / str(i)).write_text("output")
+        live = self.file.parent / "z-job" / "monitor" / "progress.json"
+        live.parent.mkdir(parents=True)
+        live.write_text(json.dumps(dict(status="running", heartbeat_at=now(), qualified=12, target=50)))
+        with self.store.tx() as db:
+            indexed = artifacts.scan_and_sync_artifacts(db, self.store.root, "personal", self.tid)
+            self.assertEqual(len(indexed), artifacts.MAX_SCAN_FILES)
+            thread = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
+            scope = secretary_scope.TurnScope.capture(db,thread,"probe","")
+            entries,_ = task_recall.recall(db,scope,[],"后台进度",self.store.root)
+            self.assertEqual(entries[self.tid]["状态"],"监控中")
+            self.assertEqual(entries[self.tid]["进度"],"12/50")
+            result = secretary_pulse.execute_workspace_pulse(db, text="", store_root=self.store.root,
+                request=secretary_pulse.WorkspaceRequest(("running","deliverables")))
+            self.assertIn("监控中",result["summary_md"])
+            self.assertNotIn("暂无进行中",result["summary_md"])
+            self.assertEqual([c["props"]["id"] for c in result["cards"]], [self.tid])
+            other = secretary_pulse.execute_workspace_pulse(db, text="", line="other", store_root=self.store.root,
+                request=secretary_pulse.WorkspaceRequest(("running",)))
+            self.assertNotIn("监控中",other["summary_md"])
+        self.assertEqual(self.task()["background_activity"]["completed"],12)
+        live.write_text(json.dumps(dict(status="failed", heartbeat_at=now())))
+        self.assertNotIn("background_activity",self.task())
+
+    def test_followup_does_not_hide_an_unindexed_worker_or_multiply_its_monitor(self):
+        from workbench import store as jobs
+        with self.store.tx() as db:
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (self.tid,))
+            jobs.event(db,self.tid,"turn_user","{}")
+            db.execute("UPDATE events SET created=? WHERE task=? AND kind='turn_user'",(now()-12,self.tid))
+        batch = self.file.parent / "batch"
+        (batch / "monitor").mkdir(parents=True)
+        paths = [batch/"progress.json", batch/"monitor"/"progress.json"]
+        for file in paths:
+            file.write_text(json.dumps(dict(status="running",monitor_pid=211,qualified=33,target=89,heartbeat_at=now())))
+        current = self.task()
+        self.assertEqual(current["status"], "running")
+        self.assertEqual(len(current["background_reports"]), 1)
+        activity = current["background_activity"]
+        self.assertGreater(activity["updated_at"],current["background_instruction_at"])
+        self.assertNotIn("monitor_pid",activity)
+        self.assertEqual(activity["completed"],33)
+        from workbench import task_background, secretary_pulse
+        with self.store.read() as db:
+            evidence = task_background.task_evidence(db, self.store.root)[self.tid]
+            self.assertEqual(evidence["turn_status"], "running")
+            self.assertEqual(evidence["进度"], "33/89")
+            view = secretary_pulse.execute_workspace_pulse(db, text="", store_root=self.store.root,
+                request=secretary_pulse.WorkspaceRequest(("running",)))
+            self.assertEqual(len(view["cards"]),1)
+        for state, stamp, label in [("running",now()-130,"stale"), ("failed",now(),"failed")]:
+            for file in paths:
+                file.write_text(json.dumps(dict(status=state,heartbeat_at=stamp,monitor_pid=211)))
+            report=self.task(etag=self.etag)
+            self.assertNotIn("background_activity",report)
+            self.assertEqual(report["background_reports"][0]["state"],label)
+
     def test_heartbeat_refresh_termination_and_scope(self):
         old = self.task()
         self.assertNotIn("background_activity", old)
@@ -104,15 +166,17 @@ class BackgroundActivityTests(unittest.TestCase):
             self.file.write_text('{"status":"failed"}')
             self.assertNotIn(mat["id"], archived_ids())
 
-    def test_recurring_schedule_pause(self):
+    def test_recurring_schedule_never_appears_as_background_activity(self):
         with self.store.tx() as db:
             schedules.mutate(db, "create", dict(line="personal", title="每小时检查", instructions="检查",
                              session_kind="task", session_id=self.tid, repeat_kind="hourly"))
-        bg = self.task()["background_activity"]
-        self.assertGreater(bg["next_run_at"], 0)
-        with self.store.tx() as db:
-            db.execute("UPDATE schedules SET status='paused' WHERE id=?", (bg["schedule_id"],))
         self.assertNotIn("background_activity", self.task())
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT status FROM schedules WHERE session_id=?", (self.tid,)).fetchone()[0], "active")
+        self.file.write_text(json.dumps(dict(status="running",heartbeat_at=now())))
+        activity=self.task()["background_activity"]
+        self.assertNotIn("schedule_id",activity)
+        self.assertEqual(activity["artifact_id"],self.aid)
 
     @unittest.skipUnless(hasattr(os, "killpg"), "POSIX process groups")
     def test_live_child_after_leader_exits(self):

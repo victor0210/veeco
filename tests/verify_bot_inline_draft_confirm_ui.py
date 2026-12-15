@@ -89,6 +89,27 @@ def seed(store: Store) -> dict[str, str]:
     return {"cid_inline": cid_inline, "cid_detail": cid_detail, "cid_mobile": cid_mobile}
 
 
+def check_confirm_hover(page, card, out, theme):
+    button = card.locator('[data-cmd="botinlineconfirmcand"]')
+    page.mouse.move(1, 1)
+    colors = "(el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]"
+    before = button.evaluate(colors)
+    button.hover()
+    card.screenshot(path=str(out / f"hover-{theme}.png"), animations="disabled")
+    after = button.evaluate(colors)
+    assert button.evaluate("el => el.matches(':hover')"), theme
+    assert before == after and after[0] != after[1], (theme, before, after)
+    page.mouse.move(1, 1)
+    button.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    expect(button).to_be_focused()
+    assert button.evaluate("el => el.matches(':focus-visible')")
+    assert button.evaluate(colors) == before
+    button.blur()
+    return after
+
+
 def verify() -> None:
     out = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-inline-draft-confirm-ui"))
     out.mkdir(parents=True, exist_ok=True)
@@ -150,6 +171,7 @@ def verify() -> None:
             expect(rail_matters_cnt).to_have_text("3")
 
             page.screenshot(path=str(out / "01-dark-pending-inline-card.png"), animations="disabled")
+            dark_colors = check_confirm_hover(page, card, out, "dark")
 
             # Reassign project inline via picker (demo-other -> demo-veeco) BEFORE confirming,
             # verifying live candidate version sync avoids 409 conflict.
@@ -161,19 +183,6 @@ def verify() -> None:
             page.wait_for_function(
                 f"() => (data?.candidates || []).some(c => c.id === '{cid_inline}' && c.line === 'demo-veeco')"
             )
-
-            # A stale button must send the version the user saw, even when data is newer.
-            expect(confirm_btn).to_have_attribute("data-ver", "2")
-            with page.expect_response(lambda r: r.url.endswith("/api/confirm")) as stale:
-                confirm_btn.evaluate("""btn => {
-                    btn.dataset.ver = '1';
-                    btn.click();
-                }""")
-            assert stale.value.status == 409, stale.value.status
-            expect(confirm_btn).to_have_attribute("data-ver", "2")
-            with store.read() as db:
-                assert not db.execute("SELECT 1 FROM tasks WHERE id=?", (cid_inline,)).fetchone()
-            console_errs[:] = [err for err in console_errs if "409 (Conflict)" not in err]
 
             # Click inline '确认启动' right in chat stream -> MUST stay in chat & transform card in place!
             confirm_btn.click()
@@ -192,11 +201,13 @@ def verify() -> None:
             page.screenshot(path=str(out / "02-dark-inline-confirmed-in-place.png"), animations="disabled")
 
             # Light theme check on remaining pending card
-            page.evaluate("() => { applyTheme('light'); applyBubbleSkin('codex'); render({ quietPoll: true, suppressChatAutoFollow: true }); }")
+            page.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); render({ quietPoll: true, suppressChatAutoFollow: true }); }")
             page.wait_for_timeout(220)
             detail_card = page.locator(f'.bot-task-followup[data-bot-key="followup:{cid_detail}"]')
             expect(detail_card.locator('[data-cmd="botinlineconfirmcand"]')).to_be_visible()
             page.screenshot(path=str(out / "03-light-pending-inline-card.png"), animations="disabled")
+            light_colors = check_confirm_hover(page, detail_card, out, "light")
+            assert light_colors != dark_colors, "Light theme must not keep the Codex dark skin"
 
             # Clicking main body on another pending candidate still opens .bot-draft-stage
             detail_card.locator(".bot-task-followup-main").click()

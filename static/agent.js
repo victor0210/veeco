@@ -823,7 +823,7 @@ function renderStandardAgentComposerHtml(opts = {}){
   const projDef=(curLine&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(curLine):null;
   const isTempOverride=Boolean(projDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curExecAgent,curExecParams,projDef.agent,projDef.params));
   const execPickerTitle=botExecKey
-    ?(resolvedExec.turn?'模型 · 当前对话':(resolvedExec.quickRule?'模型 · Bot 快答':(resolvedExec.saved?'模型 · Bot 默认':'模型 · 跟随工作台')))
+    ?(resolvedExec.turn?'模型 · 当前对话':(resolvedExec.quickRule?'模型 · Bot 执行默认':(resolvedExec.saved?'模型 · Bot 默认':'模型 · 跟随工作台')))
     :projDef
     ?(isTempOverride
       ?`本次临时切换（${projDef.lineName} 默认：${typeof formatExecCascadeTrigger==='function'?formatExecCascadeTrigger(projDef.agent,projDef.params,{compact:true}).label:projDef.agent}）`
@@ -1596,7 +1596,7 @@ function sessionView(){
     const atts=renderOfficeAttachments(candidate.attachments);
     const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
     const candFootbarHtml=typeof renderChatBranchFootbar==='function'
-      ?renderChatBranchFootbar({lineId:candidate.line||'',variant:'candidate'})
+      ?renderChatBranchFootbar({lineId:candidate.line||'',task:candidate,variant:'candidate'})
       :'';
     return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
       <div class="topbar-left">
@@ -2286,6 +2286,23 @@ function sessionView(){
     return data.lines.find(l=>l&&l.id===lid)||null;
   }
 
+  function _isCodeDevTask(task,detail){
+    if(!task||typeof task!=='object')return false;
+    const flow=String(task.flow||detail?.flow||'').trim().toLowerCase();
+    if(flow==='build')return true;
+    const sem=String(task.semantic_kind||detail?.semantic_kind||'').trim().toLowerCase();
+    if(sem==='build')return true;
+    if(Number(task.changed_files_count||detail?.changed_files_count||0)>0)return true;
+    if(Array.isArray(detail?.turn_changes)&&detail.turn_changes.some(tc=>Number(tc?.files_count||0)>0))return true;
+    return false;
+  }
+
+  function _hasIsolatedWorktree(task,detail,activeSub,cached){
+    const sub=String(activeSub||cached?.active_subrepo||'').trim();
+    if(sub)return true;
+    return Boolean(String(task?.worktree_path||task?.worktree||detail?.worktree_path||detail?.worktree||'').trim());
+  }
+
   function _isDarkSurface(anchor){
     if(typeof document==='undefined')return false;
     if(document.documentElement.getAttribute('data-theme')==='dark')return true;
@@ -2319,15 +2336,24 @@ function sessionView(){
     const branch=(info&&info.is_git)?String(info.branch||''):(!activeSub?String(ctx?.git_branch||''):'');
     const parts=[];
     if(activeSub){
-      parts.push(`Worktree：${subLabel}`);
+      parts.push(`隔离工作区（Worktree）：${subLabel}`);
     }
     if(branch){
-      const tag=info?.unborn?'（尚未建立首次提交）':(info?.detached?'（游离 HEAD）':'');
-      parts.push(`Git 分支：${branch}${tag}`);
+      if(info?.unborn){
+        parts.push(`Git 分支：${branch}（共享工作区）`);
+        if(nestedCount>0){
+          parts.push(`未启用独立 Worktree 隔离，当前根目录尚无提交记录，下拉面板可切换 ${nestedCount} 个可用 Worktree`);
+        }else{
+          parts.push('未启用独立 Worktree 隔离，当前目录尚无提交记录，仅统计已暂存改动');
+        }
+      }else{
+        const tag=info?.detached?'（游离 HEAD）':'';
+        parts.push(`Git 分支：${branch}${tag}`);
+      }
     }else if(nestedCount>0){
-      parts.push(`多仓工作区：检测到 ${nestedCount} 个嵌套 Worktree`);
+      parts.push(`工作区状态：共享工作区（未启用独立 Worktree 隔离，当前根目录非 Git 仓库，下拉面板可切换 ${nestedCount} 个可用 Worktree）`);
     }
-    if(info?.is_git){
+    if(info?.is_git&&!info?.unborn){
       parts.push(_formatDirtyBreakdown(info));
       if(info.upstream){
         const sync=[];
@@ -2336,21 +2362,20 @@ function sessionView(){
         parts.push(sync.length?`上游 ${info.upstream}（${sync.join(' / ')}）`:`已与 ${info.upstream} 同步`);
       }
     }
-    if(!activeSub&&nestedCount>0&&branch){
-      parts.push(`检测到 ${nestedCount} 个嵌套 Worktree，可在弹窗切换查看`);
+    if(!activeSub&&nestedCount>0&&branch&&!info?.unborn){
+      parts.push(`当前位于共享工作区根目录（未启用独立 Worktree 隔离），下拉面板可切换 ${nestedCount} 个可用 Worktree`);
     }
     const gm=ctx?.git_mode||'direct';
     if(gm==='readonly')parts.push('仅只读访问');
     else if(gm==='serial')parts.push('串行保护模式');
     if(lineObj?.name)parts.push(`项目：${lineObj.name}`);
     parts.push(nestedCount>0?'点击切换 Worktree 或分支':'点击查看或切换分支');
-    return parts.join('\n');
+    return parts.join('；');
   }
 
   function _branchBtnInnerHtml(branchName,info,gitMode,opts={}){
     const activeSub=String(info?.active_subrepo||'').trim();
     const subShort=String(info?.active_subrepo_name||info?.active_subrepo_label||'').trim();
-    const nestedCount=Number(info?.nested_count||0);
     const isGit=info?Boolean(info.is_git):Boolean(branchName);
     const isDirty=Boolean(info?.dirty);
     const isUnborn=Boolean(info?.unborn);
@@ -2371,22 +2396,15 @@ function sessionView(){
         +`<span class="ap-branch-caret" aria-hidden="true">${caretIco}</span>`;
     }
     if(!isGit||!branchName){
-      const wtTag=nestedCount>0?`${nestedCount} Worktree`:'Worktree';
       return `<span class="ap-branch-ico" aria-hidden="true">${brIco}</span>`
-        +`<span class="ap-branch-name truncate">${esc(wtTag)}</span>`
+        +`<span class="ap-branch-name truncate">共享工作区</span>`
         +(modeBadge?`<span class="ap-branch-mode">${esc(modeBadge)}</span>`:'')
         +`<span class="ap-branch-caret" aria-hidden="true">${caretIco}</span>`;
     }
-    const wtBadge=nestedCount>0
-      ?(opts.hideModeBadge
-        ?(isUnborn?`<span class="ap-branch-mode is-wt">${nestedCount} wt</span>`:'')
-        :`<span class="ap-branch-mode is-wt" aria-label="检测到 ${nestedCount} 个嵌套 Worktree">${nestedCount} Worktree</span>`)
-      :'';
     return `<span class="ap-branch-ico" aria-hidden="true">${brIco}</span>`
       +`<span class="ap-branch-name truncate">${esc(branchName)}</span>`
       +(isDirty?'<span class="ap-branch-dirty" aria-label="存在未提交改动">*</span>':'')
-      +(isUnborn?'<span class="ap-branch-mode" aria-label="尚未建立首次提交">未初始化</span>':'')
-      +wtBadge
+      +(isUnborn?'<span class="ap-branch-mode" aria-label="共享工作区（未启用独立 Worktree 隔离，当前根目录尚无提交记录）">共享工作区</span>':'')
       +(ahead>0?`<span class="ap-branch-sync" aria-label="领先远端 ${ahead} 个提交">↑${ahead}</span>`:'')
       +(behind>0?`<span class="ap-branch-sync" aria-label="落后远端 ${behind} 个提交">↓${behind}</span>`:'')
       +(modeBadge?`<span class="ap-branch-mode">${esc(modeBadge)}</span>`:'')
@@ -2445,8 +2463,14 @@ function sessionView(){
     const hasDisplayable=Boolean((info.is_git&&info.branch)||nestedCount>0);
     const btns=document.querySelectorAll(`[data-git-branch-trigger="1"][data-git-line="${CSS.escape(lineId)}"]`);
     for(const btn of btns){
-      if(!hasDisplayable){
+      const requireIsolationHidden=btn.dataset.gitRequireIsolation==='1'&&!activeSub;
+      if(!hasDisplayable||requireIsolationHidden){
         const bar=btn.closest('.ap-chat-footbar');
+        if(bar){
+          for(const d of bar.querySelectorAll(`[data-git-diff-trigger="1"][data-git-line="${CSS.escape(lineId)}"]`)){
+            d.remove();
+          }
+        }
         btn.remove();
         if(bar&&!bar.querySelector('.ap-footbar-left')?.children.length&&!bar.querySelector('.ap-footbar-right')?.children.length){
           bar.remove();
@@ -2454,11 +2478,15 @@ function sessionView(){
         continue;
       }
       const hideModeBadge=btn.dataset.gitInline==='1';
+      const tip=_buildBranchTooltip(lineObj,ctx,info);
       btn.classList.toggle('is-dirty',Boolean(info.is_git&&info.dirty));
       btn.classList.toggle('is-readonly',gitMode==='readonly');
       btn.classList.toggle('is-subrepo',Boolean(activeSub));
       btn.dataset.gitSubrepo=activeSub;
-      btn.title=_buildBranchTooltip(lineObj,ctx,info);
+      btn.dataset.tip=tip;
+      btn.dataset.tipPos='top';
+      btn.dataset.tipWrap='1';
+      if(btn.hasAttribute('title'))btn.title=tip;
       btn.innerHTML=_branchBtnInnerHtml(info.is_git?info.branch:'',info,gitMode,{hideModeBadge});
     }
     const diffBtns=document.querySelectorAll(`[data-git-diff-trigger="1"][data-git-line="${CSS.escape(lineId)}"]`);
@@ -2575,6 +2603,7 @@ function sessionView(){
   function renderChatBranchTrigger(opts={}){
     const lineId=String(opts.lineId||'').trim();
     const inline=Boolean(opts.inline);
+    const requireIsolation=Boolean(opts.requireIsolation);
     const lineObj=lineId?_findLineObj(lineId):null;
     const ctx=lineObj?.context||{};
     const activeSub=getSelectedGitSubrepo(lineId);
@@ -2598,7 +2627,7 @@ function sessionView(){
     if(typeof window!=='undefined'){
       Promise.resolve().then(()=>ensureLineGitStatus(lineId,{includeBranches:false}));
     }
-    return `<button type="button" class="ap-branch-btn${inline?' is-inline':''}${isDirty?' is-dirty':''}${gitMode==='readonly'?' is-readonly':''}${activeSub?' is-subrepo':''}" data-git-branch-trigger="1" data-git-line="${esc(lineId)}" data-git-subrepo="${esc(activeSub)}"${inline?' data-git-inline="1"':''} aria-haspopup="dialog" aria-expanded="false" title="${esc(tip)}">${_branchBtnInnerHtml(branchName,cached,gitMode,{hideModeBadge:inline})}</button>`;
+    return `<button type="button" class="ap-branch-btn${inline?' is-inline':''}${isDirty?' is-dirty':''}${gitMode==='readonly'?' is-readonly':''}${activeSub?' is-subrepo':''}" data-git-branch-trigger="1" data-git-line="${esc(lineId)}" data-git-subrepo="${esc(activeSub)}"${inline?' data-git-inline="1"':''}${requireIsolation?' data-git-require-isolation="1"':''} aria-haspopup="dialog" aria-expanded="false" data-tip="${esc(tip)}" data-tip-pos="top" data-tip-wrap="1" title="${esc(tip)}">${_branchBtnInnerHtml(branchName,cached,gitMode,{hideModeBadge:inline})}</button>`;
   }
 
   function renderChatBranchFootbar(opts={}){
@@ -2607,7 +2636,13 @@ function sessionView(){
     const activeSub=getSelectedGitSubrepo(lineId);
     const cachedEntry=_gitCache.get(lineId);
     const cached=(cachedEntry&&cachedEntry.subrepo===activeSub)?cachedEntry.data:null;
-    const branchBtnHtml=renderChatBranchTrigger({lineId,inline:false});
+    const task=opts.task||null;
+    const detail=opts.detail||null;
+    const isCodeTask=!task||_isCodeDevTask(task,detail);
+    const hasIsolatedWt=_hasIsolatedWorktree(task,detail,activeSub,cached);
+    const showBranchBar=isCodeTask||hasIsolatedWt;
+    const requireIsolation=Boolean(task&&!isCodeTask);
+    const branchBtnHtml=showBranchBar?renderChatBranchTrigger({lineId,inline:false,requireIsolation}):'';
     const diffInnerHtml=branchBtnHtml?_branchDiffBtnInnerHtml(cached):'';
     const diffBtnHtml=(branchBtnHtml&&lineId)
       ?`<button type="button" class="ap-branch-diff-btn" data-git-diff-trigger="1" data-git-line="${esc(lineId)}" data-git-subrepo="${esc(activeSub)}" data-cmd="openlinegitdiff" data-key="${esc(lineId)}" title="${esc(_buildBranchDiffTooltip(cached))}" aria-label="查看当前分支未提交代码变更"${diffInnerHtml?'':' hidden'}>${diffInnerHtml}</button>`
@@ -2716,8 +2751,8 @@ function sessionView(){
     const headParts=[];
     if(activeSub&&git?.active_subrepo_group)headParts.push(git.active_subrepo_group);
     if(!activeSub&&nestedCount>0&&(!git?.is_git||git?.unborn)){
-      headParts.push(git?.is_git?'根目录未初始化':'多仓工作区');
-      headParts.push(`检测到 ${nestedCount} 个嵌套 Worktree`);
+      headParts.push(git?.is_git?'共享工作区（根目录尚无提交）':'多仓共享工作区');
+      headParts.push(`共 ${nestedCount} 个 Worktree`);
     }else{
       if(headSubBase)headParts.push(headSubBase);
       if(diffStatText)headParts.push(diffStatText);
@@ -2781,9 +2816,11 @@ function sessionView(){
         if(showRootRow&&(!lowQ||rootSearchHay.includes(lowQ))){
           const isAct=!activeSub;
           const rootTag=git?.root_is_git
-            ?(git?.root_unborn?(rootBranch?`${rootBranch} · 未初始化`:'未初始化'):(rootBranch||'根目录'))
-            :'非 Git 目录';
-          const rTip=`工作区根目录：${ctx.root_path||lineObj?.name||''}`;
+            ?(git?.root_unborn?(rootBranch?`${rootBranch} · 共享工作区`:'共享工作区'):(rootBranch||'共享工作区'))
+            :'共享工作区';
+          const rTip=git?.root_unborn
+            ?`共享工作区根目录（未启用独立隔离 · 尚无提交记录）：${ctx.root_path||lineObj?.name||''}`
+            :`工作区根目录：${ctx.root_path||lineObj?.name||''}`;
           rows.push(`<button type="button" class="ap-git-branch-row is-subrepo${isAct?' is-current':''}${idx===hiIdx?' is-highlighted':''}" data-git-subrepo="" data-git-idx="${idx}" ${busy?'disabled':''} title="${esc(rTip)}">
             <span class="ap-git-row-ico" aria-hidden="true">${isAct?chkIco:fldIco}</span>
             <span class="ap-git-subrepo-main">
@@ -2862,7 +2899,7 @@ function sessionView(){
             :(!git?.is_git&&hasNested
               ?'根目录不是 Git 仓库，请切到「Worktree」选择子仓库'
               :(git?.unborn
-                ?(hasNested?'当前根目录尚未建立首次提交，可切到「Worktree」查看子仓库':'当前仓库尚未建立首次提交，暂无可切换分支')
+                ?(hasNested?'当前为共享工作区（根目录尚无提交记录），可切到「Worktree」切换隔离工作区':'当前为共享工作区（尚无提交记录），暂无可切换分支')
                 :'暂无本地分支'));
           rows.push(`<div class="ap-git-pop-empty">${emptyMsg}</div>`);
         }
@@ -3003,6 +3040,7 @@ function sessionView(){
     }
     if(typeof closeApPicker==='function')closeApPicker();
     closeGitBranchPopover();
+    if(typeof hideApActionTooltip==='function')hideApActionTooltip();
     const activeSub=getSelectedGitSubrepo(lineId);
     const cachedEntry=_gitCache.get(lineId);
     const cached=(cachedEntry&&cachedEntry.subrepo===activeSub)?cachedEntry.data:(cachedEntry?.data||null);

@@ -159,45 +159,6 @@ def main():
         server.socket=ctx.wrap_socket(server.socket,server_side=True)
     if not args.no_worker:
         providers.warmup_cli_models_async(store)
-        try:
-            from workbench import acp_client, agents as agents_mod, codex_client
-            avail_agents = agents_mod.available()
-            router_cwd = store.root / ".veeco_router_cwd"
-            if "antigravity" in avail_agents and acp_client.is_agy_acp_enabled():
-                agy_raw = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
-                agy_bin = agents_mod._resolve_binary(agy_raw)
-                if agy_bin:
-                    is_full = agents_mod.exec_mode() != "sandbox"
-                    acp_client.warmup_pool_async(
-                        agy_bin,
-                        full_local=is_full,
-                        work_dir=str(store.root),
-                    )
-                    router_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    acp_client.warmup_pool_async(
-                        agy_bin,
-                        full_local=False,
-                        work_dir=str(router_cwd),
-                        lanes=("quick",),
-                    )
-            if "codex" in avail_agents and codex_client.is_enabled():
-                cdx_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
-                cdx_bin = agents_mod._resolve_binary(cdx_raw)
-                if cdx_bin:
-                    cdx_model = ""
-                    try:
-                        with store.read() as _db_wm:
-                            cdx_model = providers.cli_agent_model("codex", db=_db_wm) or providers._codex_local_defaults().get("model", "")
-                    except Exception:
-                        cdx_model = ""
-                    codex_client.warmup_router_async(
-                        cdx_bin,
-                        base_dir=store.root,
-                        work_dir=str(router_cwd),
-                        explicit_model=cdx_model,
-                    )
-        except Exception:
-            pass
         _start_daemon("knowledge_sync", "workbench.knowledge", "sync_loop")
         _start_daemon("worker_dispatcher", "workbench.agents", "loop", kwargs_dict={"handle_release": True})
         _start_daemon("weekly_im", "workbench.application.im.weekly", "poll_loop")

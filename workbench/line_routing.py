@@ -3045,6 +3045,7 @@ def _score_bundle_and_decide(
             "score": round(sc, 2),
             "confidence": round(min(0.98, max(0.15, sc / denom)), 2),
             "reason": ev[0]["label"] if ev else "",
+            "signals": ev[:6],
         })
 
     def _enrich_candidates_for_picker(default_lid: str) -> list[dict[str, Any]]:
@@ -3111,6 +3112,11 @@ def _score_bundle_and_decide(
         "vision_used": vision_used,
         "semantic_used": semantic_used,
         "dispatch_mode": dispatch_mode,
+        "all_candidate_signals": {
+            lid: sorted(evidences[lid], key=lambda e: -float(e["score"]))[:8]
+            for lid, _ in ranked[:8]
+            if evidences.get(lid)
+        },
         "suggested_title": suggested_title,
         "suggested_flow": suggested_flow,
         "suggested_tier": suggested_tier,

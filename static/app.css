@@ -32258,8 +32258,14 @@ body.is-resizing-pane .bot-v4-rail.is-right-panel {
   color: var(--bot-ink);
   font-weight: 500;
 }
-.bot-recent-row:has(.bot-recent-pin-btn):is(:hover, :focus-within, .is-pinned) .bot-recent-item {
+.bot-recent-row:has(.bot-recent-pin-btn):is(:hover, :has(:focus-visible)) .bot-recent-item {
   padding-right: 30px;
+}
+.bot-recent-row:has(.bot-recent-pin-btn):is(:hover, :has(:focus-visible)) .bot-recent-age {
+  display: none;
+}
+.bot-recent-row:has(.bot-recent-pin-btn):is(:hover, :has(:focus-visible)) .bot-recent-meta:not(:has(.bot-recent-tag, .bot-recent-proj)) {
+  display: none;
 }
 .bot-recent-pin-btn {
   position: absolute;
@@ -32281,20 +32287,19 @@ body.is-resizing-pane .bot-v4-rail.is-right-panel {
   box-shadow: none;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .bot-recent-pin-btn .icon {
   width: 13px;
   height: 13px;
   stroke-width: 1.85;
 }
-.bot-recent-row:is(:hover, :focus-within) .bot-recent-pin-btn {
+.bot-recent-row:is(:hover, :has(:focus-visible)) .bot-recent-pin-btn {
   opacity: 0.85;
   pointer-events: auto;
+  transition: opacity 0.10s ease, background-color 0.12s ease, color 0.12s ease;
 }
 .bot-recent-pin-btn.is-pinned {
-  opacity: 0.72;
-  pointer-events: auto;
   color: var(--bot-ink-2);
 }
 .bot-recent-pin-btn:hover,
@@ -32361,6 +32366,12 @@ body.is-resizing-pane .bot-v4-rail.is-right-panel {
   white-space: nowrap;
   overflow: hidden;
 }
+.bot-recent-meta.is-hover-only {
+  display: none;
+}
+.bot-recent-row:is(:hover, :has(:focus-visible)) .bot-recent-meta.is-hover-only {
+  display: inline-flex;
+}
 .bot-recent-tag {
   flex: 0 0 auto;
   padding: 1px 5px;
@@ -32378,13 +32389,27 @@ body.is-resizing-pane .bot-v4-rail.is-right-panel {
   color: var(--bot-muted);
 }
 .bot-recent-proj {
+  display: none;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 72px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bot-hover);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--bot-muted);
+  font-size: 10px;
+  line-height: 1.3;
+  font-weight: 450;
+}
+.bot-recent-row:is(:hover, :has(:focus-visible)) .bot-recent-proj {
+  display: inline-block;
+}
+.bot-recent-item.is-active .bot-recent-proj {
+  background: var(--bot-active);
+  color: var(--bot-ink-2);
 }
 .bot-recent-age {
   flex: 0 0 auto;
@@ -33906,6 +33931,12 @@ html[data-theme="dark"] .bot-v4-tab.is-active {
   gap: 1px;
   cursor: default;
 }
+.bot-matter-row.has-tree.has-background {
+  padding-right: 8px;
+}
+.bot-matter-row.has-tree.has-background > button.task-background {
+  margin-left: 5px;
+}
 .bot-matter-main {
   display: flex;
   align-items: center;
@@ -33964,17 +33995,20 @@ html[data-theme="dark"] .bot-v4-tab.is-active {
   align-items: center;
 }
 .bot-matter-row.has-caret-slot.has-live-ico > .bot-matter-main.is-flat-main,
-.bot-matter-row.has-caret-slot.has-ok-dot > .bot-matter-main.is-flat-main {
+.bot-matter-row.has-caret-slot.has-ok-dot > .bot-matter-main.is-flat-main,
+.bot-matter-row.has-caret-slot.has-status-dot > .bot-matter-main.is-flat-main {
   gap: 3px;
 }
 .bot-matter-row.has-caret-slot {
   padding: 3.5px 8px 3.5px 25px;
   gap: 6px;
 }
-.bot-matter-row.has-live-ico {
+.bot-matter-row.has-live-ico,
+.bot-matter-row.has-status-dot {
   gap: 6px;
 }
-.bot-matter-row.has-caret-slot.has-live-ico {
+.bot-matter-row.has-caret-slot.has-live-ico,
+.bot-matter-row.has-caret-slot.has-status-dot {
   padding: 3.5px 8px 3.5px 2px;
   gap: 3px;
 }
@@ -34035,16 +34069,6 @@ html.is-win-unfocused .bot-v4-shell .a2ui-live-glyph * {
   color: var(--bot-row-active-ink);
   font-weight: 500;
 }
-.bot-matter-row.has-quick-verify {
-  gap: 5px;
-  padding-right: 5px;
-}
-.bot-matter-row.has-quick-verify > .bot-matter-main.is-flat-main {
-  padding: 0;
-  border-radius: 0;
-  align-items: center;
-  outline: none;
-}
 .bot-matter-row.has-proj-sub.has-quick-verify > .bot-matter-main.is-flat-main {
   align-items: flex-start;
 }
@@ -34069,18 +34093,21 @@ html.is-win-unfocused .bot-v4-shell .a2ui-live-glyph * {
   box-shadow: none;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
 }
 .bot-matter-row.has-quick-verify > .bot-row-pin-btn {
-  right: 29px;
+  right: 28px;
 }
-.bot-matter-row:is(:hover, :focus-within) > .bot-row-pin-btn {
-  opacity: 0.86;
+.bot-matter-row:is(:hover, :has(:focus-visible)) > .bot-row-pin-btn,
+.bot-matter-row:is(:hover, :has(:focus-visible)) > .bot-row-quick-verify {
+  opacity: 0.88;
   pointer-events: auto;
+  transition: opacity 0.10s ease, background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+.bot-matter-row:is(:hover, :has(:focus-visible)) > .bot-row-quick-verify.is-verify {
+  opacity: 0.96;
 }
 .bot-row-pin-btn.is-pinned {
-  opacity: 0.72;
-  pointer-events: auto;
   color: var(--bot-ink-2);
 }
 .bot-row-pin-btn:hover,
@@ -34111,28 +34138,49 @@ html.is-win-unfocused .bot-v4-shell .a2ui-live-glyph * {
 .bot-row-pin-btn.is-pinned:is(:hover, :focus-visible) .bot-pin-ico.is-pin-off {
   display: block;
 }
-.bot-matter-row:not(.has-tree):not(.has-quick-verify):is(:hover, :focus-within, .is-pinned) > .bot-matter-main.is-flat-main {
+.bot-matter-row:not(.has-background):not(.has-tree):not(.has-quick-verify):is(:hover, :has(:focus-visible)) > .bot-matter-main.is-flat-main {
   padding-right: 22px;
 }
-.bot-matter-row.has-tree:not(.has-quick-verify):is(:hover, :focus-within, .is-pinned) > .bot-matter-main {
+.bot-matter-row:not(.has-background).has-tree:not(.has-quick-verify):is(:hover, :has(:focus-visible)) > .bot-matter-main {
   padding-right: 26px;
 }
-.bot-matter-row.has-quick-verify:is(:hover, :focus-within, .is-pinned) > .bot-matter-main {
-  padding-right: 24px;
+.bot-matter-row:not(.has-background):not(.has-tree).has-quick-verify:is(:hover, :has(:focus-visible)) > .bot-matter-main.is-flat-main {
+  padding-right: 45px;
+}
+.bot-matter-row:not(.has-background).has-tree.has-quick-verify:is(:hover, :has(:focus-visible)) > .bot-matter-main {
+  padding-right: 49px;
+}
+.bot-matter-row.is-recent-done-row:is(:hover, :has(:focus-visible)) .bot-row-meta,
+.bot-matter-row.is-completed-row:is(:hover, :has(:focus-visible)) .bot-row-meta {
+  display: none;
 }
 @media (hover: none) {
-  .bot-matter-row.is-active > .bot-row-pin-btn {
-    opacity: 0.82;
+  .bot-matter-row.is-active > .bot-row-pin-btn,
+  .bot-matter-row.is-active > .bot-row-quick-verify {
+    opacity: 0.88;
     pointer-events: auto;
   }
-  .bot-matter-row.is-active:not(.has-tree):not(.has-quick-verify) > .bot-matter-main.is-flat-main {
+  .bot-matter-row.is-active:not(.has-background):not(.has-tree):not(.has-quick-verify) > .bot-matter-main.is-flat-main {
     padding-right: 22px;
   }
-  .bot-matter-row.is-active.has-tree:not(.has-quick-verify) > .bot-matter-main {
+  .bot-matter-row.is-active:not(.has-background).has-tree:not(.has-quick-verify) > .bot-matter-main {
     padding-right: 26px;
   }
-  .bot-matter-row.is-active.has-quick-verify > .bot-matter-main {
-    padding-right: 24px;
+  .bot-matter-row.is-active:not(.has-background):not(.has-tree).has-quick-verify > .bot-matter-main.is-flat-main {
+    padding-right: 45px;
+  }
+  .bot-matter-row.is-active:not(.has-background).has-tree.has-quick-verify > .bot-matter-main {
+    padding-right: 49px;
+  }
+  .bot-matter-row.has-background.is-active {
+    padding-right: 30px;
+  }
+  .bot-matter-row.has-background.has-quick-verify.is-active {
+    padding-right: 53px;
+  }
+  .bot-matter-row.is-recent-done-row.is-active .bot-row-meta,
+  .bot-matter-row.is-completed-row.is-active .bot-row-meta {
+    display: none;
   }
   .bot-recent-row:has(.bot-recent-item.is-active) .bot-recent-pin-btn {
     opacity: 0.82;
@@ -34141,8 +34189,21 @@ html.is-win-unfocused .bot-v4-shell .a2ui-live-glyph * {
   .bot-recent-row:has(.bot-recent-item.is-active):has(.bot-recent-pin-btn) .bot-recent-item {
     padding-right: 30px;
   }
+  .bot-recent-row:has(.bot-recent-item.is-active):has(.bot-recent-pin-btn) .bot-recent-age {
+    display: none;
+  }
+  .bot-recent-row:has(.bot-recent-item.is-active) .bot-recent-meta.is-hover-only {
+    display: inline-flex;
+  }
+  .bot-recent-row:has(.bot-recent-item.is-active) .bot-recent-proj {
+    display: inline-block;
+  }
 }
 .bot-row-quick-verify {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 21px;
   height: 21px;
   padding: 0;
@@ -34156,27 +34217,26 @@ html.is-win-unfocused .bot-v4-shell .a2ui-live-glyph * {
   flex-shrink: 0;
   cursor: pointer;
   outline: none;
-  opacity: 0.56;
-  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  opacity: 0;
+  pointer-events: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 .bot-row-quick-verify.is-verify {
-  opacity: 0.78;
-  border-color: var(--border);
-  background: var(--bg-card);
-  color: var(--ink-2);
+  color: var(--bot-ink-2);
 }
-.bot-matter-row:hover .bot-row-quick-verify,
-.bot-matter-row.is-active .bot-row-quick-verify,
 .bot-row-quick-verify:focus-visible {
   opacity: 1;
+  pointer-events: auto;
 }
-.bot-row-quick-verify:hover {
+.bot-row-quick-verify:hover,
+.bot-row-quick-verify:focus-visible {
   background: var(--ok-soft);
   border-color: var(--ok-border);
   color: var(--ok-ink);
+  opacity: 1;
 }
 .bot-row-quick-verify:active {
-  transform: scale(0.94);
+  transform: translateY(-50%) scale(0.94);
 }
 .bot-qv-ico {
   width: 12px;
@@ -34323,6 +34383,13 @@ html.is-win-unfocused .bg-st-ico.is-running {
 .bot-completed-grp.is-leading {
   margin-top: 2px;
 }
+.bot-v4-grp.is-pinned-grp + .bot-completed-grp,
+.bot-v4-grp.is-pinned-grp + .bot-v4-grp.is-headless,
+.bot-v4-grp.is-pinned-grp + .bot-v4-grp.is-muted-grp {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
 .bot-completed-timeline {
   gap: 0;
 }
@@ -34362,7 +34429,7 @@ html.is-win-unfocused .bg-st-ico.is-running {
   opacity: 0.72;
 }
 .bot-matter-row.is-completed-row .bot-row-proj {
-  opacity: 0.72;
+  opacity: 0.86;
 }
 .bot-matter-row.is-completed-row:hover {
   color: var(--bot-row-ink);
@@ -34554,11 +34621,11 @@ html.theme-dark .bot-v4-grp-head.is-recent-done.is-fallback-only .bot-v4-grp-cnt
   font-weight: 450;
 }
 .bot-matter-row.has-ok-dot {
-  padding: 4.5px 7px;
+  padding: 4.5px 8px;
   gap: 6px;
 }
 .bot-matter-row.has-caret-slot.has-ok-dot {
-  padding: 4.5px 7px 4.5px 2px;
+  padding: 4.5px 8px 4.5px 2px;
   gap: 3px;
 }
 .bot-row-ok-slot {
@@ -34592,6 +34659,21 @@ html.theme-dark .bot-v4-grp-head.is-recent-done.is-fallback-only .bot-v4-grp-cnt
 .bot-v4-grp.is-fallback-only .bot-row-ok-dot.is-seen {
   border-color: var(--bot-row-meta);
   opacity: 0.62;
+}
+.bot-row-status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bot-row-status-dot.is-verify,
+.bot-row-status-dot.is-warn {
+  background: var(--warn);
+  box-shadow: 0 0 0 2.5px var(--warn-soft);
+}
+.bot-row-status-dot.is-danger {
+  background: var(--danger);
+  box-shadow: 0 0 0 2.5px var(--danger-soft);
 }
 .bot-matter-row.is-recent-done-row:hover {
   background: rgba(5, 150, 105, 0.09);
@@ -34745,6 +34827,11 @@ html.theme-dark .bot-matter-row.is-recent-done-row.is-active,
 .bot-tree-stage-row.is-waiting {
   color: var(--bot-muted);
   font-weight: 400;
+}
+.bot-tree-stage-row.is-active {
+  background: var(--bot-active);
+  color: var(--bot-row-active-ink);
+  font-weight: 500;
 }
 .bot-tree-stage-row.is-danger .bot-row-glyph,
 .bot-tree-stage-row.is-danger .bot-row-meta {
@@ -35493,6 +35580,10 @@ button.bot-mini-btn.is-solid:hover {
   white-space: nowrap;
   cursor: pointer;
   transition: opacity 140ms ease, background 140ms ease;
+}
+.bot-task-followup-confirm:is(:hover, :focus-visible, :active) {
+  background: var(--bot-ink);
+  color: var(--bot-bg);
 }
 .bot-task-followup-confirm:is(:hover, :focus-visible):not(:disabled) {
   opacity: 0.88;
@@ -41692,7 +41783,9 @@ button.bot-cm-submit:hover:not(:disabled) {
   .bot-matter-row.has-caret-slot {
     padding: 5.5px 8px 5.5px 25px;
   }
-  .bot-matter-row.has-caret-slot.has-live-ico {
+  .bot-matter-row.has-caret-slot.has-live-ico,
+  .bot-matter-row.has-caret-slot.has-ok-dot,
+  .bot-matter-row.has-caret-slot.has-status-dot {
     padding: 5.5px 8px 5.5px 2px;
     gap: 3px;
   }
@@ -42417,14 +42510,14 @@ html[data-theme="dark"] .bot-v4-main .doc-table td,
 }
 
 .bot-row-top-line > .bot-row-proj {
-  display: inline-block;
+  display: none;
   flex-shrink: 0;
   max-width: 72px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bg-subtle);
+  background: var(--bot-hover);
   color: var(--bot-muted);
-  opacity: 0.82;
+  opacity: 0.9;
   font-size: 10px;
   line-height: 1.3;
   font-weight: 450;
@@ -42432,10 +42525,21 @@ html[data-theme="dark"] .bot-v4-main .doc-table td,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bot-matter-row:is(:hover, :has(:focus-visible)) .bot-row-top-line > .bot-row-proj {
+  display: inline-block;
+}
+.bot-matter-row.has-quick-verify .bot-row-top-line > .bot-row-proj {
+  max-width: 64px;
+}
 .bot-matter-row.is-active .bot-row-top-line > .bot-row-proj {
-  background: var(--bg-inset);
-  color: var(--ink-2);
-  opacity: 0.92;
+  background: var(--bot-active);
+  color: var(--bot-ink-2);
+  opacity: 0.95;
+}
+@media (hover: none) {
+  .bot-matter-row.is-active .bot-row-top-line > .bot-row-proj {
+    display: inline-block;
+  }
 }
 
 .bot-soft-line-chip {
@@ -50739,12 +50843,265 @@ button.task-background.is-compact {
   gap: 4px;
 }
 button.task-background:hover { text-decoration: underline; }
+button.task-background.is-alert {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+button.task-background.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 .task-background-action { font-weight: 400; }
-.bot-matter-row.has-background > .bot-row-pin-btn {
-  position: static;
-  transform: none;
-  flex: none;
+
+dialog#modal.art-modal:has(.task-progress) { width: min(540px, calc(100vw - 32px)); }
+dialog#modal:has(.task-progress) #modalBody { grid-template-columns: minmax(0, 1fr); }
+dialog#modal:has(.task-progress) .feedback:empty,
+.task-progress .progress-warning:empty { display: none; }
+.task-progress {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.progress-heading, .progress-amount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.progress-heading .pill-status { white-space: normal; min-width: 0; }
+.progress-heading .pill-run { background: var(--accent-soft); color: var(--accent-soft-ink); }
+.progress-heading > span:last-child { margin-left: auto; font-size: 12px; color: var(--ink-3); }
+.progress-amount { margin-top: 16px; justify-content: space-between; align-items: baseline; color: var(--ink-2); }
+.progress-amount strong { font-size: 26px; line-height: 1.25; letter-spacing: -.025em; color: var(--ink); }
+.task-progress progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+.task-progress progress::-webkit-progress-bar { background: var(--bg-inset); }
+.task-progress progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+.task-progress progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
+.task-progress dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 18px 0 0; }
+.task-progress dt { color: var(--ink-3); }
+.task-progress dd { margin: 0; color: var(--ink-2); }
+.task-progress section, .progress-raw { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 14px; }
+.task-progress ul { list-style: none; padding: 0; margin: 6px 0 0; max-height: min(24vh, 180px); overflow: auto; }
+.task-progress li { display: flex; gap: 8px; padding: 2px 0; color: var(--ink-2); }
+.task-progress li .icon { color: var(--ok); flex-shrink: 0; margin-top: 3px; }
+.progress-warning { margin-top: 10px; color: var(--warn); }
+.progress-raw { padding-top: 6px; }
+.progress-raw summary { color: var(--ink-3); font-size: 12.5px; }
+.progress-raw summary:hover { color: var(--ink); }
+.progress-raw .art-code-box { max-height: 32vh; }
+.task-progress .art-dl-link { background: var(--sb-primary-bg); border-color: transparent; color: var(--sb-primary-ink); }
+.task-progress .art-dl-link:hover { background: var(--sb-primary-hover); }
+@media (max-width: 760px) {
+  .task-progress .art-preview-acts-right { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .task-progress .art-preview-acts-right > * { min-height: 38px; justify-content: center; }
+  .progress-raw summary { padding: 10px 0; }
+}
+
+.bot-matter-row.has-background:is(:hover, :has(:focus-visible)) {
+  padding-right: 30px;
+}
+.bot-matter-row.has-background.has-quick-verify:is(:hover, :has(:focus-visible)) {
+  padding-right: 53px;
 }
 .bot-matter-row.has-background > button.bot-matter-main { padding-right: 0; }
 .bot-matter-row.has-background .bot-row-proj { max-width: 60px; }
 .session-workspace > button.task-background { align-self: center; margin: 6px auto; min-height: 32px; }
+
+/* A task owns its background progress, including while a new turn runs. */
+#botTaskPanel .bot-task-activity {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+#botTaskPanel .bot-task-activity.is-in-tree {
+  margin: 0;
+  padding: 0;
+  border-left: 0;
+}
+#botTaskPanel .bot-task-activity.is-standalone {
+  position: relative;
+  margin: 1px 0 3px 14px;
+  padding-left: 10px;
+}
+#botTaskPanel .bot-task-activity.is-standalone.has-caret-slot {
+  margin-left: 12px;
+  padding-left: 11px;
+}
+#botTaskPanel .bot-task-activity.is-standalone::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 11px;
+  width: 1px;
+  background: var(--bot-line-strong);
+  opacity: 0.72;
+  pointer-events: none;
+}
+#botTaskPanel .bot-task-activity.is-standalone::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 11px;
+  width: 8px;
+  height: 1px;
+  background: var(--bot-line-strong);
+  opacity: 0.72;
+  pointer-events: none;
+}
+#botTaskPanel .bot-activity-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 24px;
+  padding: 2.5px 8px 2.5px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bot-ink-2);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.08s ease, color 0.08s ease;
+}
+#botTaskPanel .bot-activity-toggle:hover {
+  background: var(--bot-hover);
+  color: var(--bot-row-active-ink);
+}
+#botTaskPanel .bot-activity-caret {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bot-ink-2);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+#botTaskPanel .bot-activity-caret.is-open .bot-chev-ico {
+  transform: rotate(90deg);
+}
+#botTaskPanel .bot-activity-glyph {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+#botTaskPanel .bot-activity-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+#botTaskPanel .bot-task-activity.is-alert .bot-activity-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 2.5px var(--warn-soft);
+}
+#botTaskPanel .bot-task-activity.is-failed .bot-activity-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 2.5px var(--danger-soft);
+}
+#botTaskPanel .bot-activity-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 450;
+}
+#botTaskPanel .bot-task-activity.is-alert .bot-activity-label {
+  color: var(--warn-ink);
+}
+#botTaskPanel .bot-task-activity.is-failed .bot-activity-label {
+  color: var(--danger);
+}
+#botTaskPanel .bot-activity-meta {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--bot-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#botTaskPanel .bot-activity-meta.is-alert {
+  color: var(--warn-ink);
+}
+#botTaskPanel .bot-task-activity.is-failed .bot-activity-meta.is-alert {
+  color: var(--danger);
+}
+#botTaskPanel .bot-activity-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 8px 4px 20px;
+}
+#botTaskPanel .bot-activity-detail {
+  width: 100%;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--bot-line);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--bot-ink-2);
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.08s ease, border-color 0.08s ease;
+}
+#botTaskPanel .bot-activity-detail:hover {
+  background: var(--bot-hover);
+  border-color: var(--bot-line-strong);
+}
+#botTaskPanel .bot-activity-detail-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+#botTaskPanel .bot-activity-detail strong {
+  font-weight: 550;
+  color: var(--accent-soft-ink);
+}
+#botTaskPanel .bot-activity-detail.is-stale strong {
+  color: var(--warn-ink);
+}
+#botTaskPanel .bot-activity-detail.is-failed strong {
+  color: var(--danger);
+}
+#botTaskPanel .bot-activity-detail-link {
+  font-size: 10.5px;
+  color: var(--bot-muted);
+  flex-shrink: 0;
+}
+#botTaskPanel .bot-activity-detail:hover .bot-activity-detail-link {
+  color: var(--bot-ink);
+}
+#botTaskPanel .bot-activity-detail small {
+  color: var(--bot-muted);
+  font-size: inherit;
+}

@@ -1579,6 +1579,7 @@ class ContextMemoryBenchmark543Tests(unittest.TestCase):
             if "prior_verified_inspect" in pre:
                 consumed_pre.add("prior_verified_inspect")
                 pvi = pre["prior_verified_inspect"]
+                ctx["prior_verified_inspect"] = pvi
                 pvi_line = str(pvi["line"])
                 pvi_age = int(pvi.get("age_min", 3)) * 60
                 u_pi, a_pi = self._insert_historical_pair(

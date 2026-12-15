@@ -140,11 +140,12 @@ _CONCLUSION_LINE_RE = re.compile(
 )
 
 # Preflight triage patterns (risk / missing-info / personal-preference / implementation)
+_COMMERCIAL_TOPIC_RE = re.compile(r"付费|账单|订阅|计费|billing", re.I)
 _HIGH_RISK_RE = re.compile(
     r"(?:"
     r"删库|删表|清空数据|清空目录|不可逆|生产环境|生产配置|正式上线|上线发布|对外发布|群发|发邮件|外发|对外发送|"
     r"推送(?:远端|远程|到\s*master|生产)|强推|force\s*push|git\s+push|drop\s+table|truncate|rm\s+-rf|reset\s+--hard|"
-    r"付费|扣费|充值|付款|支付|下单|账单|购买|订阅|产生费用|计费|billing|payment|purchase|"
+    rf"{_COMMERCIAL_TOPIC_RE.pattern}|扣费|充值|付款|支付|下单|购买|产生费用|payment|purchase|"
     r"修改密码|改密码|更换\s*(?:token|密钥|api\s*key)|覆盖密钥|覆盖现有|删除文件|彻底删除|迁移生产|数据库迁移|改数据库"
     r")",
     re.I,

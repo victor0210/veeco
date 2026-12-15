@@ -585,6 +585,7 @@ def classify_dispatch_tier(
     suggested_tier: str = "",
     suggested_reason: str = "",
     suggested_domain: str = "",
+    research_request: str | None = None,
 ) -> dict:
     """Classify a task into L0–L3 adaptive dispatch tiers without over-splitting."""
     clean = _effective_dispatch_text(text)
@@ -705,10 +706,13 @@ def classify_dispatch_tier(
             )
 
     line_count = len([ln for ln in clean.splitlines() if ln.strip()])
+    # For an independently routed read-only request the title, user text and
+    # paraphrase can triple the apparent length. Keep all impact checks on clean.
+    research_length = len(research_request.strip()) if research_request else len(clean)
     has_l3_signal = bool(
         _L3_ORCH_RE.search(clean)
         or (clean_flow == "build" and (len(clean) >= 600 or line_count >= 10))
-        or (clean_flow == "research" and (len(clean) >= 160 or re.search(r"竞品|多维度|全景|深度调研|对比.{0,12}(?:款|个|家)", clean)))
+        or (clean_flow == "research" and (research_length >= 160 or re.search(r"竞品|多维度|全景|深度调研|对比.{0,12}(?:款|个|家)", clean)))
     )
     if has_l3_signal:
         signals.append("高复杂度/多模块")

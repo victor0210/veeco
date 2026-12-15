@@ -1669,11 +1669,11 @@ def chat_turn(
                 )
     except Exception:
         referenced_tasks = []
-    from . import harness, project_inspection, secretary_pulse
+    from . import harness, project_inspection, secretary_pulse, task_recall
     routed = None
     is_ephemeral_pulse = False
     inspection = project_inspection.Inspection(thread_id, user_msg_id, scope=scope)
-    intent_trace = {}
+    intent_trace = {"restricted": True} if allowed_lines is not None else {}
     if is_bot_th:
         engine = str(cli_agent or "auto").strip() or "auto"
         executor = "model:" + clean_pid if explicit_pid and clean_pid != "chat" else engine
@@ -1821,10 +1821,83 @@ def chat_turn(
             }]
             where_g = f"在「{gp_obj.line_name}」" if gp_obj.line_name else ""
             reply_text = f"已{where_g}为你准备目标工程立项卡「{gp_obj.title}」，点击下方按钮即可拆解并核对验收标准后启动。"
+        elif isinstance(reply_text, harness.DraftRevision):
+            revision = reply_text
+            if not scope or not live_verified or task_target or node_target:
+                reply_text, cards = "当前会话无法补充这份草案。", []
+            else:
+                scope.verify(db, revision.line, latest=True)
+                reply_text, cards = revision.persist(db)
+            if not cards:
+                intent_trace.update(result="stale", intent="clarify")
+                intent_trace.pop("draft_meta", None)
         elif isinstance(reply_text, harness.Draft):
-            reply_text, cards = reply_text.persist(db, thread_id, user_msg_id)
+            draft_obj = reply_text
+            draft_line = str(draft_obj.data.get("line") or decision_line or "").strip()
+            has_foreign_context = bool(
+                intent_trace.get("private")
+                or intent_trace.get("reference_only")
+                or any(a.get("source_line") not in ("", "personal", draft_line) for a in resolved_atts)
+                or any(r.get("line") not in ("", draft_line) for r in referenced_tasks)
+                or (
+                    model_focus
+                    and model_focus.get("line") not in ("", "personal", draft_line)
+                )
+            )
+            allow_auto_start = False
+            if (
+                is_bot_th
+                and allowed_lines is None
+                and live_verified
+                and raw_clean
+                and not has_foreign_context
+                and draft_obj.auto_start_eligible
+            ):
+                try:
+                    from . import bot_hub as _bh_as
+                    cfg_as = _bh_as.get_config(db)
+                    allow_auto_start = (
+                        cfg_as.get("auto_start_low_risk", True) is True
+                        and (not intent_trace.get("preparing") or cfg_as.get("auto_start_feedback") is True)
+                    )
+                except Exception:
+                    allow_auto_start = False
+            reply_text, cards = draft_obj.persist(db, thread_id, user_msg_id, auto_start=allow_auto_start)
             if not cards:
                 intent_trace.update(result="draft_failed", intent="clarify")
+            elif draft_obj.auto_started:
+                intent_trace["auto_started"] = True
+                intent_trace.setdefault("trace_detail", {})["auto_started"] = True
+                try:
+                    from . import secretary_prep as _sp_as
+                    _sp_as.sync_matters_from_sources(db, store_root=store.root)
+                except Exception:
+                    pass
+        elif isinstance(reply_text, task_recall.Continuation):
+            from . import bot_hub
+            target = reply_text
+            focus = {"line":target.line, "linked_task_id":target.task_id, "revision":target.revision}
+            current = _locked_task(db, thread_id, focus, target.line)
+            if (not current or not scope or not live_verified or not raw_clean or attachment_ids
+                    or referenced_task_ids or allowed_lines is not None or task_target or node_target
+                    or not bot_hub.get_config(db)["auto_start_low_risk"]
+                    or not task_recall.current(db, scope, history, target)):
+                intent_trace.update(intent="clarify", result="stale")
+                reply_text = "任务或设置已变化，没有追加指令。请核对最新状态。"
+            else:
+                db.execute("SAVEPOINT recalled_followup")
+                try:
+                    _, cards, followup = _continue_locked_task(db, current, {}, clean_text, [], [])
+                    cards[0].update(kind="task", passive=True)
+                    project_name = scope.projects[target.line][0]
+                    reply_text = f"已将指令加入「{project_name}」原任务「{current['title'][:48]}」的执行队列。"
+                    intent_trace["continued"] = True
+                except Problem as exc:
+                    db.execute("ROLLBACK TO recalled_followup")
+                    intent_trace.update(intent="clarify", result="followup_failed")
+                    reply_text = f"未能继续任务。{exc}"
+                finally:
+                    db.execute("RELEASE recalled_followup")
         elif isinstance(reply_text, secretary_pulse.NodeInterjection):
             latest = db.execute("SELECT id FROM agent_messages WHERE thread=? AND role='user' ORDER BY rowid DESC LIMIT 1",
                                 (thread_id,)).fetchone()
@@ -1901,7 +1974,9 @@ def chat_turn(
                 or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line)
             )
             record_line = decision_line
-            if intent_trace.get("isolate_rejected_turn") and not any(
+            if intent_trace.get("private"):
+                outcome = "private"
+            elif intent_trace.get("isolate_rejected_turn") and not any(
                 card.get("kind") in ("draft_project", "inspect_project") for card in cards
             ):
                 if outcome != "ok":
@@ -1977,9 +2052,11 @@ def chat_turn(
                 db.execute("INSERT INTO secretary_turn_targets VALUES(?,?,?,?)",
                            (asst_id,selected["id"],selected["revision"],selected.get("node","")))
         if intent_trace and live_verified and raw_clean and outcome == "ok":
-            from . import intent_memory
+            from . import intent_feedback, intent_memory
             intent_memory.record(db, thread_id, user_msg_id, asst_id, target_line,
                                  clean_text, intent_trace.get("intent"), intent_trace.get("correction"), audit=intent_trace)
+            if intent_trace.get("auto_started") and cards and cards[0].get("kind") == "task" and cards[0].get("id"):
+                intent_feedback.on_candidate_confirmed(db, str(cards[0]["id"]))
         if (
             intent_trace
             and live_verified
@@ -2042,6 +2119,12 @@ def chat_turn(
         if include_state:
             from .server import snapshot
             state = snapshot(db, store.root)
+    if intent_trace.get("auto_started") or intent_trace.get("continued"):
+        try:
+            from . import agents as _agents_wake
+            _agents_wake.wake_workers()
+        except Exception:
+            pass
     out = {
         "thread": updated_thread,
         "user_message": next(m for m in updated_thread["messages"] if m["id"] == user_msg_id),

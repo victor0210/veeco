@@ -7,11 +7,15 @@ from __future__ import annotations
 import json
 
 
-def receipt(cid, name, *, confirmed):
+def receipt(cid, name, *, confirmed, inferred=False):
     where = f"在「{name}」" if name else ""
     event = "确认任务并加入执行队列" if confirmed else "起草任务"
     kind = "task" if confirmed else "candidate"
-    return f"已{where}{event}。", [{"kind": kind, "id": cid}]
+    card = {"kind": kind, "id": cid}
+    if confirmed and inferred and name:
+        card["project_inferred"] = True
+        return f"根据本对话已确认的任务，推断项目为「{name}」。已按本轮原话入队，沿用项目现有流程做必要准备和验证。", [card]
+    return f"已{where}{event}。", [card]
 
 
 def project(db, messages):
@@ -55,7 +59,8 @@ def project(db, messages):
             if not local and (origin is None or (origin != line and not routed)):
                 continue
             if task or status == "pending":
-                msg["content"], cards = receipt(cid, name, confirmed=bool(task))
+                inferred = card.get("project_inferred") is True and origin == line
+                msg["content"], cards = receipt(cid, name, confirmed=bool(task), inferred=inferred)
                 card.update(cards[0])
                 card.pop("note", None)
                 msg["cards"] = json.dumps([card], ensure_ascii=False)

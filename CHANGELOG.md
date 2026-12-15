@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.3] - 2026-12-15
+
+### Highlights (English)
+
+- Routine low-risk tasks now auto-start by default in Bot conversations, and clear single-turn confirmations authorize one verified operation immediately while keeping a global setting to switch back to manual confirmation for all tasks. Executor follow-up answers stay bound to the original task and resume in the same stage without losing scope.
+- Vixi routes text and image turns through lightweight models for faster replies while keeping the selected execution model or CLI intact, warms a single chat router cleanly at startup, and improves project-aware routing across independent requests, side conversations, and host-UI screenshots.
+- Bot conversations can now refine the same verified draft across turns, recall completed work with background evidence on the original task, and run direct read-only project inspection from clear single-project screenshots.
+- The right task panel keeps rows uncluttered by revealing project tags and actions on hover, removes duplicate dividers between pinned and completed groups, unifies background monitor status with structured progress details, gates the Git branch footbar to relevant tasks with clearer workspace wording, and sharpens hover and focus contrast on inline draft confirmation.
+
+### 更新摘要（简体中文）
+
+- Bot 对话默认开启常规低风险任务自动启动，本轮明确交办可直接一次性授权执行；用户仍可随时在全局规则中切回全部手动确认。执行过程中回答提问会继续绑定原任务并在原阶段恢复执行，不丢失原始范围与授权边界。
+- Vixi 启用轻量化文本与视觉路由以加快首轮响应，同时完整保留所选执行模型或 CLI 通道；优化启动时单路对话路由预热与 ACP 进程复用，提升独立插话、跨支线对话的项目感知路由准确度，并支持宿主界面截图归属识别与明确单项目截图的只读直查。
+- 对话支持跨轮持续精修同一份已核验的任务草案，并在回溯同类事项时在原任务上展示后台进度与核验依据。
+- 优化右侧任务栏与工作区细节：任务行精简排版、悬停显示项目标签与操作，合并置顶与已完成分组间的重复分割线，统一异步监控任务分支与运行态及结构化进度弹窗，按任务场景展示底部 Git 分支栏并优化工作区文案，提升内联草案确认按钮悬停与聚焦对比度。
+
+---
+
 ## [v0.5.2] - 2026-12-14
 
 ### Highlights (English)

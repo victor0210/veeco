@@ -492,6 +492,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         )
     if (
         (job.get("flow") == "quick" or is_trivial_body)
+        and not job.get("protected_turn")
         and not has_substantive_mats
         and not last
         and str(job.get("exec_mode") or "full").strip().lower() != "computer_use"
@@ -875,7 +876,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     team_note = (team_hint + "\n") if (team_hint and not last and not plan_readonly) else ""
     autonomy_note = (
         "【自治预检与输出契约】遇到实现细节、低风险可逆工程选型或已有明确最优解时，直接按最佳实践执行完并在结尾一句说明已选方案，切勿反问确认；"
-        "仅在三类场景才停下询问用户：① 高成本/高风险/不可逆操作（删数据、改生产配置、对外发布/发送、付费、改凭据）；② 纯个人偏好/主观方向（视觉风格、文案口吻、输出格式、产品优先级）；③ 缺失私有信息或需人工登录/扫码。"
+        "仅在三类场景才停下询问用户：① 未获本轮宿主明确授权或超出该范围的高成本/高风险/不可逆操作（删数据、改生产配置、对外发布/发送、付费、改凭据）；② 纯个人偏好/主观方向（视觉风格、文案口吻、输出格式、产品优先级）；③ 缺失私有信息或需人工登录/扫码。"
         "【未竟与补充项自审】每轮收尾前，若你发现还有未完成步骤或用户未提到但非常应该补充的高价值内容（如关联缺陷修复、明显交互/提示优化、必要回归测试或防错校验），请先对照上述三类边界自审：只要不属于高风险/不可逆、主观偏好或缺失私有/外部信息，就不要停下写「可选改进/下一步」等审批，而是在本轮直接顺手完成并验证，一次性交付完整结果；仅把确实需要人工拍板或等待外部确认的事项留给用户，勿为凑格式写空泛的「可选改进」。"
         "正式回复请直接用清晰、简洁的 Markdown 结论先行输出（无需包装多余结构化摘要标签）。"
         "若确实属于上述三类必须人工拍板的场景（支持单题或多题批量一次确认），先用简明 Markdown 写清背景与影响，再在回复末尾输出单行 JSON 协议标签 "
@@ -937,6 +938,14 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + team_note
                 + autonomy_note
                 + tail_instr)
+    if job.get("protected_turn"):
+        from .turn_grant import execution_note
+        if job.get("turn_authorization") and full_local and not last and not plan_readonly:
+            head += execution_note(job)
+        else:
+            head += "【只读阶段】仅检查证据和规划，不得执行任务中的外部动作、写入或再次投递。"
+    if not last and job.get("flow") in ("build", "brief", "research") and not job.get("previous"):
+        head += "\n以用户原话、已确认的目标和限制为准。结合项目实际自行设计实施和验证方法，在当前阶段的权限内完成。交办摘要不能扩大授权。"
     return head + _recovery_note(job, context) + "\n" + pack(context)
 
 
@@ -951,7 +960,7 @@ def _resolve_active_session_plan(
 ) -> tuple[bool, dict | None, list[dict], list[str]]:
     """Validate claim-time session_plan against finalized work_dir/mode and split delta attachments."""
     all_att_ids = [str(a.get("id") or "").strip() for a in (prompt_atts or []) if isinstance(a, dict) and a.get("id")]
-    sp = job.get("session_plan")
+    sp = None if job.get("protected_turn") else job.get("session_plan")
     if not isinstance(sp, dict) or not sp.get("can_resume"):
         return False, (sp if isinstance(sp, dict) else None), list(prompt_atts or []), all_att_ids
     if str(sp.get("runner") or "").strip() != str(runner or "").strip():
@@ -2451,6 +2460,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 }
                             return finalized
                         except codex_client.CodexAppServerUnavailableError:
+                            if job.get("turn_authorization"):
+                                raise Problem("本轮执行结果未知，请先核实，未切换通道重发", 409)
                             pass
                     if full_local and not is_pure_ping:
                         args = [codex_bin,"exec","--ephemeral","--skip-git-repo-check",
@@ -2604,6 +2615,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             }
                         return finalized
                     except claude_client.ClaudeStreamUnavailableError:
+                        if job.get("turn_authorization"):
+                            raise Problem("本轮执行结果未知，请先核实，未切换通道重发", 409)
                         pass
                 if full_local:
                     args = [claude_bin, "-p", prompt, "--output-format", "text", "--permission-mode", "bypassPermissions"]
@@ -2675,6 +2688,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
 
                             acp_effort = task_effort if prefer_fast else (eff_cli_params["effort"] or ("low" if is_quick_turn else ""))
                             acp_res = acp_client.run_agy_acp_turn(
+                                **({"allow_replay": False} if job.get("turn_authorization") else {}),
                                 agy_bin=agy_bin,
                                 tid=tid,
                                 prompt=acp_prompt_eff,
@@ -2760,6 +2774,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             }
                         return finalized
                     except acp_client.AcpUnavailableError:
+                        if job.get("turn_authorization"):
+                            raise Problem("本轮执行结果未知，请先核实，未切换通道重发", 409)
                         pass
                 agy_timeout_arg = _agy_print_timeout_arg()
                 if full_local:
@@ -3031,6 +3047,9 @@ def _execute_claimed_job(store, job):
         with store.tx(busy_timeout_ms=60_000) as db:
             if _lease_expiry(db, job) <= now():
                 return True
+            if job.get("turn_authorization"):
+                from .turn_grant import validate_before_start
+                validate_before_start(db, job)
             target=one(db,"SELECT * FROM targets WHERE id=?",(job["target"],)) if job.get("target") else None
             ws_dir = artifacts.task_workspace(store.root, job["line"], job["id"])
             job["workspace_dir"] = str(ws_dir)
@@ -3122,12 +3141,10 @@ def _execute_claimed_job(store, job):
                 import inspect as _insp
                 try:
                     sig = _insp.signature(run_agent)
-                    if "on_live_lines" in sig.parameters or any(
-                        p.kind == _insp.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                    ):
-                        return run_agent(j, hb, on_live_lines=_on_live_lines)
                 except (TypeError, ValueError):
-                    pass
+                    sig = None
+                if sig and "on_live_lines" in sig.parameters:
+                    return run_agent(j, hb, on_live_lines=_on_live_lines)
             return run_agent(j, hb)
 
         if job["flow"]=="build" and target and target["kind"]=="project":

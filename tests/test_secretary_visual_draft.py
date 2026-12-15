@@ -271,8 +271,44 @@ class VisualDraftTests(unittest.TestCase):
                 self.send(CHAT, CHAT, text=text)
                 self.assert_no_draft()
 
-    def test_image_alone_cannot_authorize_reading_project_files(self):
-        first = {"intent": "inspect", "project": "Alpha", "path": "button.js", "vision": proposal()["vision"]}
-        self.send(first, {"intent": "inspect", "project": "Alpha"}, text="这个按钮是哪个文件渲染的？")
+    def test_clear_screenshot_and_question_inspects_project_directly_without_nag(self):
+        with self.store.tx() as db:
+            image = uploads.save_upload_bytes(db, self.store.root, "personal", IMAGE, "screen.png")
+        calls = []
+
+        def respond(**kwargs):
+            payload = json.loads(kwargs["user_text"])
+            calls.append(payload)
+            if len(calls) == 1:
+                return json.dumps({
+                    "intent": "inspect",
+                    "relation": "new",
+                    "project": "Alpha",
+                    "path": "button.js",
+                    "vision": proposal()["vision"],
+                })
+            return json.dumps({"intent": "chat", "answer": "已核实 SOURCE_p0。"})
+
+        with patch.object(line_routing, "extract_image_ocr_text", return_value={"text": SCREEN}):
+            result = agent_core.chat_turn(
+                self.store, self.thread, "这个按钮是哪个文件渲染的？", line_override="", page_context="bot",
+                attachment_ids=[image["id"]], cli_agent="codex",
+                cli_qa_runner_fn=respond, inherit_project_exec=True, remember_selection=False, include_state=False,
+            )
+        msg = result["assistant_message"]
+        self.assertEqual(msg["cards"], [])
+        self.assertIn("SOURCE_p0", msg["content"])
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertTrue(any("SOURCE_p0" in str(c.get("只读结果") or "") for c in calls))
+
+    def test_blank_or_ambiguous_image_cannot_authorize_reading_project_files(self):
+        first_blank = {"intent": "inspect", "project": "Alpha", "path": "button.js", "vision": proposal()["vision"]}
+        self.send(first_blank, {"intent": "inspect", "project": "Alpha"}, text="")
+        self.assert_no_draft()
+        self.assertFalse(any("SOURCE_" in str(c) for c in self.calls))
+
+        split_ocr = "Alpha / Bravo"
+        first_split = {"intent": "inspect", "project": "Alpha", "path": "button.js", "vision": {"line": "Alpha", "confidence": 0.9, "role": "subject"}}
+        self.send(first_split, {"intent": "inspect", "project": "Alpha"}, text="这是哪个文件的写法？", ocr=split_ocr)
         self.assert_no_draft()
         self.assertTrue(any(c["kind"] == "inspect_project" for c in self.cards))

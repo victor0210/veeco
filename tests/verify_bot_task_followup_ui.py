@@ -107,7 +107,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     rail = page.locator("#botTaskPanel .bot-row-title").filter(has_text=label)
     expect(rail).to_be_visible()
     expect(rail).to_have_text(label)
-    english = "Fix duplicate invoice charges on retry"
+    english = "Fix duplicate invoice charges on retry across offline reconnects"
     long_label = page.locator("#botTaskPanel .bot-row-title").filter(has_text=english)
     expect(long_label).to_be_visible()
     expect(draft_bar.locator(".bot-task-followup-title")).to_have_text(english)
@@ -118,12 +118,26 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     assert long_label.evaluate("""el => {
         const row = el.closest('.bot-matter-row');
         const title = el.getBoundingClientRect();
-        const project = row.querySelector('.bot-row-proj').getBoundingClientRect();
-        return el.scrollWidth > el.clientWidth && el.clientWidth > 0
+        const proj = row.querySelector('.bot-row-proj');
+        return Boolean(proj) && getComputedStyle(proj).display === 'none' && proj.getBoundingClientRect().width === 0
+            && el.scrollWidth > el.clientWidth && el.clientWidth > 0
             && title.height <= parseFloat(getComputedStyle(el).lineHeight) + 1
-            && title.right <= project.left && project.right <= row.getBoundingClientRect().right;
+            && title.right <= row.getBoundingClientRect().right;
     }""")
     long_label.hover()
+    page.wait_for_timeout(120)
+    assert long_label.evaluate("""el => {
+        const row = el.closest('.bot-matter-row');
+        const title = el.getBoundingClientRect();
+        const proj = row.querySelector('.bot-row-proj');
+        const projR = proj?.getBoundingClientRect();
+        const pin = row.querySelector('.bot-row-pin-btn')?.getBoundingClientRect();
+        return Boolean(proj && projR) && getComputedStyle(proj).display !== 'none' && projR.width > 0
+            && title.height <= parseFloat(getComputedStyle(el).lineHeight) + 1
+            && title.right <= projR.left
+            && (!pin || projR.right <= pin.left)
+            && projR.right <= row.getBoundingClientRect().right;
+    }""")
     expect(page.locator("#apPreviewCard.is-open .ap-tip-card-title")).to_have_text(english)
     page.mouse.move(0, 0)
 
@@ -337,7 +351,7 @@ def main():
             confirm(db, [{"id": delivered, "version": 1}])
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (delivered,))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (delivered, "截图已整理", now()))
-            draft = create_candidate(db, {"line": "personal", "title": "Fix duplicate invoice charges on retry", "body": "On retry, only charge the invoice once.", "agent": "codex"})
+            draft = create_candidate(db, {"line": "personal", "title": "Fix duplicate invoice charges on retry across offline reconnects", "body": "On retry, only charge the invoice once.", "agent": "codex"})
             bot_hub.record_task_in_bot_thread(db, task_id=running, target_line="vmeg-tkp", confirmed=True, user_text="优化会话里的附件预览和复制体验。", store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, task_id=delivered, target_line="vmeg-tkp", confirmed=True, user_text=delivered_full_body, store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, candidate_id=draft, target_line="personal", user_text="After going offline and retrying, the same invoice gets charged twice. Please fix it.", store_root=store.root)

@@ -1828,7 +1828,7 @@ def devices(db, session, sinfo=None):
     return out
 
 
-def mutate(db,path,data,store_root=None,sinfo=None):
+def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
     line = data.get("line")
     if path == "/api/im/weekly":
         return weekly.bind(db,data)
@@ -1882,7 +1882,7 @@ def mutate(db,path,data,store_root=None,sinfo=None):
             raw_name = Path(canonical_root).name[:60]
         name = field({"name": raw_name}, "name", 60)
         has_ctx_fields = any(
-            k in data for k in ("root_path", "git_mode", "instructions", "auto_docs", "default_flow", "default_agent", "default_model_params")
+            k in data for k in ("root_path", "git_mode", "instructions", "routing_brief", "auto_docs", "default_flow", "default_agent", "default_model_params")
         )
         existing = db.execute("SELECT id FROM lines WHERE name=?", (name,)).fetchone()
         if existing:
@@ -2554,6 +2554,11 @@ def mutate(db,path,data,store_root=None,sinfo=None):
         return {"id": tid, "queued_messages": items}
     if path == "/api/task/question/answer":
         tid = field(data, "id", 120)
+        if answer_approval is not None:
+            from . import answer_grant, stream_bus
+            task_row = answer_grant.apply(db, data, sinfo, answer_approval)
+            stream_bus.reset(tid)
+            return {"id": tid, "task": task_row}
         opt_idx = data.get("option_index")
         rev = data.get("revision")
         task_row = task_queue.answer_pending_question(
@@ -6397,6 +6402,18 @@ def handler(store, secure=False, *, local_desktop=False):
                 }, headers=headers)
                 return
             cancel_ids: list[str] = []
+            answer_approval = None
+            if post and path == "/api/task/question/answer":
+                from . import answer_grant
+                with store.tx() as db:
+                    self.session(db)
+                    tid = field(data, "id", 120)
+                    q = task_queue.get_effective_pending_question(db,tid)
+                    request = (answer_grant.prepare(db,data,self.session_info(db))
+                               if q and q.get("kind") == "question" else None)
+                # No SQLite writer is held while the tool-free reviewer runs.
+                if request:
+                    answer_approval = answer_grant.review(store, request)
             use_write_tx = bool(post or path == "/api/providers/agents/onboarding-kit")
             with (store.tx() if use_write_tx else store.read()) as db:
                 if post and path == "/callback/grok":
@@ -7266,7 +7283,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         headers["Set-Cookie"]="apliot=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
                         result = {}
                     elif post:
-                        result = mutate(db,path,data,store_root=store.root,sinfo=sinfo_cur)
+                        result = mutate(db,path,data,store_root=store.root,sinfo=sinfo_cur,answer_approval=answer_approval)
                         if isinstance(result, dict) and result.get("cancel_ids"):
                             cancel_ids.extend(result.pop("cancel_ids") or [])
                         if path == "/api/task/action" and data.get("action") in ("pause", "stop"):

@@ -217,6 +217,33 @@ class SecretaryTransportBudgetTests(unittest.TestCase):
             self.assertEqual(self.ask()[0], "fallback")
         self.assertEqual(self.launch.call_args.kwargs["timeout"], 4)
 
+    def test_vision_fallback_uses_remainder_and_keeps_images(self):
+        self.engine.update(cli_id="antigravity",model="gemini-pro-orchestrator-neon")
+        image = self.root / "fixture.png"
+        image.write_bytes(b"png")
+        worker = Mock()
+        def run(**kw):
+            if kw["prefer_fast_model"]:
+                self.clock += 2
+                raise acp_client._ImageModelRejected("gemini-4-neon-low")
+            return {"text":"ok", "model":kw["model"]}
+        worker.run_turn.side_effect = run
+        with (patch.object(acp_client,"is_agy_acp_enabled",return_value=True),
+              patch.object(line_routing,"_prepare_image_path_for_cli",return_value=str(image)),
+              patch.object(acp_client,"_acquire_worker",return_value=worker),
+              patch.object(acp_client,"_release_worker")):
+            self.assertEqual(self.ask(image_paths=[str(image)],fast_text=True)[0], "ok")
+            first, second = [x.kwargs for x in worker.run_turn.call_args_list]
+            self.assertEqual(first["image_blocks"],second["image_blocks"])
+            self.assertTrue(first["image_blocks"])
+            self.assertEqual(first["request_deadline"],second["request_deadline"])
+            self.assertEqual(second["max_wall"],4)
+            self.assertTrue(second["no_tools"])
+            self.assertFalse(second["prefer_fast_model"])
+            worker.run_turn.side_effect = acp_client.AcpUnavailableError("no ACP")
+            self.assertIsNone(self.ask(image_paths=[str(image)],fast_text=True))
+        self.launch.assert_not_called()
+
     def test_acp_unknown_result_is_not_reissued_as_shell_command(self):
         self.engine["cli_id"] = "antigravity"
         with (patch.object(acp_client, "is_agy_acp_enabled", return_value=True),
