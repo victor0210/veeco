@@ -31,15 +31,10 @@ private enum GrokBotStyle {
 
     static let userBubbleFill = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 240.0 / 255.0, alpha: 1.0) // #ECECF0
-            : UIColor(red: 20.0 / 255.0, green: 21.0 / 255.0, blue: 25.0 / 255.0, alpha: 1.0) // #141519
+            ? UIColor(red: 0.15, green: 0.17, blue: 0.20, alpha: 1)
+            : UIColor(red: 0.935, green: 0.947, blue: 0.966, alpha: 1)
     })
-
-    static let userBubbleText = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 17.0 / 255.0, green: 18.0 / 255.0, blue: 21.0 / 255.0, alpha: 1.0) // #111215
-            : UIColor.white
-    })
+    static let userBubbleText = VeecoPalette.proseInk
 
     static let primaryPillFill = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
@@ -439,6 +434,8 @@ struct ChatTabView: View {
     @Environment(WorkbenchStore.self) private var store
     @State private var chatPath: [ChatRoute] = []
     @GestureState private var horizontalDrag: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var nearLatest = true
     @State private var draftText: String = ""
     @State private var agentOverride: String = ""
     @State private var modelOverride: String = ""
@@ -663,6 +660,7 @@ struct ChatTabView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
+                chatHeader
                 Group {
                     if let thread = store.activeBotThread, !thread.messages.isEmpty {
                         botCardStream(thread)
@@ -693,160 +691,103 @@ struct ChatTabView: View {
 
                 grokFloatingComposer
             }
-
-            grokFloatingHeader
         }
     }
 
-    // MARK: - Grok 3-Point Floating Translucent Header
-
-    private var grokFloatingHeader: some View {
-        ZStack(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: GrokBotStyle.canvas, location: 0.0),
-                    .init(color: GrokBotStyle.canvas.opacity(0.92), location: 0.58),
-                    .init(color: GrokBotStyle.canvas.opacity(0.0), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 92)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-
-            HStack(alignment: .top) {
-                // 1. Top-Left (40x40 circular material button): "<" returning to 看板
-                Button {
-                    navigateBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回看板")
-                .padding(.top, 4)
-
-                Spacer(minLength: 12)
-
-                // 2. Top-Center (Grok Bot Identity Hero: 46x46 circular avatar + overlapping pill)
-                Button {
-                    Haptics.light()
-                    isComposerFocused = false
-                    KeyboardHelper.dismiss()
-                    showBotSwitcher = true
-                } label: {
-                    VStack(spacing: -8) {
-                        BotMascotAvatarView(member: activeBot, size: 46)
-
-                        HStack(spacing: 4.5) {
-                            if store.otherBotsHaveUrgentWork {
-                                Circle()
-                                    .fill(VeecoPalette.warn)
-                                    .frame(width: 6, height: 6)
-                            } else if store.otherBotsHaveActiveWork || activeBot.hasActiveOrUrgentWork {
-                                Circle()
-                                    .fill(activeBot.isUrgentWork ? VeecoPalette.warn : VeecoPalette.info)
-                                    .frame(width: 6, height: 6)
-                            }
-
-                            Text(activeBot.shortDisplayName)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .background(GrokBotStyle.canvas.opacity(0.55), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.06), radius: 4, y: 1.5)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换 Bot，当前 \(activeBot.shortDisplayName)")
-
-                Spacer(minLength: 12)
-
-                // 3. Top-Right (40x40 circular material button): "•••" menu
-                Menu {
-                    Button {
-                        Haptics.light()
-                        isComposerFocused = false
-                        KeyboardHelper.dismiss()
-                        Task {
-                            await store.resetActiveBotThread()
-                            store.showToast("已开启新会话")
-                        }
-                    } label: {
-                        Label("开启新会话", systemImage: "plus.bubble")
-                    }
-
-                    Button {
-                        Haptics.selection()
-                        isComposerFocused = false
-                        KeyboardHelper.dismiss()
-                        onBackToBoard()
-                    } label: {
-                        let count = store.decisionCount
-                        Label(
-                            count > 0 ? "查看待拍板任务 (\(count))" : "查看待拍板任务",
-                            systemImage: "checklist"
-                        )
-                    }
-
-                    Button {
-                        Haptics.light()
-                        isComposerFocused = false
-                        KeyboardHelper.dismiss()
-                        showHistorySheet = true
-                    } label: {
-                        Label("历史会话切换", systemImage: "clock.arrow.circlepath")
-                    }
-
-                    Divider()
-
-                    Button {
-                        Haptics.light()
-                        isComposerFocused = false
-                        KeyboardHelper.dismiss()
-                        showBotSwitcher = true
-                    } label: {
-                        Label("专职 Bot 群组 (\(store.botMembers.count))", systemImage: "sparkles")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.05), radius: 5, y: 2)
-                }
-                .accessibilityLabel("更多会话操作")
-                .padding(.top, 4)
+    // The header occupies its own row, so scrolling content never sits behind the avatar.
+    private var chatHeader: some View {
+        HStack(spacing: 8) {
+            Button(action: navigateBack) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 18, weight: .medium, design: .rounded))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+            .accessibilityLabel("返回看板")
+            Spacer(minLength: 0)
+            Button {
+                Haptics.light()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                showBotSwitcher = true
+            } label: {
+                HStack(spacing: 8) {
+                    BotMascotAvatarView(member: activeBot, size: 32)
+                    Text(activeBot.shortDisplayName).font(.headline).lineLimit(1)
+                    if store.otherBotsHaveUrgentWork || store.otherBotsHaveActiveWork || activeBot.hasActiveOrUrgentWork {
+                        Circle().fill(store.otherBotsHaveUrgentWork || activeBot.isUrgentWork ? VeecoPalette.warn : VeecoPalette.info)
+                            .frame(width: 6, height: 6)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("切换 Bot，当前 \(activeBot.shortDisplayName)")
+            Spacer(minLength: 0)
+            chatMenu
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 54)
+        .background(GrokBotStyle.canvas)
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+    }
+
+    private var chatMenu: some View {
+        Menu {
+            Button {
+                Haptics.light()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                Task {
+                    await store.resetActiveBotThread()
+                    store.showToast("已开启新会话")
+                }
+            } label: {
+                Label("开启新会话", systemImage: "plus.bubble")
+            }
+
+            Button {
+                Haptics.selection()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                onBackToBoard()
+            } label: {
+                let count = store.decisionCount
+                Label(
+                    count > 0 ? "查看待拍板任务 (\(count))" : "查看待拍板任务",
+                    systemImage: "checklist"
+                )
+            }
+
+            Button {
+                Haptics.light()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                showHistorySheet = true
+            } label: {
+                Label("历史会话切换", systemImage: "clock.arrow.circlepath")
+            }
+
+            Divider()
+
+            Button {
+                Haptics.light()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                showBotSwitcher = true
+            } label: {
+                Label("专职 Bot 群组 (\(store.botMembers.count))", systemImage: "sparkles")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 19, weight: .medium, design: .rounded))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("更多会话操作")
     }
 
     // MARK: - Welcome Card & 3 Tappable Quick-Pulse Chips
@@ -854,7 +795,7 @@ struct ChatTabView: View {
     private var botWelcomeCanvas: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Spacer(minLength: 82)
+                Spacer(minLength: 20)
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
@@ -1027,8 +968,8 @@ struct ChatTabView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             if shouldShowTimestampDivider(at: index, in: visibleMessages) {
                                 Text(TextClean.chatDividerTimestamp(from: msg.created))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .center)
                                     .padding(.top, index == 0 ? 0 : 6)
                             }
@@ -1049,25 +990,20 @@ struct ChatTabView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            GrokBotStyle.assistantCardFill,
-                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(GrokBotStyle.assistantCardStroke, lineWidth: 0.85)
-                        )
-                        .padding(.horizontal, 16)
                         .id("bot-sending-indicator")
                     }
 
                     Color.clear
                         .frame(height: 1)
                         .id("bot-bottom-anchor")
+                        .onGeometryChange(for: Bool.self) { geo in
+                            guard let viewport = geo.bounds(of: .scrollView) else { return true }
+                            return viewport.maxY >= -64
+                        } action: { nearLatest = $0 }
                 }
-                .disabled(horizontalDrag == true)
-                .padding(.top, 88) // Floating header clearance, including row spacing.
-                .padding(.bottom, 12)
+                .allowsHitTesting(horizontalDrag != true)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
             }
             .id("\(activeBot.id)-\(thread.id)")
             .initialBottomScrollAnchor()
@@ -1079,25 +1015,29 @@ struct ChatTabView: View {
                 }
             }
             .onChange(of: thread.messages.count) { oldCount, newCount in
-                guard newCount > oldCount else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
+                guard newCount > oldCount, nearLatest || thread.messages.last?.role == "user" else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                     proxy.scrollTo("bot-bottom-anchor", anchor: .bottom)
                 }
             }
-            .onChange(of: store.isSendingChat) { _, sending in
-                if sending {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("bot-bottom-anchor", anchor: .bottom)
-                    }
-                }
-            }
             .onChange(of: isComposerFocused) { _, focused in
-                if focused {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                if focused && nearLatest { proxy.scrollTo("bot-bottom-anchor", anchor: .bottom) }
+            }
+            .overlay(alignment: .bottom) {
+                if !nearLatest {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                             proxy.scrollTo("bot-bottom-anchor", anchor: .bottom)
                         }
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 16, weight: .medium, design: .rounded))
+                            .frame(width: 36, height: 36)
+                            .background(.regularMaterial, in: Circle())
+                            .frame(width: 44, height: 44)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("回到最新消息")
                 }
             }
         }
@@ -1136,7 +1076,8 @@ struct ChatTabView: View {
                     HStack {
                         Spacer(minLength: 52)
                         Text(visibleText)
-                            .font(.system(size: 15.5))
+                            .font(.body)
+                            .lineSpacing(2)
                             .foregroundStyle(GrokBotStyle.userBubbleText)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -1150,7 +1091,7 @@ struct ChatTabView: View {
             }
             .padding(.horizontal, 16)
         } else {
-            // Grok full-width soft rounded assistant card (NO repeated avatar + bot name header)
+            // Let Markdown own the reading surface. Only actionable content needs a container.
             VStack(alignment: .leading, spacing: 11) {
                 if !msg.attachments.isEmpty {
                     MessageAttachmentsView(
@@ -1183,32 +1124,21 @@ struct ChatTabView: View {
                         store.showToast("已复制内容")
                     } label: {
                         Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .padding(3)
+                            .font(.system(size: 15, weight: .regular, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("复制回复")
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.leading, -13)
+                    .padding(.vertical, -7)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                GrokBotStyle.assistantCardFill,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(GrokBotStyle.assistantCardStroke, lineWidth: 0.85)
-            )
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
         }
     }
-
-    // MARK: - Grok Spacious Floating Bottom Capsule Composer
 
     private var grokFloatingComposer: some View {
         let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments || !uploadingItems.isEmpty
@@ -1238,11 +1168,11 @@ struct ChatTabView: View {
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Circle()
-                                .fill(Color.primary.opacity(0.065))
+                                .fill(Color.clear)
                                 .frame(width: 34, height: 34)
                                 .overlay(
                                     Image(systemName: "plus")
-                                        .font(.system(size: 16, weight: .medium))
+                                        .font(.system(size: 19, weight: .medium, design: .rounded))
                                         .foregroundStyle(.primary)
                                 )
 
@@ -1258,7 +1188,8 @@ struct ChatTabView: View {
                                     .offset(x: -1, y: 1)
                             }
                         }
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hasExecutionOverride ? "附件与执行引擎（已启用自定义引擎）" : "附件与执行引擎")
@@ -1288,7 +1219,7 @@ struct ChatTabView: View {
                                     .background(GrokBotStyle.primaryPillFill, in: Circle())
                             } else {
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
                                     .foregroundStyle(canSend ? GrokBotStyle.primaryPillInk : Color.secondary.opacity(0.5))
                                     .frame(width: 34, height: 34)
                                     .background(
@@ -1297,13 +1228,15 @@ struct ChatTabView: View {
                                     )
                             }
                         }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend || busy)
                     .accessibilityLabel("发送")
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
             }
             .background(
                 GrokBotStyle.composerPillFill,
@@ -1317,12 +1250,12 @@ struct ChatTabView: View {
                     )
             )
             .shadow(
-                color: Color.black.opacity(0.09),
-                radius: isComposerFocused ? 15 : 10,
+                color: Color.black.opacity(0.045),
+                radius: 6,
                 x: 0,
                 y: 3
             )
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, isComposerFocused ? 6 : 8)
         }
@@ -1338,7 +1271,7 @@ struct ChatTabView: View {
             }
             .ignoresSafeArea(edges: .bottom)
         )
-        .animation(.snappy(duration: 0.18), value: isComposerFocused)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isComposerFocused)
     }
 
     // MARK: - Actions & Uploads
@@ -1559,36 +1492,23 @@ private struct BotInlineCardView: View {
                 Button {
                     onOpenTask(task.id)
                 } label: {
-                    VeecoCard(borderColor: task.statusTone.color.opacity(0.3)) {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    StatusPill(
-                                        text: task.statusDisplayText,
-                                        tone: task.statusTone,
-                                        showDot: !task.isRunning,
-                                        isLive: task.isRunning
-                                    )
-                                    Text(store.lineName(for: task.line))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(task.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            Spacer()
-                            HStack(spacing: 3) {
-                                Text("查看")
-                                    .font(.caption.weight(.medium))
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Capsule().fill(task.statusTone.color.opacity(0.65)).frame(width: 3, height: 32)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(task.title)
+                                .font(.subheadline.weight(.medium)).lineLimit(2)
+                            Text(store.lineName(for: task.line))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Text(task.statusDisplayText).font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             } else if !card.taskId.isEmpty {
@@ -2373,17 +2293,8 @@ private struct HistoricalThreadDetailView: View {
                                         BotInlineCardView(card: card, onOpenTask: onOpenTask)
                                     }
                                 }
-                                .padding(14)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    GrokBotStyle.assistantCardFill,
-                                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .strokeBorder(GrokBotStyle.assistantCardStroke, lineWidth: 0.85)
-                                )
-                                .padding(.horizontal, 16)
+                                .padding(.horizontal, 20)
                             }
                         }
                     }

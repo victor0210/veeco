@@ -5,6 +5,7 @@ import SwiftUI
 struct DeliveryTaskCardView: View {
     @Environment(WorkbenchStore.self) private var store
     let task: TaskSummary
+    @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
     let isBusyAck: Bool
     let onAck: () -> Void
 
@@ -38,13 +39,13 @@ struct DeliveryTaskCardView: View {
                 NavigationLink(value: InboxDestination.task(task.id)) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(task.title)
-                            .font(.headline)
+                            .font(.callout.weight(.medium))
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
 
                         if !excerpt.isEmpty {
                             Text(excerpt)
-                                .font(.subheadline)
+                                .font(.system(size: summarySize))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(3)
                                 .multilineTextAlignment(.leading)
@@ -52,7 +53,7 @@ struct DeliveryTaskCardView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BoardLinkStyle())
 
                 if isNew {
                     Divider().opacity(0.5)
@@ -71,7 +72,7 @@ struct DeliveryTaskCardView: View {
                                 .frame(height: 36)
                                 .background(Color.primary.opacity(0.07), in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(BoardLinkStyle())
 
                         PrimaryCapsuleButton(
                             title: "验收通过",

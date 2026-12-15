@@ -140,3 +140,7 @@ with s.read() as db:
 2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（勿向历史只读归档追加）。
 3. **同步规范**：若本次改动确立新长期约束，同步更新 `.agents/skills/veeco-dev-skill/references/project-norms.md`。
 4. **分支与提交**：在独立分支 / Worktree 上以 Conventional Commits 提交干净变更；未获授权不强推 `master`。
+
+## iOS 看板与对话（VEECO-UI-008）
+
+使用隔离模拟器和合成任务，按 [研发规范 §3](../../../../docs/研发规范.md) 逐项核验。重点对照分类与正文的层级、浅深色图标、左滑操作命中与收起、删除确认、滚动位置和顶栏遮挡。验收记录须标注机型、系统、字号、模拟器与真机差异。
