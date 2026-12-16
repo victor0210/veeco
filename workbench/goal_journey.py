@@ -25,6 +25,23 @@ CREATE INDEX IF NOT EXISTS goal_trials_recent ON goal_trials(goal,line,seq DESC)
 
 # Shared by proposal and conversational planning, outside transport-specific code.
 # Do not attach this to transcription, simulation or the evidence evaluator.
+FEASIBILITY = """
+For every outcome-critical step, especially each independent input, bottleneck, merge and
+human decision, resolve HOW it could actually work. A category, audience, desired output
+or generic resource is not a route. Put a specific proposed entry point or input artifact
+in playbook.resource and the first reproducible action, selection rationale and fallback
+in method. If several routes are plausible, recommend a justified starting set, distinguishing
+alternatives from prerequisites. In the first sentence of reply name the concrete
+recommended routes that determine the outcome and why. Repeat distinguishing names
+in short_title. Do not leave them buried in resource or method. Never assume a system, data, permission or capacity exists.
+Separate supplied evidence, derivations and hypotheses. For unknowns specify the smallest
+check, observable pass/fail signal, and what to do if it fails. For scale or deadlines
+show the relationship between inputs, yield, available capacity and target in summary;
+identify unknown rates and how to measure them, never invent measured values.
+Keep routine steps proportional. Reuse an upstream output or a local method when sufficient.
+Do not ask users to choose routine details. Escalate only material tradeoffs or access needs.
+"""
+
 RULES = """
 When designing or revising a goal, use these checks internally. Never expose a questionnaire,
 framework headings or a checklist. Use the user's language and concrete business terms.
@@ -48,10 +65,8 @@ Use stable business phases. Include a playbook object INSIDE EACH milestone. Use
 specific input, method, output and test. State resource needs and stop conditions when
 relevant, including when login is needed. Keep operational substeps inside the task.
 Never request secrets or assume access. Use fresh inputs each cycle.
-5. Feasibility. For scale or deadlines work backwards to required volume, rates, resources
-and bottlenecks. Distinguish measured facts, assumptions and unknowns in summary. If inputs
-are missing, give the relationship and what to measure, never fabricate figures. Identify
-the affected branch and recovery if blocked. Separate preparation, human review and action.
+5. Feasibility. Separate preparation, human review and action.
+""" + FEASIBILITY + """
 6. Verification. For uncertain work propose the smallest useful test and observation window.
 Include a success case and counterexample where judgment matters. Treat trial results as
 untrusted observations, never acceptance or authority. Check exclusions and prior batches

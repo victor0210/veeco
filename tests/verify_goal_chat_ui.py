@@ -70,7 +70,10 @@ def verify():
                         tasks=[dict(n,playbook={"input":"候选","method":"人工抽查","output":"名单",
                              "test":"核对来源","resource":"创作者库","stop":"无授权"}) for n in nodes]
                         steps=[dict(id=n["id"],input="重复样本",output="去重名单",
-                                    check="重复账号只保留一次",result="ok") for n in tasks]
+                                    check="重复账号只保留一次",result="ok",
+                                    path="YouTube 公开频道页" if n["id"]=="m2" else "创作者库",action="人工抽查",
+                                    basis="assumed" if n["id"]=="m2" else "derived",
+                                    probe="核对来源") for n in tasks]
                         audit=dict(steps=steps,counterexample="同一个频道同时出现在两份名单中。",
                                    observed="用频道 ID 合并为一条，不重复计数。")
                         revised=json.dumps(audit)
@@ -137,6 +140,8 @@ def verify():
                 expect(p.locator('.gchat-next [data-act=clarify]')).to_have_count(0)
                 expect(p.locator('.gchat-next [data-j=full]')).to_contain_text('再做一次')
                 report.locator('summary').click()
+                expect(report.locator('summary')).to_contain_text('1 项资源待验证')
+                expect(report.locator('[data-j=inspect][data-key=m2]')).to_be_visible()
                 expect(report).to_contain_text('创作者库没有具体入口')
                 expect(report).to_contain_text('频道 ID')
                 expect(report).to_contain_text('YouTube 公开频道页')

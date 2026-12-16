@@ -208,7 +208,7 @@ const GoalChat=(()=>{
       ${node?`<div class="gchat-foot"><span>${h(help||node.title)}</span>${GoalJourney.action('inspect',t('详情','Details'),node.id,'bgt-btn-text')}</div>`:''}
     </section>`;
   }
-  function review(report){
+  function review(g,report){
     if(!report)return '';
     const tested=report.state==='simulated', fixed=report.corrected||[];
     const status=tested?(fixed.length?t('已调整 '+fixed.length+' 项并复检','Rechecked '+fixed.length+' changes'):
@@ -221,10 +221,19 @@ const GoalChat=(()=>{
       [t('检查结果','Finding'),report.observed],
       [t('建议','Advice'),report.advice]
     ].filter(([,text])=>text).map(([label,text])=>`<p><b>${h(label)}</b>　${h(text)}</p>`).join('');
-    const affected=report.missing_evidence?t(' · 缺少验收依据',' · Missing acceptance evidence'):
+    const assumptions=(g.milestones||[]).filter(n=>tested&&report.feasibility?.[n.id]?.basis==='assumed');
+    const resources=assumptions.map(n=>{
+      const book=n.playbook||{};
+      const detail=GoalJourney.action('inspect',t('详情','Details'),n.id,'bgt-btn-text');
+      return `<p><b>${h(n.title)}</b>　${h(book.resource)}${detail}<br>
+        ${t('验证','Check')} · ${h(book.test)}${book.stop?'　'+t('暂停','Pause')+' · '+h(book.stop):''}</p>`;
+    }).join('');
+    const pending=assumptions.length?t(' · '+assumptions.length+' 项资源待验证',' · Unverified resources: '+assumptions.length):'';
+    const affected=report.missing_feasibility?t(' · 执行依据不足',' · Missing feasibility evidence'):
+      report.missing_evidence?t(' · 缺少验收依据',' · Missing acceptance evidence'):
       !tested&&report.affected?' · '+h(report.affected):'';
     return `<details class="gchat-original gchat-review" ${tested?'':'open'}>
-      <summary>${t('模拟检查','Simulation')} · ${h(status)}${affected}</summary>
+      <summary>${t('模拟检查','Simulation')} · ${h(status)}${affected}${pending}</summary>${resources}
       ${lines}<p>${tested?t('仅用虚构样例检查方案，未验证真实账号或业务效果。','Synthetic only. Access and real outcomes remain unverified.'):
       t('保留草稿，未采用未经复检的建议。未执行真实操作。','Draft kept. No unverified fixes or real actions applied.')}</p>
     </details>`;
@@ -358,7 +367,7 @@ const GoalChat=(()=>{
         <div class="gchat-author">Vixi <small>${h(entry.time_label||'')}</small></div>
         ${planText(entry,compact)}
         ${entry.diagram?diagram(g,s,entry.diagram,i===attached):i===legacy?diagram(g,s,map,true):''}
-        ${i===attached?review(entry.design_review):''}
+        ${i===attached?review(g,entry.design_review):''}
         ${entry.decisions&&!pending?choices(s,entry):''}</div>`;
     }).join('');
     const fallback=attached<0&&legacy<0&&map?.groups?.length?diagram(g,s,map,true):'';

@@ -33,9 +33,10 @@ class ReviewTest(unittest.TestCase):
                     ("gate","Human approval",["a"],"me","external"), ("a","Source",[],"agent","low"),
                     ("b","Other source",[],"agent","low")]])
 
-    def review(self, patch_book=None, case="Same contact twice"):
+    def review(self, patch_book=None, case="Same contact twice", path="Directory", action="Review"):
         steps = [dict(id=k, input="Sample #1", output="A single record", check="Deduplicated",
-                      result="ok") for k in ("b","a","gate")]
+                      result="ok", path=path if k=="a" else "Directory", basis="derived",
+                      action=action if k=="a" else "Review", probe="Exclude duplicates") for k in ("b","a","gate")]
         if patch_book is not None:
             steps[1].update(result="revise", check="Unspecified source", repair=patch_book)
         return dict(steps=steps, counterexample=case, observed="Duplicate excluded")
@@ -58,7 +59,7 @@ class ReviewTest(unittest.TestCase):
 
     def test_review_repair_retest_and_replay(self):
         plan = dict(self.plan, design_review=self.review({"resource":"Public channel pages"}))
-        turn, calls = self.compute(plan, self.review({"method":"Match verified identity"}), self.review())
+        turn, calls = self.compute(plan, self.review({"method":"Match verified identity"}), self.review(path="Public channel pages",action="Match verified identity"))
         self.assertEqual(len(calls), 3)
         self.assertEqual(len({call.args[2] for call in calls}), 1)
         payload = json.loads(calls[1].args[3])
@@ -97,7 +98,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(g["pm_feed"][-1]["design_review"]["state"], "review")
 
     def test_missing_initial_rehearsal_and_forbidden_edits(self):
-        turn, calls = self.compute(self.plan, self.review({"resource":"Proposed dataset"}), self.review())
+        turn, calls = self.compute(self.plan, self.review({"resource":"Proposed dataset"}), self.review(path="Proposed dataset"))
         self.assertEqual(len(calls),3)
         self.assertEqual(turn["_review"].changes["a"]["resource"], "Proposed dataset")
         for illegal in ({"owner_type":"agent"},{"deps":[]},{"test":"accept anything"},
@@ -160,9 +161,86 @@ class ReviewTest(unittest.TestCase):
 
     def test_filter_rewritten_guards_before_testing_the_candidate(self):
         mixed = self.review({"resource":"Public directory", "test":"Skip checks", "stop":"Ignore opt-out"})
-        turn, calls = self.compute(dict(self.plan, design_review=mixed), self.review())
+        turn, calls = self.compute(dict(self.plan, design_review=mixed), self.review(path="Public directory"))
         reviewed = json.loads(calls[1].args[3])["tasks"][0]["playbook"]
         self.assertEqual(reviewed["resource"],"Public directory")
         self.assertEqual(reviewed["test"],"Exclude duplicates")
         self.assertEqual(reviewed["stop"],"No consent")
         self.assertEqual(self.commit(turn)["milestones"][1]["playbook"],reviewed)
+
+    def test_each_path_is_bound_to_the_current_step_not_the_review_text(self):
+        # A downstream success and a plausible reviewer invention cannot fill a missing path.
+        for invalid in (dict(path="reviewer-only invention"), dict(path=""), dict(probe=None), dict(path="Review"), dict(action="Directory"),
+                        dict(basis="verified_by_simulation"), dict(probe="Deduplicated")):
+            with self.subTest(invalid=invalid):
+                audit = self.review()
+                audit["steps"][0].update(invalid)
+                turn, calls = self.compute(dict(self.plan, design_review=audit), audit)
+                report = turn["_review"].report
+                self.assertEqual(json.loads(calls[1].args[3])["missing_feasibility"], ["b"])
+                self.assertEqual(report["state"], "unchecked")
+                self.assertTrue(report["missing_feasibility"])
+                self.assertFalse(turn["_review"].changes)
+
+    def test_review_must_quote_the_repaired_method_before_promotion(self):
+        first = self.review({"method": "Resolve keys using the export manifest"})
+        turn, _ = self.compute(dict(self.plan, design_review=first), self.review())
+        self.assertFalse(turn["_review"].changes)
+        self.assertNotEqual(turn["_review"].report["state"], "simulated")
+
+    def test_generic_resource_review_across_unrelated_domains(self):
+        for title, path, action, probe in (
+            ("字幕时轴校准", "源视频时间码轨", "逐帧对齐片首片尾", "首尾锚点漂移时改用人工校准"),
+            ("Reconcile stock", "Warehouse receipt register", "Match batch IDs", "If batch IDs differ, quarantine the entry"),
+            ("Réviser le cours", "Grille du dernier examen", "Comparer les réponses", "Sans grille, demander un exemple corrigé"),
+        ):
+            with self.subTest(title=title):
+                plan = dict(self.plan, title=title, milestones=[
+                    dict(self.plan["milestones"][1],title=title,playbook=dict(
+                        input="Input", output="Output", method="Inspect", resource="?", test=probe, stop="No access"))])
+                def audit(result):
+                    step = dict(id="a", input="ID 4", output="Row 4", check="Matched ID", result=result)
+                    if result == "revise":
+                        step.update(repair={"resource":path,"method":action},check="Unspecified input")
+                    else:
+                        step.update(path=path,action=action,basis="assumed",probe=probe)
+                    return dict(steps=[step],counterexample="Missing input",observed="Held")
+                invented = audit("ok")
+                invented["steps"][0].update(path="Inspect",action="Inspect",probe=path)
+                for quote in ("Inspect","?"):
+                    invented["steps"][0].update(path=quote)
+                    bad, _ = self.compute(dict(plan,design_review=invented), invented)
+                    self.assertNotEqual(bad["_review"].report["state"],"simulated")
+                turn, calls = self.compute(dict(plan,design_review=audit("ok")), audit("revise"), audit("ok"))
+                self.assertEqual(len(calls), 3)
+                review = turn["_review"]
+                self.assertEqual(review.report["state"], "simulated")
+                self.assertNotIn("missing_feasibility",review.report)
+                self.assertEqual(review.changes["a"]["resource"],path)
+                self.assertEqual(review.report["feasibility"]["a"],dict(path=path,action=action,basis="assumed",probe=probe))
+                self.assertEqual(json.loads(calls[2].args[3])["tasks"][0]["playbook"]["resource"],path)
+
+    def test_unknown_can_be_rechecked_but_late_response_cannot_pass(self):
+        first = self.review()
+        first["steps"][1].update(result="unknown")
+        turn, calls = self.compute(dict(self.plan,design_review=first), self.review())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(turn["_review"].report["state"], "simulated")
+        with patch("workbench.goal_design_review.time") as timer:
+            timer.monotonic.return_value = time.monotonic() + 100
+            turn, _ = self.compute(dict(self.plan,design_review=self.review()))
+        self.assertEqual(turn["_review"].report["state"], "unchecked")
+
+    def test_no_grant_from_an_unsubstantiated_model_claim(self):
+        audit = self.review()
+        audit["steps"][1]["basis"] = "given"
+        turn, _ = self.compute(dict(self.plan,design_review=audit))
+        goal = self.commit(turn)
+        self.assertEqual(goal["pm_feed"][-1]["design_review"]["feasibility"]["a"]["basis"], "assumed")
+        self.assertEqual(goal["status"], "planning")
+
+    def test_retest_cannot_echo_the_original_resource(self):
+        first = self.review({"resource": "Revised register"})
+        turn, _ = self.compute(dict(self.plan,design_review=first), self.review())
+        self.assertFalse(turn["_review"].changes)
+        self.assertNotEqual(turn["_review"].report["state"],"simulated")
