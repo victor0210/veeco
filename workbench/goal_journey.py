@@ -316,6 +316,10 @@ def _simulation(ctx, tasks, checks, replay):
         return {}
     raw = gp._goal_model_text(ctx,EXERCISE,payload)
     parsed = gp._extract_json_block(gp._strip_model_markup(raw)) if raw else None
+    return simulation_samples(parsed, tasks)
+
+
+def simulation_samples(parsed, tasks):
     if not isinstance(parsed,dict) or not isinstance(parsed.get("steps"),list):
         return {}
     by_id = {}
@@ -447,13 +451,33 @@ def prepare(db, root, data):
                 fp=fp,request=request,root=root,engine=engine,source=source,file=file)
 
 
+def check_samples(tasks, checks, samples, failed_node=None, measured=False):
+    """Consume samples in dependency order. Never count a downstream blocked step as passed."""
+    blocked=set()
+    for m,n in zip(tasks,checks):
+        sample=samples.get(n["id"],{})
+        if blocked.intersection(m.get("deps") or []):
+            n["result"]="held"
+        elif n["unsafe"] or sample.get("result")=="revise" or n["id"]==failed_node:
+            n["result"]="revise"
+        elif sample.get("result")=="ok" and all(sample.get(k) for k in ("input","output","check")):
+            n["result"]="ok"
+        else:
+            n["result"]="unknown"
+        if n["result"] in ("revise","held"):
+            blocked.add(n["id"])
+        if sample and n["result"]!="held":
+            n["sample"]=sample
+    return ("review" if failed_node or blocked else "simulated" if all(
+        n["result"]=="ok" for n in checks) else "partial" if measured else "unchecked")
+
+
 def exercise(ctx):
     if ctx.get("replay"):
         return {}
     checks=ctx["checks"]
     file=ctx["file"]
     report={"checks":checks}
-    review=any(n["unsafe"] for n in checks)
     if file:
         report["snapshot"]=_read(ctx["root"],ctx["line"],file,metadata=True)
         raw=_read(ctx["root"],ctx["line"],file)
@@ -469,27 +493,10 @@ def exercise(ctx):
         measured["prior_batches"]=len(ctx["previous"])
         report.update(measure=measured,source=ctx["source"],filename=file["name"],
                       version=[file["sha256"],file["size"]],node=file["node"])
-        review |= measured["status"]=="review"
     simulation=_simulation(ctx["engine"],ctx["tasks"],checks,report.get("measure")) if ctx["engine"] else {}
     samples=simulation.get("examples",{})
-    blocked=set()
-    for m,n in zip(ctx["tasks"],checks):
-        sample=samples.get(n["id"],{})
-        if blocked.intersection(m.get("deps") or []):
-            n["result"]="held"
-        elif n["unsafe"] or sample.get("result")=="revise" or (
-                n["id"]==report.get("node") and report["measure"]["status"]=="review"):
-            n["result"]="revise"
-        elif sample.get("result")=="ok" and all(sample.get(k) for k in ("input","output","check")):
-            n["result"]="ok"
-        else:
-            n["result"]="unknown"
-        if n["result"] in ("revise","held"):
-            blocked.add(n["id"])
-        if sample and n["result"]!="held":
-            n["sample"]=sample
-    report["status"]=("review" if review or blocked else "simulated" if all(
-        n["result"]=="ok" for n in checks) else "partial" if file else "unchecked")
+    failed = report.get("node") if file and report["measure"]["status"] == "review" else None
+    report["status"] = check_samples(ctx["tasks"], checks, samples, failed, bool(file))
     report["advice"]=simulation.get("advice","")
     report["requested_simulation"]=ctx["engine"] is not None
     if file and digest(_read(ctx["root"],ctx["line"],file))!=report["measure"]["sha"]:

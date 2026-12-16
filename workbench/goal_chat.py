@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from .store import Problem, pack
+from . import goal_design_review
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_chat_parts(
@@ -90,6 +91,12 @@ def attach(db,goal,spec):
             if entry["role"]=="user":
                 entry["quote"]=dict(data,current=data.get("version")==goal["chat_map"]["version"])
             else:
+                report = data.pop("design_review", None)
+                if (report and spec["status"] == "planning" and data.get("version") == goal["chat_map"]["version"]
+                        and report.pop("fingerprint", None) == goal_design_review.fingerprint(
+                            goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
+                            goal["title"], goal["summary"], goal["due"])):
+                    entry["design_review"] = report
                 if data.get("groups"):
                     entry["diagram"]={k:v for k,v in data.items() if k not in ("decisions","decision_revision")}
                 if (data.get("decisions") and spec["status"]=="planning"
@@ -196,7 +203,7 @@ def draft_response(action,turn):
     allowed={"reply","decisions","_draft_revision"}
     replace=action=="answer_plan" and turn.get("operation")=="replace_plan"
     if replace:
-        allowed.update(("phases","milestones","summary"))
+        allowed.update(("phases","milestones","summary","_review"))
     return dict({k:v for k,v in turn.items() if k in allowed},operation="replace_plan" if replace else "discuss")
 
 

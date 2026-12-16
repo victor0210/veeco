@@ -51559,6 +51559,9 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-original{font-size:12px;color:var(--ink-3);margin-top:7px}
 .gchat-original summary{cursor:pointer;width:fit-content}.gchat-original summary:hover{color:var(--ink)}
 .gchat-original[open] summary{margin-bottom:9px}
+.gchat-review{margin-top:10px}
+.gchat-review p{margin:5px 0;overflow-wrap:anywhere}
+.gchat-review b{color:var(--ink-2);font-weight:550}
 .gchat-next,.gchat-send-answers,.gchat-picks,.gchat-option{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .gchat-next{margin-top:-6px}
 .gchat-decision-title{font-size:12px;font-weight:550;color:var(--accent)}

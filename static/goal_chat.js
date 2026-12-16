@@ -32,7 +32,7 @@ const GoalChat=(()=>{
     const img=botGoalsState.pmPendingAttachments?.length;
     const drafting=botGoalsState.draftingGoalId===g.id||!g.nodes?.length;
     const text=img?t('Vixi 正在查看图片','Vixi is reviewing your images'):
-      drafting?t('Vixi 正在设计业务流程','Vixi is drafting the workflow'):
+      drafting?t('Vixi 正在设计和检查方案','Vixi is drafting and checking the plan'):
       t('Vixi 正在思考','Vixi is thinking');
     const sec=Math.max(0,Math.floor((Date.now()-botGoalsState.pmBusySince)/1000));
     return `<div class="gchat-work" role="status" data-bot-key="working:${botGoalsState.pmBusySince}">
@@ -195,6 +195,27 @@ const GoalChat=(()=>{
       <div class="gchat-foot">${node?`<span title="${h(help)}">${h(help||node.title)}</span>${GoalJourney.action('inspect',t('详情','Details'),node.id,'bgt-btn-text')}`:`<span>${icon} ${t('点环节或任务即可引用','Select a stage or task to quote it')}</span>`}</div>
     </section>`;
   }
+  function review(report){
+    if(!report)return '';
+    const tested=report.state==='simulated', fixed=report.corrected||[];
+    const status=tested?(fixed.length?t('已调整 '+fixed.length+' 项并复检','Rechecked '+fixed.length+' changes'):
+      t('已演练 '+report.count+' 项任务','Rehearsed '+report.count+' tasks')):
+      report.state==='review'?t('演练发现问题','Issue found'):t('演练未完成','Incomplete rehearsal');
+    const lines=[
+      [t('发现的问题','Issue'),report.issue],
+      ...(report.changes||[]).map(change=>[change.title,change.updated.join(' · ')]),
+      [t('模拟情况','Example'),report.example],
+      [t('检查结果','Finding'),report.observed],
+      [t('建议','Advice'),report.advice]
+    ].filter(([,text])=>text).map(([label,text])=>`<p><b>${h(label)}</b>　${h(text)}</p>`).join('');
+    const affected=report.missing_evidence?t(' · 缺少验收依据',' · Missing acceptance evidence'):
+      !tested&&report.affected?' · '+h(report.affected):'';
+    return `<details class="gchat-original gchat-review" ${tested?'':'open'}>
+      <summary>${t('模拟检查','Simulation')} · ${h(status)}${affected}</summary>
+      ${lines}<p>${tested?t('仅用虚构样例检查方案，未验证真实账号或业务效果。','Synthetic only. Access and real outcomes remain unverified.'):
+      t('保留草稿，未采用未经复检的建议。未执行真实操作。','Draft kept. No unverified fixes or real actions applied.')}</p>
+    </details>`;
+  }
   function optionsFor(s,entry){
     if(s.picks?.mid!==entry.id){
       s.picks={mid:entry.id,selected:entry.decisions.map(()=>0),custom:[]};
@@ -261,7 +282,7 @@ const GoalChat=(()=>{
     render();
     try{
       const res=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:g.revision,request_id:request,
-        action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
+        auto_review:!!selections,action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
       if(res?.goal)_bgtStoreGoal(res.goal);
       s.picks=null;s.decisionRetry=null;
     }catch(err){
@@ -278,9 +299,10 @@ const GoalChat=(()=>{
     if(latest?.decisions)return '';
     const trial=g.journey?.runs?.[0];
     if(g.status==='planning'){
+      const reviewed=latest?.design_review?.state==='simulated';
       return `<div class="gchat-next">
-        ${!latest?.diagram?.proposal?control('clarify','',t('提炼待确认项','Review open decisions'),'bgt-btn-subtle'):''}
-        ${GoalJourney.action('full',t('隔离试跑','Rehearse'),'','bgt-btn-text')}
+        ${!reviewed&&!latest?.diagram?.proposal?control('clarify','',t('提炼待确认项','Review open decisions'),'bgt-btn-subtle'):''}
+        ${GoalJourney.action('full',reviewed?t('再做一次隔离演练','Rehearse again'):t('隔离试跑','Rehearse'),'','bgt-btn-text')}
         ${control('check','',t('核对并启动','Review launch'),'bgt-btn-text')}
       </div>`;
     }
@@ -318,6 +340,7 @@ const GoalChat=(()=>{
         <div class="gchat-author">Vixi <small>${h(entry.time_label||'')}</small></div>
         ${planText(entry,compact)}
         ${entry.diagram?diagram(g,s,entry.diagram,i===attached):i===legacy?diagram(g,s,map,true):''}
+        ${i===attached?review(entry.design_review):''}
         ${entry.decisions&&!pending?choices(s,entry):''}</div>`;
     }).join('');
     const fallback=attached<0&&legacy<0&&map?.groups?.length?diagram(g,s,map,true):'';

@@ -2571,7 +2571,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     if (typeof render === 'function') render();
     try {
       const res = await api('/api/goal/pm-chat', {
-        goal_id: gid,
+        goal_id: gid, auto_review: true,
         action: 'draft_plan',
         text: '请结合目前讨论和目标意图，先梳理一版结构化阶段与节点方案，并补齐可核验的验收标准。',
         revision: g?.revision,
@@ -2709,7 +2709,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     }, 20);
     try {
       const res = await api('/api/goal/pm-chat', {
-        goal_id: gid,
+        goal_id: gid, auto_review: true,
         ...(first ? {action:'draft_plan'} : {}),
         text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
         ...focus,

@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import goal_design_review as design_review
 from . import a2ui, goal_canvas, goal_progress, goal_repeat, goal_journey, goal_chat, uploads, collab, line_context, providers, schedules, weekly_goals
 from .deepseek_bridge import call_deepseek_chat
 from .store import Problem, confirm, create_candidate, event, field, now, one, pack, rows, uid
@@ -4713,6 +4714,8 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         "goal_id": gid,
         "action": action,
         "text": text,
+        "auto_review": data.get("auto_review") is True and detail.get("canvas") and
+                       detail["status"] == "planning" and not media and action != "clarify_plan",
         "user_text_display": raw_text if raw_text else "请帮我先出一版方案草稿",
         "request_id": str(data.get("request_id") or "").strip()[:120],
         "focus": focus,
@@ -4741,6 +4744,8 @@ def _canvas_offline_turn(ctx_bundle):
 def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     if ctx_bundle.get("replay"):
         return {}
+    if ctx_bundle.get("auto_review"):
+        ctx_bundle = dict(ctx_bundle, _deadline=time.monotonic() + 90)
     result = _compute_goal_pm_chat_turn(ctx_bundle)
     if ctx_bundle.get("media"):
         result["_attachments"] = ctx_bundle["media"]["public"]
@@ -4759,6 +4764,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
     store_root = ctx_bundle.get("store_root")
     full_prompt = f"{sys_prompt}\n\n上下文：{user_ctx_str}"
 
+    deadline = ctx_bundle.get("_deadline") or time.monotonic() + 90.0
     raw_txt = ""
     try:
         if prov:
@@ -4772,7 +4778,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
                     "supports_vision": False,
                     "lowest_effort": "",
                 },
-                time.monotonic() + 90.0,
+                deadline,
                 user_ctx_str,
                 sys_prompt,
                 "",
@@ -4787,7 +4793,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
             res = secretary_pulse._light_transport(
                 Path(store_root),
                 cli_spec,
-                time.monotonic() + 90.0,
+                deadline,
                 user_ctx_str,
                 sys_prompt,
                 "",
@@ -4805,7 +4811,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
                     "temperature": 0.2,
                     "max_tokens": 12000,
                 },
-                timeout=35,
+                timeout=min(35, max(1, deadline-time.monotonic())),
             )
             choices = resp.get("choices") or []
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
@@ -4816,8 +4822,52 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
     return raw_txt
 
 
+def _prepare_canvas_tasks(incoming, prior):
+    goal_canvas.check_graph(incoming)
+    nodes = goal_canvas.prepare(_normalize_milestones_list(incoming, allow_empty=True), prior)
+    _check_preserved_gates(prior, nodes)
+    return nodes
+
+
+def _draft_summary(phases, nodes):
+    return f"已生成 {len(phases)} 阶段、{len(nodes)} 项节点草稿，微调后可确认定稿启动"
+
+
+def _review_draft(ctx, turn, initial):
+    """Build the same effective plan as the subsequent transaction, with no writes."""
+    detail = ctx["goal_detail"]
+    prior = detail["milestones"]
+    nodes = _prepare_canvas_tasks(_planning_tasks(turn["milestones"], prior), prior)
+    criteria = detail["criteria"]
+    if ctx.get("action") == "answer_plan":
+        goal_chat.check_revision(prior, nodes)
+    elif turn.get("criteria"):
+        criteria = _merge_criteria_safely(criteria, turn["criteria"])
+    # The first simulation belongs to the model's proposal, not a host-corrected
+    # owner, missing edge, or a different acceptance contract from a saved choice.
+    raw_nodes = _normalize_milestones_list(turn["milestones"], allow_empty=True)
+    raw_criteria = _normalize_criteria_list(goal_canvas.unverified(turn.get("criteria")), allow_empty=True)
+    def content(items):
+        return [{k: v for k, v in item.items() if k not in ("owner_tone", "owner_label")} for item in items]
+
+    if content(raw_nodes) != content(nodes) or raw_criteria != criteria:
+        initial = None
+    update = goal_chat.draft_response(ctx.get("action"), turn)
+    due = update.get("due") or ""
+    phases = _normalize_phases_list(update.get("phases") or detail["phases"], nodes)
+    plan = dict(milestones=nodes, criteria=criteria, title=update.get("title") or detail["title"],
+                due=due if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due) else detail["due"],
+                summary=update.get("summary") or (detail["summary"] if prior else _draft_summary(phases, nodes)))
+
+    def invoke(engine, prompt, payload):
+        text = _goal_model_text(engine, prompt, payload)
+        return _extract_json_block(_strip_model_markup(text)) if text else None
+
+    return design_review.run(ctx, plan, initial, invoke)
+
+
 def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
-    """Execute at most 1 out-of-transaction model call for co-planning, plan edits, or risk advice."""
+    """Plan once outside transactions. New draft clients can request bounded repair and retest."""
     if not ctx_bundle.get("media") and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return _canvas_offline_turn(ctx_bundle)
     prov = ctx_bundle.get("fast_provider_cfg")
@@ -4953,6 +5003,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         )
     if detail.get("status")=="planning":
         sys_prompt += goal_chat.CHOICE_RULES
+        if ctx_bundle.get("auto_review"):
+            sys_prompt += design_review.PLANNING
     user_ctx_str = pack(ctx_payload)
     raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
     parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
@@ -4993,6 +5045,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         out["phases"] = parsed.get("phases") if isinstance(parsed.get("phases"), list) else []
         out["milestones"] = raw_ms
         out["criteria"] = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
+        if ctx_bundle.get("auto_review") and detail.get("canvas") and detail["status"] == "planning":
+            out["_review"] = _review_draft(ctx_bundle, out, parsed.get("design_review"))
     elif op == "draft_nudge" and isinstance(parsed.get("nudge"), dict):
         out["nudge"] = parsed["nudge"]
     return out
@@ -5073,6 +5127,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     op = str(turn_result.get("operation") or "discuss").strip().lower()
     reply_body = str(turn_result.get("reply") or "").strip() or "已记录。"
     reply_kind = "chat"
+    review = turn_result.get("_review")
     mutated = False
     dispatched_tid = ""
     next_status = spec["status"]
@@ -5102,12 +5157,9 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             if data.get("revision") != spec["revision"] or spec["status"] in ("done", "archived"):
                 raise Problem("生成方案期间计划已更新，请刷新并重试", 409)
             incoming = turn_result["milestones"]
-            goal_canvas.check_graph(incoming)
             if len(turn_result.get("phases") or []) > 10:
                 raise Problem("请把一轮方案控制在 10 个事项以内")
-            normalized = _normalize_milestones_list(incoming, allow_empty=True)
-            merged_ms = goal_canvas.prepare(normalized, fresh_milestones)
-            _check_preserved_gates(fresh_milestones, merged_ms)
+            merged_ms = _prepare_canvas_tasks(incoming, fresh_milestones)
             proposed = _normalize_phases_list(turn_result.get("phases") or fresh_phases, merged_ms)
             if spec["status"] != "planning":
                 proposal = {"milestones": merged_ms, "phases": proposed, "base": fresh_milestones}
@@ -5141,7 +5193,16 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             if turn_result.get("summary"):
                 next_summary = str(turn_result["summary"])[:500]
             elif spec["status"] == "planning" and not had_plan:
-                next_summary = f"已生成 {len(fresh_phases)} 阶段、{len(fresh_milestones)} 项节点草稿，微调后可确认定稿启动"
+                next_summary = _draft_summary(fresh_phases, fresh_milestones)
+            if isinstance(review, design_review.Review) and spec["status"] == "planning" and spec.get("canvas"):
+                boundaries = _safe_json_loads(spec["boundaries_json"], [])
+                actual = design_review.fingerprint(spec["brief"], fresh_criteria, boundaries, fresh_milestones,
+                                                   next_title, next_summary, next_due)
+                if actual != review.original:
+                    raise Problem("方案在复核期间已变化，请刷新后重试", 409)
+                for node in fresh_milestones:
+                    if node["id"] in review.changes:
+                        node["playbook"] = review.changes[node["id"]]
             if next_status == "review" and any(m.get("enabled", True) and m.get("status") not in ("done", "skipped") for m in fresh_milestones):
                 next_status = "active"
             elif next_status == "blocked" and not any(m.get("enabled", True) and m.get("status") == "blocked" for m in fresh_milestones):
@@ -5185,6 +5246,9 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     if mutated and op in ("append_workflow","replace_plan"):
         chart=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
         parts[pm_feed[-1]["id"]]=chart
+        if op == "replace_plan" and isinstance(review, design_review.Review) and spec.get("canvas") and spec["status"] == "planning":
+            chart["design_review"] = dict(review.report, fingerprint=design_review.fingerprint(
+                spec["brief"], fresh_criteria, boundaries, fresh_milestones, next_title, next_summary, next_due))
         labels={kind:{m["id"]:m.get("short_title") for m in turn_result.get(field_name) or []
                        if isinstance(m,dict) and isinstance(m.get("id"),str)}
                 for kind,field_name in (("phases","phases"),("tasks","milestones"))}

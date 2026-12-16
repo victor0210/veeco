@@ -1,6 +1,7 @@
 """Real HTTP and deterministic replies for the main Goal conversation."""
 from pathlib import Path
 import os
+import json
 import tempfile
 from threading import Thread
 from http.server import ThreadingHTTPServer
@@ -13,6 +14,7 @@ from workbench.store import Store, now, digest
 
 
 def verify():
+    compute = goals_plans.compute_goal_pm_chat_turn
     out = Path(os.environ.get('APLIOT_UI_SCREENSHOTS', tempfile.gettempdir()))
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
@@ -64,8 +66,26 @@ def verify():
                 def delayed(ctx):
                     if ctx['action']=='draft_plan':
                         wait.wait(16)
-                        return dict(operation='replace_plan',title='YouTube 创作者外联',reply='我建议先用 **20 个频道**试跑。把「有公开邮箱」和「允许联系」分开统计。首批名单交给你审核，确认后再联系。',phases=[dict(id='p'+str(i),title=x) for i,x in enumerate(titles)],
-                            milestones=nodes,criteria=['每批人工核准'])
+                        assert ctx["auto_review"]
+                        tasks=[dict(n,playbook={"input":"候选","method":"人工抽查","output":"名单",
+                             "test":"核对来源","resource":"创作者库","stop":"无授权"}) for n in nodes]
+                        steps=[dict(id=n["id"],input="重复样本",output="去重名单",
+                                    check="重复账号只保留一次",result="ok") for n in tasks]
+                        audit=dict(steps=steps,counterexample="同一个频道同时出现在两份名单中。",
+                                   observed="用频道 ID 合并为一条，不重复计数。")
+                        revised=json.dumps(audit)
+                        steps[2].update(result="revise",check="创作者库没有具体入口。",
+                                        repair={"resource":"YouTube 公开频道页，未核实登录权限"})
+                        first=dict(operation="replace_plan",title="YouTube 创作者外联",
+                            reply="建议先从 YouTube 公开频道找相似创作者，名单和话术由你审核后再联系。",
+                            phases=[dict(id="p"+str(i),title=x) for i,x in enumerate(titles)],
+                            milestones=tasks,criteria=[dict(text="有效回复",verifier="原始回复",
+                                                    anti_proxy="不计自动回复")],design_review=audit)
+                        with patch.dict(os.environ,{"APLIOT_AGENT_MODE":"auto"}), patch.object(
+                                goals_plans,"_goal_model_text",side_effect=[json.dumps(first),revised]) as engine:
+                            result=compute(dict(ctx,fast_provider_cfg={"model":"fixture"}))
+                            assert engine.call_count==2
+                            return result
                     if ctx['focus']==['m3']:
                         return dict(operation='replace_plan',title='YouTube 创作者外联',reply='已把 **清洗与分级** 改为先排除历史联系，再按主体去重。其他环节保持不变。',phases=[dict(id='p'+str(i),title=x) for i,x in enumerate(titles)],
                                     milestones=[dict(n,title='查重并排除历史联系') if n['id']=='m3' else n for n in nodes])
@@ -104,6 +124,23 @@ def verify():
                 expect(more.locator('svg')).to_be_visible()
                 expect(more).to_have_text('')
                 shot('reply')
+                report=p.locator('.gchat-review')
+                expect(report.locator('summary')).to_contain_text('已调整 1 项并复检')
+                expect(p.locator('.gchat-next [data-act=clarify]')).to_have_count(0)
+                expect(p.locator('.gchat-next [data-j=full]')).to_contain_text('再做一次')
+                report.locator('summary').click()
+                expect(report).to_contain_text('创作者库没有具体入口')
+                expect(report).to_contain_text('频道 ID')
+                expect(report).to_contain_text('YouTube 公开频道页')
+                shot('review-expanded')
+                p.set_viewport_size({'width':390,'height':844})
+                p.evaluate("()=>applyTheme('light')")
+                report.scroll_into_view_if_needed()
+                assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                shot('review-mobile')
+                p.set_viewport_size({'width':1440,'height':900})
+                p.evaluate("()=>applyTheme('dark')")
+                report.locator('summary').click()
                 more.click()
                 menu=p.locator('#apPopover.gchat-menu')
                 expect(menu.get_by_role('menuitem')).to_have_count(5)
@@ -136,6 +173,7 @@ def verify():
                 expect(p.locator('#agentInput')).to_have_value('先排除已联系过的，再按主体去重。')
                 p.locator('#agentInput').press('Enter')
                 expect(p.locator('.gchat-old')).to_have_count(1)
+                expect(p.locator('.gchat-review')).to_have_count(0)
                 assert pm.call_args.args[0]['focus']==['m3']
                 expect(p.locator('.gchat-focus')).to_have_count(0)
                 expect(p.locator('.bgt-v4-user-msg .gchat-quoted')).to_contain_text('清洗与分级')
