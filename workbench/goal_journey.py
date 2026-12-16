@@ -230,7 +230,16 @@ def _plan(db, gid):
 
 
 def _files(db, row, nodes):
-    ids = {n.get("task_id"):n["id"] for n in nodes if n.get("task_id")}
+    from . import goal_runs
+    ids = {n.get("task_id"): n["id"] for n in nodes if n.get("task_id")}
+    enabled_nids = {n["id"] for n in nodes if n.get("id")}
+    latest_by_node, _ = goal_runs.latest_runs(db, row["id"])
+    for nid, rlist in latest_by_node.items():
+        if nid not in enabled_nids:
+            continue
+        for r in rlist:
+            if r.get("status") != "stale" and r.get("task_id"):
+                ids.setdefault(r["task_id"], nid)
     found = rows(db, """SELECT a.id,a.task,a.name,a.rel_path,a.size,a.sha256
         FROM task_artifacts a JOIN tasks t ON t.id=a.task AND t.line=a.line
         JOIN candidates c ON c.id=t.id AND c.line=t.line
