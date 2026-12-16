@@ -105,7 +105,7 @@ const GoalJourney=(()=>{
     const tabs=`<div class="gj-tabs">${mainTabs().map(([id,t])=>action('section',t,id,'gj-tab '+(tab===id||tab==='trial'&&id==='overview'?'selected':''))).join('')}</div>`;
     if(GoalChat.isChat(s)){
       const toolbar=`<div class="gc-mobile">${back}${actions}</div>`;
-      return GoalChat.center(g,s,toolbar,tabs);
+      return GoalChat.center(g,s,toolbar);
     }
     const flow=all.map((a,i)=>{
       const done=a.tasks.filter(x=>status(g,x)==='done').length;
@@ -248,8 +248,11 @@ const GoalJourney=(()=>{
   async function command(g,s,key,el,map){
     const act=el.dataset.j;
     if(act==='open'){GoalChat.panel(false);s.view=true;s.home=true;s.section='overview';botGoalsState.rpTab='guide'}
-    if(act==='canvas'){GoalChat.panel(false);s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
-    if(act==='section'){s.section=key;if(key==='chat')botState.mobileRailOpen=false;if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
+    if(act==='canvas'){
+      const stream=document.querySelector('.gchat-stream');
+      if(stream)s.chatPosition={mark:stream._chatMark,top:stream.scrollTop,left:stream.querySelector('.gchat-track')?.scrollLeft||0};
+      GoalChat.panel(false);s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
+    if(act==='section'){s.section=key;if(key==='chat')GoalChat.panel(false);if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
     if(act==='inspect'){
       s.task=key;s.focus=g.nodes.find(n=>n.id===key)?.phase_id||'';
       s.section='detail';

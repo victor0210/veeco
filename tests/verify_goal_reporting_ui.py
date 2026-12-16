@@ -73,6 +73,7 @@ def verify():
                     det=goals_plans.get_goal_detail(db,gid)
                     assert det['nodes'][1]['progress_plan']['target']==50,det['nodes'][1]
                 act('view')
+                act('more')
                 click('botgoalrepeat')
                 expect(p.locator('.gr-schedule')).to_be_visible()
                 p.fill('#grInstructions','读取最新 7 天授权汇总，跳过已联系主体，不外发。')

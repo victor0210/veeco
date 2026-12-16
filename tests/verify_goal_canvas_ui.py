@@ -63,6 +63,8 @@ def verify():
                 p.locator('[data-cmd="'+name+'"]:visible').first.click()
             def act(name,key=''):
                 extra='[data-key="'+key+'"]' if key else ''
+                if name=='edit':
+                    p.locator(f'.gc-frame[data-task="{key}"] .gc-card').hover()
                 p.locator('[data-cmd="botgoalcanvas"][data-act="'+name+'"]'+extra+':visible').first.click()
             def shot(name):
                 p.wait_for_timeout(300)
@@ -125,9 +127,27 @@ def verify():
                           .map(t=>t.getBoundingClientRect());
                         return rows.every((r,j)=>r.left>=boxes[i].left && r.right<=boxes[i].right &&
                           r.top>=boxes[i].top && r.bottom<=boxes[i].bottom &&
-                          Math.abs(r.top-rows[0].top)<1 && (!j||r.left>rows[j-1].right));
+                          (!j||r.left>rows[j-1].right));
                       });
                 }''')
+                # A through-lane skips the video stage. The two inputs meet in the middle.
+                assert p.locator('.gc-world').evaluate("""el=>{
+                    const box=id=>el.querySelector('[data-task="'+id+'"]').getBoundingClientRect();
+                    const row=id=>box(id).top;
+                    const same=(a,b)=>Math.abs(row(a)-row(b))<1;
+                    return same('site','sitecheck') && same('yt','audio') && same('both','ok') &&
+                      row('audio')<row('both') && row('both')<row('sitecheck') &&
+                      [...el.querySelectorAll('path.gc-hit')].every(edge=>{
+                        for(let i=1;i<100;i++){
+                          const pt=edge.getPointAtLength(edge.getTotalLength()*i/100).matrixTransform(edge.getScreenCTM());
+                          for(const node of el.querySelectorAll('.gc-frame')){
+                            const b=node.getBoundingClientRect();
+                            if(pt.x>b.left+1&&pt.x<b.right-1&&pt.y>b.top&&pt.y<b.bottom)return false;
+                          }
+                        }
+                        return true;
+                      });
+                }""")
                 # An out-of-order graph: fan-out, fan-in, reversed sibling order and a separate task.
                 p.evaluate("""()=>{
                     const g=_bgtGetGoal(botGoalsState.activeGoalId);
@@ -181,6 +201,7 @@ def verify():
                 expect(p.locator('.gc-card')).to_have_count(4)
                 assert p.locator('[data-stage=audit]').bounding_box()['x'] < before
                 assert edges('path.gc-hit')=={('site','sitecheck'),('sitecheck','both'),('both','ok')}
+                act('more')
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
                 expect(p.locator('[data-key=video].bgt-node-branch')).to_have_attribute('aria-expanded','false')
@@ -350,6 +371,7 @@ def verify():
                 expect(p.locator('#gcEditTitle')).to_have_value('核对官方网站')
                 act('cancelEdit')
                 def drag(start, end):
+                    p.locator(start).locator('..').hover()
                     pc = p.locator(start).bounding_box()
                     p.mouse.move(pc["x"]+pc["width"]/2,pc["y"]+pc["height"]/2)
                     p.mouse.down()
@@ -403,6 +425,7 @@ def verify():
                 expect(p.locator('.gc-card')).to_have_count(9)
                 expect(p.locator('[data-stage=video]')).to_have_class('gc-stage picked')
                 expect(p.locator('.gc-zoom')).to_have_text(current_zoom)
+                act('more')
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
                 p.locator('#bgt-node-site').click()
@@ -442,6 +465,7 @@ def verify():
                 expect(p.locator('#agentInput')).to_have_value('')
                 p.evaluate('(id)=>openBotGoalTree(id)',old['id'])
                 expect(p.locator('.composer-att-item')).to_have_count(1)
+                act('more')
                 act('tree')
                 mock_api=dict(kind='api',provider_cfg=dict(id='test'),supports_vision=True)
                 def respond(op,reply):
