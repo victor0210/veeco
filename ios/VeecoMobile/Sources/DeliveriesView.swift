@@ -13,7 +13,7 @@ struct DeliveryTaskCardView: View {
         let isNew = task.ackedAt == 0
         let excerpt = task.cleanDeliveryPreview
 
-        VeecoCard(borderColor: isNew ? VeecoPalette.ok.opacity(0.32) : VeecoPalette.separator) {
+        VeecoCard(borderColor: isNew ? VeecoPalette.ok.opacity(0.32) : nil) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Text(store.lineName(for: task.line))
@@ -57,22 +57,26 @@ struct DeliveryTaskCardView: View {
 
                 if isNew {
                     Divider().opacity(0.5)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         if !task.deliveryAgent.isEmpty {
                             Text(TextClean.agentDisplayName(task.deliveryAgent))
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         NavigationLink(value: InboxDestination.task(task.id)) {
                             Text("阅读全文")
                                 .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
                                 .foregroundStyle(.primary)
                                 .padding(.horizontal, 13)
                                 .frame(height: 36)
                                 .background(Color.primary.opacity(0.07), in: Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(BoardLinkStyle())
+                        .layoutPriority(1)
 
                         PrimaryCapsuleButton(
                             title: "验收通过",

@@ -1158,8 +1158,8 @@ struct ChatTabView: View {
                     .padding(.top, 4)
                 }
 
-                HStack(alignment: .bottom, spacing: 8) {
-                    // Left "+" circular button (34x34) with 6pt override indicator dot
+                HStack(alignment: .bottom, spacing: 2) {
+                    // Left "+" circular button (36x36 visual inside 44x44 hit target) with 6pt override indicator dot
                     Button {
                         Haptics.light()
                         isComposerFocused = false
@@ -1169,10 +1169,10 @@ struct ChatTabView: View {
                         ZStack(alignment: .topTrailing) {
                             Circle()
                                 .fill(Color.clear)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 36, height: 36)
                                 .overlay(
                                     Image(systemName: "plus")
-                                        .font(.system(size: 19, weight: .medium, design: .rounded))
+                                        .font(.system(size: 18, weight: .medium, design: .rounded))
                                         .foregroundStyle(.primary)
                                 )
 
@@ -1194,7 +1194,7 @@ struct ChatTabView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(hasExecutionOverride ? "附件与执行引擎（已启用自定义引擎）" : "附件与执行引擎")
 
-                    // Center spacious TextField (1...5 lines)
+                    // Center spacious TextField (1...5 lines, bottom-line center aligned at 22pt with 44pt buttons)
                     TextField(
                         "向 \(activeBot.shortDisplayName) 提问…",
                         text: $draftText,
@@ -1203,10 +1203,10 @@ struct ChatTabView: View {
                     .font(.system(size: 16))
                     .lineLimit(1...5)
                     .focused($isComposerFocused)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 34)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 44, alignment: .center)
 
-                    // Right Send circular button (34x34)
+                    // Right Send circular button (36x36 visual inside 44x44 hit target)
                     Button {
                         sendCurrentDraft()
                     } label: {
@@ -1215,13 +1215,13 @@ struct ChatTabView: View {
                                 ProgressView()
                                     .controlSize(.small)
                                     .tint(GrokBotStyle.primaryPillInk)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 36, height: 36)
                                     .background(GrokBotStyle.primaryPillFill, in: Circle())
                             } else {
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 16.5, weight: .semibold, design: .rounded))
                                     .foregroundStyle(canSend ? GrokBotStyle.primaryPillInk : Color.secondary.opacity(0.5))
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 36, height: 36)
                                     .background(
                                         canSend ? GrokBotStyle.primaryPillFill : Color.primary.opacity(0.065),
                                         in: Circle()
@@ -1236,7 +1236,7 @@ struct ChatTabView: View {
                     .accessibilityLabel("发送")
                 }
                 .padding(.horizontal, 4)
-                .padding(.vertical, 3)
+                .padding(.vertical, 4)
             }
             .background(
                 GrokBotStyle.composerPillFill,
@@ -1482,7 +1482,9 @@ private struct BotInlineCardView: View {
                   let matchedGoal = store.state.goals.first(where: { $0.id == card.id }) {
             GoalTreeCardView(
                 goal: matchedGoal,
-                lineName: store.lineName(for: matchedGoal.line)
+                lineName: store.lineName(for: matchedGoal.line),
+                embeddedFill: GrokBotStyle.assistantCardFill,
+                embeddedBorder: GrokBotStyle.assistantCardStroke
             )
         } else {
             let linkedTask = store.state.tasks.first(where: {
@@ -2306,13 +2308,15 @@ private struct HistoricalThreadDetailView: View {
             }
 
             // Clean continuation capsule
-            HStack(spacing: 8) {
+            let canContinue = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            HStack(alignment: .bottom, spacing: 4) {
                 TextField("在此历史会话继续追问…", text: $draftText, axis: .vertical)
-                    .font(.system(size: 15.5))
+                    .font(.system(size: 16))
                     .lineLimit(1...4)
                     .focused($isFocused)
-                    .padding(.leading, 8)
-                    .padding(.vertical, 6)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 44, alignment: .center)
 
                 Button {
                     let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2328,21 +2332,28 @@ private struct HistoricalThreadDetailView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(GrokBotStyle.primaryPillInk)
-                        .frame(width: 32, height: 32)
-                        .background(GrokBotStyle.primaryPillFill, in: Circle())
+                        .font(.system(size: 16.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(canContinue ? GrokBotStyle.primaryPillInk : Color.secondary.opacity(0.5))
+                        .frame(width: 36, height: 36)
+                        .background(
+                            canContinue ? GrokBotStyle.primaryPillFill : Color.primary.opacity(0.065),
+                            in: Circle()
+                        )
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSendingChat)
+                .disabled(!canContinue || store.isSendingChat)
+                .accessibilityLabel("发送")
             }
-            .padding(8)
-            .background(GrokBotStyle.composerPillFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+            .background(GrokBotStyle.composerPillFill, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(GrokBotStyle.composerPillStroke, lineWidth: 0.8)
             )
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
         .background(GrokBotStyle.canvas)

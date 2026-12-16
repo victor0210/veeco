@@ -271,17 +271,26 @@ struct StatusPill: View {
 }
 
 struct VeecoCard<Content: View>: View {
-    var borderColor: Color = VeecoPalette.separator
+    var borderColor: Color? = nil
+    var fillColor: Color? = nil
     @ViewBuilder var content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let stroke = borderColor ?? Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05)
         content()
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(fillColor ?? VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 0.75)
+                    .strokeBorder(stroke, lineWidth: 0.65)
+            )
+            .shadow(
+                color: colorScheme == .dark ? .clear : Color.black.opacity(0.032),
+                radius: 6,
+                x: 0,
+                y: 2
             )
     }
 }
@@ -305,13 +314,16 @@ struct PrimaryCapsuleButton: View {
                 }
                 Text(title)
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(Color(.systemBackground))
             .padding(.horizontal, 14)
             .frame(height: 36)
             .background(Color.primary, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
+        .layoutPriority(1)
         .disabled(isBusy)
     }
 }
@@ -330,13 +342,16 @@ struct SecondaryCapsuleButton: View {
                 }
                 Text(title)
                     .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 13)
             .frame(height: 36)
             .background(Color.primary.opacity(0.07), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
+        .layoutPriority(1)
     }
 }
 

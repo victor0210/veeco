@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum InboxDestination: Hashable {
     case task(String)
@@ -9,8 +10,7 @@ struct InboxView: View {
     @Environment(WorkbenchStore.self) private var store
     @State private var openTaskID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var textSize
-    @Namespace private var filterIndicator
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .headline) private var sectionTitleSize: CGFloat = 19
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
     @State private var deleteTarget: TaskSummary?
@@ -145,7 +145,7 @@ struct InboxView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 boardHeader
                 if showSearch {
                     VeecoSearchBar(text: $searchText, prompt: "搜索任务、交付或专项", focusOnAppear: true)
@@ -155,7 +155,7 @@ struct InboxView: View {
                     .onChange(of: segment) { _, _ in openTaskID = nil; Haptics.selection() }
 
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
                         switch segment {
                         case .all: overview
                         case .pending: pendingContent
@@ -164,17 +164,18 @@ struct InboxView: View {
                         case .goals: goalsContent
                         }
                     }
-                    .padding(.vertical, 6)
-                    .padding(.bottom, 36)
+                    .padding(.top, 6)
+                    .padding(.bottom, 84)
                 }
                 .id(segment)
+                .modifier(ScrollCloseSwipeModifier(openTaskID: $openTaskID))
                 .veecoRefreshable {
                     await store.pullToRefresh()
                 }
             }
             .padding(.top, 4)
             .scrollDismissesKeyboard(.interactively)
-            .background(Color(.systemBackground))
+            .background(VeecoPalette.canvas)
             .navigationTitle("看板")
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.visible, for: .tabBar)
@@ -217,16 +218,23 @@ struct InboxView: View {
             .task {
                 #if targetEnvironment(simulator)
                 let args = ProcessInfo.processInfo.arguments
-                if let idx = args.firstIndex(of: "--veeco-sim-tasks-segment"), idx + 1 < args.count {
-                    switch args[idx + 1] {
-                    case "pending": segment = .pending
-                    case "active": segment = .active
-                    case "delivered": segment = .delivered
-                    case "goals": segment = .goals
-                    case "all": segment = .all
-                    default: break
+                    if let idx = args.firstIndex(of: "--veeco-sim-tasks-segment"), idx + 1 < args.count {
+                        switch args[idx + 1] {
+                        case "pending": segment = .pending
+                        case "active": segment = .active
+                        case "delivered": segment = .delivered
+                        case "goals": segment = .goals
+                        case "all": segment = .all
+                        default: break
+                        }
                     }
-                }
+                    if let idx = args.firstIndex(of: "--veeco-sim-open-swipe"), idx + 1 < args.count {
+                        let targetID = args[idx + 1]
+                        if !targetID.isEmpty {
+                            try? await Task.sleep(nanoseconds: 280_000_000)
+                            openTaskID = targetID
+                        }
+                    }
                 #endif
             }
             .onChange(of: deliveryFilter) { _, _ in
@@ -251,49 +259,77 @@ struct InboxView: View {
     // MARK: - Top Controls
 
     @ViewBuilder private var filters: some View {
-        Group {
-            if textSize.isAccessibilitySize {
-                ScrollView(.horizontal, showsIndicators: false) { filterItems }
-            } else {
-                filterItems
-            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            filterItems
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
         }
-        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
-        .padding(.horizontal, 18)
+    }
+
+    private func segmentBadgeCount(for item: TasksSegment) -> Int {
+        switch item {
+        case .pending:
+            return pendingGates.count + decisionTasks.count + activeCandidates.count
+        case .active:
+            return runningTasks.count
+        default:
+            return 0
+        }
     }
 
     private var filterItems: some View {
-        HStack(spacing: 0) {
+        let activeFill = colorScheme == .dark ? Color.white.opacity(0.14) : VeecoPalette.surface
+        let activeStroke = Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+        return HStack(spacing: 6) {
             ForEach(TasksSegment.allCases) { item in
                 let selected = segment == item
+                let count = segmentBadgeCount(for: item)
                 Button {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { segment = item }
                 } label: {
-                    Text(item.rawValue)
-                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, textSize.isAccessibilitySize ? 12 : 0)
-                        .frame(minHeight: 44)
-                        .overlay(alignment: .bottom) {
-                            if selected {
-                                Capsule().frame(height: 2.5)
-                                    .matchedGeometryEffect(id: "filter", in: filterIndicator)
-                            }
+                    HStack(spacing: 4) {
+                        Text(item.rawValue)
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        if count > 0 {
+                            Text("\(count)")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(selected ? Color.secondary : Color.secondary.opacity(0.75))
                         }
-                        .frame(minWidth: 44)
-                        .contentShape(Rectangle())
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(selected ? activeFill : Color.clear, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(selected ? activeStroke : Color.clear, lineWidth: 0.6)
+                    )
+                    .shadow(
+                        color: selected && colorScheme != .dark ? Color.black.opacity(0.04) : .clear,
+                        radius: 4,
+                        x: 0,
+                        y: 1
+                    )
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                if item != .goals { Spacer(minLength: 0) }
             }
         }
     }
 
+    private var headerActionBackground: Color {
+        colorScheme == .dark ? Color.white.opacity(0.09) : VeecoPalette.surface
+    }
+
+    private var headerActionBorder: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05)
+    }
+
     private var boardHeader: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             lineFilterMenu
             Spacer(minLength: 4)
             Button {
@@ -301,6 +337,10 @@ struct InboxView: View {
                 if !showSearch { searchText = "" }
             } label: {
                 Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                    .font(.system(size: 15.5, weight: .medium, design: .rounded))
+                    .frame(width: 34, height: 34)
+                    .background(headerActionBackground, in: Circle())
+                    .overlay(Circle().strokeBorder(headerActionBorder, lineWidth: 0.6))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -310,16 +350,20 @@ struct InboxView: View {
                 showCompose = true
             } label: {
                 Image(systemName: "plus")
+                    .font(.system(size: 16.5, weight: .medium, design: .rounded))
+                    .frame(width: 34, height: 34)
+                    .background(headerActionBackground, in: Circle())
+                    .overlay(Circle().strokeBorder(headerActionBorder, lineWidth: 0.6))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("新建任务")
             overflowMenu
         }
-        .font(.system(size: 18, weight: .medium, design: .rounded))
+        .foregroundStyle(.primary)
         .buttonStyle(.plain)
-        .padding(.leading, 18)
-        .padding(.trailing, 6)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
     }
 
     private var lineFilterMenu: some View {
@@ -402,6 +446,10 @@ struct InboxView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .medium, design: .rounded))
+                .frame(width: 34, height: 34)
+                .background(headerActionBackground, in: Circle())
+                .overlay(Circle().strokeBorder(headerActionBorder, lineWidth: 0.6))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -422,12 +470,12 @@ struct InboxView: View {
         }
 
         if !recent.isEmpty {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
                 Button {
                     deliveryFilter = .all
                     segment = .delivered
                 } label: {
-                    HStack {
+                    HStack(spacing: 4) {
                         sectionHeader(title: "近期完成", count: nil, dotColor: nil)
                         Text("查看全部").font(.footnote)
                         Image(systemName: "chevron.right").font(.caption2.bold())
@@ -437,37 +485,14 @@ struct InboxView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                ForEach(recent.prefix(searching ? recent.count : 2)) { task in
-                    NavigationLink(value: InboxDestination.task(task.id)) {
-                        HStack(spacing: 10) {
-                            Image(systemName: task.isUnackedDelivery ? "circle.dashed" : "checkmark.circle")
-                                .font(.system(size: 17, weight: .medium, design: .rounded))
-                                .foregroundStyle(VeecoPalette.ok)
-                                .accessibilityHidden(true)
-                            Text(task.title)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            if task.isPinned {
-                                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            if task.isUnackedDelivery {
-                                Text("待验收").foregroundStyle(VeecoPalette.ok)
-                            } else {
-                                Text(TextClean.relativeTime(from: task.deliveredAt > 0 ? task.deliveredAt : task.sortTimestamp))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .font(.footnote)
-                        .frame(minHeight: 54)
-                        .contentShape(Rectangle())
+                .padding(.horizontal, 16)
+
+                VStack(spacing: 8) {
+                    ForEach(recent.prefix(searching ? recent.count : 2)) { task in
+                        recentDeliveryRow(task)
                     }
-                    .buttonStyle(BoardLinkStyle())
-                    .modifier(swipeActions(task))
-                    Divider().opacity(0.48)
                 }
             }
-            .padding(.horizontal, 18)
         }
         if hasAnyDecision { decisionDeckSection }
         if hasActive { runningContent }
@@ -486,6 +511,56 @@ struct InboxView: View {
             }
             .padding(.top, 44)
         }
+    }
+
+    private func recentDeliveryRow(_ task: TaskSummary) -> some View {
+        NavigationLink(value: InboxDestination.task(task.id)) {
+            HStack(spacing: 10) {
+                Image(systemName: task.isUnackedDelivery ? "circle.dashed" : "checkmark.circle.fill")
+                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .foregroundStyle(VeecoPalette.ok)
+                    .accessibilityHidden(true)
+                Text(task.title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if task.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                if task.isUnackedDelivery {
+                    StatusPill(text: "待验收", tone: .ok, showDot: false)
+                } else {
+                    Text(TextClean.relativeTime(from: task.deliveredAt > 0 ? task.deliveredAt : task.sortTimestamp))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05),
+                        lineWidth: 0.65
+                    )
+            )
+            .shadow(
+                color: colorScheme == .dark ? .clear : Color.black.opacity(0.028),
+                radius: 5,
+                x: 0,
+                y: 2
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(BoardLinkStyle())
+        .padding(.horizontal, 16)
+        .modifier(swipeActions(task, includeComplete: true))
     }
 
     private var crossHostAttentionSection: some View {
@@ -576,15 +651,17 @@ struct InboxView: View {
     }
 
     private var decisionDeckSection: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             sectionHeader(
                 title: "待确认",
                 count: pendingGates.count + decisionTasks.count + activeCandidates.count,
                 dotColor: VeecoPalette.warn
             )
+            .padding(.horizontal, 16)
 
             ForEach(pendingGates) { gate in
                 workflowGateCard(gate)
+                    .padding(.horizontal, 16)
             }
 
             ForEach(decisionTasks) { task in
@@ -593,9 +670,9 @@ struct InboxView: View {
 
             ForEach(activeCandidates) { cand in
                 candidateCard(cand)
+                    .padding(.horizontal, 16)
             }
         }
-        .padding(.horizontal, 16)
     }
 
     // MARK: - 2. Active (推进中: running/queued tasks with live step summary)
@@ -615,34 +692,34 @@ struct InboxView: View {
             .padding(.top, 44)
         } else {
             if !runningTasks.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     sectionHeader(
                         title: "进行中",
                         count: runningTasks.count,
                         dotColor: VeecoPalette.info,
                         isLiveDot: true
                     )
+                    .padding(.horizontal, 16)
 
                     ForEach(runningTasks) { task in
                         runningTaskCard(task)
                     }
                 }
-                .padding(.horizontal, 18)
             }
 
             if !pausedTasks.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     sectionHeader(
                         title: "已暂停",
                         count: pausedTasks.count,
                         dotColor: nil
                     )
+                    .padding(.horizontal, 16)
 
                     ForEach(pausedTasks) { task in
                         runningTaskCard(task)
                     }
                 }
-                .padding(.horizontal, 18)
             }
         }
     }
@@ -654,46 +731,73 @@ struct InboxView: View {
             !$0.isEmpty && $0.trimmingCharacters(in: .whitespacesAndNewlines) != title.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return NavigationLink(value: InboxDestination.task(task.id)) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    if task.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
-                    Text(title)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(2)
-                }
-                if let detail {
-                    Text(detail).foregroundStyle(VeecoPalette.proseSubInk).font(.system(size: summarySize)).lineLimit(2)
-                }
-                HStack(spacing: 5) {
-                    if task.status != "paused" {
-                        Text(task.statusDisplayText).foregroundStyle(task.statusTone.color)
+            VeecoCard {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if task.isExecutingNow {
+                            LivePulseDot(color: VeecoPalette.info, size: 6)
+                                .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 3 }
+                        }
+                        if task.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(title)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 8)
+                        if task.sortTimestamp > 0 {
+                            Text(TextClean.relativeTime(from: task.sortTimestamp))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .layoutPriority(1)
+                        }
                     }
-                    Text(store.lineName(for: task.line))
-                    Text("·")
-                    Text(TextClean.agentDisplayName(task.agent))
-                    Spacer(minLength: 4)
-                    if task.sortTimestamp > 0 {
-                        Text(TextClean.relativeTime(from: task.sortTimestamp)).layoutPriority(1)
+
+                    if let detail {
+                        Text(detail)
+                            .foregroundStyle(VeecoPalette.proseSubInk)
+                            .font(.system(size: summarySize))
+                            .lineLimit(2)
                     }
+
+                    HStack(spacing: 6) {
+                        if task.status == "queued" {
+                            Text(task.statusDisplayText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(task.statusTone.color)
+                            Text("·")
+                        }
+                        Text(store.lineName(for: task.line))
+                            .lineLimit(1)
+                        Text("·")
+                        Text(TextClean.agentDisplayName(task.agent))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        if let tr = task.track, tr.subtasksTotal > 0 {
+                            Text("步骤 \(tr.subtasksDone)/\(tr.subtasksTotal)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if !task.queuedMessages.isEmpty {
+                            Text("\(task.queuedMessages.count) 条待续")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(VeecoPalette.info)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .lineLimit(1)
                 }
-                .foregroundStyle(.secondary)
-                .font(.footnote)
-                .lineLimit(1)
-                if let tr = task.track, tr.subtasksTotal > 0 {
-                    Text("步骤 \(tr.subtasksDone)/\(tr.subtasksTotal)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                if !task.queuedMessages.isEmpty {
-                    Text("\(task.queuedMessages.count) 条待续指令").font(.caption).foregroundStyle(VeecoPalette.info)
-                }
+                .multilineTextAlignment(.leading)
             }
-            .multilineTextAlignment(.leading)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(BoardLinkStyle())
-        .modifier(swipeActions(task))
-        .overlay(alignment: .bottom) { Divider().opacity(0.48) }
+        .padding(.horizontal, 16)
+        .modifier(swipeActions(task, includeComplete: false))
     }
 
     // MARK: - 3. Delivered (新交付: unacked & completed deliveries with one-tap 验收通过 + artifact badge)
@@ -713,13 +817,14 @@ struct InboxView: View {
         let visibleSlice = Array(displayed.prefix(visibleDeliveredLimit))
         let remainingCount = max(0, displayed.count - visibleSlice.count)
 
-        LazyVStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             if !allDone.isEmpty {
                 deliveredFilterPills(
                     allCount: allDone.count,
                     unackedCount: unackedCount,
                     artifactCount: artifactCount
                 )
+                .padding(.horizontal, 16)
             }
 
             if displayed.isEmpty {
@@ -738,6 +843,7 @@ struct InboxView: View {
                     }
                 }
                 .padding(.top, 36)
+                .padding(.horizontal, 16)
             } else {
                 ForEach(visibleSlice) { task in
                     DeliveryTaskCardView(
@@ -746,7 +852,8 @@ struct InboxView: View {
                     ) {
                         ackDelivery(task)
                     }
-                    .modifier(swipeActions(task))
+                    .padding(.horizontal, 16)
+                    .modifier(swipeActions(task, includeComplete: false))
                 }
 
                 if remainingCount > 0 {
@@ -766,11 +873,11 @@ struct InboxView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
                     .padding(.top, 4)
                 }
             }
         }
-        .padding(.horizontal, 16)
     }
 
     private func deliveredFilterPills(allCount: Int, unackedCount: Int, artifactCount: Int) -> some View {
@@ -829,7 +936,7 @@ struct InboxView: View {
             }
             .padding(.top, 44)
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 sectionHeader(
                     title: "专项与里程碑",
                     count: filteredGoals.count,
@@ -843,7 +950,7 @@ struct InboxView: View {
                     )
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
         }
     }
 
@@ -954,7 +1061,8 @@ struct InboxView: View {
             }
         }
         .buttonStyle(BoardLinkStyle())
-        .modifier(swipeActions(task))
+        .padding(.horizontal, 16)
+        .modifier(swipeActions(task, includeComplete: false))
     }
 
     private func candidateCard(_ cand: CandidateItem) -> some View {
@@ -1037,9 +1145,14 @@ struct InboxView: View {
         .padding(.vertical, 4)
     }
 
-    private func swipeActions(_ task: TaskSummary) -> TaskSwipeActions {
-        TaskSwipeActions(task: task, openID: $openTaskID, onComplete: { ackDelivery(task) },
-                         onDelete: { deleteTarget = task })
+    private func swipeActions(_ task: TaskSummary, includeComplete: Bool = false) -> TaskSwipeActions {
+        TaskSwipeActions(
+            task: task,
+            includeComplete: includeComplete,
+            openID: $openTaskID,
+            onComplete: { ackDelivery(task) },
+            onDelete: { deleteTarget = task }
+        )
     }
 
     private func ackDelivery(_ task: TaskSummary) {
@@ -1051,108 +1164,315 @@ struct InboxView: View {
     }
 }
 
+private struct ScrollCloseSwipeModifier: ViewModifier {
+    @Binding var openTaskID: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                if newPhase == .interacting, openTaskID != nil {
+                    openTaskID = nil
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 // Only the label keeps its contrast. The link must still cancel navigation during a drag.
 struct BoardLinkStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .environment(\.isEnabled, true)
-            .opacity(configuration.isPressed ? 0.92 : 1)
+            .opacity(configuration.isPressed ? 0.94 : 1)
     }
 }
 
-// ScrollView cards cannot use List.swipeActions. Track horizontal motion alongside scrolling.
+// ScrollView cards cannot use List.swipeActions. Push the whole card left with zero rebound or stutter.
 private struct TaskSwipeActions: ViewModifier {
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     let task: TaskSummary
+    let includeComplete: Bool
     @Binding var openID: String?
     let onComplete: () -> Void
     let onDelete: () -> Void
-    @GestureState private var drag: CGFloat?
+
+    @State private var offset: CGFloat = 0
+    @State private var dragStartOffset: CGFloat = 0
+    @State private var isDragging = false
+
+    private var showComplete: Bool {
+        includeComplete && task.isUnackedDelivery
+    }
+
+    private var canArchive: Bool {
+        !showComplete && !task.isRunning && task.status != "remote"
+    }
+
+    private var actionCount: Int {
+        2 + (showComplete ? 1 : 0) + (canArchive ? 1 : 0)
+    }
+
+    private var actionWidth: CGFloat {
+        let buttonsWidth = CGFloat(actionCount) * 44 + CGFloat(max(0, actionCount - 1)) * 6
+        return buttonsWidth + 10
+    }
+
+    private var settleMotion: Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0)
+    }
 
     func body(content: Content) -> some View {
         let open = openID == task.id
-        let canArchive = !task.isRunning && task.status != "remote"
-        let count = 2 + (canArchive ? 1 : 0) + (task.isUnackedDelivery ? 1 : 0)
-        let width = CGFloat(count) * 50 + 10
-        let reveal = min(width, max(0, (open ? width : 0) - (drag ?? 0)))
-        let motion: Animation? = reduceMotion ? nil : .easeOut(duration: 0.17)
-        content
-            .disabled((drag ?? 0) != 0)
-            .allowsHitTesting(!open)
-            .overlay {
-                if open {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { openID = nil }
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if open || reveal > 0 {
-                    HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, Color(.systemBackground)], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 16)
-                        HStack(spacing: 6) {
-                            if task.isUnackedDelivery {
-                                action("完成验收", .done, VeecoPalette.ok, perform: onComplete)
-                            }
-                            action(task.isPinned ? "取消置顶" : "置顶", task.isPinned ? .unpin : .pin, VeecoPalette.info) {
-                                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
-                            }
-                            if canArchive {
-                                action("归档", .archive, VeecoPalette.proseSubInk) {
-                                    Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: false) }
-                                }
-                            }
-                            action("删除", .delete, VeecoPalette.danger, perform: onDelete)
+        let width = actionWidth
+        let reveal = max(0, -offset)
+        let progress = min(1, reveal / max(1, width))
+
+        ZStack(alignment: .trailing) {
+            if open || reveal > 0.5 {
+                HStack(spacing: 6) {
+                    if showComplete {
+                        action("完成验收", .done, VeecoPalette.ok, perform: onComplete)
+                    }
+                    action(task.isPinned ? "取消置顶" : "置顶", task.isPinned ? .unpin : .pin, VeecoPalette.info) {
+                        Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
+                    }
+                    if canArchive {
+                        action("归档", .archive, VeecoPalette.proseSubInk, isNeutral: true) {
+                            Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: false) }
                         }
-                        .frame(maxHeight: .infinity)
-                        .background(Color(.systemBackground))
                     }
-                    .offset(x: width - reveal)
-                    .allowsHitTesting(open && drag == nil)
-                    .accessibilityHidden(!open)
-                    .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                    action("删除", .delete, VeecoPalette.danger, perform: onDelete)
+                }
+                .padding(.trailing, 16)
+                .opacity(min(1, reveal / 22))
+                .scaleEffect(0.88 + 0.12 * progress, anchor: .trailing)
+                .allowsHitTesting(open && !isDragging)
+                .accessibilityHidden(!open)
+            }
+
+            content
+                .allowsHitTesting(!open && !isDragging)
+                .overlay {
+                    if open {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                openID = nil
+                            }
+                    }
+                }
+                .offset(x: offset)
+        }
+        .contentShape(Rectangle())
+        .modifier(
+            SwipeGestureBridge(
+                isOpen: open,
+                onBegan: handleDragBegan,
+                onChanged: { tx in handleDragChanged(tx, width: width) },
+                onEnded: { vx in handleDragEnded(velocityX: vx, width: width) }
+            )
+        )
+        .onAppear {
+            offset = open ? -width : 0
+        }
+        .onChange(of: openID) { _, newValue in
+            let target = (newValue == task.id) ? -width : 0
+            if !isDragging && abs(offset - target) > 0.5 {
+                withAnimation(settleMotion) {
+                    offset = target
                 }
             }
-            .clipped()
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .updating($drag) { value, state, transaction in
-                        let d = value.translation
-                        transaction.animation = nil
-                        if state == nil && abs(d.width) <= abs(d.height) * 1.5 { state = 0 }
-                        else if state != 0 { state = d.width }
-                    }
-                    .onEnded { value in
-                        let d = value.translation
-                        guard drag != 0, abs(d.width) > abs(d.height) * 1.5 else { return }
-                        let projected = value.predictedEndTranslation.width
-                        guard abs(d.width) > 36 || (abs(d.width) >= 18 && abs(projected) > 76) else { return }
-                        let next = d.width < 0 ? task.id : nil
-                        if openID != next { Haptics.selection() }
-                        openID = next
-                    }
-            )
-            .animation(motion, value: open)
-            .animation(drag == nil ? motion : nil, value: drag == nil)
-            .accessibilityAction(named: open ? "收起操作" : "显示任务操作") { openID = open ? nil : task.id }
+        }
+        .accessibilityAction(named: open ? "收起操作" : "显示任务操作") {
+            openID = open ? nil : task.id
+        }
     }
 
-    private func action(_ title: String, _ symbol: BoardGlyph, _ color: Color,
-                        perform: @escaping () -> Void) -> some View {
-        Button {
+    private func handleDragBegan() {
+        if openID != nil && openID != task.id {
+            openID = nil
+        }
+        dragStartOffset = offset
+        isDragging = true
+    }
+
+    private func handleDragChanged(_ translationX: CGFloat, width: CGFloat) {
+        let raw = dragStartOffset + translationX
+        if raw > 0 {
+            offset = 0
+        } else if raw < -width {
+            let over = -raw - width
+            offset = -(width + over * 0.22)
+        } else {
+            offset = raw
+        }
+    }
+
+    private func handleDragEnded(velocityX: CGFloat, width: CGFloat) {
+        let isCurrentlyOpen = openID == task.id
+        let threshold = min(42, width * 0.30)
+        let shouldOpen: Bool
+        if velocityX < -260 {
+            shouldOpen = true
+        } else if velocityX > 260 {
+            shouldOpen = false
+        } else if isCurrentlyOpen {
+            shouldOpen = offset < -(width - threshold)
+        } else {
+            shouldOpen = offset < -threshold
+        }
+
+        if isCurrentlyOpen != shouldOpen {
+            Haptics.selection()
+        }
+        openID = shouldOpen ? task.id : nil
+        withAnimation(settleMotion) {
+            offset = shouldOpen ? -width : 0
+        }
+        DispatchQueue.main.async {
+            isDragging = false
+        }
+    }
+
+    private func action(
+        _ title: String,
+        _ symbol: BoardGlyph,
+        _ color: Color,
+        isNeutral: Bool = false,
+        perform: @escaping () -> Void
+    ) -> some View {
+        let fillColor: Color = {
+            if isNeutral {
+                return Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08)
+            }
+            return color.opacity(colorScheme == .dark ? 0.22 : 0.11)
+        }()
+        return Button {
             openID = nil
             perform()
         } label: {
             symbol.stroke(style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-                .frame(width: 22, height: 22)
-                .foregroundStyle(color)
+                .frame(width: 21, height: 21)
+                .foregroundStyle(isNeutral ? Color.primary : color)
                 .frame(width: 44, height: 44)
-                .background(color.opacity(0.10), in: Circle())
+                .background(fillColor, in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct SwipeGestureBridge: ViewModifier {
+    let isOpen: Bool
+    let onBegan: () -> Void
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+
+    @State private var fallbackBegan = false
+    @State private var fallbackAxisLock: Bool?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(
+                HorizontalSwipePanGesture(
+                    isOpen: isOpen,
+                    onBegan: onBegan,
+                    onChanged: onChanged,
+                    onEnded: onEnded
+                )
+            )
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                    .onChanged { value in
+                        let d = value.translation
+                        if fallbackAxisLock == nil {
+                            let isHoriz = abs(d.width) > abs(d.height) * 1.15 && (isOpen || d.width < 0)
+                            fallbackAxisLock = isHoriz
+                            if isHoriz {
+                                fallbackBegan = true
+                                onBegan()
+                            }
+                        }
+                        if fallbackAxisLock == true {
+                            onChanged(d.width)
+                        }
+                    }
+                    .onEnded { value in
+                        let wasHoriz = fallbackAxisLock == true && fallbackBegan
+                        fallbackAxisLock = nil
+                        fallbackBegan = false
+                        if wasHoriz {
+                            onEnded(value.velocity.width)
+                        }
+                    }
+            )
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct HorizontalSwipePanGesture: UIGestureRecognizerRepresentable {
+    let isOpen: Bool
+    let onBegan: () -> Void
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isOpen: Bool
+        init(isOpen: Bool) { self.isOpen = isOpen }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            guard abs(v.x) > abs(v.y) * 1.15, abs(v.x) > 10 else { return false }
+            if !isOpen && v.x > 0 { return false }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(isOpen: isOpen)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = true
+        pan.maximumNumberOfTouches = 1
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.isOpen = isOpen
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let tx = recognizer.translation(in: recognizer.view).x
+        let vx = recognizer.velocity(in: recognizer.view).x
+        switch recognizer.state {
+        case .began:
+            onBegan()
+        case .changed:
+            onChanged(tx)
+        case .ended, .cancelled, .failed:
+            onEnded(vx)
+        default:
+            break
+        }
     }
 }
 
@@ -1197,44 +1517,77 @@ private enum BoardGlyph: Shape {
 struct GoalTreeCardView: View {
     let goal: GoalItem
     let lineName: String
+    var embeddedFill: Color? = nil
+    var embeddedBorder: Color? = nil
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
 
     var body: some View {
         let pct = goal.effectiveProgress
         let isCompleted = pct >= 100 || goal.status.lowercased() == "done"
-
         let summary = TextClean.markdownPreview(goal.summary, maxLength: 140)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                Text(goal.statusDisplayLabel)
-                    .foregroundStyle(isCompleted ? VeecoPalette.ok : goal.statusTone.color)
-                Text("·")
-                Text(lineName).lineLimit(1)
-                Spacer(minLength: 6)
-                if goal.updated > 0 { Text(TextClean.relativeTime(from: goal.updated)) }
+
+        VeecoCard(borderColor: embeddedBorder, fillColor: embeddedFill) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    StatusPill(
+                        text: goal.statusDisplayLabel,
+                        tone: isCompleted ? .ok : goal.statusTone,
+                        showDot: !isCompleted
+                    )
+                    Text(lineName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if goal.updated > 0 {
+                        Text(TextClean.relativeTime(from: goal.updated))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .layoutPriority(1)
+                    }
+                }
+
+                Text(goal.title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+
+                if !summary.isEmpty && summary != goal.title {
+                    Text(summary)
+                        .font(.system(size: summarySize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(goal.totalTasks > 0 ? "已完成 \(goal.doneTasks) / \(goal.totalTasks) 项" : "整体进度")
+                        Spacer()
+                        Text("\(pct)%")
+                            .monospacedDigit()
+                            .fontWeight(.medium)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    GeometryReader { geo in
+                        let ratio = max(0, min(1, CGFloat(pct) / 100.0))
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(isCompleted ? VeecoPalette.ok : VeecoPalette.info)
+                                .frame(width: ratio > 0 ? max(5, geo.size.width * ratio) : 0)
+                        }
+                    }
+                    .frame(height: 5)
+                    .accessibilityLabel("整体进度")
+                    .accessibilityValue("\(pct)%")
+                }
+                .padding(.top, 2)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            Text(goal.title)
-                .font(.callout.weight(.medium))
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-            if !summary.isEmpty && summary != goal.title {
-                Text(summary).font(.system(size: summarySize)).foregroundStyle(.secondary).lineLimit(2)
-            }
-            HStack {
-                Text(goal.totalTasks > 0 ? "已完成 \(goal.doneTasks) / \(goal.totalTasks) 项" : "整体进度")
-                Spacer()
-                Text("\(pct)%").monospacedDigit()
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            ProgressView(value: Double(pct), total: 100)
-                .tint(isCompleted ? VeecoPalette.ok : VeecoPalette.info)
-                .accessibilityLabel("整体进度")
         }
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) { Divider().opacity(0.48) }
     }
 }
