@@ -298,7 +298,7 @@ function goalReloadView() {
   const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
   return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
     left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g),
-    viewport:{x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
+    viewport:{layout:"chains",mode:v.mode,lane:v.lane,x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
 }
 
 async function restoreGoalReloadView(saved) {
@@ -325,8 +325,10 @@ async function restoreGoalReloadView(saved) {
   v.view = canvas;
   if (canvas) {
     const pos = saved.viewport;
+    if(['full','overview'].includes(pos?.mode))v.mode=pos.mode;
+    v.lane=typeof pos?.lane==='string'?pos.lane:'';
     v.fitAll=pos?.fitAll===true;
-    if (pos && [pos.x,pos.y,pos.zoom].every(Number.isFinite) && pos.zoom>0 && pos.zoom<=3 && !pos.auto) {
+    if (pos?.layout==="chains" && [pos.x,pos.y,pos.zoom].every(Number.isFinite) && pos.zoom>0 && pos.zoom<=3 && !pos.auto) {
       Object.assign(v,{x:pos.x,y:pos.y,zoom:pos.zoom,auto:false});
     }
     v.focus = g.phases?.some(p => p.id === saved.focus) ? saved.focus : '';

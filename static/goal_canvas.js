@@ -8,7 +8,7 @@ const VeecoCanvas = (() => {
   const state = g => {
     if (!views.has(g.id)) {
       let pos = {};
-      try { pos = JSON.parse(localStorage.getItem('goal.columns.v1.' + g.id) || '{}') || {}; } catch {}
+      try { pos = JSON.parse(localStorage.getItem('goal.chains.v1.' + g.id) || '{}') || {}; } catch {}
       views.set(g.id, { pos, zoom: 1, x: 0, y: 0, auto: true, focus: '', task: '', filter: 'all', text: '', closed: new Set(['done']) });
     }
     return views.get(g.id);
@@ -175,9 +175,9 @@ const VeecoCanvas = (() => {
         _bgtStoreGoal(res.goal);
         s.wire=null;s.task='';s.focus='';s.from='';s.filter='all';
         if(res.new_group&&w.point&&!w.insert){
-          const next={x:w.point.x-stageWidth/2,y:w.point.y-54-H/2};
+          const next={x:w.point.x-stageWidth/2,y:w.point.y-header-H/2};
           const prior=graphLayout(g,groups(g)).phases;
-          while([...prior.values()].some(p=>next.x<p.x+p.width+12&&next.x+stageWidth+12>p.x&&next.y<p.y+p.height+12&&next.y+162>p.y))next.y+=166;
+          while([...prior.values()].some(p=>next.x<p.x+p.width+12&&next.x+stageWidth+12>p.x&&next.y<p.y+p.height+12&&next.y+header+stepY+12>p.y))next.y+=header+stepY+12;
           s.pos={...s.pos,[res.new_group]:next};
           savePositions(g,s);
         }
@@ -190,7 +190,7 @@ const VeecoCanvas = (() => {
     if(act==='split')requestAnimationFrame(()=>document.getElementById('gcNewName')?.focus());
   }
   function savePositions(g,s){
-    try{localStorage.setItem('goal.columns.v1.'+g.id,JSON.stringify(s.pos));}catch{}
+    try{localStorage.setItem('goal.chains.v1.'+g.id,JSON.stringify(s.pos));}catch{}
   }
   function bindWire(view,world,g,s,layout){
     const local=(x,y)=>{
@@ -250,8 +250,96 @@ const VeecoCanvas = (() => {
     };
   }
 
+  // A read-only projection of parallel task families. A shared label alone
+  // cannot merge tasks: require the same stage, dependency depth and distinct lanes.
+  function overview(g,s){
+    if(s.edit||s.wire||!g.nodes?.length)return null;
+    const buckets=new Map(), depth=new Map(), lanes=new Map();
+    function level(n){
+      if(!depth.has(n.id)){
+        depth.set(n.id,0);
+        depth.set(n.id,Math.max(0,...deps(g,n).map(up=>level(up)+1)));
+      }
+      return depth.get(n.id);
+    }
+    for(const n of g.nodes){
+      const parts=n.title.split(' · ');
+      if(parts.length<2)continue;
+      const lane=parts.shift().trim(), title=parts.join(' · ').trim();
+      if(!lane||!title)continue;
+      const key=JSON.stringify([n.phase_id,level(n),title]);
+      if(!buckets.has(key))buckets.set(key,{title,items:[]});
+      buckets.get(key).items.push({lane,n});
+    }
+    // Group only repeated, structurally parallel operations. Never persist a group id.
+    const grouped=new Map();
+    for(const bucket of buckets.values()){
+      const names=new Set(bucket.items.map(item=>item.lane));
+      if(names.size<3||names.size!==bucket.items.length)continue;
+      for(const item of bucket.items){
+        grouped.set(item.n.id,bucket);
+        lanes.set(item.lane,(lanes.get(item.lane)||0)+1);
+      }
+    }
+    if(!grouped.size)return null;
+    const choices=[...lanes.keys()].filter(key=>lanes.get(key)>1);
+    const filter=choices.includes(s.lane)?s.lane:'';
+    const byMember=new Map(), nodes=[], branch=[], laneNames=new Map();
+    for(const n of g.nodes){
+      const bucket=grouped.get(n.id);
+      if(byMember.has(n.id))continue;
+      const items=bucket?.items||[{n}];
+      const picked=filter&&items.find(item=>item.lane===filter);
+      if(picked)branch.push(picked.n);
+      const members=picked?[picked.n]:items.map(item=>item.n);
+      const node={id:n.id,phase_id:n.phase_id,title:bucket?.title||n.title,members,deps:[]};
+      nodes.push(node);
+      for(const item of items){
+        byMember.set(item.n.id,node);
+        if(item.lane)laneNames.set(item.n.id,item.lane);
+      }
+    }
+    for(const node of nodes){
+      const inputs=new Set();
+      for(const m of node.members)for(const id of m.deps||[]){
+        const up=byMember.get(id);
+        if(up&&up!==node&&up.members.some(item=>item.id===id))inputs.add(up.id);
+      }
+      node.deps=[...inputs];
+    }
+    return {nodes,choices,filter,branch,laneNames,phases:g.phases,id:g.id};
+  }
+
+  function overviewCard(g,s,n,summary){
+    const many=n.members.length>1, active=n.members.some(t=>s.task===t.id);
+    const caption=many?lang(n.members.length+' 项任务',n.members.length+' tasks'):n.members[0].owner_label;
+    const meta=(!isPlan(g)?activity(g,n.members):'')||h(caption);
+    const expanded=many&&s.openBundle===n.id;
+    return `<div class="gc-frame gc-summary-node${expanded?' expanded':''}" data-task="${h(n.id)}" data-bot-key="summary:${h(n.id)}">
+      <button class="gc-summary-card${active?' picked':''}" data-cmd="botgoalcanvas" data-act="${many?'bundle':'task'}"
+        data-key="${h(many?n.id:n.members[0].id)}" title="${h(n.members.map(t=>t.title).join(' · '))}" ${many?'aria-expanded="'+expanded+'"':''}>
+        <strong>${h(n.title)}</strong>
+        <span>${many?glyph(glyphs.tasks):''}${meta}${many?glyph('M6 9L12 15L18 9'):''}</span>
+      </button>
+      ${expanded?`<div class="gc-members">${n.members.map(m=>button('task',summary.laneNames.get(m.id)||m.title,m.id,'gc-member','title="'+h(m.title)+'"')).join('')}</div>`:''}
+    </div>`;
+  }
+
+
   function center(g) {
-    const s = state(g), all = groups(g), planning = isPlan(g);
+    const s=state(g), all=groups(g), planning=isPlan(g);
+    const summary=overview(g,s), compact=summary&&s.mode!=='full';
+    const shown=compact?groups(summary):all;
+    const tabs=summary?`<div class="bgt-seg gc-modes">
+      ${button('mode',lang('概览','Overview'),'overview','bgt-seg-btn'+(compact?' is-active':''),'aria-pressed="'+!!compact+'"')}
+      ${button('mode',lang('完整图','Full graph'),'full','bgt-seg-btn'+(!compact?' is-active':''),'aria-pressed="'+!compact+'"')}
+    </div>`:'';
+    const lanes=compact&&summary.choices.length?`<div class="gc-lanes">
+      ${['',...summary.choices].map(key=>button('lane',key||lang('全部','All'),key,'gc-lane'+(summary.filter===key?' active':''),'aria-pressed="'+(summary.filter===key)+'"')).join('')}
+    </div>`:'';
+
+
+    const tools=`<div class="gc-tools">${planning&&!compact?button('newGroup',lang('＋ 阶段','＋ Stage')):''}${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>`;
     const back = native('botgoalback',lang('返回 Vixi','Back to Vixi'),g.id,'','bgt-head-back');
     const actions = `${button('tree',lang('阶段树','Tree'))}${planning ? native('botgoaladdnodeopen',lang('添加任务','Add task'),g.id) : ''}
       ${planning ? button('check',lang('核对并启动','Review and start'),'','bgt-btn-primary',!all.size || botGoalsState.pmBusy ? 'disabled' : '') : ''}
@@ -259,18 +347,20 @@ const VeecoCanvas = (() => {
       ${g.status === 'review' ? button('finish',lang('验收专项','Review goal'),'','bgt-btn-primary') : ''}`;
     if (typeof _applyBotDesktopTitlebar === 'function') _applyBotDesktopTitlebar({title:g.title,
       customCrumbHtml: back + `<span class="bgt-head-title">${h(g.title)}</span>`, actions: `<div class="bgt-head-actions">${actions}</div>`});
-    const cards = [...all.values()].map(b => {
+    const cards = [...shown.values()].map(b => {
       const folded = collapsed(g,b.id);
-      const total = b.tasks.length;
-      const done = b.tasks.filter(n=>status(g,n)==='done').length;
+      const stageTasks=all.get(b.id).tasks;
+      const total = stageTasks.length;
+      const done = stageTasks.filter(n=>status(g,n)==='done').length;
       const head=`<div class="gc-stage${s.focus===b.id?' picked':''}" data-stage="${h(b.id)}" data-bot-key="stage:${h(b.id)}">
         <div class="gc-stage-head" data-drag="${h(b.id)}">
           <button class="gc-fold" data-cmd="botgoalcanvas" data-act="collapse" data-key="${h(b.id)}" aria-expanded="${!folded}" aria-label="${h(b.name)}">${glyph('M6 9L12 15L18 9')}</button>
           ${button('scope',b.name,b.id,'gc-stage-title','title="'+h(b.name)+'"')}
           <span class="gc-count">${planning?total:done+'/'+total}</span>
-          ${planning?native('botgoaladdnodeopen','＋',g.id,'data-phase-id="'+h(b.id)+'" title="'+lang('添加阶段任务','Add task to stage')+'"','gc-fold'):''}
+          ${planning&&!compact?native('botgoaladdnodeopen','＋',g.id,'data-phase-id="'+h(b.id)+'" title="'+lang('添加阶段任务','Add task to stage')+'"','gc-fold'):''}
         </div></div>`;
       if(folded)return head;
+      if(compact)return head+b.tasks.map(n=>overviewCard(g,s,n,summary)).join('');
       return head+b.tasks.map(n=>{
         const selected=s.task===n.id, st=status(g,n);
         const label=planning?(n.owner_label||lang('待分配','Unassigned')):statuses()[st];
@@ -286,63 +376,114 @@ const VeecoCanvas = (() => {
     const empty = `<div class="gc-intent"><strong>${h(g.title)}</strong><p>${h(g.brief || '')}</p>
       <p>${h(botGoalsState.draftingGoalId===g.id ? lang('Vixi 正在拟定事项、任务与交接关系…','Vixi is drafting the plan…') : lang('先和 Vixi 讨论，或手动添加任务。确认方案前不会派工。','Discuss the plan or add a task. Work starts only after confirmation.'))}</p>
       ${native('botgoaldraftplan',lang('生成方案','Draft plan'),g.id,botGoalsState.pmBusy?'disabled':'','bgt-btn-primary')}</div>`;
-    return `<div class="bot-v4-main bgt-center-shell gc-shell" data-bot-key="gc:${h(g.id)}">
+    return `<div class="bot-v4-main bgt-center-shell gc-shell${compact?' gc-overview':''}" data-bot-key="gc:${h(g.id)}">
       <div class="gc-mobile">${back}${actions}${native('botmobrail',lang('讨论与任务','Open panel'),g.id)}</div>
-      <div class="gc-bar"><span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
+      <div class="gc-bar">${tabs}${compact?tools:''}<span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
       <span>${lang('阶段','Stages')} ${all.size}</span>${planning?'<span>'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':activity(g,g.nodes)}
-      <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${button('layout',lang('自动排列','Arrange'))}</div>
-      <div class="gc-tools">${planning?button('newGroup',lang('＋ 阶段','＋ Stage')):''}${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>
-      <div class="gc-view" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
+      <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${compact?'':button('layout',lang('自动排列','Arrange'))}</div>
+      ${lanes}${compact?'':tools}
+      <div class="gc-view" data-bot-key="gc-view:${compact?'overview':'full'}" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
       ${localEditor(g,s,all)}${wireEditor(g,s,all)}
-      <div class="gc-foot"><span>${planning ? lang('拖动连接点设置依赖 · 滚动平移 · ⌘ / Ctrl + 滚轮缩放','Drag ports to connect · Scroll to pan · Ctrl / ⌘ + scroll to zoom') : h(g.pm_feed?.at(-1)?.time_label || '')+' · '+lang('最近更新','Last update')}</span>${button('tab',lang('看动态','Activity'),'feed')}</div></div>`;
+      <div class="gc-foot"><span>${compact?lang('点击任务组查看明细 · 切到完整图编辑依赖','Open a group for details · Edit links in Full graph'):planning ? lang('拖动连接点设置依赖 · 滚动平移 · ⌘ / Ctrl + 滚轮缩放','Drag ports to connect · Scroll to pan · Ctrl / ⌘ + scroll to zoom') : h(g.pm_feed?.at(-1)?.time_label || '')+' · '+lang('最近更新','Last update')}</span>${button('tab',lang('看动态','Activity'),'feed')}</div></div>`;
   }
-  const W=266,H=62,pad=24,stepY=78,stageWidth=W+2*pad,stepX=stageWidth+60;
+  const W=208,H=72,pad=16,gap=44,stepY=H+18,header=62,stageWidth=W+2*pad;
   const collapsed=(g,id)=>!!botGoalsState.collapsedBranches[g.id+':'+id];
-  // The tree defines display order. No implicit dependencies on the preceding row or column.
-  function graphLayout(g,map){
+
+  // Only dependencies inside this stage determine its columns. Keep independent
+  // chains together, even when the tree lists all sources before all handoffs.
+  function stageGrid(nodes){
+    const ids=new Set(nodes.map(n=>n.id));
+    const parents=new Map(),neighbors=new Map(nodes.map(n=>[n.id,[]]));
+    for(const n of nodes){
+      const inputs=(n.deps||[]).filter(id=>ids.has(id));
+      parents.set(n.id,inputs);
+      for(const id of inputs){
+        neighbors.get(id).push(n.id);
+        neighbors.get(n.id).push(id);
+      }
+    }
+    const depth=new Map(), cells=new Map();
+    function column(id){
+      if(depth.has(id))return depth.get(id);
+      depth.set(id,0); // Terminate even for malformed legacy cycles.
+      const value=Math.max(0,...parents.get(id).map(p=>column(p)+1));
+      depth.set(id,value);
+      return value;
+    }
+    let rows=0,columns=1;
+    for(const root of nodes){
+      if(cells.has(root.id))continue;
+      const component=new Set([root.id]);
+      for(const id of component)for(const peer of neighbors.get(id))component.add(peer);
+      const layers=[];
+      for(const n of nodes){
+        if(component.has(n.id))(layers[column(n.id)]??=[]).push(n.id);
+      }
+      const height=Math.max(...layers.map(layer=>layer.length));
+      const inputRow=id=>{
+        const inputs=parents.get(id);
+        return inputs.reduce((sum,p)=>sum+(cells.get(p)?.row??0),0)/Math.max(1,inputs.length);
+      };
+      layers.forEach((layer,col)=>{
+        // Stable ties preserve tree order for parallel branches.
+        if(col)layer.sort((a,b)=>inputRow(a)-inputRow(b));
+        layer.forEach((id,i)=>cells.set(id,{col,row:rows+i+(height-layer.length)/2}));
+      });
+      columns=Math.max(columns,layers.length);
+      rows+=height;
+    }
+    return {cells,rows,columns};
+  }
+
+  function graphLayout(g,map,compact=false){
+    const width=compact?146:W, height=compact?104:H, space=compact?30:gap;
     const s=state(g), phases=new Map(), tasks=new Map();
+    let left=0;
     for(const b of map.values()){
-      const folded=collapsed(g,b.id),saved=s.pos[b.id];
-      const box={x:phases.size*stepX,y:0,width:stageWidth,
-        height:folded?52:56+b.tasks.length*stepY,folded};
+      const folded=collapsed(g,b.id),saved=!compact&&s.pos[b.id],grid=stageGrid(b.tasks);
+      const box={x:left,y:0,width:width+2*pad+(folded?0:(grid.columns-1)*(width+space)),
+        height:folded?52:header+grid.rows*(height+18),folded};
       if(Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))Object.assign(box,{x:saved.x,y:saved.y});
       phases.set(b.id,box);
-      b.tasks.forEach((n,i)=>tasks.set(n.id,{box,i}));
+      for(const [id,cell] of grid.cells)tasks.set(id,{box,...cell});
+      left+=box.width+space;
     }
     const locate=id=>{
       const item=tasks.get(id);
       if(!item)return null;
-      const {box,i}=item;
-      return box.folded?box:{x:box.x+pad,y:box.y+54+i*stepY,width:W,height:H};
+      const {box,col,row}=item;
+      return box.folded?box:{x:box.x+pad+col*(width+space),y:box.y+header+row*(height+18),width,height,box};
     };
     return {phases,locate};
   }
 
-  function connector(a,b,layout,samePhase){
-    const right=a.x+a.width, y=a.y+a.height/2, x=b.x, z=b.y+b.height/2;
-    if(samePhase){
-      // Adjacent internal links occupy the inter-card gap. Longer links use the side rail.
-      if(b.y===a.y+stepY)return `M${a.x+W/2} ${a.y+H} V${b.y}`;
-      const track=a.x-16,turn=z>y?1:-1;
-      return `M${a.x} ${y} Q${track} ${y} ${track} ${y+turn*14} V${z-turn*14} Q${track} ${z} ${x} ${z}`;
-    }
-    const middle=[...layout.phases.values()].filter(p=>p.x>right && p.x+p.width<x);
-    if(x>right && !middle.length){
-      const bend=(x-right)*.52;
+  function connector(a,b,layout){
+    const right=a.x+a.width,y=a.y+a.height/2,x=b.x,z=b.y+b.height/2;
+    const direct=()=>{
+      const bend=Math.min(65,(x-right)*.52);
       return `M${right} ${y} C${right+bend} ${y},${x-bend} ${z},${x} ${z}`;
-    }
-    // Bypass intermediate stages in the open space below them, never through a card.
-    const under=Math.max(...middle.map(p=>p.y+p.height+18));
-    if(x>right && Math.min(y,z)>=under)return `M${right} ${y} C${right+55} ${y},${x-55} ${z},${x} ${z}`;
-    const via=x>right?under:Math.min(...[...layout.phases.values()].map(p=>p.y))-16;
-    const u=right+39, v=x-39;
-    const left=via>y?1:-1, end=via>z?1:-1;
-    if(Math.abs(via-y)<24)return `M${right} ${y} H${v-12} Q${v} ${y} ${v} ${y-end*10} V${z+end*12} Q${v} ${z} ${x} ${z}`;
-    const dir=u<v?1:-1;
-    return `M${right} ${y} Q${u} ${y} ${u} ${y+left*12} V${via-left*9} Q${u} ${via} ${u+dir*9} ${via} H${v-dir*9} Q${v} ${via} ${v} ${via-end*9} V${z+end*12} Q${v} ${z} ${x} ${z}`;
+    };
+    const from=a.box||a,to=b.box||b;
+    // Neighboring columns have a clear corridor between the two side ports.
+    if(x>right && x-right<=gap+2*pad)return direct();
+    const middle=[...layout.phases.values()].filter(p=>p.x>right && p.x+p.width<x);
+    const interior=right<from.x+from.width-pad || x>to.x+pad;
+    const under=Math.max(...middle.map(p=>p.y+p.height+14));
+    if(x>right && !interior && Math.min(y,z)>=under)return direct();
+    // Skip-level links travel in the gap under the header, or outside the
+    // intervening stages. This keeps the lines off titles and task bodies.
+    const top=Math.min(...[...layout.phases.values()].map(p=>p.y))-14;
+    const via=x<=right?top:interior?(!middle.length&&from.y===to.y?from.y+header-8:top):under;
+    const u=right+gap/2,v=x-gap/2,sign=u<v?1:-1;
+    const dy=Math.sign(via-y),dz=Math.sign(z-via);
+    const r=Math.min(8,Math.abs(via-y)/2,Math.abs(via-z)/2,Math.abs(v-u)/2);
+    return `M${right} ${y} H${u-r} Q${u} ${y} ${u} ${y+dy*r}
+      V${via-dy*r} Q${u} ${via} ${u+sign*r} ${via}
+      H${v-sign*r} Q${v} ${via} ${v} ${via+dz*r}
+      V${z-dz*r} Q${v} ${z} ${v+r} ${z} H${x}`;
   }
 
-  function drawTaskLinks(world,g,s,layout){
+  function drawTaskLinks(world,g,s,layout,compact){
     const svg=world.querySelector('.gc-edges');
     let paths='<defs><marker id="gcArrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M1 1L6 3.5L1 6" fill="none" stroke="currentColor"/></marker></defs>';
     const summaries=new Set();
@@ -357,10 +498,10 @@ const VeecoCanvas = (() => {
         if(summaries.has(pair))continue;
         summaries.add(pair);
       }
-      const d=connector(a,b,layout,parent.phase_id===task.phase_id);
-      const selected=s.task? [task.id,parent.id].includes(s.task):[task.phase_id,parent.phase_id].includes(s.focus);
+      const d=connector(a,b,layout);
+      const selected=s.task? [task,parent].some(n=>n.members?n.members.some(m=>m.id===s.task):n.id===s.task):[task.phase_id,parent.phase_id].includes(s.focus);
       paths+=`<path class="gc-edge${selected?' on':s.task?' muted':''}${folded?' summary':''}" d="${d}" marker-end="url(#gcArrow)"/>`;
-      if(!folded)paths+=`<path class="gc-hit" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}"><title>${h(parent.title)} → ${h(task.title)}</title></path>`;
+      if(!folded&&!compact)paths+=`<path class="gc-hit" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}"><title>${h(parent.title)} → ${h(task.title)}</title></path>`;
     }
     svg.innerHTML=paths;
   }
@@ -368,7 +509,9 @@ const VeecoCanvas = (() => {
   function sync() {
     const view=document.querySelector('.gc-view'), g=view&&_bgtGetGoal(view.dataset.id);
     if(!g)return;
-    const s=state(g), map=groups(g), world=view.querySelector('.gc-world');
+    const s=state(g), world=view.querySelector('.gc-world');
+    const projection=view.closest('.gc-overview')&&overview(g,s);
+    const graph=projection||g, compact=!!projection, map=groups(graph);
     const shell=view.closest('.bot-v4-shell');
     if(shell)shell.classList.toggle('gc-planning',isPlan(g));
     const editor=document.getElementById('agentInput');
@@ -410,7 +553,11 @@ const VeecoCanvas = (() => {
       editBox.onkeydown=e=>{if(e.key==='Escape'&&!e.isComposing)wireAction(g,s,'cancelWire');};
     }
     if(!world)return;
-    const layout=graphLayout(g,map);
+    const expanded=world.querySelector('.gc-members');
+    if(expanded)expanded.onkeydown=e=>{
+      if(e.key==='Escape'){s.openBundle='';render();}
+    };
+    const layout=graphLayout(g,map,compact);
     const transform=()=>{
       world.style.transform=`translate(${s.x}px,${s.y}px) scale(${s.zoom})`;
       const zoomLabel=view.parentElement.querySelector('.gc-zoom');
@@ -435,10 +582,12 @@ const VeecoCanvas = (() => {
         const w=Math.max(...pts.map(p=>p.x+p.width))-x,ht=Math.max(...pts.map(p=>p.y+p.height))-y;
         const available=Math.max(120,view.clientWidth-40);
         const fit=Math.min(1,available/w,Math.max(80,view.clientHeight-84)/ht);
-        // On a tall workflow start at the headers with readable text. Fit is always explicit.
-        s.zoom=s.fitAll?fit:Math.max(Math.min(.78,available/stageWidth),Math.min(1,available/w));
+        // Show every stage when possible, but don't shrink a wide plan to a thumbnail.
+        const byWidth=Math.min(1,available/w);
+        s.zoom=s.fitAll?fit:byWidth>=.6?byWidth:Math.min(.78,available/stageWidth);
         s.x=Math.max(20,(view.clientWidth-w*s.zoom)/2)-x*s.zoom;
-        s.y=62-y*s.zoom;
+        const room=view.clientHeight-ht*s.zoom;
+        s.y=(compact?Math.max(16,Math.min(260,room*.38)):62)-y*s.zoom;
       }
       for(const el of world.querySelectorAll('.gc-stage')){
         const box=layout.phases.get(el.dataset.stage);
@@ -448,28 +597,42 @@ const VeecoCanvas = (() => {
         const p=layout.locate(el.dataset.task);
         if(p)el.style.transform=`translate(${p.x}px,${p.y}px)`;
       }
-      drawTaskLinks(world,g,s,layout);
+      drawTaskLinks(world,graph,s,layout,compact);
       transform();
+      if(expanded){
+        const bounds=view.getBoundingClientRect(),card=expanded.parentElement.getBoundingClientRect();
+        const below=bounds.bottom-card.bottom-10,above=card.top-bounds.top-10;
+        const up=below<145 && above>below;
+        expanded.classList.toggle('open-up',up);
+        expanded.style.maxHeight=Math.max(52,(up?above:below)/s.zoom)+'px';
+        expanded.style.left=Math.min(0,(bounds.right-card.left-10)/s.zoom-expanded.offsetWidth)+'px';
+      }
     };
 
     const zoom=(factor,x=view.clientWidth/2,y=view.clientHeight/2)=>{
       const z=Math.max(.05,Math.min(2.4,s.zoom*factor));
       s.x=x-(x-s.x)*z/s.zoom;s.y=y-(y-s.y)*z/s.zoom;s.zoom=z;s.auto=false;transform();
     };
-    if(isPlan(g))bindWire(view,world,g,s,layout);
+    const canWire=isPlan(g)&&!compact;
+    if(canWire)bindWire(view,world,g,s,layout);
+    else view.ondblclick=null;
     view.gcZoom=zoom;
-    view.onwheel=e=>{e.preventDefault();const box=view.getBoundingClientRect();
+    view.onwheel=e=>{
+      if(e.target.closest('.gc-members'))return;
+      e.preventDefault();const box=view.getBoundingClientRect();
       if(e.ctrlKey||e.metaKey){zoom(Math.exp(-e.deltaY*.0015),e.clientX-box.left,e.clientY-box.top);return;}
       s.x-=e.deltaX;s.y-=e.deltaY;s.auto=false;transform();};
     view.onpointerdown=e=>{
       if(e.button!==0||e.target.closest('.gc-hit,.gc-pencil,.gc-fold'))return;
-      if(isPlan(g)&&view.gcStart(e))return;
-      const card=e.target.closest('.gc-frame,.gc-stage'),id=card?.dataset.stage||card?.dataset.phase,pt=layout.phases.get(id);
+      if(canWire&&view.gcStart(e))return;
+      if(compact&&e.target.closest('.gc-frame,.gc-stage-head')){view.gcMoved=false;return;}
+      if(compact&&s.openBundle){s.openBundle='';render();return;}
+      const card=compact?null:e.target.closest('.gc-frame,.gc-stage'),id=card?.dataset.stage||card?.dataset.phase,pt=layout.phases.get(id);
       view.gcMoved=false;view.gcDrag={id,x:e.clientX,y:e.clientY,ox:pt?.x??s.x,oy:pt?.y??s.y};
       if(!card)view.setPointerCapture(e.pointerId);
     };
     view.onpointermove=e=>{
-      if(isPlan(g)&&view.gcMove(e))return;
+      if(canWire&&view.gcMove(e))return;
       const d=view.gcDrag;if(!d||!e.buttons)return;
       const dx=e.clientX-d.x,dy=e.clientY-d.y;
       if(!d.moved&&Math.hypot(dx,dy)<5)return;
@@ -478,8 +641,8 @@ const VeecoCanvas = (() => {
       else{s.x=d.ox+dx;s.y=d.oy+dy;transform();}
     };
     view.onpointerup=view.onpointercancel=e=>{
-      if(isPlan(g)&&view.gcEnd(e))return;
-      if(view.gcDrag?.moved){try{localStorage.setItem('goal.columns.v1.'+g.id,JSON.stringify(s.pos));}catch{}}
+      if(canWire&&view.gcEnd(e))return;
+      if(view.gcDrag?.moved){try{localStorage.setItem('goal.chains.v1.'+g.id,JSON.stringify(s.pos));}catch{}}
       view.gcDrag=null;
     };
     view.onclick=e=>{
@@ -526,8 +689,9 @@ const VeecoCanvas = (() => {
       </button>${detail}</div>`;
   }
   function tasks(g,s) {
-    const focus = groups(g).get(s.focus), all=g.nodes||[];
-    const items=(focus?.tasks || all).filter(n=>!s.from || deps(g,n).some(p=>p.phase_id===s.from));
+    const summary=s.mode!=='full'&&s.lane&&overview(g,s);
+    const lane=summary?.filter, focus=!lane&&groups(g).get(s.focus);
+    const items=lane?summary.branch:(focus?.tasks||g.nodes||[]);
     const options=Object.entries(statuses());
     const order=isPlan(g)?[['plan',lang('拟定任务','Proposed tasks')]]:options;
     const blocks=order.map(([key,label])=>{
@@ -540,6 +704,7 @@ const VeecoCanvas = (() => {
        ${closed?'':list.map(n=>row(g,n,s)).join('')}</section>`;
     }).join('');
     return `<div class="gc-list" data-bot-key="gc-list:${h(g.id)}">
+      ${lane?`<div class="gc-scope">${button('clear',lang('全部','All'),'','bgt-btn-text')}<strong>${h(lane)} · ${items.length}</strong></div>`:''}
       ${focus?`<div class="gc-scope">${button('clear',lang('全部','All'),'','bgt-btn-text')}
         <strong>${s.from?h(groups(g).get(s.from)?.name)+' › ':''}${h(focus.name)}</strong>
         ${g.canvas&&mutable(g)?button(held(g,s.focus)?'resume_phase':'hold_phase',held(g,s.focus)?lang('恢复事项','Resume'):lang('暂停事项','Pause'),s.focus):''}</div>`:''}
@@ -604,13 +769,14 @@ const VeecoCanvas = (() => {
   }
   function scope(g,id,keepEdge=false){
     const s=state(g);
-    s.focus=id;s.task='';s.filter='all';if(!keepEdge)s.from='';
+    s.openBundle='';s.lane='';s.focus=id;s.task='';s.filter='all';if(!keepEdge)s.from='';
     s.closed.clear();botGoalsState.rpTab='tasks';botState.mobileRailOpen=true;render();
   }
   function selectTask(g,s,id){
     const n=g.nodes.find(n=>n.id===id);
     if(!n)return;
-    s.focus=n.phase_id;s.task=id;s.filter='all';s.from='';
+    if(s.lane&&!overview(g,s)?.branch.some(t=>t.id===id))s.lane='';
+    s.openBundle='';s.focus=n.phase_id;s.task=id;s.filter='all';s.from='';
     botGoalsState.selectedNodeId=id;
     botGoalsState.rpTab='tasks';botState.mobileRailOpen=true;
     render();
@@ -621,10 +787,11 @@ const VeecoCanvas = (() => {
     if(el.dataset.act==='tree'&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
     if (el.dataset.act === 'view' || el.dataset.act === 'tree') {
       const view = state(g);
+      view.openBundle='';
       view.view = el.dataset.act === 'view';
       if(view.view){
         const node=botGoalsState.rpTab==='node'&&g.nodes.find(n=>n.id===botGoalsState.selectedNodeId);
-        if(node){selectTask(g,view,node.id);return true;}
+        if(node){view.mode='full';selectTask(g,view,node.id);return true;}
         if(!['feed','criteria'].includes(botGoalsState.rpTab))botGoalsState.rpTab='tasks';
       }else{
         botGoalsState.groupBy='phase';
@@ -637,13 +804,33 @@ const VeecoCanvas = (() => {
     }
     if(!g.canvas&&!viewing(g))return true;
     const s=state(g), act=el.dataset.act;
+    if(act==='mode'||act==='lane'){
+      if(s.wire||s.edit)return true;
+      if(act==='mode')s.mode=key;
+      s.lane=act==='lane'?key:'';
+      if(s.lane){botGoalsState.rpTab='tasks';s.closed.clear();}
+      s.openBundle='';s.auto=true;s.fitAll=false;
+      s.focus='';s.task='';s.filter='all';
+      render();return true;
+    }
+    if(act==='bundle'){
+      s.openBundle=s.openBundle===key?'':key;
+      render();return true;
+    }
     if(act==='collapse'){
       if(s.wire||s.edit){toast(lang('请先结束编辑','Finish editing first'));return true;}
       const id=g.id+':'+key;
       botGoalsState.collapsedBranches[id]=!botGoalsState.collapsedBranches[id];
       render();return true;
     }
-    if(act==='task'){selectTask(g,s,key);return true;}
+    if(act==='task'){
+      if(s.openBundle){
+        const summary=overview(g,s);
+        const name=summary?.laneNames.get(key);
+        if(summary?.choices.includes(name))s.lane=name;
+      }
+      selectTask(g,s,key);return true;
+    }
     if(['split','unlink','link','place','cancelWire'].includes(act)){
       await wireAction(g,s,act,key);return true;
     }
@@ -658,18 +845,22 @@ const VeecoCanvas = (() => {
     if(['edit','advanced','saveEdit','cancelEdit'].includes(act)){await inlineAction(g,s,act,key);return true;}
     if(s.edit&&['check','finalize','tree'].includes(act)){toast(lang('请先保存或取消画布中的编辑','Save or cancel your canvas edits first'));return true;}
     if(act==='tab'){
-      if(key==='tasks'&&el.closest('.gc-bar')){s.focus='';s.task='';s.from='';s.filter='all';}
+      if(key==='tasks'&&el.closest('.gc-bar')){s.lane='';s.openBundle='';s.focus='';s.task='';s.from='';s.filter='all';}
       botGoalsState.rpTab=key;
     }else if(act==='scope'){scope(g,key);return true;}
-    else if(act==='clear'||act==='whole'){s.focus='';s.task='';s.filter='all';s.from='';}
+    else if(act==='clear'||act==='whole'){s.lane='';s.openBundle='';s.focus='';s.task='';s.filter='all';s.from='';}
     else if(act==='filter'){s.filter=key;s.closed.delete(key);s.task='';}
     else if(act==='fold'){s.closed.has(key)?s.closed.delete(key):s.closed.add(key);s.task='';}
     else if(act==='row'||act==='discuss'){
+      s.openBundle='';
+      const laneTask=s.mode!=='full'&&s.lane&&overview(g,s)?.branch.some(n=>n.id===key);
+      if(!laneTask && overview(g,s)){s.mode='full';s.lane='';}
       s.task=act==='row'&&s.task===key?'':key;botGoalsState.selectedNodeId=s.task;
       if(act==='discuss')botGoalsState.rpTab='feed';
       const n=g.nodes.find(x=>x.id===key);
       const view=document.querySelector('.gc-view');
       if(n)delete botGoalsState.collapsedBranches[g.id+':'+n.phase_id];
+      if(laneTask){render();return true;}
       const p=graphLayout(g,groups(g)).locate(key);
       if(view&&p){
         const x=p.x*s.zoom+s.x,y=p.y*s.zoom+s.y;
@@ -681,7 +872,7 @@ const VeecoCanvas = (() => {
       document.querySelector('.gc-view')?.gcZoom?.(act==='minus'?.84:1.18);return true;
     }else if(act==='fit'||act==='layout'){
       s.fitAll=act==='fit';
-      if(act==='layout'){s.pos={};try{localStorage.removeItem('goal.columns.v1.'+g.id);}catch{}}
+      if(act==='layout'){s.pos={};try{localStorage.removeItem('goal.chains.v1.'+g.id);}catch{}}
       s.auto=true;render();return true;
     }else if(act==='check'||act==='finish'){
       botGoalsState.rpTab=act;

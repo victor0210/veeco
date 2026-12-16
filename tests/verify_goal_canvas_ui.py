@@ -92,16 +92,62 @@ def verify():
                         const rows=[...el.querySelectorAll('.gc-frame')].filter(t=>t.dataset.phase===c.dataset.stage)
                           .map(t=>t.getBoundingClientRect());
                         return rows.every((r,j)=>r.left>=boxes[i].left && r.right<=boxes[i].right &&
-                          Math.abs(r.left-rows[0].left)<1 && (!j||r.top>rows[j-1].bottom));
+                          r.top>=boxes[i].top && r.bottom<=boxes[i].bottom &&
+                          Math.abs(r.top-rows[0].top)<1 && (!j||r.left>rows[j-1].right));
                       });
                 }''')
+                # An out-of-order graph: fan-out, fan-in, reversed sibling order and a separate task.
+                p.evaluate("""()=>{
+                    const g=_bgtGetGoal(botGoalsState.activeGoalId);
+                    window.savedGrid=g;
+                    const nodes=[['start',[]],['a',['start']],['b',['start']],['b2',['b']],
+                      ['a2',['a']],['join',['a2','b2']],['other',[]]].map(([id,deps])=>
+                      ({...g.nodes[0],id,phase_id:'web',title:id,deps}));
+                    _bgtStoreGoal({...g,phases:[g.phases[0]],nodes});render();
+                }""")
+                expect(p.locator('.gc-frame')).to_have_count(7)
+                assert p.locator('.gc-world').evaluate("""el=>{
+                    const rect=id=>el.querySelector('[data-task="'+id+'"]').getBoundingClientRect();
+                    const inline=(a,b)=>rect(a).right<rect(b).left && Math.abs(rect(a).top-rect(b).top)<1;
+                    return inline('a','a2') && inline('b','b2') && rect('b').top>rect('a').bottom &&
+                      rect('other').top>rect('b').bottom && rect('start').right<rect('a').left &&
+                      rect('join').left>rect('a2').right;
+                }""")
+                # Only the canvas presentation is grouped. Selecting a lane keeps real task IDs.
+                p.evaluate('''()=>{
+                    const g=window.savedGrid;
+                    const nodes=['Alpha','Beta','Gamma'].flatMap(lane=>[
+                      {...g.nodes[0],id:lane,title:lane+' · Collect',deps:[]},
+                      {...g.nodes[0],id:lane+'2',title:lane+' · Check',deps:[lane]},
+                    ]);
+                    _bgtStoreGoal({...g,phases:[g.phases[0]],nodes});render();
+                }''')
+                expect(p.locator('.gc-summary-card')).to_have_count(2)
+                expect(p.locator('path.gc-edge')).to_have_count(1)
+                expect(p.locator('.gc-hit,.gc-port')).to_have_count(0)
+                act('bundle','Alpha')
+                expect(p.locator('.gc-member')).to_have_count(3)
+                act('task','Beta')
+                expect(p.locator('.gc-lane.active')).to_have_text('Beta')
+                expect(p.locator('.gc-row')).to_have_count(2)
+                expect(p.locator('.gc-summary-card[data-key="Beta2"]')).to_be_visible()
+                act('lane','Gamma')
+                assert all('Gamma' in title for title in p.locator('.gc-row strong').all_text_contents())
+                act('mode','full')
+                expect(p.locator('.gc-frame')).to_have_count(6)
+                expect(p.locator('path.gc-hit')).to_have_count(3)
+                act('mode','overview')
+                expect(p.locator('.gc-summary-card')).to_have_count(2)
+                p.evaluate('()=>{_bgtStoreGoal(window.savedGrid);render()}')
                 def edges(selector):
                     return set(map(tuple,p.locator(selector).evaluate_all(
                         'els=>els.map(el=>[el.dataset.from,el.dataset.to])')))
                 pairs={('site','sitecheck'),('yt','audio'),('audio','both'),('sitecheck','both'),('both','ok')}
                 assert edges('path.gc-hit')==pairs
+                before=p.locator('[data-stage=audit]').bounding_box()['x']
                 act('collapse','video')
                 expect(p.locator('.gc-card')).to_have_count(4)
+                assert p.locator('[data-stage=audit]').bounding_box()['x'] < before
                 assert edges('path.gc-hit')=={('site','sitecheck'),('sitecheck','both'),('both','ok')}
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
@@ -232,6 +278,9 @@ def verify():
                     edge=p.locator(f'path.gc-hit[data-from="{source}"][data-to="{target}"]')
                     x,y=edge.evaluate('''e=>{const p=e.getPointAtLength(e.getTotalLength()/2).matrixTransform(e.getScreenCTM());return [p.x,p.y]}''')
                     p.mouse.click(x,y)
+                click_link('yt','audio')
+                expect(p.locator('.gc-wire-editor')).to_contain_text('收集多语证据')
+                act('cancelWire')
                 click_link('site','yt')
                 act('unlink')
                 expect(p.locator('.gc-wire-editor')).to_have_count(0)
