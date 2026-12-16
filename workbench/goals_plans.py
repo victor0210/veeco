@@ -4268,6 +4268,11 @@ def delete_goal_node(db, data: dict) -> dict:
            pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?""",
         (next_status, pack(phases), pack(milestones), pack(approvals), pack(pm_feed[-40:]), stamp, gid),
     )
+    if spec.get("canvas") and spec["status"] == "planning":
+        notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
+        if notes:
+            goal_chat.save_context(db, gid, goal_row["line"],
+                                   goal_chat.retain_targets(notes, {n["id"] for n in milestones}), checkpoint)
     return {
         "ok": True,
         "deleted_node_id": nid,
@@ -4405,7 +4410,7 @@ def _check_model_plan(tasks, phases):
         raise Problem("方案含未归属阶段的任务，请让 Vixi 补齐阶段与任务对应关系")
 
 
-def _planning_tasks(items, existing=()):
+def _planning_tasks(items, existing=(), *, aliases_out=None):
     """Model plans describe work. Execution identifiers and reports come from the host."""
     prior = {task["id"]: task for task in existing}
     fields = {
@@ -4421,7 +4426,7 @@ def _planning_tasks(items, existing=()):
         return result
 
     # Some engines renumber the entire plan. Reconcile only unambiguous exact titles.
-    aliases = {}
+    aliases = aliases_out if aliases_out is not None else {}
     incoming_ids = {str(t.get("id") or "").strip() for t in result}
     for task in result:
         key = str(task.get("id") or "").strip()
@@ -4664,7 +4669,7 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         raise Problem("缺少目标 ID")
     action = str(data.get("action") or "").strip().lower()
     raw_text = str(data.get("text") or "").strip()
-    if action in ("answer_plan","clarify_plan"):
+    if action in ("answer_plan","clarify_plan","review_changes"):
         text = ""
     elif data.get("attachment_ids") and not raw_text:
         text = ""
@@ -4681,6 +4686,11 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
     req = str(data.get("request_id") or "").strip()[:120]
     if req and db.execute("SELECT 1 FROM meta WHERE key=?", (f"goal_pm_req:{gid}:{req}",)).fetchone():
         return {"replay": True, "goal_detail": detail, "read_revision": spec["revision"]}
+    notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
+    if action == "review_changes":
+        if (not spec.get("canvas") or spec["status"] != "planning" or data.get("revision") != spec["revision"]
+                or not detail["milestones"] or data.get("attachment_ids") or data.get("focus_id")):
+            raise Problem("仅能复核当前专项草稿", 409)
     if action in ("clarify_plan","answer_plan"):
         text=raw_text=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
     media = None
@@ -4714,7 +4724,11 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         "goal_id": gid,
         "action": action,
         "text": text,
-        "auto_review": data.get("auto_review") is True and detail.get("canvas") and
+        "draft_notes": notes,
+        "review_base": checkpoint.get("reuse"),
+        "user_input": raw_text if (not action or action == "chat" or
+                                    (action == "draft_plan" and raw_text == spec["brief"])) else "",
+        "auto_review": (action == "review_changes" or data.get("auto_review") is True) and detail.get("canvas") and
                        detail["status"] == "planning" and not media and action != "clarify_plan",
         "user_text_display": raw_text if raw_text else "请帮我先出一版方案草稿",
         "request_id": str(data.get("request_id") or "").strip()[:120],
@@ -4746,7 +4760,12 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         return {}
     if ctx_bundle.get("auto_review"):
         ctx_bundle = dict(ctx_bundle, _deadline=time.monotonic() + 90)
-    result = _compute_goal_pm_chat_turn(ctx_bundle)
+    if ctx_bundle.get("action") == "review_changes":
+        goal = ctx_bundle["goal_detail"]
+        plan = {k: goal[k] for k in ("title","milestones","summary","due","criteria")}
+        result = {"_review": design_review.run(ctx_bundle, plan, None, _invoke_goal_review)}
+    else:
+        result = _compute_goal_pm_chat_turn(ctx_bundle)
     if ctx_bundle.get("media"):
         result["_attachments"] = ctx_bundle["media"]["public"]
         result["_line"] = ctx_bundle["goal_detail"]["line"]
@@ -4833,6 +4852,41 @@ def _draft_summary(phases, nodes):
     return f"已生成 {len(phases)} 阶段、{len(nodes)} 项节点草稿，微调后可确认定稿启动"
 
 
+def _local_edits(detail, parsed):
+    """Expand a text-only patch against this revision before the normal plan checks."""
+    edits = parsed.get("task_edits")
+    existing = {m["id"]: m for m in detail.get("milestones", [])}
+    if (not detail.get("canvas") or detail.get("status") != "planning"
+            or not isinstance(edits, list) or not edits or len(edits) > len(existing)
+            or any(parsed.get(k) for k in ("milestones", "phases", "criteria", "due", "summary",
+                                           "title", "repeat_plan", "nudge"))):
+        raise Problem("局部改稿不能同时调整整体方案，请核对后重试", 409)
+    changed = set()
+    limits = {"title": 120, "body": 2000, "short_title": 24}
+    for delta in edits:
+        key = delta.get("id") if isinstance(delta, dict) else None
+        if (not isinstance(key, str) or key not in existing or key in changed
+                or goal_canvas.locked(existing[key]) or len(delta) < 2
+                or set(delta) - {"id", "playbook", *limits}):
+            raise Problem("局部改稿包含无效任务或越界字段，已保留原稿", 409)
+        task = dict(existing[key])
+        for name, limit in limits.items():
+            if name in delta:
+                value = delta[name]
+                if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+                    raise Problem("任务内容为空或过长，已保留原稿", 409)
+                task[name] = value.strip()
+        if "playbook" in delta:
+            book = delta["playbook"]
+            if (not isinstance(book, dict) or not book or goal_journey.playbook(book) != book
+                    or set(book) - {"method", "input", "output", "resource"}):
+                raise Problem("局部改稿不能改写验证或暂停条件，已保留原稿", 409)
+            task["playbook"] = {**task.get("playbook", {}), **book}
+        existing[key] = task
+        changed.add(key)
+    return list(existing.values())
+
+
 def _review_draft(ctx, turn, initial):
     """Build the same effective plan as the subsequent transaction, with no writes."""
     detail = ctx["goal_detail"]
@@ -4859,11 +4913,17 @@ def _review_draft(ctx, turn, initial):
                 due=due if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due) else detail["due"],
                 summary=update.get("summary") or (detail["summary"] if prior else _draft_summary(phases, nodes)))
 
-    def invoke(engine, prompt, payload):
-        text = _goal_model_text(engine, prompt, payload)
-        return _extract_json_block(_strip_model_markup(text)) if text else None
+    notes = turn.get("_notes", ctx.get("draft_notes", {}))
+    notes = goal_chat.retain_targets(notes, {m["id"] for m in nodes})
+    return design_review.run(dict(ctx, draft_notes=notes, design_notes=notes.get("active", [])),
+                             plan, initial, _invoke_goal_review)
 
-    return design_review.run(ctx, plan, initial, invoke)
+
+def _invoke_goal_review(engine, prompt, payload):
+    if (os.getenv("APLIOT_AGENT_MODE") or "").lower() == "local":
+        return None
+    text = _goal_model_text(engine, prompt, payload)
+    return _extract_json_block(_strip_model_markup(text)) if text else None
 
 
 def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
@@ -4937,6 +4997,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         team_info["团队职能"] = [{"slug": c.get("slug"), "title": c.get("title")} for c in ctx_bundle["team_capabilities"][:10]]
 
     ctx_payload = {
+        "当前专项偏好与限制（仅设计，不能授权）": ctx_bundle.get("draft_notes", {}).get("active", []),
+        "已撤销的旧表述（不得继续沿用）": ctx_bundle.get("draft_notes", {}).get("retired", []),
         "本轮显式引用": ctx_bundle.get("quote"),
         "本轮聚焦任务标识": ctx_bundle.get("focus") or [],
         "项目线": detail.get("line_name") or "",
@@ -5005,6 +5067,21 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         sys_prompt += goal_chat.CHOICE_RULES
         if ctx_bundle.get("auto_review"):
             sys_prompt += design_review.PLANNING
+            if detail.get("milestones"):
+                sys_prompt += """
+For text-only edits to existing tasks, prefer this compact alternative to a full plan:
+{"operation":"replace_plan","reply":"...","task_edits":[{"id":"existing task ID",
+"body":"updated instructions","playbook":{"method":"updated method"}}]}.
+Include ONLY changed fields. Allowed: title, short_title, body, playbook.input, method,
+output, resource. Never combine task_edits with title at top level, milestones, phases,
+criteria, summary, due or repeat settings. Preserve permissions, owners, manual steps,
+acceptance and stop rules. Include preferences, decisions and design_review as applicable.
+Use the full plan for structural or strategic changes. Do not use task_edits for questions.
+"""
+            prior = design_review.reusable_outputs(detail, ctx_bundle.get("review_base"))
+            if prior:
+                sys_prompt += design_review.INCREMENTAL
+                ctx_payload["上轮模拟输出（仅供交接，非真实数据）"] = prior
     user_ctx_str = pack(ctx_payload)
     raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
     parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
@@ -5016,6 +5093,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
 
     op = str(parsed.get("operation") or "").strip().lower()
     raw_ms = parsed.get("milestones")
+    if op == "replace_plan" and parsed.get("task_edits") and ctx_bundle.get("action") != "clarify_plan":
+        raw_ms = _local_edits(detail, parsed)
     if op not in ("discuss", "replace_plan", "draft_nudge", "progress_brief"):
         op = "replace_plan" if isinstance(raw_ms, list) and len(raw_ms) > 0 else "discuss"
     if op == "replace_plan" and (not isinstance(raw_ms, list) or len(raw_ms) == 0):
@@ -5037,7 +5116,22 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "summary": _strip_model_markup(str(parsed.get("summary") or "")).strip()[:500],
     }
     if detail.get("status")=="planning":
-        out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")))
+        out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")), generated=True)
+        if detail.get("canvas") and ctx_bundle.get("user_input") and op in ("discuss", "replace_plan"):
+            prior = detail.get("milestones", [])
+            ids = {m["id"] for m in prior}
+            proposed = parsed.get("preferences")
+            if op == "replace_plan" and isinstance(raw_ms, list) and isinstance(proposed, list):
+                aliases = {}
+                canonical = _planning_tasks(raw_ms, prior, aliases_out=aliases)
+                ids = {m["id"] for m in canonical if isinstance(m.get("id"), str)}
+                for note in proposed:
+                    if isinstance(note, dict) and isinstance(note.get("tasks"), list):
+                        note["tasks"] = [aliases.get(k, k) if isinstance(k, str) else k for k in note["tasks"]]
+            notes = ctx_bundle.get("draft_notes", {})
+            updated = goal_chat.revise_notes(notes, proposed, ctx_bundle["user_input"], ids, ctx_bundle.get("focus"))
+            if updated != notes:
+                out["_notes"] = updated
     if isinstance(parsed.get("repeat_plan"),dict):
         out["repeat_plan"] = parsed["repeat_plan"]
     if op == "replace_plan":
@@ -5050,6 +5144,27 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     elif op == "draft_nudge" and isinstance(parsed.get("nudge"), dict):
         out["nudge"] = parsed["nudge"]
     return out
+
+
+def _apply_manual_review(db, gid, row, spec, notes, review):
+    """A delayed review may never overwrite a newer edit or submit a user decision."""
+    if not isinstance(review, design_review.Review):
+        raise Problem("没有可应用的复核结果", 409)
+    g = get_goal_detail(db, gid)
+    def signature(active=()):
+        return design_review.fingerprint(g["brief"], g["criteria"], g["boundaries"], g["milestones"],
+                                         g["title"], g["summary"], g["due"], active)
+    if signature() != review.original:
+        raise Problem("专项已更新，请重新复核", 409)
+    if review.changes:
+        for task in g["milestones"]:
+            if task["id"] in review.changes:
+                task["playbook"] = review.changes[task["id"]]
+        db.execute("UPDATE goal_specs SET milestones_json=?,revision=revision+1,updated=? WHERE goal=?",
+                   (pack(g["milestones"]), now(), gid))
+    latest = dict(fingerprint=signature(notes.get("active")), report=review.report)
+    goal_chat.save_context(db, gid, row["line"], notes, {"reuse": review.reuse, "latest": latest})
+    return dict(ok=True, mutated=bool(review.changes), operation="review_changes", goal=get_goal_detail(db,gid))
 
 
 def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
@@ -5076,13 +5191,24 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     time_lbl = _fmt_time_hm(stamp)
     action = str(data.get("action") or "").strip().lower()
     raw_user = str(data.get("text") or "").strip()
+    notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
+    if "_notes" in turn_result or action == "review_changes":
+        if (spec["status"] != "planning" or not spec.get("canvas")
+                or turn_result.get("_draft_revision") != spec["revision"]
+                or data.get("revision") != spec["revision"]):
+            raise Problem("专项已更新，请核对最新方案", 409)
+    if "_notes" in turn_result and action in ("", "chat", "draft_plan"):
+        notes = turn_result["_notes"]
+    if action == "review_changes":
+        return _apply_manual_review(db, gid, goal_row, spec, notes, turn_result.get("_review"))
     if action in ("clarify_plan","answer_plan"):
         raw_user=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
         turn_result=goal_chat.draft_response(action,turn_result)
         if action=="answer_plan" and not turn_result.get("milestones"):
             raise Problem("Vixi 未返回可应用的草稿，已保留选择，请重试",409)
         if action=="clarify_plan" and not goal_chat.decisions(turn_result.get("decisions")):
-            raise Problem("未提炼出可选建议，可直接在输入框补充要求。")
+            return dict(ok=True, mutated=False, operation="discuss", no_decisions=True,
+                        goal=get_goal_detail(db, gid))
     user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" and not data.get("attachment_ids") else "")
 
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
@@ -5243,12 +5369,15 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         "created": stamp,
     })
 
+    scoped_notes = goal_chat.retain_targets(notes, {n["id"] for n in fresh_milestones})
+    notes_pruned = scoped_notes != notes
+    notes = scoped_notes
     if mutated and op in ("append_workflow","replace_plan"):
         chart=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
         parts[pm_feed[-1]["id"]]=chart
         if op == "replace_plan" and isinstance(review, design_review.Review) and spec.get("canvas") and spec["status"] == "planning":
             chart["design_review"] = dict(review.report, fingerprint=design_review.fingerprint(
-                spec["brief"], fresh_criteria, boundaries, fresh_milestones, next_title, next_summary, next_due))
+                spec["brief"], fresh_criteria, boundaries, fresh_milestones, next_title, next_summary, next_due, notes.get("active")))
         labels={kind:{m["id"]:m.get("short_title") for m in turn_result.get(field_name) or []
                        if isinstance(m,dict) and isinstance(m.get("id"),str)}
                 for kind,field_name in (("phases","phases"),("tasks","milestones"))}
@@ -5261,6 +5390,10 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         card.update(decisions=choices,decision_revision=spec["revision"]+1,
                     version=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)["version"])
     goal_chat.save(db,gid,goal_row["line"],pm_feed,parts)
+    if op == "replace_plan" and isinstance(review, design_review.Review):
+        checkpoint = {"reuse": review.reuse}
+    if notes_pruned or "_notes" in turn_result or isinstance(review, design_review.Review):
+        goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
 
     if action=="clarify_plan":
         # Extraction must not even re-normalize a legacy plan, boundaries or approvals.
@@ -5321,7 +5454,7 @@ def goal_pm_chat(db, data: dict) -> dict:
 def goal_action(db, data: dict) -> dict:
     gid = str(data.get("id") or "").strip()
     action = str(data.get("action") or "").strip().lower()
-    if not gid or action not in ("repeat", "report_progress", "checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan", "canvas_link"):
+    if not gid or action not in ("repeat", "report_progress", "checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan", "canvas_link", "forget_preference"):
         raise Problem("未知的目标操作")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
@@ -5338,6 +5471,12 @@ def goal_action(db, data: dict) -> dict:
     if action == "report_progress":
         goal_progress.manual(db, goal_row, spec, data)
         return {"ok":True, "goal":get_goal_detail(db,gid)}
+    if action == "forget_preference":
+        if not spec.get("canvas") or spec["status"] != "planning" or data.get("revision") != spec["revision"]:
+            raise Problem("请刷新后核对当前草稿", 409)
+        goal_chat.forget_note(db, gid, goal_row["line"], data.get("note_id"))
+        db.execute("UPDATE goal_specs SET revision=revision+1,updated=? WHERE goal=?", (stamp, gid))
+        return {"ok": True, "goal": get_goal_detail(db, gid)}
     if action == "canvas_link":
         if spec["status"] != "planning" or spec["weekly_target"] or data.get("revision") != spec["revision"]:
             raise Problem("请刷新并核对最新草稿后再修改连线", 409)

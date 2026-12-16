@@ -133,7 +133,7 @@ const VeecoCanvas = (() => {
     s.saving=true;
     try{
       const updated=await api('/api/goal/node/update',{goal_id:g.id,revision:d.revision,node_id:d.id,title:d.title.trim(),body:d.body.trim()});
-      _bgtStoreGoal(updated.goal);s.editGroup='';s.edit=null;
+      _bgtStoreGoal(updated.goal);GoalChat.checkEdits(updated.goal);s.editGroup='';s.edit=null;
       toast(lang('已保存到方案草稿','Draft updated'));
     }catch(err){toast(err.message);}
     finally{s.saving=false;render();}
@@ -184,6 +184,7 @@ const VeecoCanvas = (() => {
         const res=await api('/api/goal/action',{id:g.id,revision:w.revision,action:'canvas_link',
           operation,source:w.source,target:w.target,title:w.title.trim(),body:w.body.trim()});
         _bgtStoreGoal(res.goal);
+        GoalChat.checkEdits(res.goal);
         s.wire=null;s.task='';s.focus='';s.from='';s.filter='all';
         if(res.new_group&&w.point&&!w.insert){
           const next={x:w.point.x-planWidth/2-pad,y:w.point.y-header-planHeight/2};
@@ -925,6 +926,7 @@ const VeecoCanvas = (() => {
   async function command(key,el){
     const g=_bgtGetGoal(botGoalsState.activeGoalId);
     if (!g) return true;
+    if(el.dataset.act==='forget'){await GoalChat.forget(g,key);return true;}
     if(el.dataset.act==='more'){openGoalTools(g,el);return true;}
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
     if(['quote','unquote'].includes(el.dataset.act)){

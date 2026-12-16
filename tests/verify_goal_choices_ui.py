@@ -1,6 +1,7 @@
 """Real HTTP and deterministic replies for the main Goal conversation."""
 from pathlib import Path
 import os
+import json
 import tempfile
 from threading import Thread
 from http.server import ThreadingHTTPServer
@@ -13,6 +14,7 @@ from workbench.store import Store, now, digest
 
 
 def verify():
+    compute=goals_plans.compute_goal_pm_chat_turn
     out = Path(os.environ.get('APLIOT_UI_SCREENSHOTS', tempfile.gettempdir()))
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
@@ -123,6 +125,29 @@ def verify():
                     const boxes=[...el.children].map(n=>n.getBoundingClientRect());
                     return boxes.every((b,i)=>b.width<=el.clientWidth+1 && (!i || b.top>=boxes[i-1].bottom));
                 }''')
+                # Exercise saved preferences across conversation, reload, removal and manual review.
+                def discussion(ctx):
+                    if ctx["action"]=="review_changes":
+                        return compute(ctx)
+                    note={"kind":"constraint","quote":"只用公开资料","tasks":["m10"]}
+                    with patch.dict(os.environ,{"APLIOT_AGENT_MODE":"auto"}), patch.object(
+                            goals_plans,"_goal_model_text",return_value=json.dumps({
+                                "operation":"discuss","reply":"已记录","preferences":[note]})):
+                        return compute(dict(ctx,fast_provider_cfg={"model":"fixture"}))
+                pm.side_effect=discussion
+                p.fill('#agentInput','最终复盘只用公开资料')
+                p.locator('#agentInput').press('Enter')
+                expect(p.locator('.gchat-note')).to_have_count(1)
+                expect(p.locator('.gchat-note')).to_contain_text('只用公开资料')
+                expect(p.locator('.gchat-note')).to_have_attribute("title","跨周去重 · 只用公开资料")
+                p.reload()
+                expect(p.locator('.gchat-note')).to_have_count(1)
+                p.locator('.gchat-note button').click()
+                expect(p.locator('.gchat-note')).to_have_count(0)
+                expect(p.locator('.gchat-review summary')).to_contain_text('演练未完成')
+                assert pm.call_args.args[0]["action"]=="review_changes"
+                assert pm.call_args.args[0]["draft_notes"]["retired"]==["只用公开资料"]
+                assert p.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
                 with store.read() as db:
                     assert db.execute('select count(*) from tasks').fetchone()[0]==0
                 assert not errors, errors

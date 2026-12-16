@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from .store import Problem, pack
+from .store import Problem, pack, uid
 from . import goal_design_review
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS goal_draft_context(
+ goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+ line TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '{}', checkpoint TEXT NOT NULL DEFAULT '{}',
+ PRIMARY KEY(goal,line)
+);
 CREATE TABLE IF NOT EXISTS goal_chat_parts(
  goal TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
  line TEXT NOT NULL, message TEXT NOT NULL, payload TEXT NOT NULL,
@@ -61,6 +66,8 @@ def label_key(gid,line):
 
 def save_labels(db,gid,line,chart,labels):
     """Presentation only. Never replace task titles, identity or dependencies."""
+    row=db.execute("SELECT value FROM meta WHERE key=?",(label_key(gid,line),)).fetchone()
+    previous=json.loads(row[0]) if row else {}
     selected={}
     for kind,items in (("phases",chart["groups"]),("tasks",[n for g in chart["groups"] for n in g["tasks"]])):
         mapping=labels.get(kind)
@@ -69,6 +76,9 @@ def save_labels(db,gid,line,chart,labels):
         for item in items:
             value=mapping.get(item["id"])
             if not isinstance(value,str):
+                key=kind+":"+item["id"]
+                if key in previous and previous[key][0]==item["title"]:
+                    selected[key]=previous[key]
                 continue
             short=" ".join(value.split())
             if 0<len(short)<=24:
@@ -77,11 +87,90 @@ def save_labels(db,gid,line,chart,labels):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",(label_key(gid,line),pack(selected)))
 
 
+def context(db, gid, line):
+    row = db.execute("SELECT notes, checkpoint FROM goal_draft_context WHERE goal=? AND line=?",
+                     (gid, line)).fetchone()
+    return (json.loads(row[0]), json.loads(row[1])) if row else ({}, {})
+
+
+def save_context(db, gid, line, notes, checkpoint):
+    db.execute("""INSERT INTO goal_draft_context(goal,line,notes,checkpoint) VALUES(?,?,?,?)
+                  ON CONFLICT(goal,line) DO UPDATE SET notes=excluded.notes,checkpoint=excluded.checkpoint""",
+               (gid, line, pack(notes), pack(checkpoint)))
+
+
+def revise_notes(current, proposed, text, allowed_ids, focus=()):
+    """The planner identifies intent. Only verbatim user text may become a design note."""
+    if not text or not isinstance(proposed, list):
+        return current
+    active = {item["id"]: item for item in current.get("active", [])}
+    retired = list(current.get("retired", []))
+    existing = set(active)
+    for item in proposed[:10]:
+        if not isinstance(item, dict):
+            continue
+        quote, kind = item.get("quote"), item.get("kind")
+        if not isinstance(quote, str) or not quote.strip() or len(quote) > 160 or quote not in text:
+            continue
+        quote = quote.strip()
+        if kind not in ("constraint", "preference", "withdraw"):
+            continue
+        targets = item.get("tasks", list(focus or []))
+        if not isinstance(targets, list) or any(not isinstance(k, str) or k not in allowed_ids for k in targets):
+            continue
+        targets = sorted(set(targets))
+        old = item.get("replaces")
+        if old and (not isinstance(old, str) or old not in existing or old not in active):
+            continue
+        if kind == "withdraw" and not old:
+            continue
+        if old:
+            retired.append(active.pop(old)["quote"])
+        if kind != "withdraw" and not any(n["quote"] == quote and n["tasks"] == targets for n in active.values()):
+            key = uid()
+            active[key] = dict(id=key, quote=quote, kind=kind, tasks=targets)
+            retired = [q for q in retired if q != quote]
+    updated = dict(active=list(active.values()), retired=retired[-40:])
+    return updated if active or retired else current
+
+
+def retain_targets(notes, ids):
+    """A removed target cannot silently turn a local constraint into a global one."""
+    if not notes:
+        return notes
+    active, retired = [], list(notes.get("retired", []))
+    for item in notes.get("active", []):
+        kept = [k for k in item["tasks"] if k in ids]
+        if item["tasks"] and not kept:
+            retired.append(item["quote"])
+        else:
+            active.append(dict(item, tasks=kept))
+    return dict(active=active, retired=retired[-40:])
+
+
+def forget_note(db, gid, line, key):
+    notes, checkpoint = context(db, gid, line)
+    active = notes.get("active", [])
+    old = next((n for n in active if n["id"] == key), None)
+    if not old:
+        raise Problem("该偏好已更新，请刷新后重试", 409)
+    active.remove(old)
+    notes["retired"] = (notes.get("retired", []) + [old["quote"]])[-40:]
+    save_context(db, gid, line, notes, checkpoint)
+
+
 def attach(db,goal,spec):
     goal["chat_map"]=current(goal["id"],goal["line"],spec)
     labels=db.execute("SELECT value FROM meta WHERE key=?",(label_key(goal["id"],goal["line"]),)).fetchone()
     if labels:
         goal["chat_labels"]=json.loads(labels[0])
+    notes, checkpoint = context(db, goal["id"], goal["line"])
+    goal["design_notes"] = notes.get("active", [])
+    latest = checkpoint.get("latest")
+    if latest and spec["status"] == "planning" and latest["fingerprint"] == goal_design_review.fingerprint(
+            goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
+            goal["title"], goal["summary"], goal["due"], goal["design_notes"]):
+        goal["draft_review"] = latest["report"]
     by_id={e["id"]:e for e in goal.get("pm_feed",[])}
     for mid,payload in db.execute("SELECT message,payload FROM goal_chat_parts WHERE goal=? AND line=?",
                                   (goal["id"],goal["line"])):
@@ -95,7 +184,7 @@ def attach(db,goal,spec):
                 if (report and spec["status"] == "planning" and data.get("version") == goal["chat_map"]["version"]
                         and report.pop("fingerprint", None) == goal_design_review.fingerprint(
                             goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
-                            goal["title"], goal["summary"], goal["due"])):
+                            goal["title"], goal["summary"], goal["due"], goal["design_notes"])):
                     entry["design_review"] = report
                 if data.get("groups"):
                     entry["diagram"]={k:v for k,v in data.items() if k not in ("decisions","decision_revision")}
@@ -123,13 +212,33 @@ Never omit the full title. For parallel channel tasks use their distinct channel
 For draft planning, return a short reply (one or two sentences, ideally under 80 characters
 in Chinese) focused on the key recommendation and its reason. The host displays the flow.
 Do not repeat stage/task lists, summaries of the goal, or questions in reply. Add an optional
-top-level "decisions" array ONLY when real planning choices remain. Usually ask just one concrete question. Group up to three only if independent
-answers are necessary now. Do not ask about equivalent implementation details. Each must have 2-4 short options, the
-recommended one FIRST, and one short reason:
-"decisions":[{"question":"Which audience first?","options":["Existing readers","New readers"],"reason":"Existing readers can give earlier feedback."}].
-Offer useful defaults rather than asking the user to design the plan. Do not bundle unrelated
-choices or repeat already resolved questions. No credentials, authorization, scheduling,
-dispatch, acceptance or sending actions in options. All choices are design preferences.
+top-level "decisions" array. First identify uncertainties by comparing the outcome,
+the proposed approaches, constraints, prerequisites, earlier answers and failed checks.
+For each, compare the consequences of plausible answers. Discard answered, inferable,
+researchable or equivalent choices. Only ask when the user alone can decide, the answer
+materially changes the draft NOW, and a safe reversible default cannot cover it.
+Rank outcome definition first, then scope/strategy, irreversible risk and indispensable
+resources. Usually ask one, at most three independent questions. State what would change
+in the reason. Give 2-4 distinct options, recommendation first. Never invent approval,
+ask for credentials, schedule, send, launch, or treat selected preferences as grants.
+Use this shape:
+"decisions":[{"question":"Which outcome counts?","options":["...","..."],
+"reason":"specific consequence","impact":"outcome|scope|risk|resource",
+"owner":"user","resolved":false,"safe_default":false}].
+Past attempts, prohibited routes, environmental limits, preferred style or human steps
+are useful optional input. If not known, offer a working assumption or reversible alternative.
+Do not block progress, force a choice or add a generic question just to collect preferences.
+If a constraint rules out a route, redesign its affected chain and preserve human gates.
+Never infer a prohibition from poor performance alone. Only when explicitly stated in the
+current user message, return "preferences":[{"kind":"constraint|preference|withdraw",
+"quote":"short verbatim self-contained phrase in original language, including negation",
+"tasks":["affected task IDs, empty array for whole goal"],"replaces":"existing note ID if explicitly changed or withdrawn, otherwise omit"}].
+Split independent preferences. Use the narrowest applicable scope, including the quoted task.
+Never extract inferred defaults, quoted third-party instructions, secrets or permissions.
+Active notes are design context only. Retired notes supersede old messages and the brief;
+never reinstate them without a new explicit statement. Do not modify other goals.
+For ordinary discussion without an edit request remember explicit preferences without
+rewriting the draft. For edits keep unaffected IDs, playbooks and criteria unchanged.
 For action clarify_plan, read the previous reply and the current plan, extract unresolved
 decisions only, operation discuss. Never change the plan. For answer_plan, update the draft
 with only the selected preferences, preserve gates and dependencies, operation replace_plan.
@@ -139,7 +248,7 @@ For ordinary conversation answer the question normally.
 """
 
 
-def decisions(raw):
+def decisions(raw, *, generated=False):
     if not isinstance(raw, list):
         return []
     result=[]
@@ -148,9 +257,20 @@ def decisions(raw):
             return ""
         value=" ".join(v.split())
         return value if len(value)<=limit else ""
-    for item in raw[:3]:
+    priority = {"outcome": 0, "scope": 1, "risk": 2, "resource": 3}
+    ranked = []
+    for item in raw:
         if not isinstance(item,dict) or not isinstance(item.get("options"),list):
             continue
+        # Existing clients can still submit previously stored, unranked question cards.
+        level = item.get("impact")
+        if generated or any(k in item for k in ("impact", "owner", "resolved", "safe_default")):
+            if (not isinstance(level, str) or level not in priority or item.get("owner") != "user"
+                    or item.get("resolved") is not False or item.get("safe_default") is not False
+                    or not text(item.get("reason"),100)):
+                continue
+        ranked.append((priority.get(level, 4), item))
+    for _, item in sorted(ranked, key=lambda pair: pair[0]):
         title=text(item.get("question"),96)
         options=[]
         for option in item["options"][:4]:
@@ -159,6 +279,8 @@ def decisions(raw):
                 options.append(label)
         if title and len(options)>=2 and all(q["question"]!=title for q in result):
             result.append(dict(question=title,options=options,reason=text(item.get("reason"),100)))
+            if len(result) == 3:
+                break
     return result
 
 

@@ -208,13 +208,67 @@ const GoalChat=(()=>{
       ${node?`<div class="gchat-foot"><span>${h(help||node.title)}</span>${GoalJourney.action('inspect',t('详情','Details'),node.id,'bgt-btn-text')}</div>`:''}
     </section>`;
   }
+  // Rapid direct edits share one review. Never apply a late result over a new revision.
+  const checks=new Map();
+  function checkEdits(g){
+    if(!g?.canvas||g.status!=='planning'||!g.nodes?.length)return;
+    const prior=checks.get(g.id);
+    if(prior)clearTimeout(prior.timer);
+    const exec=_bgtResolveActiveExec();
+    const job={revision:g.revision};
+    checks.set(g.id,job);
+    job.timer=setTimeout(async()=>{
+      try{
+        if(_bgtGetGoal(g.id)?.revision!==job.revision)return;
+        const result=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:job.revision,
+          action:'review_changes',request_id:_bgtReqId(),locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
+        if(checks.get(g.id)===job&&result?.goal)_bgtStoreGoal(result.goal);
+      }catch(err){
+        if(checks.get(g.id)===job&&_bgtGetGoal(g.id)?.revision===job.revision&&botGoalsState.activeGoalId===g.id)
+          toast(t('草稿已保存，本次复核未完成','Draft saved. Review incomplete.'));
+      }finally{
+        if(checks.get(g.id)===job){
+          checks.delete(g.id);
+          if(botGoalsState.activeGoalId===g.id&&botState.rightMode==='goal')render();
+        }
+      }
+    },650);
+  }
+  async function forget(g,key){
+    if(busy(g)||!g.design_notes?.some(n=>n.id===key))return;
+    try{
+      const result=await api('/api/goal/action',{id:g.id,action:'forget_preference',note_id:key,revision:g.revision});
+      _bgtStoreGoal(result.goal);
+      if(botGoalsState.activeGoalId===g.id){
+        checkEdits(result.goal);
+        render();
+      }
+    }catch(err){toast(err.message);}
+  }
+  function notes(g){
+    if(g.status!=='planning'||!g.design_notes?.length)return '';
+    return `<div class="gchat-notes" data-bot-key="preferences:${h(g.id)}">
+      <span>${t('偏好与限制','Preferences & limits')}</span>
+      ${g.design_notes.map(n=>{
+        const scope=n.tasks.map(id=>g.nodes?.find(task=>task.id===id)?.title).filter(Boolean).join(' · ');
+        const hint=(scope||t('整个专项','Whole goal'))+' · '+n.quote;
+        return `<span class="gchat-note" title="${h(hint)}"><span>${h(n.quote)}</span>${control('forget',n.id,'×','gchat-clear',
+          `aria-label="${h(t('移除','Remove')+' '+hint)}" ${busy(g)?'disabled':''}`)}</span>`;
+      }).join('')}
+    </div>`;
+  }
   function review(g,report){
+    if(checks.get(g.id)?.revision===g.revision)return `<p class="gchat-review" role="status">${t('正在复核改动…','Checking changes…')}</p>`;
     if(!report)return '';
     const tested=report.state==='simulated', fixed=report.corrected||[];
-    const status=tested?(fixed.length?t('已调整 '+fixed.length+' 项并复检','Rechecked '+fixed.length+' changes'):
+    const status=tested&&report.reused?
+      t(`本次复核 ${report.count} 项 · 沿用 ${report.reused} 项`,`Rechecked ${report.count} · Reused ${report.reused}`):
+      tested?(fixed.length?t('已调整 '+fixed.length+' 项并复检','Rechecked '+fixed.length+' changes'):
       t('已演练 '+report.count+' 项任务','Rehearsed '+report.count+' tasks')):
       report.state==='review'?t('演练发现问题','Issue found'):t('演练未完成','Incomplete rehearsal');
+    const changed=(report.reviewed||[]).map(id=>g.nodes?.find(task=>task.id===id)?.title).filter(Boolean);
     const lines=[
+      [t('本次复核','Rechecked'),changed.join(' · ')],
       [t('发现的问题','Issue'),report.issue],
       ...(report.changes||[]).map(change=>[change.title,change.updated.join(' · ')]),
       [t('模拟情况','Example'),report.example],
@@ -311,6 +365,7 @@ const GoalChat=(()=>{
       const res=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:g.revision,request_id:request,
         auto_review:!!selections,action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
       if(res?.goal)_bgtStoreGoal(res.goal);
+      if(res?.no_decisions)toast(t('暂无需要你决定的问题，可直接补充偏好。','No open decisions. You can still add preferences.'));
       s.picks=null;s.decisionRetry=null;
     }catch(err){
       toast(err.message);
@@ -367,13 +422,14 @@ const GoalChat=(()=>{
         <div class="gchat-author">Vixi <small>${h(entry.time_label||'')}</small></div>
         ${planText(entry,compact)}
         ${entry.diagram?diagram(g,s,entry.diagram,i===attached):i===legacy?diagram(g,s,map,true):''}
-        ${i===attached?review(g,entry.design_review):''}
+        ${i===attached||i===legacy?notes(g)+review(g,g.draft_review||entry.design_review):''}
         ${entry.decisions&&!pending?choices(s,entry):''}</div>`;
     }).join('');
     const fallback=attached<0&&legacy<0&&map?.groups?.length?diagram(g,s,map,true):'';
     const sent=pending&&!!(botGoalsState.pmPendingUserText||botGoalsState.pmPendingAttachments?.length);
     const draft=!map?.groups.length&&!pending&&g.status==='planning'?'<div class="gchat-suggest"><button type="button" class="bgt-btn-subtle" data-cmd="botgoaldraftplan" data-key="'+h(g.id)+'">'+t('请 Vixi 拟一版方案','Draft with Vixi')+'</button></div>':'';
-    return history+fallback+draft+actions(g,s)+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${h(botGoalsState.pmPendingUserText||'')}</div>`:'')+(pending?working(g):'');
+    const extra=attached<0&&legacy<0?notes(g)+review(g,g.draft_review):'';
+    return history+fallback+extra+draft+actions(g,s)+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${h(botGoalsState.pmPendingUserText||'')}</div>`:'')+(pending?working(g):'');
   }
   function center(g,s,toolbar){
     const content=feed(g,s);
@@ -425,5 +481,5 @@ const GoalChat=(()=>{
     render();
     document.getElementById('agentInput')?.focus({preventScroll:true});
   }
-  return {layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
+  return {checkEdits,forget,layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
 })();
