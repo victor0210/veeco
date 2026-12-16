@@ -4543,7 +4543,9 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         raise Problem("缺少目标 ID")
     action = str(data.get("action") or "").strip().lower()
     raw_text = str(data.get("text") or "").strip()
-    if data.get("attachment_ids") and not raw_text:
+    if action in ("answer_plan","clarify_plan"):
+        text = ""
+    elif data.get("attachment_ids") and not raw_text:
         text = ""
     elif action == "draft_plan" and not raw_text:
         text = "请基于当前专项描述与讨论记录，先整理出一版结构清晰的阶段、任务节点与验收标准草稿。"
@@ -4558,6 +4560,8 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
     req = str(data.get("request_id") or "").strip()[:120]
     if req and db.execute("SELECT 1 FROM meta WHERE key=?", (f"goal_pm_req:{gid}:{req}",)).fetchone():
         return {"replay": True, "goal_detail": detail, "read_revision": spec["revision"]}
+    if action in ("clarify_plan","answer_plan"):
+        text=raw_text=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
     media = None
     if data.get("attachment_ids"):
         from . import goal_image
@@ -4729,6 +4733,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
                 "progress_plan": goal_progress.normalize(m.get("progress_plan")),
                 "owner_type": m.get("owner_type"),
                 "owner_label": m.get("owner_label"),
+                "owner_capability": m.get("owner_capability") or "",
+                "risk": m.get("risk") or "low",
                 "status": m.get("status"),
                 "task_id": m.get("task_id") or "",
                 "deps": m.get("deps") or [],
@@ -4809,6 +4815,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
             "执行期改动须返回完整提议，只改尚未启动的任务，标明尚待用户采用；不修改目标验收标准。"
             "当前焦点只用于消歧，不构成授权。不要把一般问答理解为要求改计划。"
         )
+    if detail.get("status")=="planning":
+        sys_prompt += goal_chat.CHOICE_RULES
     user_ctx_str = pack(ctx_payload)
     raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
     parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
@@ -4840,6 +4848,8 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "due": str(parsed.get("due") or "").strip()[:20],
         "summary": _strip_model_markup(str(parsed.get("summary") or "")).strip()[:500],
     }
+    if detail.get("status")=="planning":
+        out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")))
     if isinstance(parsed.get("repeat_plan"),dict):
         out["repeat_plan"] = parsed["repeat_plan"]
     if op == "replace_plan":
@@ -4879,6 +4889,13 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     time_lbl = _fmt_time_hm(stamp)
     action = str(data.get("action") or "").strip().lower()
     raw_user = str(data.get("text") or "").strip()
+    if action in ("clarify_plan","answer_plan"):
+        raw_user=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
+        turn_result=goal_chat.draft_response(action,turn_result)
+        if action=="answer_plan" and not turn_result.get("milestones"):
+            raise Problem("Vixi 未返回可应用的草稿，已保留选择，请重试",409)
+        if action=="clarify_plan" and not goal_chat.decisions(turn_result.get("decisions")):
+            raise Problem("未提炼出可选建议，可直接在输入框补充要求。")
     user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" and not data.get("attachment_ids") else "")
 
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
@@ -4946,6 +4963,16 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             base_revision = data.get("revision")
         if base_revision is not None and base_revision != spec["revision"]:
             raise Problem("讨论期间草稿已经更新，请按最新画布重新提出修改", 409)
+        if action=="answer_plan":
+            # Keep internal routing identifiers on the host when applying a business choice.
+            prior={m["id"]:m for m in fresh_milestones}
+            for proposed_node in turn_result["milestones"]:
+                old=prior.get(proposed_node.get("id"))
+                if not old:
+                    continue
+                for field_name in ("owner_member_id","owner_feishu_open_id","owner_capability","owner_label","risk"):
+                    if not proposed_node.get(field_name) and old.get(field_name):
+                        proposed_node[field_name]=old[field_name]
         if spec.get("canvas"):
             if data.get("revision") != spec["revision"] or spec["status"] in ("done", "archived"):
                 raise Problem("生成方案期间计划已更新，请刷新并重试", 409)
@@ -4970,6 +4997,8 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
                 tasks_by_id=tasks_by_id,
             )
         if op == "replace_plan":
+            if action=="answer_plan":
+                goal_chat.check_revision(fresh_milestones,merged_ms)
             fresh_milestones = merged_ms
             fresh_phases = _normalize_phases_list(turn_result.get("phases") or fresh_phases, fresh_milestones)
             if turn_result.get("criteria"):
@@ -5029,7 +5058,19 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         parts[pm_feed[-1]["id"]]=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
     elif op=="canvas_proposal":
         parts[pm_feed[-1]["id"]]=dict(goal_chat.diagram(gid,goal_row["line"],proposed,merged_ms), proposal=True)
+    choices=goal_chat.decisions(turn_result.get("decisions"))
+    if choices and spec["status"]=="planning" and op in ("replace_plan","discuss","append_workflow"):
+        card=parts.setdefault(pm_feed[-1]["id"],{})
+        card.update(decisions=choices,decision_revision=spec["revision"]+1,
+                    version=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)["version"])
     goal_chat.save(db,gid,goal_row["line"],pm_feed,parts)
+
+    if action=="clarify_plan":
+        # Extraction must not even re-normalize a legacy plan, boundaries or approvals.
+        db.execute("UPDATE goal_specs SET pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?",
+                   (pack(pm_feed[-40:]),stamp,gid))
+        db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",(req_key,reply_body[:500]))
+        return dict(ok=True,mutated=False,operation="discuss",reply=reply_body,goal=get_goal_detail(db,gid))
 
     hint = turn_result.get("repeat_plan")
     if isinstance(hint,dict) and spec["status"]=="planning":

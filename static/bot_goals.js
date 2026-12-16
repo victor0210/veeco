@@ -16,6 +16,7 @@ function goalUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
 const botGoalsState = {
   activeGoalId: '',
   detailById: {},           // gid -> full goal detail from /api/goal/<gid>
+  panelOpen: false,
   loadingGoalId: '',
   evaluatingGoalId: '',
   rpTab: 'feed',            // 'feed' | 'criteria' | 'node'
@@ -298,7 +299,7 @@ function goalReloadView() {
   const tree = document.getElementById('bgtTreeViewport');
   const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
   return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
-    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g), home:v.home, section:v.section, chatVersion:1, quote:v.quote,
+    panelOpen:botGoalsState.panelOpen, left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g), home:v.home, section:v.section, chatVersion:1, quote:v.quote,
     viewport:{layout:"chains",mode:v.mode,lane:v.lane,x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
 }
 
@@ -317,7 +318,7 @@ async function restoreGoalReloadView(saved) {
   const node = hasNode(saved.selectedNodeId) ? saved.selectedNodeId : '';
   const rpTab = tabs.includes(saved.rpTab) && (saved.rpTab !== 'node' || node) ? saved.rpTab : 'feed';
   Object.assign(botGoalsState, {
-    activeGoalId:g.id, rpTab, selectedNodeId:node, groupBy:saved.groupBy === 'owner' ? 'owner' : 'phase',
+    activeGoalId:g.id, rpTab, selectedNodeId:node, panelOpen:saved.panelOpen===true, groupBy:saved.groupBy === 'owner' ? 'owner' : 'phase',
     zoom:Math.min(1.4,Math.max(.6,Number(saved.zoom)||1)), highlightRisk:saved.highlightRisk === true,
   });
   for (const key of saved.collapsed || []) {
@@ -328,7 +329,7 @@ async function restoreGoalReloadView(saved) {
   v.home = canvas && saved.home===true;
   if (['chat','overview','detail','ledger','events','trial'].includes(saved.section)) v.section=saved.section;
   if(v.home&&!saved.chatVersion&&v.section==='overview')v.section='chat';
-  if(v.home&&saved.quote){
+  if(saved.quote){
     const q=saved.quote,target=GoalChat.find(g.chat_map,q.kind,q.id);
     v.quote=target&&g.chat_map.version===q.version?{id:q.id,kind:q.kind,title:target.title,version:q.version}:null;
   }
@@ -359,6 +360,7 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
   botGoalsState.switcherOpen = false;
   botGoalsState.moreMenuOpen = false;
   botGoalsState.zoom = 1;
+  botGoalsState.panelOpen=!!nodeId;
   botGoalsState.rpTab = rpTab === 'node' ? 'node' : 'feed';
   if (g && VeecoCanvas.viewing(g)) {
     const view = VeecoCanvas.state(g);
@@ -378,7 +380,7 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
   botGoalsState.highlightRisk = hasRisk;
   if (typeof botState !== 'undefined') {
     botState.rightMode = 'goal';
-    botState.mobileRailOpen = false;
+    botState.mobileRailOpen = !!nodeId && _botIsNarrow();
   }
   if (typeof render === 'function') render();
   loadBotGoalDetail(id, { silent: false }).then(fresh=>{
@@ -973,6 +975,7 @@ function renderBotGoalCenterHtml() {
 
   const topActionsHtml = `<div class="bgt-head-actions">
     ${GoalJourney.action('open',VeecoCanvas.lang('业务流程','Workflow'))}
+    ${GoalChat.toggle(g)}
     ${GoalReporting.repeatButton(g)}
     <button type="button" class="bgt-btn-ghost" data-cmd="botgoalcanvas" data-act="view">${goalUiText('画布')}</button>
     <div class="bgt-seg" role="tablist" aria-label="树图分组维度">
@@ -1012,16 +1015,17 @@ function renderBotGoalCenterHtml() {
           <h3 class="bgt-coplan-title">${_bgtEsc(g.title)}</h3>
           ${g.brief ? `<div class="bgt-coplan-brief">${_bgtEsc(g.brief)}</div>` : ''}
           <div class="bgt-coplan-steps">
-            <div>1. 在右侧和 Vixi 聊背景、预期标准、约束或协作分工，AI 会配合整理可执行计划；</div>
+            <div>1. 和 Vixi 聊背景、预期标准、约束或协作分工，AI 会配合整理可执行计划；</div>
             <div>2. 计划生成后可随时点节点增删改，确认满意后再「确认定稿并启动」。</div>
           </div>
           <div class="bgt-coplan-acts">
             <button type="button" class="bgt-btn-primary${isDrafting ? ' is-loading' : ''}" data-cmd="botgoaldraftplan" data-key="${_bgtEsc(g.id)}"${isDrafting ? ' disabled' : ''}>${isDrafting ? '<span class="bgt-btn-spin" aria-hidden="true"></span><span>正在生成方案…</span>' : '先出一版方案草稿'}</button>
             <button type="button" class="bgt-btn-subtle" data-cmd="botgoaladdnodeopen" data-key="${_bgtEsc(g.id)}">+ 手动添加节点</button>
-            ${isNarrow ? `<button type="button" class="bgt-btn-text" data-cmd="botmobrail">去右侧聊方案</button>` : ''}
+            ${isNarrow ? `<button type="button" class="bgt-btn-text" data-cmd="botmobrail">查看讨论</button>` : ''}
           </div>
         </div>
       </div>
+      ${GoalChat.dock(g)}
     </div>`;
   }
 
@@ -1216,6 +1220,7 @@ function renderBotGoalCenterHtml() {
         <button type="button" class="bgt-zoom-btn" data-cmd="botgoalzoom" data-key="in" aria-label="放大" title="放大">${_BGT_PLUS_SVG}</button>
       </div>
     </div>
+    ${GoalChat.dock(g)}
   </div>`;
 }
 
@@ -1681,13 +1686,13 @@ function renderBotGoalRightPanelHtml() {
       ? `<button type="button" class="bgt-quick-chip" data-cmd="${c.cmd}" data-key="${_bgtEsc(g.id)}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_bgtEsc(c.label)}</button>`
       : `<button type="button" class="bgt-quick-chip" data-cmd="botgoalquickprompt" data-prompt="${_bgtEsc(c.prompt)}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_bgtEsc(c.label)}</button>`).join('')}</div>`
     : '';
-  const compHtml = _bgtComposer(g, quickChipsHtml);
+
 
   return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项推进与节点详情">
     <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="${goalUiText('拖动调整右侧面板宽度，双击重置')}" tabindex="0"></div>
     ${headHtml}
     ${bodyHtml}
-    ${compHtml}
+    ${quickChipsHtml}
   </aside>`;
 }
 
@@ -2367,6 +2372,9 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
   }
 
   if (cmd === 'botgoalselectnode') {
+    botGoalsState.panelOpen=true;
+    const g=_bgtGetGoal(botGoalsState.activeGoalId);
+    if(g)VeecoCanvas.state(g).quote=null;
     botGoalsState.selectedNodeId = String(key || '');
     botGoalsState.rpTab = 'node';
     if (typeof botState !== 'undefined' && typeof _botIsNarrow === 'function' && _botIsNarrow()) {
@@ -2377,12 +2385,16 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
   }
 
   if (cmd === 'botgoalrootclick') {
+    const g=_bgtGetGoal(botGoalsState.activeGoalId);
+    if(g)VeecoCanvas.state(g).quote=null;
+    botGoalsState.panelOpen=true;
     botGoalsState.rpTab = 'feed';
     if (typeof render === 'function') render();
     return true;
   }
 
   if (cmd === 'botgoalrptab') {
+    botGoalsState.panelOpen=true;
     botGoalsState.rpTab = ['feed', 'criteria', 'node'].includes(key) ? key : 'feed';
     if (typeof render === 'function') render();
     return true;
@@ -2551,8 +2563,8 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     botGoalsState.draftingGoalId = gid;
     botGoalsState.pmPendingUserText = '请结合目前讨论帮我整理一版计划方案与验收标准';
     botGoalsState.pmBusySince = Date.now();
-    if(VeecoCanvas.viewing(g)&&VeecoCanvas.state(g).home){
-      VeecoCanvas.state(g).section='chat';botState.mobileRailOpen=false;
+    if(VeecoCanvas.viewing(g)){
+      VeecoCanvas.state(g).home=true;VeecoCanvas.state(g).section='chat';GoalChat.panel(false);
     }
     botGoalsState.rpTab = 'feed';
     _bgtSyncElapsedTimer();
@@ -2658,7 +2670,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     const ids = attachments.map(a=>a.id);
     const v=VeecoCanvas.state(g);
     const canvas=VeecoCanvas.viewing(g);
-    const quote=canvas?v.quote:null;
+    const quote=v.quote;
     if(quote&&quote.version!==g.chat_map?.version){
       toast(VeecoCanvas.lang('方案已更新，请重新引用','The plan changed. Select the step again.'));return true;
     }
@@ -2677,7 +2689,10 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     botGoalsState.pmPendingAttachments = attachments;
     botGoalsState.pmQuote=quote;
     if(quote)v.quote=null;
-    if(canvas&&v.home){v.section='chat';v.followChat=true;botState.mobileRailOpen=false;}
+    if(canvas){
+      v.home=true;v.section='chat';v.followChat=true;
+      GoalChat.panel(false);
+    }else GoalChat.panel(true);
     botGoalsState.pmBusySince = Date.now();
     clearAgentScopeDraft(scope);
     clearComposerAttachments('agent',scope);
@@ -2706,7 +2721,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       botGoalsState.pmRetries.delete(gid);
       if (res?.goal) _bgtStoreGoal(res.goal);
       if (res?.operation === 'append_workflow') VeecoCanvas.state(g).auto=true;
-      if (res?.goal?.canvas_proposal?.milestones && botGoalsState.activeGoalId === gid) botGoalsState.rpTab = 'changes';
+      if (res?.goal?.canvas_proposal?.milestones && botGoalsState.activeGoalId === gid) botGoalsState.rpTab = 'guide';
       if (res?.mutated || res?.dispatched_task_id) {
         if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
         if (typeof refresh === 'function') await refresh(true);

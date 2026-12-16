@@ -99,21 +99,135 @@ const GoalChat=(()=>{
       <div class="gchat-foot">${sub||`<span>${icon} ${t('点环节或任务即可引用','Select a stage or task to quote it')}</span>`}</div>
     </section>`;
   }
+  function optionsFor(s,entry){
+    if(s.picks?.mid!==entry.id){
+      s.picks={mid:entry.id,selected:entry.decisions.map(()=>0),custom:[]};
+    }
+    return s.picks;
+  }
+  function choices(s,entry){
+    const pick=optionsFor(s,entry);
+    const disabled=botGoalsState.pmBusy?'disabled':'';
+    const fields=entry.decisions.map((q,i)=>{
+      const value=pick.selected[i];
+      const answers=[...q.options,t('自定义','Custom')].map((name,k)=>{
+        const active=k===value;
+        return control('decision',i,`${h(name)}${k===0?`<small>${t('推荐','Suggested')}</small>`:''}`,
+          'gchat-option'+(active?' picked':''),`data-option="${k}" aria-pressed="${active}" ${disabled}`);
+      }).join('');
+      return `<div class="gchat-field" role="group" aria-label="${h(q.question)}"><span class="gchat-question">${h(q.question)}</span><div class="gchat-picks">${answers}</div>
+        ${value===q.options.length?`<input class="bgt-input" data-custom="${i}" aria-label="${h(q.question)}" value="${h(pick.custom[i]||'')}" placeholder="${t('输入你的选择','Your preference')}" maxlength="120" ${disabled}>`:''}
+        ${value===0&&q.reason?`<small>${h(q.reason)}</small>`:''}</div>`;
+    }).join('');
+    return `<section class="gchat-decide" data-mid="${h(entry.id)}" data-bot-key="choose:${h(entry.id)}">
+      <div class="gchat-decision-title">${t('待确认','Your choices')} · ${entry.decisions.length}</div>
+      ${fields}
+      <div class="gchat-send-answers">${control('answer','',t('按选择更新草稿','Update draft'),'bgt-btn-primary',disabled)}
+      <small>${t('只改草稿，不启动','Draft only · no launch')}</small></div>
+    </section>`;
+  }
+  function planText(entry,hasPlan){
+    const body=entry.body||'';
+    if(!hasPlan&&!entry.decisions)return _bgtDiscussionBody(entry);
+    const paragraphs=body.trim().split(/\n\s*\n/);
+    const long=Array.from(body).length>110||paragraphs.length>1||body.includes('\n');
+    if(!long)return _bgtDiscussionBody(entry);
+    const lead=paragraphs.length>1&&Array.from(paragraphs[0]).length<=86&&!paragraphs[0].includes('\n')?
+      _bgtProse(paragraphs[0]):'';
+    return `${lead}<details class="gchat-original"><summary>${t('查看完整说明','Read full explanation')}</summary>${_bgtDiscussionBody(entry)}</details>`;
+  }
+  async function decide(g,s,act,key,el){
+    if(botGoalsState.pmBusy||g.status!=='planning')return;
+    const entry=g.pm_feed.at(-1);
+    let selections,preview=t('提炼待确认项','Identify open decisions');
+    if(act!=='clarify'){
+      if(!entry?.decisions||entry.id!==el.closest('[data-mid]')?.dataset.mid)return;
+      const p=optionsFor(s,entry);
+      if(act==='decision'){
+        const k=+el.dataset.option;
+        p.selected[key]=k;
+        render();
+        if(k===entry.decisions[key].options.length)document.querySelector(`.gchat-decide [data-custom="${key}"]`)?.focus();
+        return;
+      }
+      selections=p.selected.map((k,i)=>k===entry.decisions[i].options.length?{custom:(p.custom[i]||'').trim()}:k);
+      const empty=selections.findIndex(v=>typeof v==='object'&&!v.custom);
+      if(empty>=0){document.querySelector(`.gchat-decide [data-custom="${empty}"]`)?.focus();return}
+      preview=entry.decisions.map((q,i)=>q.question+' · '+(q.options[selections[i]]??selections[i].custom)).join('\n');
+    }
+    const signature=JSON.stringify([g.revision,entry?.id,act,selections]);
+    const request=s.decisionRetry?.signature===signature?s.decisionRetry.id:_bgtReqId();
+    s.decisionRetry={signature,id:request};
+    const exec=_bgtResolveActiveExec();
+    Object.assign(botGoalsState,{pmBusy:true,pmBusyGoalId:g.id,pmBusySince:Date.now(),pmPendingUserText:preview});
+    s.followChat=true;
+    _bgtSyncElapsedTimer();
+    render();
+    try{
+      const res=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:g.revision,request_id:request,
+        action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
+      if(res?.goal)_bgtStoreGoal(res.goal);
+      s.picks=null;s.decisionRetry=null;
+    }catch(err){
+      toast(err.message);
+      await loadBotGoalDetail(g.id,{silent:true});
+    }finally{
+      Object.assign(botGoalsState,{pmBusy:false,pmBusyGoalId:'',pmBusySince:0,pmPendingUserText:''});
+      _bgtSyncElapsedTimer();render();
+    }
+  }
+  function actions(g,s){
+    if(!g.nodes?.length||busy(g))return '';
+    const latest=g.pm_feed?.at(-1);
+    if(latest?.decisions)return '';
+    const trial=g.journey?.runs?.[0];
+    if(g.status==='planning'){
+      return `<div class="gchat-next">
+        ${!latest?.diagram?.proposal?control('clarify','',t('提炼待确认项','Review open decisions'),'bgt-btn-subtle'):''}
+        ${GoalJourney.action('full',t('隔离试跑','Rehearse'),'','bgt-btn-text')}
+        ${control('check','',t('核对并启动','Review launch'),'bgt-btn-text')}
+      </div>`;
+    }
+    if(g.canvas_proposal?.milestones?.length)return control('tab','changes',t('核对方案变更','Review changes'),'bgt-btn-subtle');
+    if(trial?.current&&trial.status==='review')return GoalJourney.action('result',t('查看试跑异常','Review trial'));
+    return '';
+  }
+
+  function panel(open){
+    botGoalsState.panelOpen=!!open;
+    botState.mobileRailOpen=!!open&&_botIsNarrow();
+  }
+  function toggle(g){
+    const n=(g.pending_approvals||[]).filter(x=>x.status==='pending').length;
+    const name=_isBotRightPanelOpen()?t('收起总览','Hide overview'):t('总览','Overview');
+    return control('overview','',name+(n?' · '+n:''),'bgt-btn-subtle','aria-expanded="'+_isBotRightPanelOpen()+'"');
+  }
+  function dock(g,context=''){
+    const s=VeecoCanvas.state(g);
+    if(!VeecoCanvas.viewing(g)&&!s.quote&&botGoalsState.rpTab==='node'){
+      const node=g.nodes?.find(n=>n.id===botGoalsState.selectedNodeId);
+      if(node)context=control('treeClear','',h(node.title)+' ×','bgt-quick-chip');
+    }
+    return `<div class="gchat-dock">${_bgtComposer(g,s.quote?chip(g,s):context)}</div>`;
+  }
   function feed(g,s){
     const list=g.pm_feed||[], map=g.chat_map, pending=busy(g);
     const attached=map?list.findLastIndex(e=>e.diagram?.version===map.version&&!e.diagram.proposal):-1;
+    const legacy=attached<0&&map?.groups?.length?list.findLastIndex(e=>e.role==='vixi'&&e.kind==='action'&&!e.diagram):-1;
     const history=list.map((entry,i)=>{
       if(entry.role==='user')return `<div class="bgt-v4-user-msg" data-bot-key="pm:${h(entry.id)}">${quoted(entry.quote)}${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length&&entry.image_only?'':h(entry.body)}</div>`;
       if(entry.id?.startsWith('pm_init_')&&(pending||list.length>1))return '';
+      const compact=entry.diagram||entry.decisions||i===legacy||(map?.groups.length&&attached<0&&i===list.length-1&&g.status==='planning');
       return `<div class="gchat-reply" data-bot-key="pm:${h(entry.id)}">
         <div class="gchat-author">Vixi <small>${h(entry.time_label||'')}</small></div>
-        ${_bgtDiscussionBody(entry)}
-        ${entry.diagram?diagram(g,s,entry.diagram,i===attached):''}</div>`;
+        ${planText(entry,compact)}
+        ${entry.diagram?diagram(g,s,entry.diagram,i===attached):i===legacy?diagram(g,s,map,true):''}
+        ${entry.decisions&&!pending?choices(s,entry):''}</div>`;
     }).join('');
-    const fallback=attached<0&&map?.groups?.length?diagram(g,s,map,true):'';
+    const fallback=attached<0&&legacy<0&&map?.groups?.length?diagram(g,s,map,true):'';
     const sent=pending&&!!(botGoalsState.pmPendingUserText||botGoalsState.pmPendingAttachments?.length);
     const draft=!map?.groups.length&&!pending&&g.status==='planning'?'<div class="gchat-suggest"><button type="button" class="bgt-btn-subtle" data-cmd="botgoaldraftplan" data-key="'+h(g.id)+'">'+t('请 Vixi 拟一版方案','Draft with Vixi')+'</button></div>':'';
-    return history+fallback+draft+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${h(botGoalsState.pmPendingUserText||'')}</div>`:'')+(pending?working(g):'');
+    return history+fallback+draft+actions(g,s)+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${h(botGoalsState.pmPendingUserText||'')}</div>`:'')+(pending?working(g):'');
   }
   function center(g,s,toolbar,tabs){
     const content=feed(g,s);
@@ -128,6 +242,9 @@ const GoalChat=(()=>{
     const stream=view.querySelector('.gchat-stream');
     const mark=[g.id,g.pm_feed?.at(-1)?.id,busy(g),g.chat_map?.version].join(':');
     if(!stream)return;
+    for(const input of stream.querySelectorAll('[data-custom]')){
+      input.oninput=()=>{if(s.picks)s.picks.custom[input.dataset.custom]=input.value;};
+    }
     const first=!stream._chatMark;
     if(stream._chatMark!==mark){
       stream._chatMark=mark;
@@ -149,5 +266,5 @@ const GoalChat=(()=>{
     render();
     if(act!=='toggleTasks')document.getElementById('agentInput')?.focus({preventScroll:true});
   }
-  return {center,chip,sync,select,isChat,working,quoted,find};
+  return {center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
 })();

@@ -88,3 +88,72 @@ class ChatPlanTests(unittest.TestCase):
         payload=json.loads(send.call_args.args[-1])
         self.assertEqual("b",payload["近期讨论"][-2]["quote"]["id"])
         self.assertIsNone(payload["本轮显式引用"])
+
+    def test_choices_cannot_launch_or_override_authorization(self):
+        self.plan()
+        before=self.g
+        questions=[{"question":"Initial batch?", "options":["20","50"],"reason":"Check quality first"}]
+        injected=dict(operation="replace_plan", milestones=[dict(id="send",title="Send")],
+                      criteria=["overwrite"],repeat_plan=dict(weekday=1),reply="Choose",decisions=questions)
+        self.turn(injected,action="clarify_plan",request_id="clarify")
+        self.assertEqual(before["milestones"],self.g["milestones"])
+        self.assertFalse(self.g.get("repeat_hint"))
+        entry=self.g["pm_feed"][-1]
+        self.assertEqual(entry["decisions"],questions)
+        answer=dict(action="answer_plan",message_id=entry["id"],request_id="submit",selections=[1])
+        for invalid in ([-1],[2],[False],[],[{"custom":"   "}]):
+            with self.assertRaises(Problem):
+                self.turn(injected,**dict(answer,selections=invalid))
+        with self.assertRaises(Problem):
+            self.turn(injected,**dict(answer,message_id="fake"))
+        with self.assertRaises(Problem):
+            self.turn(injected,**answer)
+        changed=dict(injected,milestones=[dict(m,owner_type="agent",risk="low") for m in self.g["milestones"]])
+        with self.assertRaises(Problem):
+            self.turn(changed,**answer)
+        edited=dict(injected,decisions=[],milestones=[dict(m,body="Batch of 50") for m in self.g["milestones"]])
+        ctx=self.turn(edited,**answer)
+        self.assertEqual("Initial batch? · 50",ctx["text"])
+        self.assertEqual("Initial batch? · 50",self.g["pm_feed"][-2]["body"])
+        self.assertFalse(any(e.get("decisions") for e in self.g["pm_feed"]))
+        self.assertEqual(before["criteria"],self.g["criteria"])
+        self.assertFalse(self.g.get("repeat_hint"))
+        self.assertEqual("planning",self.g["status"])
+        self.assertEqual(self.g["milestones"][0]["body"],"Batch of 50")
+        self.assertTrue(self.turn(edited,**answer)["replay"])
+        with self.assertRaises(Problem):
+            self.turn(edited,**dict(answer,request_id="again"))
+
+    def test_choices_stale_after_concurrent_turn_and_cannot_edit_live_plan(self):
+        self.plan()
+        turn=dict(operation="discuss",reply="Select",decisions=[dict(question="Scope?",options=["A","B"])])
+        self.turn(turn)
+        q=dict(goal_id=self.g['id'],message_id=self.g['pm_feed'][-1]['id'],request_id='late',
+               action='answer_plan',selections=[{"custom":"Choice C"}],revision=self.g['revision'])
+        with self.store.read() as db:
+            self.assertEqual(gp.read_goal_pm_chat_context(db,self.store.root,q)["text"],"Scope? · Choice C")
+        self.turn(turn)
+        with self.store.tx() as db:
+            with self.assertRaises(Problem):
+                gp.apply_goal_pm_chat_turn(db,q,turn)
+            with self.assertRaises(Problem):
+                gp.read_goal_pm_chat_context(db,self.store.root,{**q,"revision":self.g["revision"]})
+            db.execute("UPDATE goal_specs SET status='active' WHERE goal=?",(self.g["id"],))
+            with self.assertRaises(Problem):
+                gp.apply_goal_pm_chat_turn(db,{**q,"revision":self.g["revision"],"action":"clarify_plan"},turn)
+            self.assertEqual(0,db.execute("SELECT count(*) FROM tasks").fetchone()[0])
+
+    def test_planning_choices_cannot_change_external_destination(self):
+        with self.store.tx() as db:
+            self.g=gp.launch_goal(db,dict(line="personal",mode="planning",scope="org",title="Old",
+                milestones=[dict(id="a",title="Review",owner_type="external",owner_label="Group A",
+                    owner_capability="primary",phase_id="p",risk="external")]))["goal"]
+        self.turn(dict(operation="discuss",reply="Pick",decisions=[dict(question="Count",options=["10","20"])]))
+        answer=dict(action="answer_plan",message_id=self.g["pm_feed"][-1]["id"],selections=[0],request_id="ext")
+        for change in (dict(owner_label="Group B"),dict(owner_capability="secondary")):
+            replacement=dict(self.g["milestones"][0],**change)
+            with self.assertRaises(Problem):
+                self.turn(dict(operation="replace_plan",milestones=[replacement]),**answer)
+        self.turn(dict(operation="replace_plan",milestones=[dict(id="a",title="Review",body="10",
+                     phase_id="p",owner_type="external")]),**answer)
+        self.assertEqual(self.g["milestones"][0]["owner_capability"],"primary")

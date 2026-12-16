@@ -586,8 +586,14 @@ function _botIsWidePanelDefault() {
   return typeof window !== 'undefined' ? window.innerWidth > 1120 : true;
 }
 
+function _goalPanelMode(){
+  return botState.rightMode==='goal' && typeof botGoalsState!=='undefined' &&
+    botGoalsState.activeGoalId && !_bgtGetGoal(botGoalsState.activeGoalId)?.weekly;
+}
+
 function _isBotRightPanelOpen() {
   if (_botIsNarrow()) return Boolean(botState.mobileRailOpen);
+  if (_goalPanelMode()) return Boolean(botGoalsState.panelOpen);
   if (botState.rightPanelOpen === null || botState.rightPanelOpen === undefined) {
     if (typeof isCtxPanelOpen === 'function' && isCtxPanelOpen()) return false;
     return _botIsWidePanelDefault();
@@ -624,12 +630,14 @@ function handleBotRightPanelAutoYield(ctxOpen) {
       : ((botState.rightPanelOpen === null || botState.rightPanelOpen === undefined) ? _botIsWidePanelDefault() : Boolean(botState.rightPanelOpen));
     if (wasOpen) {
       botState._autoYieldedRightPanel = true;
-      botState.rightPanelOpen = false;
+      if (_goalPanelMode()) botGoalsState.panelOpen=false;
+      else botState.rightPanelOpen = false;
       if (panelEl) panelEl.classList.add('is-collapsed');
     }
   } else if (botState._autoYieldedRightPanel) {
     botState._autoYieldedRightPanel = false;
-    botState.rightPanelOpen = true;
+    if (_goalPanelMode()) botGoalsState.panelOpen=true;
+    else botState.rightPanelOpen = true;
     if (panelEl) panelEl.classList.remove('is-collapsed');
   }
 }
@@ -11539,7 +11547,8 @@ async function handleBotCommand(cmd, key, el) {
       if (nextOpen && typeof isCtxPanelOpen === 'function' && isCtxPanelOpen() && typeof setCtxPanelOpen === 'function') {
         setCtxPanelOpen(false);
       }
-      botState.rightPanelOpen = nextOpen;
+      if (_goalPanelMode()) botGoalsState.panelOpen=nextOpen;
+      else botState.rightPanelOpen = nextOpen;
     }
     if (typeof render === 'function') render();
     return;

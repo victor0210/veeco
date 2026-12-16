@@ -97,14 +97,14 @@ const GoalJourney=(()=>{
         [tr('边界','Limits'),(g.boundaries||[]).join(' / ')]])}
       <small>${tr('资源需求不代表账号已登录或具有权限。','Requirements do not imply login or permission.')}</small></details>`;
   }
-  function center(g,s,map,status,back,actions,mobile){
+  function center(g,s,map,status,back,actions){
     const all=[...map.values()], nodes=g.nodes||[], busy=botGoalsState.pmBusyGoalId===g.id&&botGoalsState.pmBusy;
     const tab=s.section||'overview',n=nodes.find(x=>x.id===s.task)||priority(g,status);
     const where=map.get(s.focus)||all.find(a=>a.tasks.includes(n))||all[0];
     const title=g.brief||g.summary||g.title, r=latest(g);
     const tabs=`<div class="gj-tabs">${mainTabs().map(([id,t])=>action('section',t,id,'gj-tab '+(tab===id||tab==='trial'&&id==='overview'?'selected':''))).join('')}</div>`;
     if(GoalChat.isChat(s)){
-      const toolbar=`<div class="gc-mobile">${back}${nodes.length?mobile+actions:''}</div>`;
+      const toolbar=`<div class="gc-mobile">${back}${nodes.length?actions:''}</div>`;
       return GoalChat.center(g,s,toolbar,tabs);
     }
     const flow=all.map((a,i)=>{
@@ -133,13 +133,13 @@ const GoalJourney=(()=>{
         (r?link('result',tr('最近试跑','Latest trial')+' · '+label(r.status)):'');
     }
     return `<div class="bot-v4-main bgt-center-shell gc-shell gj-shell" data-id="${h(g.id)}" data-bot-key="journey:${h(g.id)}">
-      <div class="gc-mobile">${back}${mobile}${actions}</div>
+      <div class="gc-mobile">${back}${actions}</div>
       <div class="gj-scroll" data-scroll-scope="journey-${h(g.id)}-${h(tab)}">
       <div class="gj-head"><small>${tr('专项','Goal')} · ${h(g.line_name||'')}</small>${GoalReporting.rollup(nodes)}</div>
       <h2>${h(g.title)}</h2><p class="gj-lead">${h(title===g.title?'':title)}</p>
       ${tabs}
       ${!['ledger','events'].includes(tab)&&flow?'<div class="gj-flow">'+flow+'</div>':''}
-      ${content}</div></div>`;
+      ${content}</div>${GoalChat.dock(g)}</div>`;
   }
 
   function advice(g,s,status,button,native,approvals){
@@ -247,8 +247,8 @@ const GoalJourney=(()=>{
   }
   async function command(g,s,key,el,map){
     const act=el.dataset.j;
-    if(act==='open'){s.view=true;s.home=true;s.section='overview';botGoalsState.rpTab='guide'}
-    if(act==='canvas'){s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
+    if(act==='open'){GoalChat.panel(false);s.view=true;s.home=true;s.section='overview';botGoalsState.rpTab='guide'}
+    if(act==='canvas'){GoalChat.panel(false);s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
     if(act==='section'){s.section=key;if(key==='chat')botState.mobileRailOpen=false;if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
     if(act==='phase'||act==='node'){
       s.section='detail';
@@ -259,7 +259,7 @@ const GoalJourney=(()=>{
       const n=g.nodes.find(x=>x.id===key);
       if(!n)return true;
       s.task=n.id;s.focus=n.phase_id;s.closed.clear();s.filter='all';s.lane='';s.from='';
-      botGoalsState.selectedNodeId=n.id;botGoalsState.rpTab='tasks';botState.mobileRailOpen=true;
+      botGoalsState.selectedNodeId=n.id;botGoalsState.rpTab='tasks';GoalChat.panel(true);
     }
     if(act==='goal'){
       show(tr('最初的目标','Original goal'),'<p class="gj-quote">'+h(g.brief||g.title)+'</p>'+props([[tr('边界','Limits'),(g.boundaries||[]).join(' / ')],[tr('验收','Review'),(g.criteria||[]).map(c=>c.text).join(' / ')]]));return true;
@@ -327,7 +327,7 @@ const GoalJourney=(()=>{
       if(key)s.task=key;
       const target=key&&GoalChat.find(g.chat_map,'task',key);
       s.quote=target?{id:key,kind:'task',version:g.chat_map.version,title:target.title}:null;
-      s.section='chat';botGoalsState.rpTab='guide';botState.mobileRailOpen=false;render();
+      s.home=true;s.section='chat';botGoalsState.rpTab='guide';GoalChat.panel(false);render();
       const input=document.querySelector('#agentForm[data-goal-id] #agentInput');
       if(act==='revise'&&input&&!input.value.trim()){
         input.value=g.status==='planning'?tr('根据最近的试跑结果修订受影响的环节，保持其他环节与授权边界，说明改动和复测标准。','Revise affected steps from the latest trial, preserving permissions. Explain changes and retest criteria.'):tr('分析最近试跑对当前批次的影响，先提出修正建议，不改计划、不派工。','Discuss the impact of the last trial. Do not change the plan or dispatch work.');

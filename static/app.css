@@ -45234,8 +45234,8 @@ html[data-theme="dark"] .bot-matter-wrap.has-goal-link,
   background-image: radial-gradient(var(--bgt-dot-grid) 1px, transparent 1px);
   background-size: 20px 20px;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
   padding: 24px 28px;
 }
 .bgt-board {
@@ -51474,7 +51474,7 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat{--chat-width:830px;--chat-pad:clamp(18px,3.2vw,56px);min-height:0;overflow:hidden}
 .gchat .gj-tabs{padding:0 var(--chat-pad);flex-shrink:0;gap:24px}
 .gchat .gj-tab{padding:12px 0}
-.gchat-stream{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;scrollbar-width:thin;display:flex;flex-direction:column}
+.gchat-stream{scrollbar-gutter:stable both-edges;overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;scrollbar-width:thin;display:flex;flex-direction:column}
 .gchat-thread,.gchat .bgt-rp-composer.bot-v4-composer-dock{box-sizing:border-box;flex:none;width:100%;max-width:calc(var(--chat-width) + 2 * var(--chat-pad));margin-inline:auto;padding-inline:var(--chat-pad)}
 .gchat-thread{display:flex;flex-direction:column;gap:23px;padding-top:28px;padding-bottom:26px;min-width:0}
 .gchat .bgt-rp-composer.bot-v4-composer-dock{position:relative;inset:auto;margin-top:0;padding-top:5px;padding-bottom:20px;background:transparent;border:0}
@@ -51553,3 +51553,47 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
   .gchat-map{padding:12px}
   .gchat-clear{min-width:35px;min-height:34px}
 }
+
+/* A single composer stays in the main workspace, including canvas and inspector tabs. */
+.gchat-dock{box-sizing:border-box;padding:8px clamp(16px,3vw,52px) 15px;flex:none;max-width:100%;min-width:0;width:100%}
+.gchat-dock .bgt-rp-composer.bot-v4-composer-dock{position:relative;inset:auto;max-height:none;overflow:visible;max-width:830px;margin:0 auto;width:100%;padding:0;border:none;background:transparent}
+.gchat-dock .bgt-rp-composer .bot-pill-box{max-width:none}
+.gchat-dock .bgt-rp-composer .bot-pill-box #agentInput{font-size:14px;line-height:1.6;min-height:34px;max-height:17vh}
+.gchat-dock .bgt-quick-chip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:90%}
+.gchat-dock .gc-actions{font-size:12px;color:var(--ink-3);margin-bottom:6px}
+.gchat-original{font-size:12px;color:var(--ink-3);margin-top:7px}
+.gchat-original summary{cursor:pointer;width:fit-content}.gchat-original summary:hover{color:var(--ink)}
+.gchat-original[open] summary{margin-bottom:9px}
+.gchat-next,.gchat-send-answers,.gchat-picks,.gchat-option{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.gchat-next{margin-top:-6px}
+.gchat-decision-title{font-size:12px;font-weight:550;color:var(--accent)}
+.gchat-decide{margin-top:18px}
+.gchat-field{display:grid;grid-template-columns:175px minmax(0,1fr);gap:3px 14px;align-items:center;padding:11px 0;border-top:1px solid var(--border)}
+.gchat-question{font-size:14px;font-weight:550;line-height:1.5}.gchat-field>small,.gchat-field>input{grid-column:2}.gchat-decision-title{margin-bottom:7px}.gchat-send-answers{padding-top:5px}
+.gchat-field>small,.gchat-send-answers small{color:var(--ink-3);font-size:12px;line-height:1.55}
+.gchat-field>small{display:block}
+.gchat-option{background:transparent;color:var(--ink-2);font-size:13px;min-height:33px;border:1px solid var(--border-strong);border-radius:8px;padding:6px 12px;cursor:pointer;white-space:normal;line-height:1.55;transition:background .15s,border-color .15s}
+.gchat-option small{font-size:11px;color:var(--ink-3)}
+.gchat-option:hover{background:var(--bg-hover)}
+.gchat-option.picked{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.gchat-option.picked small{color:inherit}
+.gchat-decide .bgt-input{display:block;width:min(100%,440px);margin-top:8px}
+.gchat-send-answers{gap:12px}
+.gchat-send-answers .bgt-btn-primary{min-height:34px;padding:6px 14px}
+.gchat-thread .gchat-reply .gchat-map{margin-top:9px}
+.gchat-thread .gchat-stage b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;text-align:center;line-height:1.4}
+.gchat-thread .gchat-name{line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
+.gchat-thread .gchat-task{align-items:baseline}
+@media(max-width:760px){
+ .gchat-dock{padding:7px 12px calc(env(safe-area-inset-bottom,0px) + 9px)}
+ .gchat-dock .bgt-rp-composer .bot-pill-box #agentInput{font-size:16px}
+ .gchat-option{min-height:38px}
+ .gchat-thread .gchat-stage b{text-align:left}
+ .gchat-thread .gchat-name{-webkit-line-clamp:1}
+}
+
+.gchat-decide{container-type:inline-size}
+@container(max-width:660px){.gchat-field{display:flex;flex-direction:column;align-items:stretch;gap:7px}}
+.gchat-dock .bgt-rp-composer .composer-inner{max-width:100%;padding:0}
+.gchat-dock .gc-actions{margin-top:4px}
+.bot-v4-rail.bgt-pm-panel.is-collapsed:not(.is-mobile-open){display:none}

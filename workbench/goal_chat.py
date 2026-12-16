@@ -65,7 +65,13 @@ def attach(db,goal,spec):
             if entry["role"]=="user":
                 entry["quote"]=dict(data,current=data.get("version")==goal["chat_map"]["version"])
             else:
-                entry["diagram"]=data
+                if data.get("groups"):
+                    entry["diagram"]={k:v for k,v in data.items() if k not in ("decisions","decision_revision")}
+                if (data.get("decisions") and spec["status"]=="planning"
+                        and data.get("decision_revision")==spec["revision"]
+                        and data.get("version")==goal["chat_map"]["version"]
+                        and goal["pm_feed"][-1]["id"]==mid):
+                    entry["decisions"]=data["decisions"]
 
 
 def save(db,gid,line,feed,parts):
@@ -76,3 +82,109 @@ def save(db,gid,line,feed,parts):
     ids=[entry["id"] for entry in feed[-40:]]
     db.execute("DELETE FROM goal_chat_parts WHERE goal=? AND line=? AND message NOT IN ("+
                ",".join("?" for _ in ids)+")",[gid,line,*ids])
+
+# Suggestions come from the planner. Only host-validated choices can return as a draft edit.
+CHOICE_RULES = """
+For draft planning, return a short reply (one or two sentences, ideally under 80 characters
+in Chinese) focused on the key recommendation and its reason. The host displays the flow.
+Do not repeat stage/task lists, summaries of the goal, or questions in reply. Add an optional
+top-level "decisions" array ONLY when real planning choices remain. Use 1-3 independent,
+concrete questions that actually change the plan. Each must have 2-4 short options, the
+recommended one FIRST, and one short reason:
+"decisions":[{"question":"Which sample size?","options":["20","50"],"reason":"20 tests the channel at lower cost."}].
+Offer useful defaults rather than asking the user to design the plan. Do not bundle unrelated
+choices or repeat already resolved questions. No credentials, authorization, scheduling,
+dispatch, acceptance or sending actions in options. All choices are design preferences.
+For action clarify_plan, read the previous reply and the current plan, extract unresolved
+decisions only, operation discuss. Never change the plan. For answer_plan, update the draft
+with only the selected preferences, preserve gates and dependencies, operation replace_plan.
+Preserve all existing task ids, human gates, dependencies, risk flags and assignments on
+answer_plan. Return the complete draft with the selected changes. Use the user's language.
+For ordinary conversation answer the question normally.
+"""
+
+
+def decisions(raw):
+    if not isinstance(raw, list):
+        return []
+    result=[]
+    def text(v,limit):
+        if not isinstance(v,str):
+            return ""
+        value=" ".join(v.split())
+        return value if len(value)<=limit else ""
+    for item in raw[:3]:
+        if not isinstance(item,dict) or not isinstance(item.get("options"),list):
+            continue
+        title=text(item.get("question"),96)
+        options=[]
+        for option in item["options"][:4]:
+            label=text(option.get("label") if isinstance(option,dict) else option,55)
+            if label and label not in options:
+                options.append(label)
+        if title and len(options)>=2 and all(q["question"]!=title for q in result):
+            result.append(dict(question=title,options=options,reason=text(item.get("reason"),100)))
+    return result
+
+
+def choice_text(db,goal,spec,data):
+    if (spec["status"]!="planning" or data.get("revision")!=spec["revision"]
+            or data.get("attachment_ids") or data.get("focus_id") or not data.get("request_id")):
+        raise Problem("方案已更新，请重新核对待确认项",409)
+    if data["action"]=="clarify_plan":
+        return "提炼待确认项" if data.get("locale")!="en" else "Identify open decisions"
+    gid=goal.get("id") or spec["goal"]
+    last=json.loads(spec["pm_feed_json"])[-1:] or [{}]
+    mid=data.get("message_id")
+    if not mid or last[0].get("id")!=mid or last[0].get("role")!="vixi":
+        raise Problem("这组选择已过期，请核对最新方案",409)
+    row=db.execute("SELECT payload FROM goal_chat_parts WHERE goal=? AND line=? AND message=?",
+                   (gid,goal["line"],mid)).fetchone()
+    card=json.loads(row[0]) if row else {}
+    questions=card.get("decisions") or []
+    selected=data.get("selections")
+    if (not questions or card.get("decision_revision")!=spec["revision"] or
+            card.get("version")!=current(gid,goal["line"],spec)["version"] or
+            not isinstance(selected,list) or len(selected)!=len(questions)):
+        raise Problem("请重新核对当前方案的选择",409)
+    lines=[]
+    for q,choice in zip(questions,selected):
+        if type(choice) is int and 0<=choice<len(q["options"]):
+            answer=q["options"][choice]
+        elif isinstance(choice,dict) and isinstance(choice.get("custom"),str):
+            answer=" ".join(choice["custom"].split())
+            if not answer or len(answer)>120:
+                raise Problem("请填写自定义选择（最多 120 字）")
+        else:
+            raise Problem("选项无效")
+        lines.append(q["question"]+" · "+answer)
+    return "\n".join(lines)
+
+
+def draft_response(action,turn):
+    # Never pass arbitrary operations, approvals or changes to recurrence through this path.
+    if action not in ("clarify_plan","answer_plan"):
+        return turn
+    allowed={"reply","decisions","_draft_revision"}
+    replace=action=="answer_plan" and turn.get("operation")=="replace_plan"
+    if replace:
+        allowed.update(("phases","milestones","summary"))
+    return dict({k:v for k,v in turn.items() if k in allowed},operation="replace_plan" if replace else "discuss")
+
+
+def check_revision(before,after):
+    """A choice is not permission to drop tasks, remove gates, or reassign people."""
+    current={m["id"]:m for m in after if m.get("enabled",True)}
+    for original in before:
+        if not original.get("enabled",True):
+            continue
+        node=current.get(original["id"])
+        if not node or not set(original.get("deps") or []) <= set(node.get("deps") or []):
+            raise Problem("新草稿缺少已有任务或前置关系，已保留原方案。请在对话中核对调整。",409)
+        rerouted = original.get("owner_type")=="external" and any(
+            node.get(field,"")!=original.get(field,"") for field in ("owner_label","owner_capability"))
+        if (rerouted or node.get("owner_type")!=original.get("owner_type") or
+                node.get("owner_member_id","")!=original.get("owner_member_id","") or
+                node.get("owner_feishu_open_id","")!=original.get("owner_feishu_open_id","") or
+                original.get("risk") in ("write","external") and node.get("risk")!=original["risk"]):
+            raise Problem("执行方或操作边界有变化，已保留原方案。请先核对执行安排。",409)

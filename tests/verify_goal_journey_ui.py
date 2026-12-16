@@ -72,6 +72,8 @@ def verify():
                 expect(p.locator('.gchat-stage')).to_have_count(5)
                 p.locator('[data-j=section][data-key=overview]').click()
                 expect(p.locator('.gj-phase')).to_have_count(5)
+                assert not p.evaluate('()=>_isBotRightPanelOpen()')
+                act('overview')
                 expect(p.locator('.gj-side')).to_be_visible()
                 shot('journey-plan')
                 p.locator('.gj-phase').nth(2).click()

@@ -107,6 +107,7 @@ def verify():
                 expect(p.locator('.gr-running')).to_contain_text('17 / 50',timeout=13000)
                 expect(p.locator('.gc-frame[data-task=b]')).to_contain_text('17 / 50')
                 shot('measure-live')
+                if not p.evaluate('()=>_isBotRightPanelOpen()'):act('overview')
                 act('tab','tasks')
                 act('row','d')
                 p.fill('#grValue','60')

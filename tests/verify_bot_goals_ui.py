@@ -403,6 +403,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bgt-node-root")).to_be_visible()
                 expect(page.locator(".bgt-node-branch")).to_have_count(3)
                 expect(page.locator(".bgt-node-task")).to_have_count(7)
+                page.locator('[data-act="overview"]:visible').first.click()
                 expect(page.locator(".bgt-v4-approval")).to_have_count(1)
                 expect(page.locator(".bgt-risk-strip")).to_be_visible()
                 page.wait_for_timeout(350)

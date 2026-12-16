@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import json
+import re
 import base64
 import tempfile
 from threading import Thread
@@ -110,8 +111,9 @@ def verify():
                 with store.read() as db:
                     gid=db.execute('SELECT goal FROM goal_specs WHERE canvas=1').fetchone()[0]
                     assert db.execute('SELECT COUNT(*) FROM tasks WHERE id IN (SELECT id FROM candidates WHERE goal=?)',(gid,)).fetchone()[0]==0
-                expect(p.locator('#bgtRpFeedView .a2ui-metric-grid')).to_be_visible()
-                expect(p.locator('#bgtRpFeedView .bgt-rich li strong')).to_have_count(2)
+                expect(p.locator('#botTaskPanel')).to_have_class(re.compile('.*is-collapsed.*'))
+                expect(p.locator('.gc-shell #agentInput')).to_be_visible()
+                expect(p.locator('#botTaskPanel #agentInput')).to_have_count(0)
                 shot('plan')
                 assert p.locator('.gc-world').evaluate('''el=>{
                     const cols=[...el.querySelectorAll('.gc-stage')];
@@ -215,6 +217,7 @@ def verify():
                 shot('mobile')
                 expect(p.locator('#agentInput')).to_be_visible()
                 p.set_viewport_size({'width':1440,'height':900})
+                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
                 act('check');shot('start')
                 act('finalize')
                 expect(p.locator('.gc-row')).to_have_count(2)
@@ -309,6 +312,7 @@ def verify():
                     goals_plans.apply_goal_pm_chat_turn(db,old_data,old_turn)
                 p.evaluate('(gid) => openBotGoalTree(gid)',old['id'])
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
+                act('overview')
                 expect(p.locator('#bgtRpFeedView .a2ui-metric-grid')).to_be_visible()
                 expect(p.locator('#bgtRpFeedView li strong')).to_have_count(4)
                 expect(p.locator('#bgtRpFeedView .bgt-v4-user-msg').last).to_have_text('保留 **用户原文**')
@@ -497,7 +501,9 @@ def verify():
                 p.wait_for_function("() => Boolean(data?.tasks)")
                 expect(p.locator('.gc-card')).to_have_count(4)
                 assert p.evaluate('()=>botGoalsState.activeGoalId')==new_id
+                act('tab','feed')
                 expect(p.locator('.bgt-v4-user-msg img')).to_have_count(1)
+                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
                 shot('chat-canvas')
                 act('check')
                 p.reload()
