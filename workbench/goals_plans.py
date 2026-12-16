@@ -5055,7 +5055,12 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     })
 
     if mutated and op in ("append_workflow","replace_plan"):
-        parts[pm_feed[-1]["id"]]=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
+        chart=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
+        parts[pm_feed[-1]["id"]]=chart
+        labels={kind:{m["id"]:m.get("short_title") for m in turn_result.get(field_name) or []
+                       if isinstance(m,dict) and isinstance(m.get("id"),str)}
+                for kind,field_name in (("phases","phases"),("tasks","milestones"))}
+        goal_chat.save_labels(db,gid,goal_row["line"],chart,labels)
     elif op=="canvas_proposal":
         parts[pm_feed[-1]["id"]]=dict(goal_chat.diagram(gid,goal_row["line"],proposed,merged_ms), proposal=True)
     choices=goal_chat.decisions(turn_result.get("decisions"))
@@ -5215,6 +5220,7 @@ def goal_action(db, data: dict) -> dict:
 
     if action == "delete":
         db.execute("DELETE FROM meta WHERE key=?",("goal_repeat_hint:"+gid,))
+        db.execute("DELETE FROM meta WHERE key=?",(goal_chat.label_key(gid,goal_row["line"]),))
         sched_id = spec.get("schedule_id") or ""
         if sched_id:
             try:

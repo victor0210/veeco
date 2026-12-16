@@ -54,8 +54,33 @@ def reference(chart, data, revision):
     raise Problem("当前讨论对象已变化，请重新选择",409)
 
 
+def label_key(gid,line):
+    return "goal_chat_labels:"+line+":"+gid
+
+
+def save_labels(db,gid,line,chart,labels):
+    """Presentation only. Never replace task titles, identity or dependencies."""
+    selected={}
+    for kind,items in (("phases",chart["groups"]),("tasks",[n for g in chart["groups"] for n in g["tasks"]])):
+        mapping=labels.get(kind)
+        if not isinstance(mapping,dict):
+            continue
+        for item in items:
+            value=mapping.get(item["id"])
+            if not isinstance(value,str):
+                continue
+            short=" ".join(value.split())
+            if 0<len(short)<=24:
+                selected[kind+":"+item["id"]]=[item["title"],short]
+    if selected:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",(label_key(gid,line),pack(selected)))
+
+
 def attach(db,goal,spec):
     goal["chat_map"]=current(goal["id"],goal["line"],spec)
+    labels=db.execute("SELECT value FROM meta WHERE key=?",(label_key(goal["id"],goal["line"]),)).fetchone()
+    if labels:
+        goal["chat_labels"]=json.loads(labels[0])
     by_id={e["id"]:e for e in goal.get("pm_feed",[])}
     for mid,payload in db.execute("SELECT message,payload FROM goal_chat_parts WHERE goal=? AND line=?",
                                   (goal["id"],goal["line"])):
@@ -85,6 +110,9 @@ def save(db,gid,line,feed,parts):
 
 # Suggestions come from the planner. Only host-validated choices can return as a draft edit.
 CHOICE_RULES = """
+Each phase and milestone in a plan needs a short_title (2-7 CJK characters or 1-3 words)
+for a small diagram. Use the action and distinguishing channel, no numbering or filler.
+Never omit the full title. For parallel channel tasks use their distinct channel names.
 For draft planning, return a short reply (one or two sentences, ideally under 80 characters
 in Chinese) focused on the key recommendation and its reason. The host displays the flow.
 Do not repeat stage/task lists, summaries of the goal, or questions in reply. Add an optional

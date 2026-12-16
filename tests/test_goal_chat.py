@@ -157,3 +157,15 @@ class ChatPlanTests(unittest.TestCase):
         self.turn(dict(operation="replace_plan",milestones=[dict(id="a",title="Review",body="10",
                      phase_id="p",owner_type="external")]),**answer)
         self.assertEqual(self.g["milestones"][0]["owner_capability"],"primary")
+
+    def test_display_captions_do_not_rename_or_rewire_tasks(self):
+        self.turn(dict(operation="replace_plan",reply="Ready",
+            phases=[dict(id="p",title="Long phase",short_title="Phase")],
+            milestones=[dict(id="a",phase_id="p",title="Original task",short_title="Check"),
+                        dict(id="b",phase_id="p",title="Review draft",short_title="Review",deps=["a"])]))
+        self.assertEqual(["Original task","Check"],self.g["chat_labels"]["tasks:a"])
+        self.assertEqual("Original task",self.g["nodes"][0]["title"])
+        self.assertEqual(["a"],self.g["nodes"][1]["deps"])
+        ctx=self.turn(dict(operation="discuss",reply="OK"),focus_id="a",focus_kind="task",
+                      focus_version=self.g["chat_map"]["version"])
+        self.assertEqual("Original task",ctx["quote"]["title"])

@@ -250,6 +250,10 @@ const GoalJourney=(()=>{
     if(act==='open'){GoalChat.panel(false);s.view=true;s.home=true;s.section='overview';botGoalsState.rpTab='guide'}
     if(act==='canvas'){GoalChat.panel(false);s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
     if(act==='section'){s.section=key;if(key==='chat')botState.mobileRailOpen=false;if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
+    if(act==='inspect'){
+      s.task=key;s.focus=g.nodes.find(n=>n.id===key)?.phase_id||'';
+      s.section='detail';
+    }
     if(act==='phase'||act==='node'){
       s.section='detail';
       if(act==='phase'){s.focus=key;s.task=map.get(key)?.tasks[0]?.id||''}

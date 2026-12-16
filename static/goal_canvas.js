@@ -813,7 +813,7 @@ const VeecoCanvas = (() => {
     const g=_bgtGetGoal(botGoalsState.activeGoalId);
     if (!g) return true;
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
-    if(['quote','unquote','toggleTasks'].includes(el.dataset.act)){
+    if(['quote','unquote'].includes(el.dataset.act)){
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}
       GoalChat.select(g,state(g),el.dataset.act,key,el);return true;
     }

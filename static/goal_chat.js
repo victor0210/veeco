@@ -10,8 +10,8 @@ const GoalChat=(()=>{
   const control=(act,key,body,cls='',args='')=>`<button type="button" data-cmd="botgoalcanvas" data-act="${act}" data-key="${h(key)}" class="${cls}" ${args}>${body}</button>`;
   const quoteLabel=q=>(q.kind==='group'?t('环节','Stage'):t('任务','Task'))+' · '+q.title;
   const quoted=q=>q?`<span class="gchat-quoted">${icon}${h(quoteLabel(q))}</span>`:'';
-  const pick=(version,kind,key,text,cls,active)=>control('quote',key,text,cls+(active?' chosen':''),
-    `data-kind="${kind}" data-version="${h(version)}" aria-pressed="${active?'true':'false'}"`);
+  const pick=(version,kind,key,text,cls,active,name,slot)=>control('quote',key,text,cls+(active?' chosen':''),
+    `title="${h(name)}" aria-label="${h(name)}" ${slot==null?'':'data-slot="'+slot+'"'} data-kind="${kind}" data-version="${h(version)}" aria-pressed="${active?'true':'false'}"`);
   function find(map,kind,id){
     for(const group of map?.groups||[]){
       if(kind==='group'&&group.id===id)return group;
@@ -40,63 +40,159 @@ const GoalChat=(()=>{
       <span class="gchat-glint">${text}</span><time data-bgt-elapsed aria-hidden="true">${sec}s</time></div>`;
   }
 
-  // Project the actual cross-stage task links onto the numbered nodes. No inferred sequence.
-  function connections(groups){
-    const parent=new Map(),seen=new Set(),edges=[];
-    groups.forEach((g,i)=>g.tasks.forEach(n=>parent.set(n.id,i)));
-    groups.forEach((g,j)=>g.tasks.forEach(n=>(n.deps||[]).forEach(id=>{
-      const i=parent.get(id),k=i+'-'+j;
-      if(i==null||i===j||seen.has(k))return;
-      seen.add(k);
-      const dir=i<j?1:-1,x=100*i+50+dir*12,y=100*j+50-dir*13;
-      const lift= Math.abs(i-j)===1?0:Math.min(29,8+Math.abs(i-j)*4);
-      const d=lift?`M${x},33 C${x+dir*18},${33-lift} ${y-dir*18},${33-lift} ${y},33`:`M${x},33H${y}`;
-      edges.push(`<path d="${d}"/><path d="M${y-dir*4},29L${y},33L${y-dir*4},37"/>`);
-    })));
-    return `<svg aria-hidden="true" viewBox="0 0 ${groups.length*100} 50" preserveAspectRatio="none">${edges.join('')}</svg>`;
+  // Topological columns, with empty routing slots for links that skip columns.
+  function layout(groups){
+    const nodes=groups.flatMap(group=>group.tasks.map(task=>({group,task,id:task.id})));
+    const index=new Map(nodes.map(node=>[node.id,node]));
+    if(index.size!==nodes.length)return null;
+    const columns=[],edges=[];
+    let pending=nodes.slice();
+    while(pending.length){
+      const ready=pending.filter(n=>n.task.deps.every(k=>index.get(k)?.rank!=null));
+      if(!ready.length)return null;
+      for(const n of ready)n.rank=columns.length;
+      columns.push(ready);
+      pending=pending.filter(n=>n.rank==null);
+    }
+    // Shared long links leave the same source together. Keep every real dependency.
+    const lanes=new Map();
+    for(const n of nodes)for(const from of n.task.deps){
+      const p=index.get(from);
+      const waypoints=[p];
+      if(!lanes.has(p))lanes.set(p,[]);
+      const lane=lanes.get(p);
+      for(let r=p.rank+1;r<n.rank;r++){
+        if(!lane[r]){
+          lane[r]={rank:r,route:true};
+          columns[r].push(lane[r]);
+        }
+        waypoints.push(lane[r]);
+      }
+      waypoints.push(n);
+      edges.push({from,to:n.id,waypoints});
+      for(let i=1;i<waypoints.length;i++){
+        const a=waypoints[i-1],b=waypoints[i];
+        (b.before??=new Set()).add(a);
+        (a.after??=new Set()).add(b);
+      }
+    }
+    function order(column,key){
+      const weight=n=>n[key]?.size?[...n[key]].reduce((sum,v)=>sum+v.row,0)/n[key].size:n.row;
+      column.sort((a,b)=>weight(a)-weight(b));
+      column.forEach((n,i)=>{n.row=(i+.5)/column.length});
+    }
+    let seq=0;
+    for(const column of columns)column.forEach((n,i)=>{n.slot=seq++;n.row=(i+.5)/column.length});
+    for(const column of columns.slice(1))order(column,'before');
+    for(const column of columns.slice().reverse())order(column,'after');
+    return {columns,edges};
+  }
+
+  function draw(graph){
+    const svg=graph.querySelector('svg');
+    const origin=graph.getBoundingClientRect();
+    if(!svg||!origin.width)return;
+    const boxes=new Map();
+    for(const slot of graph.querySelectorAll('[data-slot]')){
+      const rect=slot.getBoundingClientRect();
+      boxes.set(slot.dataset.slot,{l:rect.left-origin.left,r:rect.right-origin.left,y:rect.top-origin.top+rect.height/2});
+    }
+    for(const path of svg.querySelectorAll('path')){
+      const route=path.dataset.route.split(',').map(k=>boxes.get(k));
+      if(route.some(v=>!v))continue;
+      let d=`M${route[0].r} ${route[0].y}`;
+      for(let i=1;i<route.length;i++){
+        const a=route[i-1],b=route[i],mid=(a.r+b.l)/2;
+        d+=` C${mid} ${a.y} ${mid} ${b.y} ${b.l} ${b.y}`;
+        if(i<route.length-1)d+=` H${b.r}`;
+      }
+      const end=route.at(-1);
+      d+=` m-4 -3 l4 3 -4 3`;
+      if(path.getAttribute('d')!==d)path.setAttribute('d',d);
+    }
+  }
+
+  let observed=null,resize=null;
+  function syncGraph(view){
+    const graph=view?.querySelector('.gchat-dag');
+    if(observed!==graph){
+      resize?.disconnect();
+      observed=graph;
+      if(graph&&typeof ResizeObserver==='function'){
+        resize??=new ResizeObserver(()=>{if(observed?.isConnected)draw(observed)});
+        resize.observe(graph);
+      }
+    }
+    if(graph)draw(graph);
+  }
+
+  function compactName(g,kind,item){
+    const saved=g.chat_labels?.[kind+':'+item.id];
+    if(saved?.[0]===item.title)return saved[1];
+    const full=item.title.trim();
+    const text=full.replace(/^[^·|｜]{1,12}\s*[·|｜]\s*/u,match=>/\d/.test(match)?'':match);
+    const units=Array.from(text);
+    if(units.length<=10)return text;
+    // Keep both the source/actor and the final action in older, unlabelled plans.
+    return units.slice(0,5).join('')+'…'+units.slice(-3).join('');
   }
   function diagram(g,s,map,live){
     const groups=map.groups;
     if(!groups.length)return '';
-    const selected=s.expanded, q=s.quote?.version===map.version?s.quote:null;
-    const names=new Map(groups.flatMap(a=>a.tasks.map(n=>[n.id,n.title])));
+    const q=s.quote?.version===map.version?s.quote:null;
+    const names=new Map(groups.flatMap(a=>a.tasks.map(n=>[n.id,compactName(g,"tasks",n)])));
     const title=live?t('当前流程','Current workflow'):map.proposal?t('待核对的变更','Proposed changes'):t('历史方案','Previous plan');
     const meta=groups.length+t(' 个环节',' stages')+' · '+names.size+t(' 项任务',' tasks');
-    if(!live){
+    const graph=live&&layout(groups);
+    if(!graph){
       return `<details class="gchat-old"><summary>${title} · ${meta}</summary>${groups.map(a=>`<p><b>${h(a.title)}</b>　${a.tasks.map(x=>h(x.title)).join(' · ')}</p>`).join('')}</details>`;
     }
     const steps=new Map((g.nodes||[]).map(n=>[n.id,n]));
-    const stageOf=new Map(groups.flatMap((group,i)=>group.tasks.map(n=>[n.id,i+1])));
-    const columns=groups.map((a,i)=>{
-      const active=q?.kind==='group'?q.id===a.id:a.tasks.some(n=>q?.id===n.id);
-      const completed=a.tasks.filter(x=>steps.get(x.id)?.status==='done').length;
-      const count=g.status==='planning'?a.tasks.length:completed+'/'+a.tasks.length;
-      const upstream=[...new Set(a.tasks.flatMap(n=>n.deps.map(id=>stageOf.get(id))).filter(x=>x&&x!==i+1))];
-      const incoming=upstream.length?`<small class="gchat-inputs">← ${upstream.join(', ')}</small>`:'';
-      const text=`<span class="gchat-num">${i+1}</span><b title="${h(a.title)}">${h(a.title)}</b><small class="gchat-count">${count}</small>${incoming}`;
-      const phase=pick(map.version,'group',a.id,text,'gchat-stage',active);
-      const expanded=selected===a.id;
-      const listed=expanded?a.tasks:a.tasks.slice(0,2);
-      const tasks=listed.map(n=>{
-        const item=steps.get(n.id);
-        const state=item?.pending_verify?'review':item?.execution?.status||item?.status;
-        const prefix=state==='done'?'✓':state==='paused'?'Ⅱ':state==='blocked'||state==='review'?'!':state==='running'?'▶':'·';
-        const deps=n.deps.map(id=>names.get(id)).filter(Boolean);
-        const hint=(deps.length?t('前置','After')+' · '+deps.join(' / ')+'　':'')+n.title;
-        const body=`<span class="gchat-sign" aria-hidden="true">${prefix}</span><span class="gchat-name" title="${h(hint)}">${h(n.title)}</span>`;
-        return pick(map.version,'task',n.id,body,'gchat-task gchat-'+h(state||'idle'),q?.kind==='task'&&q.id===n.id);
-      }).join('');
-      const more=a.tasks.length>2?control('toggleTasks',a.id,expanded?t('收起','Less'):'+'+(a.tasks.length-2)+t(' 项',' more'),'gchat-more',`aria-expanded="${expanded}"`):'';
-      return `<div class="gchat-column${active?' picked':''}">${phase}<div class="gchat-tasks">${tasks}${more}</div></div>`;
+    const selected=new Set(q?.kind==='group'?(find(map,'group',q.id)?.tasks||[]).map(x=>x.id):q?[q.id]:[]);
+    const related=new Set();
+    for(const direction of ['from','to']){
+      const visited=new Set(selected),queue=[...selected];
+      while(queue.length){
+        const key=queue.pop();
+        for(const e of graph.edges){
+          if(e[direction]!==key)continue;
+          const id=direction==='from'?e.to:e.from;
+          related.add(e);
+          if(!visited.has(id)){queue.push(id);visited.add(id)}
+        }
+      }
+    }
+    const header=groups.map(a=>{
+      const active=q?.kind==='group'?q.id===a.id:a.tasks.some(x=>selected.has(x.id));
+      return pick(map.version,'group',a.id,h(compactName(g,'phases',a)),'gchat-stage',active,a.title);
     }).join('');
-    const item=q&&q.kind==='task'?find(map,'task',q.id):null;
-    const parents=item?.deps.map(id=>names.get(id)).filter(Boolean)||[];
-    const sub=parents.length?`<span class="gchat-parent" title="${h(parents.join(' / '))}">${t('前置','After')} · ${h(parents.join(' / '))}</span>`:'';
+    const columns=graph.columns.map(column=>{
+      const items=column.map(n=>{
+        if(n.route)return `<span class="gchat-bypass" data-slot="${n.slot}"></span>`;
+        const node=steps.get(n.id);
+        const st=node?.pending_verify?'review':node?.execution?.status||node?.status;
+        const status=st==='done'?'done':st==='running'?'running':['paused','blocked','review'].includes(st)?'attention':'waiting';
+        const state={done:t('已交付','Delivered'),running:t('执行中','Running'),attention:t('需关注','Attention'),waiting:t('待启动','Pending')}[status];
+        const label=compactName(g,'tasks',n.task);
+        const body=`<span class="gchat-pin" aria-hidden="true"></span><span class="gchat-name">${h(label)}</span>`;
+        return pick(map.version,'task',n.id,body,'gchat-task is-'+status,selected.has(n.id),n.task.title+' · '+state,n.slot);
+      }).join('');
+      return `<div class="gchat-rank">${items}</div>`;
+    }).join('');
+    const paths=graph.edges.map(e=>`<path data-from="${h(e.from)}" data-to="${h(e.to)}" data-route="${e.waypoints.map(w=>w.slot).join(',')}" class="${related.has(e)?'lit':''}"/>`).join('');
+    const node=q&&q.kind==='task'?find(map,'task',q.id):null;
+    const current=node&&steps.get(node.id);
+    const linked=node?node.deps.map(id=>names.get(id)).filter(Boolean):[];
+    const next=node?graph.edges.filter(e=>e.from===node.id).map(e=>names.get(e.to)):[];
+    const help=node?[current?.owner_label,linked.length?t('前置 ','After ')+linked.join('、'):'',next.length?t('后续 ','Next ')+next.join('、'):''].filter(Boolean).join('　·　'):'';
     return `<section class="gchat-map" data-bot-key="diagram:${map.version}" aria-label="${title}">
       <div class="gchat-caption"><strong>${title}</strong><span>${meta}</span>
-        ${GoalJourney.action('canvas',t('画布 ↗','Canvas ↗'),'','bgt-btn-text')}</div>
-      <div class="gchat-track" data-scroll-scope="map-${h(g.id)}-${map.version}"><div class="gchat-columns">${connections(groups)}${columns}</div></div>
-      <div class="gchat-foot">${sub||`<span>${icon} ${t('点环节或任务即可引用','Select a stage or task to quote it')}</span>`}</div>
+        ${GoalJourney.action('canvas',t('完整画布 ↗','Canvas ↗'),'','bgt-btn-text')}</div>
+      <div class="gchat-stages">${header}</div>
+      <div class="gchat-track" tabindex="0" role="group" aria-label="${title}" data-scroll-scope="map-${h(g.id)}-${map.version}"><div class="gchat-dag">
+        <svg aria-hidden="true">${paths}</svg>${columns}
+      </div></div>
+      <div class="gchat-foot">${node?`<span title="${h(help)}">${h(help||node.title)}</span>${GoalJourney.action('inspect',t('详情','Details'),node.id,'bgt-btn-text')}`:`<span>${icon} ${t('点环节或任务即可引用','Select a stage or task to quote it')}</span>`}</div>
     </section>`;
   }
   function optionsFor(s,entry){
@@ -213,7 +309,7 @@ const GoalChat=(()=>{
   function feed(g,s){
     const list=g.pm_feed||[], map=g.chat_map, pending=busy(g);
     const attached=map?list.findLastIndex(e=>e.diagram?.version===map.version&&!e.diagram.proposal):-1;
-    const legacy=attached<0&&map?.groups?.length?list.findLastIndex(e=>e.role==='vixi'&&e.kind==='action'&&!e.diagram):-1;
+    const legacy=attached<0&&map?.groups?.length&&!list.some(e=>e.diagram)?list.findLastIndex(e=>e.role==='vixi'&&e.kind==='action'&&!e.diagram):-1;
     const history=list.map((entry,i)=>{
       if(entry.role==='user')return `<div class="bgt-v4-user-msg" data-bot-key="pm:${h(entry.id)}">${quoted(entry.quote)}${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length&&entry.image_only?'':h(entry.body)}</div>`;
       if(entry.id?.startsWith('pm_init_')&&(pending||list.length>1))return '';
@@ -238,6 +334,7 @@ const GoalChat=(()=>{
     </div>`;
   }
   function sync(view,g,s){
+    syncGraph(view);
     if(!view.classList.contains('gchat'))return;
     const stream=view.querySelector('.gchat-stream');
     const mark=[g.id,g.pm_feed?.at(-1)?.id,busy(g),g.chat_map?.version].join(':');
@@ -260,11 +357,11 @@ const GoalChat=(()=>{
       const node=find(g.chat_map,kind,key);
       if(!node||g.chat_map.version!==version){toast(t('流程已更新，请重新引用','Plan changed. Select again.'));return}
       s.quote={id:key,kind,version,title:node.title};
-      if(kind==='group')s.expanded=key;
+
     }else if(act==='unquote')s.quote=null;
-    else if(act==='toggleTasks')s.expanded=s.expanded===key?'':key;
+
     render();
-    if(act!=='toggleTasks')document.getElementById('agentInput')?.focus({preventScroll:true});
+    document.getElementById('agentInput')?.focus({preventScroll:true});
   }
   return {center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
 })();

@@ -88,6 +88,11 @@ def verify():
                 expect(p.locator('#botTaskPanel #agentInput')).to_have_count(0)
                 expect(p.locator('.gchat-task')).to_have_count(6)
                 assert p.locator('.gchat-map').bounding_box()['height'] < 245
+                expect(p.locator('.gchat-dag path[d]')).to_have_count(5)
+                assert p.locator('.gchat-dag').evaluate('''el=>{
+                    const pos=id=>el.querySelector('[data-key="'+id+'"]').getBoundingClientRect();
+                    return [...el.querySelectorAll('path')].every(p=>pos(p.dataset.from).right < pos(p.dataset.to).left)
+                }''')
                 shot('reply')
                 def quote(kind,key):
                     p.locator('.gchat [data-act=quote][data-kind="'+kind+'"][data-key="'+key+'"]').click()
@@ -108,7 +113,7 @@ def verify():
                 expect(p.locator('.gchat-focus')).to_have_count(0)
                 expect(p.locator('.bgt-v4-user-msg .gchat-quoted')).to_contain_text('清洗与分级')
                 quote('group','p2')
-                expect(p.locator('.gchat-column.picked .gchat-tasks')).to_contain_text('查重并排除历史联系')
+                expect(p.locator('.gchat-task[data-key=m3]')).to_contain_text('查重并排除历史联系')
                 p.fill('#agentInput','这一步会外发吗？')
                 p.locator('#agentSend').click()
                 expect(p.locator('.gchat-thread')).to_contain_text('不会发送消息')
