@@ -51486,7 +51486,12 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-field>small,.gchat-send-answers small{color:var(--ink-3);font-size:12px;line-height:1.55}
 .gchat-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;margin:3px 0 0 -9px}
 .gchat-option{display:flex;align-items:center;gap:9px;text-align:left;padding:8px 9px;min-height:38px;background:none;color:var(--ink-2);font-size:13px;font-weight:400;border:0;border-radius:8px;cursor:pointer;white-space:normal;line-height:1.55;overflow-wrap:anywhere}
-.gchat-option small{font-size:11px;color:var(--ink-2);font-weight:400;margin-left:9px;white-space:nowrap}
+.gchat-option > span:last-child{display:flex;align-items:center;gap:6px;min-width:0}
+.gchat-option small{
+  flex:none;white-space:nowrap;padding:1px 6px;border-radius:5px;
+  font-size:11px;line-height:15px;font-weight:500;
+  color:var(--ok-ink);background:var(--ok-soft);border:1px solid var(--ok-border);
+}
 .gchat-mark{flex:none;width:15px;height:15px;border:1.5px solid var(--ink-3);border-radius:50%;display:grid;place-items:center;box-sizing:border-box}
 .gchat-option:hover{background:var(--bg-hover)}
 .gchat-option:focus-visible,.gchat-expand:focus-visible{outline:2px solid var(--focus-border);outline-offset:1px}
