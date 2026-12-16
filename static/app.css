@@ -51145,11 +51145,12 @@ dialog#modal:has(.task-progress) .feedback:empty,
   :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table :is(th,td).col-compact {
     width: auto;
     white-space: normal;
-    word-break: keep-all;
-    padding-inline: 3px;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    padding-inline: 2px;
   }
   :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table th { min-width: 3em; }
-  :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table td:first-child { min-width: 7.5em; }
+  :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table td:first-child { min-width: 5.5em; }
 }
 
 /* Goal discussions share the safe A2UI component catalog with Bot conversations. */
@@ -51409,3 +51410,52 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gr-grid .ap-picker-btn{justify-content:space-between}
 .gr-grid .ap-picker-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gc-card:has(.gc-state.is-need) .gr-meter::-webkit-progress-value{background:var(--warn)}
+
+/* The business overview shares the existing Goal shell, composer and palette. */
+.gj-scroll{flex:1;min-width:0;min-height:0;overflow:auto;padding:clamp(18px,2.4vw,40px);font-size:14px;line-height:1.65;color:var(--ink);overflow-wrap:anywhere;container-type:inline-size}
+.gj-scroll h2{margin:8px 0;font-size:23px;line-height:1.4;letter-spacing:-.4px}
+.gj-scroll h3,.gj-side h3,.gj-confirm h3{font-size:16px;margin:14px 0 9px;line-height:1.5}
+.gj-scroll p,.gj-side p,.gj-source p,.gj-confirm p,.gj-quote{color:var(--ink-2);margin:7px 0 14px;white-space:pre-wrap;line-height:1.7;overflow-wrap:anywhere}
+.gj-scroll small,.gj-side small{display:block;color:var(--ink-3);font-size:12px;line-height:1.65}
+.gj-scroll .gj-lead{font-size:13px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.gj-head,.gj-line,.gj-bottom{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.gj-head .gr-meter{width:70px}.gj-scroll .gj-head h3{margin:5px 0}
+.gj-tabs{display:flex;gap:clamp(12px,2vw,28px);border-bottom:1px solid var(--border);overflow:auto}
+.gj-tab{padding:9px 0;color:var(--ink-3);background:none;border:0;border-radius:0;border-bottom:2px solid transparent;font-size:13px;white-space:nowrap;cursor:pointer}
+.gj-tab.selected,.gj-tab:hover{color:var(--ink);border-bottom-color:currentColor}
+.gj-flow{display:flex;gap:16px;overflow-x:auto;align-items:stretch;padding:20px 2px 23px}
+.gj-phase,.gj-task,.gj-overrow{color:var(--ink);font:inherit;text-align:left;white-space:normal;padding:12px;cursor:pointer;overflow-wrap:anywhere;line-height:1.55}
+.gj-phase{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;position:relative;flex:1 0 136px;min-width:0}
+.gj-phase span{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.gj-phase i,.gj-overrow i{font:12px ui-monospace,monospace;color:var(--ink-3)}
+.gj-phase b,.gj-overrow small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.gj-phase b{font-size:14px;margin-top:9px}
+.gj-phase:not(:last-child)::after{content:"›";position:absolute;top:33%;right:-13px;color:var(--ink-3)}
+.gj-phase.selected,.gj-phase:hover{background:var(--accent-soft);border-color:var(--accent)}
+.gj-phase.problem{background:var(--warn-soft);border-color:var(--warn-ink)}
+.gj-phase.problem small,.gj-warn{color:var(--warn-ink)}
+.gj-overrow{width:100%;background:transparent;border:0;border-top:1px solid var(--border);border-radius:0;display:grid;grid-template-columns:26px 1fr 18px;gap:8px;align-items:center;padding:14px 4px}
+.gj-overrow small{font-size:13px;margin-top:4px}.gj-overrow em{font-size:18px;font-style:normal;color:var(--ink-3)}
+.gj-split{display:grid;grid-template-columns:minmax(160px,30%) minmax(0,1fr);gap:18px;margin:14px 0}
+.gj-task{display:block;width:100%;background:none;border:0;border-radius:8px;font-size:13px}
+.gj-overrow:hover,.gj-task.selected,.gj-task:hover{background:var(--bg-hover)}
+.gj-split article{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:17px}
+.gj-scroll dl,.gj-side dl,.gj-quote dl{margin:9px 0;font-size:13px}
+:is(.gj-scroll,.gj-side,.gj-quote) dl>div{display:grid;grid-template-columns:86px minmax(0,1fr);gap:8px;border-top:1px solid var(--border);padding:10px 0}
+:is(.gj-scroll,.gj-side,.gj-quote) dt{color:var(--ink-3)}
+:is(.gj-scroll,.gj-side,.gj-quote) dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.gj-scroll details,.gj-event,.gj-line,.gj-bottom{border-top:1px solid var(--border);padding:13px 0}
+.gj-line>div{flex:1;min-width:120px}.gj-scroll summary{cursor:pointer;color:var(--ink-2);font-size:13px}
+.gj-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:14px 0}
+.gj-stats>div+div{padding-left:12px;border-left:1px solid var(--border)}.gj-stats b{font-size:20px}
+.gj-note{padding:13px 15px;background:var(--accent-soft);border-radius:10px;margin:12px 0;overflow-wrap:anywhere}
+.gj-note strong{color:var(--accent)}.gj-note.warn{background:var(--warn-soft)}.gj-note.warn strong{color:var(--warn-ink)}
+.gj-note p{font-size:13px;margin:4px 0 0}
+.gc-rail .gj-side{padding:20px 18px;line-height:1.65;font-size:13px;overflow-wrap:anywhere;display:block;overflow:auto;min-height:0;flex:1}
+.gj-side h3{font-size:19px;margin-top:5px}.gj-side .gj-actions{display:grid;gap:9px;margin:16px 0}
+.gj-actions button{justify-content:center;min-height:34px;width:100%;white-space:normal}
+.gj-source .gr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}
+.gj-source label{display:block;font-size:12px;color:var(--ink-2)}
+.gj-source input{width:100%}.gj-confirm button{margin:6px 6px 0 0}
+@container (max-width:720px){.gj-split{grid-template-columns:1fr}.gj-flow{gap:10px}.gj-phase{flex-basis:124px}.gj-phase:not(:last-child)::after{display:none}.gj-split .gj-task{display:inline-block;width:auto;max-width:100%}}
+@container (max-width:480px){.gj-stats{grid-template-columns:1fr 1fr}.gj-flow{padding:14px 0}.gj-scroll h2{font-size:18px}.gj-tabs{gap:14px}.gj-phase{flex-basis:140px}.gj-overrow{padding:9px 2px}.gj-head .gr-meter{display:none}}

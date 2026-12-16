@@ -298,7 +298,7 @@ function goalReloadView() {
   const tree = document.getElementById('bgtTreeViewport');
   const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
   return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
-    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g),
+    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g), home:v.home, section:v.section,
     viewport:{layout:"chains",mode:v.mode,lane:v.lane,x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
 }
 
@@ -309,6 +309,7 @@ async function restoreGoalReloadView(saved) {
   if (!g || g.line !== saved.line || g.id !== hit.id) return;
   const canvas = saved.canvas === true;
   const tabs = canvas ? ['tasks','feed','criteria'] : ['feed','node','criteria'];
+  if (canvas && saved.home) tabs.push('guide');
   if (canvas && g.canvas_proposal?.milestones?.length) tabs.push('changes');
   if (canvas && g.status === 'planning' && g.nodes?.length) tabs.push('check');
   if (canvas && g.status === 'review') tabs.push('finish');
@@ -324,6 +325,8 @@ async function restoreGoalReloadView(saved) {
   }
   const v = VeecoCanvas.state(g);
   v.view = canvas;
+  v.home = canvas && saved.home===true;
+  if (['overview','detail','ledger','events','trial'].includes(saved.section)) v.section=saved.section;
   if (canvas) {
     const pos = saved.viewport;
     if(['full','overview'].includes(pos?.mode))v.mode=pos.mode;
@@ -355,7 +358,7 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
   if (g && VeecoCanvas.viewing(g)) {
     const view = VeecoCanvas.state(g);
     view.task = nodeId; view.focus = ''; view.from = ''; view.filter = 'all';
-    botGoalsState.rpTab = g.status === 'planning' ? 'feed' : 'tasks';
+    botGoalsState.rpTab = view.home && !nodeId ? 'guide' : g.status === 'planning' ? 'feed' : 'tasks';
   }
   if (nodeId) {
     botGoalsState.selectedNodeId = String(nodeId);
@@ -372,7 +375,12 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
     botState.mobileRailOpen = false;
   }
   if (typeof render === 'function') render();
-  loadBotGoalDetail(id, { silent: false });
+  loadBotGoalDetail(id, { silent: false }).then(fresh=>{
+    if(!g&&fresh&&botGoalsState.activeGoalId===id&&VeecoCanvas.viewing(fresh)&&
+        VeecoCanvas.state(fresh).home&&botGoalsState.rpTab==='feed'&&!botGoalsState.pmBusy&&!nodeId){
+      botGoalsState.rpTab='guide';render();
+    }
+  });
 }
 
 function getBotGoalsSummary(lineFilter = '', ownerBotId = '') {
@@ -455,7 +463,7 @@ function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
 // ── Mode A: Collapsible Dimension Goal Directory (Right Panel) ───────────────
 
 function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
-  const createCanvas = `<button class="bgt-btn-primary gc-new" data-cmd="botgoalcanvascreate">${globalThis.ApliotI18n?.getLocale()==='en'?'+ New goal canvas':'+ 新建画布专项'}</button>`;
+  const createCanvas = `<button class="bgt-btn-primary gc-new" data-cmd="botgoalcanvascreate">${globalThis.ApliotI18n?.getLocale()==='en'?'+ Plan with Vixi':'+ 让 Vixi 拟方案'}</button>`;
   const all = _bgtActiveGoals(lineFilter, ownerBotId);
   const completedAll = _bgtCompletedGoals(lineFilter, ownerBotId);
   const chevSvg = typeof _botChevronSvg === 'function' ? _botChevronSvg('bot-chev-ico is-sm') : _BGT_GRP_CHEV_SM_SVG;
@@ -958,6 +966,7 @@ function renderBotGoalCenterHtml() {
     : '';
 
   const topActionsHtml = `<div class="bgt-head-actions">
+    ${GoalJourney.action('open',VeecoCanvas.lang('业务流程','Workflow'))}
     ${GoalReporting.repeatButton(g)}
     <button type="button" class="bgt-btn-ghost" data-cmd="botgoalcanvas" data-act="view">${goalUiText('画布')}</button>
     <div class="bgt-seg" role="tablist" aria-label="树图分组维度">
@@ -2184,7 +2193,7 @@ function syncBotGoalsDom(scope) {
 async function handleBotGoalCommand(cmd, key, el) {
   if (!cmd || !cmd.startsWith('botgoal')) return false;
   if (cmd === 'botgoalexample') {
-    const sample = VeecoCanvas.lang('获取 10 个可触达且有需求证据的独立主体。官网和视频频道分别寻源，按来源拆分核验与拟稿任务，先到先处理。保留证据与去重记录，不外发。','Find 10 unique leads with evidence of demand and a business contact. Run website and video research independently. Verify and draft for each source separately. Deduplicate and do not send.');
+    const sample = VeecoCanvas.lang('每周按近期付费客户的内容类型，找相似 YouTube 创作者，获取和清洗线索，建连后跟进。先小批验证，累计 10 万人停止。外发由我核准。','Each week use recent paying customer content to find similar YouTube creators. Verify, deduplicate, contact and follow up. Pilot a small batch first. Stop at 100,000 connections. I must approve outreach.');
     botGoalsState.createDraft.intent = sample;
     const input = document.getElementById('bgtCreateIntentInput');
     if(input){input.value=sample;input.focus();}
@@ -2482,6 +2491,9 @@ async function handleBotGoalCommand(cmd, key, el) {
       });
       if (res?.goal) _bgtStoreGoal(res.goal);
       if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+      if(res?.mutated&&botGoalsState.activeGoalId===gid&&VeecoCanvas.viewing(g)&&VeecoCanvas.state(g).home){
+        botGoalsState.rpTab='guide';VeecoCanvas.state(g).section='overview';
+      }
       if (typeof toast === 'function') toast(res?.mutated ? '已生成计划方案草案，可继续修改或定稿启动' : 'Vixi 已整理回复');
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '生成方案草案失败');

@@ -3817,7 +3817,7 @@ async function api(path,payload,opts={}){
     ?(explicitMethod?{method:explicitMethod}:{})
     :{method:explicitMethod||'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
   if(opts&&opts.headers)config.headers={...(config.headers||{}),...opts.headers};
-  const isLong=path.startsWith('/api/agent/chat')||path.startsWith('/api/providers/test')||path.startsWith('/api/mcp/probe')||path.startsWith('/api/workflow/hub/discover')||path.startsWith('/api/goal/propose')||path.startsWith('/api/goal/pm-chat')||path.startsWith('/api/providers/cli-models')||path.startsWith('/api/providers/agents/custom')||path.startsWith('/api/peers/pair');
+  const isLong=path.startsWith('/api/agent/chat')||path.startsWith('/api/providers/test')||path.startsWith('/api/mcp/probe')||path.startsWith('/api/workflow/hub/discover')||path.startsWith('/api/goal/propose')||path.startsWith('/api/goal/pm-chat')||path.startsWith('/api/goal/trial')||path.startsWith('/api/providers/cli-models')||path.startsWith('/api/providers/agents/custom')||path.startsWith('/api/peers/pair');
   const explicitTimeoutMs=Number(opts?.timeoutMs||0);
   const effectiveTimeoutMs=explicitTimeoutMs>0?explicitTimeoutMs:(isLong?0:45000);
   let fallbackTimer=null;

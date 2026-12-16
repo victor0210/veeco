@@ -75,6 +75,8 @@ def verify():
                 p.fill('#bgtCreateIntentInput','先和我讨论多路核验计划，不要外发。')
                 shot('create')
                 click('botgoalnewcanvas')
+                expect(p.locator('.gj-phase').first).to_be_visible()
+                p.locator('[data-j=canvas]:visible').first.click()
                 expect(p.locator('.gc-card')).to_have_count(6)
                 expect(p.locator('path.gc-hit')).to_have_count(5)
                 with store.read() as db:
@@ -426,6 +428,7 @@ def verify():
                 expect(p.locator('.composer-att-item')).to_have_count(0)
                 p.evaluate("() => handleBotGoalCommand('botgoalcanvascreate','')")
                 p.locator('[data-blank="1"]').click()
+                p.locator('[data-j=canvas]:visible').first.click()
                 expect(p.locator('.gc-intent')).to_be_visible()
                 p.locator('#agentImageFile').set_input_files(dict(name='diagram.png',mimeType='image/png',buffer=png))
                 expect(p.locator('.composer-att-item')).to_have_count(1)

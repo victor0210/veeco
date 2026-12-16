@@ -35,7 +35,7 @@ def _template(db, goal, spec):
     goal_canvas.check_graph(nodes)
     allowed = ("id","title","body","criteria","flow","risk","phase_id","phase_title","owner_type",
                "owner_label","owner_tone","owner_member_id","owner_capability","owner_feishu_open_id",
-               "deps","progress_plan")
+               "deps","progress_plan","playbook")
     clean = [{k:n[k] for k in allowed if k in n} for n in nodes]
     for node in clean:
         if node.get("risk")=="external" and node.get("owner_type")=="agent":
