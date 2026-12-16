@@ -60,6 +60,7 @@ ALLOWED_STATIC = frozenset(
         "/team.js",
         "/bot_graph.js",
         "/bot_goals.js",
+        "/goal_reporting.js",
         "/goal_canvas.js",
         "/bot.js",
         "/debug_panel.js",

@@ -185,6 +185,8 @@ def verify():
                 p.set_viewport_size({'width':1440,'height':900})
                 act('check');shot('start')
                 act('finalize')
+                expect(p.locator('.gc-row')).to_have_count(2)
+                act('fold','wait')
                 expect(p.locator('.gc-row')).to_have_count(6)
                 with store.read() as db:
                     assert len(goals_plans.get_goal_detail(db,gid)['tasks'])==2

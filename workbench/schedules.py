@@ -837,6 +837,8 @@ def tick_due(store, now_ts: int | None = None) -> int:
                     "UPDATE schedules SET last_error=?, next_run_at=?, updated=? WHERE id=?",
                     (msg[:300], cur_ts + 60, cur_ts, s["id"]),
                 )
+        from . import goal_repeat
+        triggered += goal_repeat.tick(db,cur_ts,store.root)
     return triggered
 
 

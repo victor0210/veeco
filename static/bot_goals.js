@@ -96,6 +96,7 @@ function _bgtReqId() {
 }
 
 function _bgtSyncNodeModalDraftFromDom() {
+  GoalReporting.readEditor();
   const titleEl = document.getElementById('bgtAddNodeTitleInput');
   const bodyEl = document.getElementById('bgtAddNodeBodyInput');
   const ownerEl = document.getElementById('bgtAddNodeOwnerInput');
@@ -957,6 +958,7 @@ function renderBotGoalCenterHtml() {
     : '';
 
   const topActionsHtml = `<div class="bgt-head-actions">
+    ${GoalReporting.repeatButton(g)}
     <button type="button" class="bgt-btn-ghost" data-cmd="botgoalcanvas" data-act="view">${goalUiText('画布')}</button>
     <div class="bgt-seg" role="tablist" aria-label="树图分组维度">
       <button type="button" class="bgt-seg-btn${groupBy === 'phase' ? ' is-active' : ''}" data-cmd="botgoalgroupby" data-key="phase" aria-selected="${groupBy === 'phase'}">按阶段树</button>
@@ -1096,7 +1098,9 @@ function renderBotGoalCenterHtml() {
       const checkBtnTitle = isPendingVerify
         ? '点击直接验收通过并归档'
         : (t.status === 'done' ? '已完成（点击取消完成）' : '直接验收并标记该步骤完成');
-      const statusTextShow = isPendingVerify ? goalUiText('待验收') : (t.status_text || '');
+      const progress=GoalReporting.progress(g,t);
+      const statusTextShow = isPendingVerify ? goalUiText('待验收') : isPlanning ? (t.status_text||'') :
+        [t.status==='running'?goalUiText('执行中'):t.status==='blocked'?goalUiText('需介入'):'',progress.text].filter(Boolean).join(' · ');
       const cls = [
         'bgt-node-task',
         (t.status === 'done' && !isPendingVerify) ? 'is-done' : '',
@@ -1118,7 +1122,7 @@ function renderBotGoalCenterHtml() {
         </div>
         <div class="bgt-task-row2">
           <div class="bgt-task-prog-inline">
-            <div class="bgt-prog-track is-leaf"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(t.pct || 0)))}%"></div></div>
+            <div class="bgt-prog-track is-leaf"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${progress.pct}%"></div></div>
             <span class="bgt-task-status-txt ${txtCls}">${_bgtEsc(statusTextShow)}</span>
           </div>
           <span class="bgt-badge${t.owner_tone ? ` is-${_bgtEsc(t.owner_tone)}` : ''}">${_bgtEsc(t.owner_label || '本地 Agent')}</span>
@@ -1533,6 +1537,7 @@ function renderBotGoalRightPanelHtml() {
         inputsReady && !canOpenTask && !delegId && node.owner_type === 'external' && node.status !== 'done' && teamCtx.bound
       );
       const canMarkDone = node.status !== 'done';
+      const progress=GoalReporting.progress(g,node);
       const canUndoDone = node.status === 'done' && !canVerifyMatter && g.status !== 'archived';
       const canLaunchLocal = inputsReady && !canOpenTask && node.owner_type === 'agent' && node.status === 'waiting';
 
@@ -1541,9 +1546,10 @@ function renderBotGoalRightPanelHtml() {
           <div class="bgt-ins-eyebrow">${_bgtEsc(phase?.title || '关联任务')}</div>
           <div class="bgt-ins-title">${_bgtEsc(node.title)}</div>
           <div class="bgt-ins-prog">
-            <div class="bgt-prog-track"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(node.pct || 0)))}%"></div></div>
-            <span class="bgt-ins-prog-txt ${txtCls}">${_bgtEsc(node.status_text || '')}</span>
+            <div class="bgt-prog-track"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${progress.pct}%"></div></div>
+            <span class="bgt-ins-prog-txt ${txtCls}">${_bgtEsc(g.status==='planning'?node.status_text:progress.text)}</span>
           </div>
+          ${GoalReporting.detail(g,node,progress)}
         </div>
 
         <div class="bgt-ins-props">
@@ -1805,6 +1811,7 @@ function renderBotGoalModalsHtml() {
               <label for="bgtAddNodeBodyInput">${VeecoCanvas.lang('任务说明 / 交付要求（可选）','Instructions and deliverables (optional)')}</label>
               <textarea id="bgtAddNodeBodyInput" class="bgt-textarea" rows="3" placeholder="说明具体做法、产出格式或注意事项">${_bgtEsc(d.body || '')}</textarea>
             </div>
+            ${g.status==='planning'?GoalReporting.planEditor(d):''}
             </section>
             <section class="bgt-editor-section">
             <h4>${VeecoCanvas.lang('执行安排','Assignment')}</h4>
@@ -2093,6 +2100,7 @@ function syncBotGoalsDom(scope) {
       botGoalsState.addNodeDraft.due = addNodeDueEl.value;
     });
   }
+  for (const input of root.querySelectorAll('.gr-editor [data-gr]')) input.oninput=GoalReporting.readEditor;
   const addNodeBodyEl = document.getElementById('bgtAddNodeBodyInput');
   if (addNodeBodyEl && !addNodeBodyEl.dataset.bgtBodyBound) {
     addNodeBodyEl.dataset.bgtBodyBound = '1';
@@ -2156,6 +2164,14 @@ async function handleBotGoalCommand(cmd, key, el) {
     const input = document.getElementById('bgtCreateIntentInput');
     if(input){input.value=sample;input.focus();}
     return true;
+  }
+  if (cmd === 'botgoalrepeat') return GoalReporting.repeat(key,el);
+  if (cmd === 'botgoalreport') return GoalReporting.report(key);
+  if (cmd === 'botgoalmeasure') {
+    _bgtSyncNodeModalDraftFromDom();
+    const draft=botGoalsState.addNodeDraft;
+    draft.measure={...draft.measure,mode:key};
+    render();return true;
   }
   if (cmd === 'botgoalcanvas') return VeecoCanvas.command(key, el);
 
@@ -2936,6 +2952,7 @@ async function handleBotGoalCommand(cmd, key, el) {
       : (node.owner_capability ? `cap:${node.owner_capability}` : '');
     botGoalsState.addNodeDraft = {
       title: String(node.title || ''),
+      measure: {...(node.progress_plan||{mode:'auto'})},
       body: String(node.body || ''),
       phase_id: String(node.phase_id || (g.phases?.[0]?.id) || 'p1'),
       owner_type: ['agent', 'me', 'external'].includes(node.owner_type) ? node.owner_type : 'agent',
@@ -3040,6 +3057,7 @@ async function handleBotGoalCommand(cmd, key, el) {
         goal_id: gid,
         title,
         body: String(botGoalsState.addNodeDraft.body || '').trim(),
+        ...(g.status==='planning'?{progress_plan:GoalReporting.serialize(botGoalsState.addNodeDraft)}:{}),
         phase_id: String(botGoalsState.addNodeDraft.phase_id || '').trim(),
         owner_type: botGoalsState.addNodeDraft.owner_type || 'agent',
         owner_label: ownerLabel,

@@ -576,7 +576,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         and proj_ctx.get("root_path")
         and proj_ctx.get("git_mode") in ("serial", "direct")
     )
-    want_ws = effective_project_cwd or _needs_workspace_hint(job, last)
+    want_ws = effective_project_cwd or _needs_workspace_hint(job, last) or bool(job.get("goal_report"))
     if full_local and want_ws and job.get("workspace_dir"):
         context["workspace_dir"] = job["workspace_dir"]
     if job.get("artifacts"):
@@ -700,6 +700,9 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
     if ws_note and full_local and not last and not plan_readonly:
         ws_note += _BACKGROUND_NOTE
+        if job.get("goal_report"):
+            from . import goal_progress
+            ws_note += goal_progress.instruction(job["goal_report"])
     is_explicit_cu = str(job.get("exec_mode") or "").strip().lower() == "computer_use"
     want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job)))
     cua_hint = (
@@ -3053,6 +3056,9 @@ def _execute_claimed_job(store, job):
             target=one(db,"SELECT * FROM targets WHERE id=?",(job["target"],)) if job.get("target") else None
             ws_dir = artifacts.task_workspace(store.root, job["line"], job["id"])
             job["workspace_dir"] = str(ws_dir)
+            if job.get("goal"):
+                from . import goal_progress
+                job["goal_report"] = goal_progress.worker_contract(db, job)
             job["artifacts"] = artifacts.list_task_artifacts(db, store.root, job["id"], include_abs=False)
             before_art_paths = {str(a.get("rel_path") or "") for a in (job["artifacts"] or []) if isinstance(a, dict)}
             round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (job["id"],)).fetchone()[0])
@@ -3156,6 +3162,8 @@ def _execute_claimed_job(store, job):
         _perf_info = result.pop("_perf", None) if isinstance(result, dict) else None
         _turn_code_changes = code_changes.compute_turn_changes(_git_before_snap) if _git_before_snap else None
         stage_done = False
+        report = (goal_progress.read_report(store.root, job["line"], job["id"], job["goal_report"])
+                  if job.get("goal_report") else None)
         _fin_t0 = time.monotonic()
         with store.tx(busy_timeout_ms=60_000) as db:
             if _lease_expiry(db, job) <= now():
@@ -3189,6 +3197,11 @@ def _execute_claimed_job(store, job):
                 if _git_before_snap is not None:
                     result["_turn_had_code_changes"] = bool(_turn_code_changes and _turn_code_changes.get("files"))
                 result["_turn_had_new_artifacts"] = bool(turn_had_new_arts)
+            if report:
+                from . import goal_repeat
+                contract = job["goal_report"]
+                goal_progress.save_report(db, contract["key"], report)
+                goal_repeat.measured(db, job["goal"], dict(id=contract["node_id"], progress_plan=contract["plan"]), report["value"])
             finish(db,job,result)
             try:
                 from . import perf_trace

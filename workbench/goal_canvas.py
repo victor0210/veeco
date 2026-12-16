@@ -2,11 +2,22 @@
 from __future__ import annotations
 
 import json
+from . import goal_progress
 from .store import Problem, now, pack, task_action, task_phases
 
 
 MAX_TASKS = 40
-PLAN_RULES = f"""
+PLAN_RULES = goal_progress.RULES + f"""
+If the user requests a recurring weekly workflow, include a top-level repeat_plan object
+with weekday (Monday=1), time_of_day (HH:MM), instructions for the current weekly window,
+and optional until (YYYY-MM-DDTHH:MM), counter (count task id) and limit (cumulative).
+Only suggest explicitly requested stop conditions. Explain that activation needs confirmation.
+The entire graph repeats. Put one-time setup in questions or boundaries, NOT in recurring
+nodes. Do not say that only a subset will run. Each run starts fresh with an independent
+counter. Include only actual input instructions, not scheduling commands. Keep acquisition in an
+agent task when authorized, and keep manual gates for EACH external action. Never assume
+a data source is connected or that recurrence was enabled.
+
 Both canvas and tree consume exactly one Goal > phases > tasks graph.
 A phase groups tasks for display, never a scheduling barrier or dependency endpoint.
 Every task needs a stable unique id, phase_id and deps listing IDs of only its direct
@@ -76,6 +87,8 @@ def prepare(nodes, existing=()):
         m = dict(node, task_id="", delegation_id="", delegation_status="", status="pending",
                  excerpt="", wait_text="", enabled=True)
         m.pop("progress", None)
+        if old and "progress_plan" not in m and old.get("progress_plan"):
+            m["progress_plan"] = old["progress_plan"]
         if not m.get("phase_id"):
             m["phase_id"] = m["id"]
             m["phase_title"] = m["title"][:80]
@@ -165,7 +178,8 @@ def hold_phase(db, gid, spec, nodes, phase, hold):
 
 
 def attach_status(db, goal):
-    """Use observed queue states and workflow stages. No interpolated percentages."""
+    """Both legacy and canvas goals use the actual task and checklist."""
+    from . import task_todolist
     rows = db.execute("""SELECT t.id,t.status,t.reason,t.updated,t.revision,t.stage,c.flow,c.agent
                         FROM tasks t JOIN candidates c ON c.id=t.id
                         WHERE c.goal=? AND c.line=? AND t.line=?""",
@@ -179,6 +193,11 @@ def attach_status(db, goal):
         stage = int(t["stage"] or 0)
         t["phase"] = phases[stage] if 0 <= stage < len(phases) and t["status"] != "done" else ""
         t["total"] = len(phases)
+        if t["status"] != "done":
+            todo = task_todolist.get_todolist(db, t["id"])
+            if todo:
+                t["todolist"] = {"version": todo["version"], "updated_at": todo["updated_at"],
+                                 "items": [{k: step[k] for k in ("title", "status", "stage")} for step in todo["items"]]}
         n["execution"] = t
 
 
@@ -227,6 +246,7 @@ def change_link(nodes, phases, data):
                       "criteria":"完成交付要求并保留可核验依据", "flow":"auto",
                       "owner_type":"agent", "owner_label":"本地 Agent", "owner_tone":"",
                       "status":"pending", "enabled":True, "risk":"low", "task_id":"",
+                      "progress_plan":goal_progress.normalize(data.get("progress_plan"), strict=True),
                       "deps":[source] if source else []})
         if mode == "insert":
             deps.append(task_id)

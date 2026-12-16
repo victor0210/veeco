@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from . import goal_canvas, line_routing, secretary_pulse, uploads
+from . import goal_canvas, goal_progress, line_routing, secretary_pulse, uploads
 from .store import Problem, pack, uid
 
 _PROMPT = """You are Vixi, the user's Goal planning assistant. Answer in the user's language.
@@ -106,6 +106,7 @@ def _graph(result, count):
         phase = groups[group]
         nodes.append(dict(id=key, title=title, phase_id=phase["id"], phase_title=phase["title"],
                           body=_text(item.get("body") or item.get("detail") or "", 1000) or title,
+                          progress_plan=goal_progress.normalize(item.get("progress_plan")),
                           owner_type="me", deps=[d.strip() for d in deps]))
     goal_canvas.check_graph(nodes)
     ids = {n["id"]: uid() for n in nodes}

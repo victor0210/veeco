@@ -9,7 +9,7 @@ const VeecoCanvas = (() => {
     if (!views.has(g.id)) {
       let pos = {};
       try { pos = JSON.parse(localStorage.getItem('goal.chains.v1.' + g.id) || '{}') || {}; } catch {}
-      views.set(g.id, { pos, zoom: 1, x: 0, y: 0, auto: true, focus: '', task: '', filter: 'all', text: '', closed: new Set(['done']) });
+      views.set(g.id, { pos, zoom: 1, x: 0, y: 0, auto: true, focus: '', task: '', filter: 'all', text: '', closed: new Set(['done','wait']) });
     }
     return views.get(g.id);
   };
@@ -27,9 +27,10 @@ const VeecoCanvas = (() => {
   const deps = (g, n) => (n.deps || []).map(id => g.nodes.find(m => m.id === id)).filter(Boolean);
   function status(g, n) {
     const st = n.execution?.status || n.status;
+    if (n.pending_verify || n.delegation_status==='waiting_review') return 'need';
     if (st === 'done') return 'done';
     if (g.status === 'paused' || held(g,n.phase_id) || st === 'paused') return 'paused';
-    if (st === 'blocked') return 'need';
+    if (st === 'blocked'||n.execution?.status==='waiting'&&['agent_question','plan_confirm'].includes(n.execution?.reason)) return 'need';
     if (st === 'queued') return 'queued';
     if (['running','remote','publishing'].includes(st)) return 'running';
     if (!isPlan(g) && !n.task_id && n.owner_type !== 'agent' && deps(g,n).every(m => m.status === 'done')) return 'need';
@@ -69,7 +70,7 @@ const VeecoCanvas = (() => {
         <div class="gc-actions">${glyph(glyphs.person)} ${lang('个人专项　/　画布','Personal goal　/　Canvas')}
           <span class="gc-flex"></span>${native('botgoalclosecreate','×','','','bgt-icon-close')}</div>
         <h2 id="gc-create-title">${lang('这次想达成什么？','What do you want to achieve?')}</h2>
-        <p>${lang('先定结果。Vixi 会起草事项、任务和交接关系，和你一起调整。','Start with the outcome. Vixi will draft the steps, tasks and handoffs with you.')}</p>
+        <p>${lang('写下目标、进度口径和运行周期。Vixi 会起草任务和交接关系。','Describe outcomes, progress metrics and cadence. Vixi drafts the tasks and handoffs.')}</p>
         <label for="bgtCreateIntentInput">${lang('专项目标与验收标准','Goal and success criteria')}</label>
         <textarea id="bgtCreateIntentInput" maxlength="2000" class="bgt-textarea" rows="4" placeholder="${lang('写下目标、判断标准和不允许做的事…','Describe the outcome, evidence and limits…')}">${h(d.intent||'')}</textarea>
         ${native('botgoalexample',lang('填入 Outreach 示例','Use Outreach example'),'','','bgt-btn-text')}
@@ -90,7 +91,7 @@ const VeecoCanvas = (() => {
       <input id="gcEditTitle" class="bgt-input" maxlength="120" value="${h(d.title)}">
       <label for="gcEditBody">${lang('任务说明与交付要求','Instructions and deliverables')}</label>
       <textarea id="gcEditBody" class="bgt-textarea" rows="4" maxlength="2000">${h(d.body)}</textarea>
-      <div class="gc-actions">${button('advanced',lang('执行方与依赖','Owner and links'),d.id,'bgt-btn-text')}
+      <div class="gc-actions">${button('advanced',lang('汇报、执行方与依赖','Reporting and links'),d.id,'bgt-btn-text')}
       <span class="gc-flex"></span>${close}${button('saveEdit',lang('保存','Save'),d.id,'bgt-btn-primary',s.saving?'disabled':'')}</div>`;
     return `<div class="gc-editor" data-bot-key="gc-edit:${h(s.editGroup)}" role="group" aria-label="${lang('就地编辑任务','Edit task on canvas')}">
       <strong>${h(group.name)}</strong>${fields}</div>`;
@@ -112,6 +113,8 @@ const VeecoCanvas = (() => {
     if(act==='cancelEdit'){s.edit=null;s.editGroup='';render();return;}
     const d=s.edit;
     if(!d||key!==d.id)return;
+    const titleInput=document.getElementById('gcEditTitle'), bodyInput=document.getElementById('gcEditBody');
+    if(titleInput&&bodyInput){d.title=titleInput.value;d.body=bodyInput.value;}
     if(d.revision!==g.revision){toast(lang('方案已更新，请先复制修改内容并重新打开','Plan changed. Copy your edits before reopening.'));return;}
     if(act==='advanced'){
       await handleBotGoalCommand('botgoaleditnodeopen',g.id,{dataset:{node:d.id,goal:g.id}});
@@ -313,7 +316,7 @@ const VeecoCanvas = (() => {
   function overviewCard(g,s,n,summary){
     const many=n.members.length>1, active=n.members.some(t=>s.task===t.id);
     const caption=many?lang(n.members.length+' 项任务',n.members.length+' tasks'):n.members[0].owner_label;
-    const meta=(!isPlan(g)?activity(g,n.members):'')||h(caption);
+    const meta=isPlan(g)?h(caption):many?GoalReporting.rollup(n.members):h(GoalReporting.progress(g,n.members[0]).text);
     const expanded=many&&s.openBundle===n.id;
     return `<div class="gc-frame gc-summary-node${expanded?' expanded':''}" data-task="${h(n.id)}" data-bot-key="summary:${h(n.id)}">
       <button class="gc-summary-card${active?' picked':''}" data-cmd="botgoalcanvas" data-act="${many?'bundle':'task'}"
@@ -341,7 +344,7 @@ const VeecoCanvas = (() => {
 
     const tools=`<div class="gc-tools">${planning&&!compact?button('newGroup',lang('＋ 阶段','＋ Stage')):''}${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>`;
     const back = native('botgoalback',lang('返回 Vixi','Back to Vixi'),g.id,'','bgt-head-back');
-    const actions = `${button('tree',lang('阶段树','Tree'))}${planning ? native('botgoaladdnodeopen',lang('添加任务','Add task'),g.id) : ''}
+    const actions = `${GoalReporting.repeatButton(g)}${button('tree',lang('阶段树','Tree'))}${planning ? native('botgoaladdnodeopen',lang('添加任务','Add task'),g.id) : ''}
       ${planning ? button('check',lang('核对并启动','Review and start'),'','bgt-btn-primary',!all.size || botGoalsState.pmBusy ? 'disabled' : '') : ''}
       ${mutable(g) || g.status === 'paused' ? button(g.status === 'paused'?'resume':'pause',g.status === 'paused'?lang('恢复专项','Resume'):lang('暂停专项','Pause')) : ''}
       ${g.status === 'review' ? button('finish',lang('验收专项','Review goal'),'','bgt-btn-primary') : ''}`;
@@ -351,23 +354,26 @@ const VeecoCanvas = (() => {
       const folded = collapsed(g,b.id);
       const stageTasks=all.get(b.id).tasks;
       const total = stageTasks.length;
-      const done = stageTasks.filter(n=>status(g,n)==='done').length;
+      const done = stageTasks.filter(n=>n.status==='done').length;
       const head=`<div class="gc-stage${s.focus===b.id?' picked':''}" data-stage="${h(b.id)}" data-bot-key="stage:${h(b.id)}">
         <div class="gc-stage-head" data-drag="${h(b.id)}">
           <button class="gc-fold" data-cmd="botgoalcanvas" data-act="collapse" data-key="${h(b.id)}" aria-expanded="${!folded}" aria-label="${h(b.name)}">${glyph('M6 9L12 15L18 9')}</button>
           ${button('scope',b.name,b.id,'gc-stage-title','title="'+h(b.name)+'"')}
-          <span class="gc-count">${planning?total:done+'/'+total}</span>
+          <span class="gc-count">${planning?total:lang('完成 ','Done ')+done+'/'+total}</span>
           ${planning&&!compact?native('botgoaladdnodeopen','＋',g.id,'data-phase-id="'+h(b.id)+'" title="'+lang('添加阶段任务','Add task to stage')+'"','gc-fold'):''}
         </div></div>`;
       if(folded)return head;
       if(compact)return head+b.tasks.map(n=>overviewCard(g,s,n,summary)).join('');
       return head+b.tasks.map(n=>{
         const selected=s.task===n.id, st=status(g,n);
+        const progress=GoalReporting.progress(g,n);
         const label=planning?(n.owner_label||lang('待分配','Unassigned')):statuses()[st];
         return `<div class="gc-frame" data-bot-key="task:${h(n.id)}" data-phase="${h(b.id)}" data-task="${h(n.id)}">
           <button type="button" class="gc-card${selected?' picked':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(n.title)}">
           <span class="gc-task-title">${h(n.title)}</span>
-          <span class="gc-meta"><span class="gc-state is-${st}">${h(label)}</span><span>${h(n.due||'')}</span></span></button>
+          <span class="gc-meta"><span class="gc-state is-${st}">${h(label)}</span>
+          <span class="gr-card-value" title="${h(progress.text)}">${h(planning?(n.progress_plan?.mode&&n.progress_plan.mode!=='auto'?progress.text:n.due||''):st==='done'&&!n.progress_report?n.due||'':progress.text)}</span></span>
+          ${!planning&&['running','need','paused'].includes(st)?progress.bar:''}</button>
           ${planning?button('edit',lang('编辑','Edit'),n.id,'gc-pencil'):''}
           ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下游任务或空白处','Drag to another task or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`: ''}
         </div>`;
@@ -379,7 +385,7 @@ const VeecoCanvas = (() => {
     return `<div class="bot-v4-main bgt-center-shell gc-shell${compact?' gc-overview':''}" data-bot-key="gc:${h(g.id)}">
       <div class="gc-mobile">${back}${actions}${native('botmobrail',lang('讨论与任务','Open panel'),g.id)}</div>
       <div class="gc-bar">${tabs}${compact?tools:''}<span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
-      <span>${lang('阶段','Stages')} ${all.size}</span>${planning?'<span>'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':activity(g,g.nodes)}
+      <span>${lang('阶段','Stages')} ${all.size}</span>${planning?'<span>'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':GoalReporting.rollup(g.nodes)+activity(g,g.nodes.filter(n=>n.status!=='done'))}
       <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${compact?'':button('layout',lang('自动排列','Arrange'))}</div>
       ${lanes}${compact?'':tools}
       <div class="gc-view" data-bot-key="gc-view:${compact?'overview':'full'}" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
@@ -542,7 +548,7 @@ const VeecoCanvas = (() => {
         try{
           const fresh=await loadBotGoalDetail(g.id,{silent:true});
           if(fresh&&botGoalsState.activeGoalId===g.id&&botState.rightMode==='goal'&&
-            (fresh.revision!==current.revision||JSON.stringify(fresh.nodes)!==JSON.stringify(current.nodes)))render();
+            (fresh.revision!==current.revision||JSON.stringify(fresh.nodes)!==JSON.stringify(current.nodes)||JSON.stringify(fresh.repeat)!==JSON.stringify(current.repeat)))render();
         }finally{s.loading=false;}
       },5000);
     }
@@ -659,33 +665,43 @@ const VeecoCanvas = (() => {
   }
   function row(g,n,s) {
     const st = status(g,n), t = n.execution || {};
-    const bar = st==='running' && t.total>1 ? `<progress class="gc-progress" max="${Number(t.total)}" value="${Math.max(0,Number(t.stage))}"></progress>` : '';
-    const parent = groups(g).get(n.phase_id)?.name || '';
-    const phase = t.phase ? `${goalUiText(t.phase)} · ${Math.min(t.total,t.stage+1)}/${t.total}` : '';
+    const p=GoalReporting.progress(g,n);
+    const parent=groups(g).get(n.phase_id)?.name||'';
+    const busy=st==='running'||st==='need'||st==='paused';
+    const hint=n.pending_verify||n.delegation_status==='waiting_review'?lang('请验收交付','Review delivery'):
+      t.reason==='agent_question'?lang('请回答执行方的问题','Answer the pending question'):
+      t.reason==='plan_confirm'?lang('请确认方案','Review the plan'):
+      n.owner_type==='me'?lang('请完成并确认','Complete and confirm'):
+      n.owner_type==='external'?lang('请确认委派','Confirm delegation'):t.reason||n.wait_text||lang('查看卡点','Check blocker');
     const labels = statuses(), selected = s.task===n.id;
     const upstream = deps(g,n);
     const hold = held(g,n.phase_id), done = n.status==='done';
     const enabled = !n.task_id && !hold && mutable(g) && !done && upstream.every(m=>m.status==='done');
     const attrs = `data-node="${h(n.id)}" data-goal="${h(g.id)}"`;
-    const meta = [parent,phase || t.reason || n.wait_text || (n.owner_type==='me'?lang('本人','Me'):n.owner_label)].filter(Boolean).join(' / ');
+    const meta=isPlan(g)?p.text:st==='need'?hint:busy?[p.phase!==p.text?p.phase:'',p.kind==='report'&&selected?'':p.step].filter(Boolean).join(' · '):
+      [!s.focus?parent:'',st==='done'?n.owner_label:p.text].filter(Boolean).join(' · ');
     const detail = selected ? `<div class="gc-detail">
-        ${n.body && n.body!==n.title?'<p>'+h(n.body)+'</p>':''}
+        ${GoalReporting.detail(g,n,p)}
+        ${n.body && n.body!==n.title?(isPlan(g)?'<p>'+h(n.body)+'</p>':
+          '<details class="gr-description"><summary>'+lang('任务说明','Instructions')+'</summary><p>'+h(n.body)+'</p></details>'):''}
         ${n.excerpt?'<p>'+h(n.excerpt)+'</p>':''}
         ${t.reason?'<p>'+h(t.reason)+'</p>':''}
-        ${upstream.length?'<p>'+lang('等待全部前置','All prerequisites')+' · '+upstream.map(p=>h(p.title)+(p.status==='done'?' ✓':'')).join(' / ')+'</p>':''}
+        ${upstream.length?'<p>'+lang('前置','Inputs')+' · '+upstream.map(p=>h(p.title)+(p.status==='done'?' ✓':'')).join(' / ')+'</p>':''}
         <div class="gc-actions">
         ${isPlan(g)? native('botgoaleditnodeopen',lang('编辑任务和依赖','Edit task and links'),g.id,attrs)+native('botgoaldeletenode',lang('移除','Remove'),g.id,attrs,'bgt-btn-text'):''}
+        ${n.pending_verify&&n.verify_matter_id?native('botgoalnodeverify',lang('验收通过','Accept'),g.id,attrs+' data-matter="'+h(n.verify_matter_id)+'" data-rev="'+h(n.verify_matter_revision)+'"','bgt-btn-primary'):''}
         ${n.task_id?native('botopentaskdetail',lang('打开任务','Open task'),n.task_id,'data-kind="task"','bgt-btn-primary'):''}
         ${enabled&&n.owner_type==='me'?native('botgoalnodedone',lang('确认本人已完成','Confirm my work'),g.id,attrs,'bgt-btn-primary'):''}
-        ${enabled&&n.owner_type==='external'?native('botgoalselectnode',lang('查看委派','View delegation'),n.id):''}
+        ${n.owner_type==='external'&&(enabled||n.delegation_id)?button('delegation',lang('查看委派','View delegation'),n.id):''}
         ${button('discuss',lang('问 Vixi','Ask Vixi'),n.id)}
         </div></div>`:'';
-    return `<div class="gc-item${selected?' picked':''}" data-bot-key="gc-task:${h(n.id)}">
+    return `<div class="gc-item gr-${st}${selected?' picked':''}" data-bot-key="gc-task:${h(n.id)}">
       <button type="button" data-cmd="botgoalcanvas" data-act="row" data-key="${h(n.id)}" class="gc-row" aria-expanded="${selected}">
         <span class="gc-state is-${st}" aria-label="${h(labels[st])}"></span>
-        <span class="gc-elide"><strong>${h(n.title)}</strong><small>${h(meta)}</small></span>
-        <span class="gc-end">${h(t.agent && t.agent!=='auto' ? t.agent : labels[st])}
-        <small>${bar}${t.updated?new Date(t.updated*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</small></span>
+        <span class="gc-elide"><strong>${h(n.title)}</strong>${meta?`<small title="${h(meta)}">${h(meta)}</small>`:''}</span>
+        <span class="gc-end">${h(isPlan(g)?n.owner_label:labels[st])}</span>
+        ${busy&&!isPlan(g)?`<span class="gr-row-meter"><b>${h(p.text)}</b>${p.bar}
+          <time>${p.updated?new Date(p.updated*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</time></span>`:''}
       </button>${detail}</div>`;
   }
   function tasks(g,s) {
@@ -698,8 +714,8 @@ const VeecoCanvas = (() => {
       if(s.filter!=='all'&&s.filter!==key)return '';
       const list=items.filter(n=>key==='plan'||status(g,n)===key);
       if(!list.length)return '';
-      const closed=s.closed.has(key)&&!list.some(n=>n.id===s.task);
-      return `<section class="gc-section">
+      const closed=s.filter==='all'&&s.closed.has(key)&&!list.some(n=>n.id===s.task);
+      return `<section class="gc-section gr-section-${key}">
        ${button('fold',(closed?'＋ ':'− ')+label+'  '+list.length,key,'bgt-btn-text')}
        ${closed?'':list.map(n=>row(g,n,s)).join('')}</section>`;
     }).join('');
@@ -708,6 +724,7 @@ const VeecoCanvas = (() => {
       ${focus?`<div class="gc-scope">${button('clear',lang('全部','All'),'','bgt-btn-text')}
         <strong>${s.from?h(groups(g).get(s.from)?.name)+' › ':''}${h(focus.name)}</strong>
         ${g.canvas&&mutable(g)?button(held(g,s.focus)?'resume_phase':'hold_phase',held(g,s.focus)?lang('恢复事项','Resume'):lang('暂停事项','Pause'),s.focus):''}</div>`:''}
+      ${!isPlan(g)?`<div class="gr-scope-progress">${lane||focus?lang('当前范围','Selection'):lang('专项进度','Goal progress')}${GoalReporting.rollup(items)}</div>`:''}
       ${!isPlan(g)?`<div class="gc-filters">${[['all',lang('全部','All')],...options].filter(([k])=>k==='all'||s.filter===k||items.some(n=>status(g,n)===k)).map(([k,label])=>button('filter',label,k,'gc-filter'+(s.filter===k?' on':''))).join('')}</div>`:''}
       ${blocks||'<p class="gc-sub">'+lang('没有匹配的任务','No matching tasks')+'</p>'}
       ${isPlan(g)?native('botgoaladdnodeopen',lang('＋ 添加任务','＋ Add task'),g.id):''}
@@ -725,6 +742,7 @@ const VeecoCanvas = (() => {
      ${ms.map((n,i)=>`<div><strong>${i+1}. ${h(n.title)}</strong>
        <small>${h(n.owner_label)} · ${h((proposal.phases||[]).find(p=>p.id===n.phase_id)?.title||n.phase_id)}</small>
        <p>${h(n.body)}</p><small>${h(n.criteria)}</small>
+       <small class="gr-review">${lang('进度汇报 · ','Reporting · ')}${h(GoalReporting.describe(n.progress_plan))}</small>
        ${n.deps?.length?'<p>'+lang('需要','Requires')+' · '+n.deps.map(k=>h(names.get(k))).join(' / ')+'</p>':''}</div>`).join('')}
      <strong>${lang('验收标准','Success criteria')}</strong>
      ${(g.criteria||[]).map(c=>'<div>'+h(c.text)+'</div>').join('')||h(g.metric)}
@@ -770,7 +788,7 @@ const VeecoCanvas = (() => {
   function scope(g,id,keepEdge=false){
     const s=state(g);
     s.openBundle='';s.lane='';s.focus=id;s.task='';s.filter='all';if(!keepEdge)s.from='';
-    s.closed.clear();botGoalsState.rpTab='tasks';botState.mobileRailOpen=true;render();
+    s.closed=new Set(['wait','done']);botGoalsState.rpTab='tasks';botState.mobileRailOpen=true;render();
   }
   function selectTask(g,s,id){
     const n=g.nodes.find(n=>n.id===id);
@@ -815,6 +833,10 @@ const VeecoCanvas = (() => {
     }
     if(act==='bundle'){
       s.openBundle=s.openBundle===key?'':key;
+      render();return true;
+    }
+    if(act==='delegation'){
+      s.view=false;botGoalsState.groupBy='phase';botGoalsState.selectedNodeId=key;botGoalsState.rpTab='node';
       render();return true;
     }
     if(act==='collapse'){

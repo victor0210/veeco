@@ -3050,7 +3050,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/goal_canvas.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/goal_reporting.js","/goal_canvas.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
@@ -7064,7 +7064,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = artifacts.delete_artifact(db, store.root, str(data.get("id") or ""))
                     elif not post and path.startswith("/api/goal/"):
                         gid = path.removeprefix("/api/goal/").strip("/")
-                        result = goals_plans.get_goal_detail(db, gid)
+                        result = goals_plans.get_goal_detail(db, gid, store_root=store.root)
                     elif not post and path.startswith("/api/task/") and path.endswith("/artifacts"):
                         tid = path.removeprefix("/api/task/").removesuffix("/artifacts").strip("/")
                         t_row = one(db, "SELECT id,line FROM tasks WHERE id=?", (tid,))
