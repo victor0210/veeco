@@ -4,6 +4,20 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.5.5] - 2026-12-15
+
+### Highlights (English)
+
+- Fixed repeated update prompts after installing Veeco. On startup, the desktop app checks the running backend and switches to the bundled version when idle. If a task or publication is in progress, let it finish and choose Retry.
+- On Mac, open the disk image, quit Veeco with ⌘Q, replace the copy in Applications, then reopen it from Applications. No computer restart is needed.
+
+### 更新摘要（简体中文）
+
+- 修复安装新版后仍提示升级的问题。桌面端启动时会核对正在运行的后台，空闲时自动切换到随包版本。若有任务正在执行或发布，等完成后点「重试」即可。
+- Mac 用户请打开安装包，按 ⌘Q 退出 Veeco，将新版拖入「应用程序」并替换旧版，再从「应用程序」打开。无需重启电脑。
+
+---
+
 ## [v0.5.4] - 2026-12-15
 
 ### Highlights (English)

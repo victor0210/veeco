@@ -2985,7 +2985,7 @@ function _renderBotGroupRailHtml(opts = {}) {
   const schedTip = activeSchedulesCount > 0 ? (globalThis.ApliotI18n?.getLocale?.() === 'en' ? `Schedules · ${activeSchedulesCount} active` : `定时任务 · ${activeSchedulesCount} 项运行中`) : botUiText('定时任务');
 
   const vuSt = (typeof window !== 'undefined' && window.VeecoAppUpdate?.getState) ? window.VeecoAppUpdate.getState()?.status : null;
-  const vuDl = vuSt?.download || {};
+  const vuDl = globalThis.VeecoAppUpdate?.visibleDownload?.(vuSt) || {};
   const vuDlBusy = ['probing', 'downloading', 'verifying'].includes(vuDl.status);
   const vuDlReady = vuDl.status === 'ready' && Boolean(vuDl.file_path);
   const vuVisible = Boolean(vuSt && (vuSt.has_update || vuDlBusy || vuDlReady));
