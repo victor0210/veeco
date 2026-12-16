@@ -1,0 +1,49 @@
+{
+  "title": "VMEG Lookalike 建连 10 万外部 leads",
+  "brief": "我想通过 Lookalike 的方式，帮 VMEG 建连 10 万个外部 leads。以 VMEG 付费或高活跃客户为画像参考，已有客户与近期已触达对象列入排除名单，按已验活且完成首次合规触达的唯一联系人累计（每公司最多 2–3 人）。此前 Apollo 邮件试验效果欠佳且 LinkedIn 受网络与团队账号条件限制均排除，保留官网公开业务邮箱与 YouTube 定向评论，人工审核并决定是否外发。",
+  "boundaries": [
+    "排除已有客户与近期已触达对象",
+    "每家公司最多联系 2-3 名唯一联系人",
+    "排除 Apollo 批量邮件与 LinkedIn 自动外联",
+    "外发邮件与公开评论必须由人工审核并本人执行"
+  ],
+  "criteria": [
+    {
+      "id": "c_leads",
+      "text": "累计完成 10 万个已验活且首次合规触达的唯一外部联系人",
+      "kind": "human",
+      "definition_basis": "assumed",
+      "verifier": "总账台账按唯一联系人统计（需业务方确认可见评论是否计入建连）",
+      "anti_proxy": "不得将仅发出评论、退信或未验活线索计入建连"
+    }
+  ],
+  "phases": [
+    {"id": "p1", "title": "提取画像", "short_title": "提取画像"},
+    {"id": "p2", "title": "核实人选", "short_title": "核实人选"},
+    {"id": "p3", "title": "首次触达", "short_title": "首次触达"},
+    {"id": "p4", "title": "核算建连", "short_title": "核算建连"}
+  ],
+  "milestones_12": [
+    {"id": "M1", "phase_id": "p1", "title": "从可用客户样本提取公开可识别的使用场景", "short_title": "提取画像", "deps": [], "owner_type": "agent", "risk": "low", "playbook": {"input": "已脱敏客户样本", "method": "提取公开场景特征与排除口径", "output": "画像特征与排除规则", "resource": "用户提供的样本摘要", "test": "随机抽查 3 例可公开核对", "stop": "样本缺少公开标识"}},
+    {"id": "M2", "phase_id": "p2", "title": "从 YouTube 相关视频核实频道联系人", "short_title": "核查频道人选", "deps": ["M1"], "owner_type": "agent", "risk": "low", "playbook": {"input": "画像特征", "method": "沿公开视频署名核对频道联系人", "output": "YouTube 具名候选", "resource": "YouTube 公开频道页（未核实产能上限）", "test": "核对频道与署名一致", "stop": "公开页缺失联系方式"}},
+    {"id": "M3", "phase_id": "p2", "title": "从企业官网核实具名业务联系人和邮箱", "short_title": "核查官网邮箱", "deps": ["M1"], "owner_type": "agent", "risk": "low", "playbook": {"input": "画像特征", "method": "沿企业官网团队页核对业务联系人和邮箱", "output": "官网具名候选与邮箱", "resource": "企业官网公开联系页（未核实可获量）", "test": "域名与联系人署名匹配", "stop": "仅有通用客服表单"}},
+    {"id": "M4", "phase_id": "p3", "title": "人工审核 YouTube 评论对象与文案", "short_title": "审核评论", "deps": ["M2"], "owner_type": "me", "risk": "low", "playbook": {"input": "YouTube 具名候选", "method": "人工逐条核对排除名单、同公司名额与评论草稿", "output": "获准评论清单", "resource": "审核登记簿（未核实日处理上限）", "test": "同公司不超 3 人且不在排除表", "stop": "命中排除或同人异名"}},
+    {"id": "M5", "phase_id": "p3", "title": "人工审核官网邮箱对象与邮件", "short_title": "审核邮件", "deps": ["M3"], "owner_type": "me", "risk": "low", "playbook": {"input": "官网具名候选与邮箱", "method": "人工核对冷却期、公司上限与邮件文案", "output": "获准邮件清单", "resource": "审核登记簿（未核实日处理上限）", "test": "退订与合规项齐备", "stop": "冷却期依据缺失"}},
+    {"id": "M6", "phase_id": "p3", "title": "本人发布获准的定向视频评论并留证", "short_title": "发布评论", "deps": ["M4"], "owner_type": "me", "risk": "external", "playbook": {"input": "获准评论清单", "method": "本人登录频道发布评论并保留链接", "output": "评论发布回执", "resource": "本人 YouTube 账号（未核实平台频控）", "test": "公开页可见该条评论", "stop": "触发平台限流或风控"}},
+    {"id": "M7", "phase_id": "p3", "title": "本人发送获准的业务邮件并核对投递结果", "short_title": "发送邮件", "deps": ["M5"], "owner_type": "me", "risk": "external", "playbook": {"input": "获准邮件清单", "method": "本人邮箱发送并核对退信回执", "output": "邮件投递凭证", "resource": "业务邮箱发信通道（未核实日配额）", "test": "无硬退信记录", "stop": "退信率异常升高"}},
+    {"id": "M9", "phase_id": "p4", "title": "按批回收 YouTube 评论明细", "short_title": "回收评论", "deps": ["M6"], "owner_type": "agent", "risk": "low", "cadence": {"mode": "batch"}, "playbook": {"input": "评论发布回执", "method": "按批登记评论明细与联系人", "output": "评论回收明细表", "resource": "本地登记表（合成核对）", "test": "每条含唯一联系人与来源", "stop": "撤评或缺少来源"}},
+    {"id": "M10", "phase_id": "p4", "title": "按批回收官网邮件明细", "short_title": "回收邮件", "deps": ["M7"], "owner_type": "agent", "risk": "low", "cadence": {"mode": "batch"}, "playbook": {"input": "邮件投递凭证", "method": "按批登记邮件回执与接收时间", "output": "邮件回收明细表", "resource": "本地登记表（合成核对）", "test": "每条含唯一邮箱与回执", "stop": "无批号无法归批"}},
+    {"id": "M11", "phase_id": "p4", "title": "手动交付当日截账快照", "short_title": "当日截账", "deps": [], "owner_type": "me", "risk": "low", "playbook": {"input": "当日截止范围", "method": "人工给出截至当时的记录和缺单状态", "output": "当日截账快照", "resource": "手工截账记录（未设周期调度）", "test": "标明已到与待补批号", "stop": "缺少截止时间"}},
+    {"id": "M12", "phase_id": "p4", "title": "按截账快照出具当天汇总", "short_title": "出具日结", "deps": ["M11"], "owner_type": "agent", "risk": "low", "cadence": {"mode": "window", "every": "day", "at": "18:00"}, "playbook": {"input": "当日截账快照", "method": "按快照统计当日已到件与缺口", "output": "当日日结报告", "resource": "本地日结模板", "test": "缺件列明为待补而非零", "stop": "快照缺失"}},
+    {"id": "M8", "phase_id": "p4", "title": "按唯一联系人对账并测算距目标的工作量", "short_title": "总账对账", "deps": ["M9", "M10"], "owner_type": "agent", "risk": "low", "playbook": {"input": "评论与邮件两路同批结单明细", "method": "跨渠道按唯一联系人去重并核对达标口径", "output": "累计建连总账与产能缺口", "resource": "跨批去重台账", "test": "同人跨渠道只计一次", "stop": "退信冲回或口径未定"}}
+  ],
+  "scale": {
+    "target": 100000,
+    "unit": "leads",
+    "steps": [
+      {"task_id": "M6", "per_day_capacity": 40, "yield": 0.1, "basis": "assumed"},
+      {"task_id": "M7", "per_day_capacity": 60, "yield": 0.15, "basis": "assumed"},
+      {"task_id": "M8", "per_day_capacity": 5000, "yield": 0.8, "basis": "assumed"}
+    ]
+  }
+}
