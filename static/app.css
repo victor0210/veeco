@@ -51512,10 +51512,41 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-switch{font-size:12px;color:var(--ink-2);padding:4px 7px;cursor:pointer;border:none;background:none;border-radius:6px}
 .gchat-switch:hover{background:var(--bg-hover)}
 .gchat-caption .gchat-switch+.gchat-expand{margin-left:2px}
-.gchat-phase,.gchat-step{border-top:1px solid var(--border);padding-top:9px;margin-top:10px}
-.gchat-phase dl{display:grid;grid-template-columns:minmax(44px,auto) 1fr;font-size:13px;line-height:1.65;margin:6px 0;gap:6px 10px}
-.gchat-phase dt{color:var(--ink-3)}
-.gchat-phase dd{margin:0;color:var(--ink-2)}
+.gchat-brief{display:grid;gap:2px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.gchat-brief-row{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:7px;background:transparent;font:inherit;font-size:13px;line-height:1.45;color:var(--ink);text-align:left;cursor:pointer}
+.gchat-brief-row:hover{background:var(--bg-hover)}
+.gchat-brief-row.picked{background:var(--accent-soft);color:var(--accent-soft-ink)}
+.gchat-brief-row.picked .gchat-brief-idx,.gchat-brief-row.picked .gchat-brief-owner{color:var(--accent-soft-ink)}
+.gchat-brief-idx{flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+.gchat-brief-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gchat-brief-owner{flex:none;font-size:11.5px;color:var(--ink-3);white-space:nowrap}
+.gchat-pp{padding:14px 16px 18px;display:flex;flex-direction:column;gap:0;overflow-x:hidden}
+.gchat-pp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding-bottom:12px}
+.gchat-pp-head-main{min-width:0;flex:1}
+.gchat-pp-head h3{margin:0;font-size:15px;font-weight:600;line-height:1.45;color:var(--ink);overflow-wrap:anywhere}
+.gchat-pp-meta{display:block;margin-top:3px;font-size:12px;color:var(--ink-3)}
+.gchat-pp-head .bgt-btn-text{flex:none;margin-top:-2px;white-space:nowrap}
+.gchat-pp-list{display:flex;flex-direction:column}
+.gchat-pp-task{display:flex;flex-direction:column;gap:9px;padding:14px 10px;margin:0 -10px;border-top:1px solid var(--border);min-width:0}
+.gchat-pp-task.picked{background:var(--bg-card);border-top-color:transparent;border-radius:10px;box-shadow:0 0 0 1px var(--border-strong)}
+.gchat-pp-task.picked+.gchat-pp-task{border-top-color:transparent}
+.gchat-pp-title{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.gchat-pp-idx{flex:none;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink-3);line-height:1.65}
+.gchat-pp-heading{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 7px}
+.gchat-pp-heading strong{font-size:14px;font-weight:600;line-height:1.5;color:var(--ink);overflow-wrap:anywhere}
+.gchat-pp-owner{display:inline-flex;align-items:center;padding:1px 7px;border-radius:5px;font-size:11px;line-height:1.5;font-weight:500;background:var(--bg-inset);color:var(--ink-2);white-space:nowrap}
+.gchat-pp-owner.is-me{background:var(--warn-soft);color:var(--warn-ink)}
+.gchat-pp-detail{flex:none;margin-left:auto;margin-top:-2px;white-space:nowrap}
+.gchat-pp-output{background:var(--accent-soft);border-radius:8px;padding:8px 10px}
+.gchat-pp-tag{display:inline-block;font-size:11px;font-weight:600;line-height:1.4;color:var(--accent-soft-ink)}
+.gchat-pp-output p{margin:2px 0 0;font-size:13px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.gchat-pp-method{margin:0;font-size:13px;line-height:1.65;color:var(--ink-2);overflow-wrap:anywhere}
+.gchat-pp-meta-grid{display:grid;grid-template-columns:minmax(36px,auto) minmax(0,1fr);gap:5px 10px;margin:0;font-size:12px;line-height:1.55}
+.gchat-pp-meta-grid dt{color:var(--ink-3);white-space:nowrap}
+.gchat-pp-meta-grid dd{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
+.gchat-pp-stop{display:flex;align-items:baseline;gap:8px;font-size:12px;line-height:1.55}
+.gchat-pp-stop span{flex:none;font-weight:600;color:var(--warn-ink);white-space:nowrap}
+.gchat-pp-stop p{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .gchat-extras{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px}
 .gchat-extras details[open]{flex-basis:100%}
 .gchat-extras summary{max-width:100%;font-weight:450}

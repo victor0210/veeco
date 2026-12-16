@@ -225,45 +225,99 @@ const GoalChat=(()=>{
     // Keep both the source/actor and the final action in older, unlabelled plans.
     return units.slice(0,5).join('')+'…'+units.slice(-3).join('');
   }
-  function phaseDetail(g,map,group,names,steps){
+  function stageContext(g,map){
+    const groups=map?.groups||[];
+    const names=new Map(groups.flatMap(a=>a.tasks.map(n=>[n.id,compactName(g,'tasks',n)])));
+    const steps=new Map((g.nodes||[]).map(n=>[n.id,n]));
+    return {names,steps};
+  }
+  function phaseBrief(g,map,group,steps){
     if(!group)return '';
-    const quote=pick(map.version,'group',group.id,t('引用环节','Quote stage'),'bgt-btn-text',false,group.title);
-    const rows=group.tasks.map(task=>{
+    const rows=group.tasks.map((task,i)=>{
+      const m=g.milestones?.find(n=>n.id===task.id)||{};
+      const who=steps.get(task.id)?.owner_label||m.owner_label||'';
+      const picked=g.status==='planning'&&VeecoCanvas.state(g).phaseTask===task.id;
+      const body=`<span class="gchat-brief-idx">${String(i+1).padStart(2,'0')}</span>`
+        +`<span class="gchat-brief-title">${h(task.title)}</span>`
+        +(who?`<span class="gchat-brief-owner">${h(who)}</span>`:'');
+      return control('phaseTask',task.id,body,'gchat-brief-row'+(picked?' picked':''),
+        `data-version="${h(map.version)}" title="${h(task.title)}" aria-pressed="${picked?'true':'false'}"`);
+    }).join('');
+    return `<div class="gchat-brief">${rows}</div>`;
+  }
+  function phasePanel(g,s){
+    const map=g?.chat_map;
+    if(!map||!s?.phase||s.phase.version!==map.version)return '';
+    const group=find(map,'group',s.phase.id);
+    if(!group)return '';
+    const {names,steps}=stageContext(g,map);
+    const ownerCounts=new Map();
+    const rows=group.tasks.map((task,i)=>{
       const m=g.milestones?.find(n=>n.id===task.id)||{};
       const book=m.playbook||{};
+      const step=steps.get(task.id);
+      const ownerType=step?.owner_type||m.owner_type||'agent';
+      const who=step?.owner_label||m.owner_label||(ownerType==='me'?t('我','Me'):t('本地 Agent','Local Agent'));
+      ownerCounts.set(who,(ownerCounts.get(who)||0)+1);
+      const isMe=ownerType==='me'||who==='我';
+      const picked=s.phaseTask===task.id;
       const deps=task.deps.map(k=>names.get(k)).filter(Boolean);
-      const who=steps.get(task.id)?.owner_label||m.owner_label;
-      const facts=[
-        [t('交付','Output'),book.output||m.criteria],
-        [t('做法','Method'),book.method||m.body],
-        [t('所需','Needs'),book.resource||book.input],
-        [t('等待','Wait for'),deps.length?(deps.length>1?t('全部完成 · ','All · '):'')+deps.join('、'):''],
-        [t('核验','Check'),book.test],
-        [t('暂停','Stop'),book.stop]
-      ];
+      const waitText=deps.length?(deps.length>1?t('全部完成 · ','All · '):'')+deps.join('、'):'';
       const seen=new Set();
-      const lines=facts.filter(([,v])=>v&&!seen.has(v)&&seen.add(v)).map(([k,v])=>`<dt>${k}</dt><dd>${h(v)}</dd>`).join('');
-      return `<div class="gchat-step"><div class="gchat-caption"><strong>${h(task.title)}</strong>${h(who||'')}
-        ${GoalJourney.action('inspect',t('详情','Details'),task.id,'bgt-btn-text')}</div><dl>${lines}</dl></div>`;
+      const take=val=>{if(!val||seen.has(val))return '';seen.add(val);return val;};
+      const outVal=take(book.output||m.criteria||'');
+      const methodVal=take(book.method||m.body||'');
+      const metaFacts=[
+        [t('所需','Needs'),take(book.resource||book.input)],
+        [t('等待','Wait for'),take(waitText)],
+        [t('核验','Check'),take(book.test)]
+      ].filter(([,v])=>v);
+      const stopVal=take(book.stop);
+      return `<article class="gchat-pp-task${picked?' picked':''}" data-bot-key="gchat-ptask:${h(task.id)}">
+        <div class="gchat-pp-title">
+          <span class="gchat-pp-idx">${String(i+1).padStart(2,'0')}</span>
+          <div class="gchat-pp-heading">
+            <strong>${h(task.title)}</strong>
+            ${who?`<span class="gchat-pp-owner${isMe?' is-me':''}">${h(who)}</span>`:''}
+          </div>
+          ${GoalJourney.action('inspect',t('详情','Details'),task.id,'bgt-btn-text gchat-pp-detail')}
+        </div>
+        ${outVal?`<div class="gchat-pp-output"><span class="gchat-pp-tag">${t('交付','Output')}</span><p>${h(outVal)}</p></div>`:''}
+        ${methodVal?`<p class="gchat-pp-method">${h(methodVal)}</p>`:''}
+        ${metaFacts.length?`<dl class="gchat-pp-meta-grid">${metaFacts.map(([k,v])=>`<dt>${k}</dt><dd>${h(v)}</dd>`).join('')}</dl>`:''}
+        ${stopVal?`<div class="gchat-pp-stop"><span>${t('暂停条件','Stop when')}</span><p>${h(stopVal)}</p></div>`:''}
+      </article>`;
     }).join('');
-    return `<div class="gchat-phase"><div class="gchat-caption"><strong>${h(group.title)}</strong>${quote}</div>${rows}</div>`;
+    const ownerSummary=[...ownerCounts.entries()].map(([k,v])=>`${k} ${v}`).join(' / ');
+    const meta=`${group.tasks.length}${t(' 项任务',' tasks')}${ownerSummary?' · '+ownerSummary:''}`;
+    const quoteActive=s.quote?.kind==='group'&&s.quote?.id===group.id&&s.quote?.version===map.version;
+    const quote=pick(map.version,'group',group.id,t('引用到对话','Quote in chat'),'bgt-btn-text',quoteActive,group.title);
+    return `<div class="bgt-rp-stream gchat-pp">
+      <div class="gchat-pp-head">
+        <div class="gchat-pp-head-main">
+          <h3>${h(group.title)}</h3>
+          <span class="gchat-pp-meta">${h(meta)}</span>
+        </div>
+        ${quote}
+      </div>
+      <div class="gchat-pp-list">${rows}</div>
+    </div>`;
   }
 
   function diagram(g,s,map,live,changes=[]){
     const groups=map.groups;
     if(!groups.length)return '';
     const q=s.quote?.version===map.version?s.quote:null;
-    const names=new Map(groups.flatMap(a=>a.tasks.map(n=>[n.id,compactName(g,"tasks",n)])));
+    const {names,steps}=stageContext(g,map);
     const title=live?t('当前流程','Current workflow'):map.proposal?t('待核对的变更','Proposed changes'):t('历史方案','Previous plan');
     const meta=groups.length+t(' 个环节',' stages')+' · '+names.size+t(' 项任务',' tasks');
     const planning=g.status==='planning';
     const expanded=!planning||s.graphVersion===map.version;
-    const group=planning&&s.phase?.version===map.version?find(map,'group',s.phase.id):null;
+    const group=planning&&_isBotRightPanelOpen()&&botGoalsState.rpTab==='phase'&&s.phase?.version===map.version?find(map,'group',s.phase.id):null;
     const graph=live&&layout(groups);
     if(!graph){
       return `<details class="gchat-old"><summary>${title} · ${meta}</summary>${groups.map(a=>`<p><b>${h(a.title)}</b>　${a.tasks.map(x=>h(x.title)).join(' · ')}</p>`).join('')}</details>`;
     }
-    const steps=new Map((g.nodes||[]).map(n=>[n.id,n]));
     const selected=new Set(q?.kind==='group'?(find(map,'group',q.id)?.tasks||[]).map(x=>x.id):q?[q.id]:[]);
     const related=new Set();
     for(const direction of ['from','to']){
@@ -327,7 +381,7 @@ const GoalChat=(()=>{
           <svg class="gc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
         </button></div>
       <div class="gchat-stages${planning?' overview':''}">${header}</div>
-      ${phaseDetail(g,map,group,names,steps)}
+      ${phaseBrief(g,map,group,steps)}
       ${expanded?`<div class="gchat-track" tabindex="0" role="group" aria-label="${title}" data-scroll-scope="map-${h(g.id)}-${map.version}"><div class="gchat-dag">
         <svg aria-hidden="true">${paths}</svg>${columns}
       </div></div>`:''}
@@ -699,15 +753,44 @@ const GoalChat=(()=>{
     stream.onscroll=()=>{s.followChat=stream.scrollHeight-stream.clientHeight-stream.scrollTop<72};
   }
   function select(g,s,act,key,el){
-    if(act==='phaseInfo'||act==='graph'){
+    if(act==='phaseInfo'||act==='phaseTask'||act==='graph'){
       const version=el.dataset.version;
       if(!version||version!==g.chat_map?.version)return;
       if(act==='graph'){
         s.graphVersion=s.graphVersion===version?'':version;
         s.phase=null;
-      }else{
-        s.phase=s.phase?.id===key&&s.phase.version===version?null:{id:key,version};
+        s.phaseTask='';
+        if(botGoalsState.rpTab==='phase'){
+          botGoalsState.rpTab='guide';
+          panel(false);
+        }
+      }else if(act==='phaseTask'){
+        const group=g.chat_map.groups.find(a=>a.tasks.some(x=>x.id===key));
+        if(!group)return;
+        s.phase={id:group.id,version};
+        s.phaseTask=key;
         s.graphVersion='';
+        botGoalsState.rpTab='phase';
+        panel(true);
+        render();
+        requestAnimationFrame(()=>{
+          const target=Array.from(document.querySelectorAll('#botTaskPanel [data-bot-key]')).find(n=>n.dataset.botKey==='gchat-ptask:'+key);
+          target?.scrollIntoView({block:'nearest'});
+        });
+        return;
+      }else{
+        const active=_isBotRightPanelOpen()&&botGoalsState.rpTab==='phase'&&s.phase?.id===key&&s.phase.version===version;
+        if(active){
+          s.phase=null;
+          s.phaseTask='';
+          panel(false);
+        }else{
+          s.phase={id:key,version};
+          s.phaseTask='';
+          s.graphVersion='';
+          botGoalsState.rpTab='phase';
+          panel(true);
+        }
       }
       render();
       const button=Array.from(document.querySelectorAll('.gchat-map button')).find(b=>b.dataset.act===act&&b.dataset.key===key);
@@ -719,11 +802,12 @@ const GoalChat=(()=>{
       const node=find(g.chat_map,kind,key);
       if(!node||g.chat_map.version!==version){toast(t('流程已更新，请重新引用','Plan changed. Select again.'));return}
       s.quote={id:key,kind,version,title:node.title};
+      if(_botIsNarrow())panel(false);
 
     }else if(act==='unquote')s.quote=null;
 
     render();
     document.getElementById('agentInput')?.focus({preventScroll:true});
   }
-  return {busy,send,userBody,checkEdits,forget,layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
+  return {busy,send,userBody,checkEdits,forget,layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,phasePanel,toggle,dock};
 })();

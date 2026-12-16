@@ -294,6 +294,7 @@ const GoalJourney=(()=>{
     if(act==='inspect'){
       s.task=key;s.focus=g.nodes.find(n=>n.id===key)?.phase_id||'';
       s.section='detail';
+      botGoalsState.rpTab='guide';GoalChat.panel(false);
     }
     if(act==='phase'||act==='node'){
       s.section='detail';
