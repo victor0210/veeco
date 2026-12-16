@@ -121,6 +121,14 @@
     return Boolean(node.closest?.('#vuTitlebarPill, #vuRailUpdateBtn, #vuSettingsCard, #vuToastCard, #veecoUpdateModal'));
   }
 
+  function visibleDownload(st) {
+    const dl = st?.download || {};
+    if (dl.status === 'ready' && (!st.has_update || (dl.target_version && dl.target_version !== st.latest_version))) {
+      return { status: 'idle' };
+    }
+    return dl;
+  }
+
   function renderRailUpdateBtn() {
     const rail = document.querySelector('#sidebar .bot-group-rail, .bot-group-rail');
     const railFoot = (rail && rail.querySelector('.bot-group-foot'))
@@ -128,7 +136,7 @@
     if (!rail && !railFoot) return;
     let btn = document.getElementById('vuRailUpdateBtn');
     const st = state.status;
-    const dl = st?.download || {};
+    const dl = visibleDownload(st);
     const isDlBusy = ['probing', 'downloading', 'verifying'].includes(dl.status);
     const isDlReady = dl.status === 'ready' && Boolean(dl.file_path);
     // Keep the quiet left-rail update CTA docked right above the fixed bottom tool divider
@@ -478,7 +486,7 @@
     const channels = currentChannels();
     const selId = activeMirrorId();
     const selChan = activeChannelObj();
-    const dl = st.download || { status: 'idle' };
+    const dl = visibleDownload(st);
     const isDlBusy = ['probing', 'downloading', 'verifying'].includes(dl.status);
     const isLocal = isLocalDesktopCapable();
 
@@ -578,13 +586,16 @@
         </section>
 
         ${progressHtml}
+        ${dl.status === 'ready' && isLocal && st.platform?.os === 'macos' ? `
+          <div class="vu-meta-line">${escapeHtml(txt('打开安装包后，按 ⌘Q 退出 Veeco，将新版拖入“应用程序”并替换旧版，再从“应用程序”打开。', 'Open the disk image, quit Veeco with ⌘Q, drag Veeco into Applications, replace the old copy, then launch it from Applications.'))}</div>
+        ` : ''}
 
         <div class="vu-actions-row">
           <div class="vu-actions-group">
             ${dl.status === 'ready' && dl.file_path && isLocal ? `
-              <button type="button" class="vu-btn-primary" data-vu-action="open-installer" data-reveal="0">${escapeHtml(txt('立即安装 / 打开', 'Open Installer'))}</button>
+              <button type="button" class="vu-btn-primary" data-vu-action="open-installer" data-reveal="0">${escapeHtml(txt('打开安装包', 'Open Installer'))}</button>
               <button type="button" class="vu-btn-secondary" data-vu-action="open-installer" data-reveal="1">${escapeHtml(txt('在文件夹中显示', 'Reveal File'))}</button>
-            ` : (isLocal && asset ? (isDlBusy ? `
+            ` : (isLocal && asset && (hasUpd || isDlBusy) ? (isDlBusy ? `
               <button type="button" class="vu-btn-secondary" data-vu-action="cancel-download">${escapeHtml(txt('取消下载', 'Cancel Download'))}</button>
             ` : `
               <button type="button" class="vu-btn-primary" data-vu-action="start-download" autofocus>${escapeHtml(txt('一键高速下载', 'Fast Download'))}</button>
@@ -743,7 +754,7 @@
         renderAll();
         if (['probing', 'downloading', 'verifying'].includes(dl?.status)) {
           startDownloadPolling();
-        } else if (dl?.status === 'ready') {
+        } else if (visibleDownload(state.status).status === 'ready') {
           showHint(txt('✓ 更新包下载并校验完成', '✓ Installer downloaded and verified'));
         }
       } catch {
@@ -914,6 +925,7 @@
     checkNow,
     openModal: openUpdateModal,
     getState: () => state,
+    visibleDownload,
   };
 
   function bootObserver() {

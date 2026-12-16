@@ -394,25 +394,53 @@ async function checkHealth() {
   }
 }
 
+async function ensurePackagedBackend() {
+  const runtime = path.join(app.getPath('appData'), 'Veeco', 'runtime');
+  const en = !app.getLocale().startsWith('zh');
+  const details = {
+    busy: en ? 'The previous backend is busy. Retry after active tasks and publishing finish.' : '旧后台正忙。请等执行中和发布中的任务完成后重试。',
+    occupied: en ? 'Could not verify the local service on port 8765. Check the existing service and retry.' : '无法确认端口 8765 上的服务属于当前安装版。请检查占用该端口的服务后重试。',
+    newer: en ? 'A newer backend is running. Open the latest copy of Veeco.' : '已有更新版本的后台在运行。请打开最新版 Veeco。',
+    bundle: en ? 'The app and bundled backend versions differ. Reinstall Veeco.' : '应用和内置后台版本不一致，请重新安装 Veeco。',
+  };
+  while (!isQuitting) {
+    const error = await new Promise(resolve => {
+      execFile(resolvePythonBinary(), ['-m', 'workbench.desktop_backend', runtime, APP_VERSION],
+        { cwd: REPO_ROOT, timeout: 30000 }, (err, _out, stderr) => {
+          resolve(err ? (stderr.trim().split('\n').pop() || 'startup') : '');
+        });
+    });
+    if (!error) return true;
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      message: en ? 'Veeco could not start its backend' : 'Veeco 无法启动配套后台',
+      detail: details[error] || (en ? 'Check Python 3.11+ and retry. No forced shutdown was attempted.' : '请检查 Python 3.11 或更高版本是否可用，再重试。未强制结束后台。'),
+      buttons: en ? ['Retry', 'Quit'] : ['重试', '退出'], cancelId: 1,
+    });
+    if (response !== 0) {
+      app.quit();
+      return false;
+    }
+  }
+  return false;
+}
+
 async function ensureBackendServer() {
+  const bundled = app.isPackaged && REPO_ROOT === path.join(process.resourcesPath, 'backend');
+  if (bundled && VEECO_HOST === '127.0.0.1' && VEECO_PORT === 8765) {
+    return ensurePackagedBackend();
+  }
+  // External server overrides and source worktrees never transfer ownership.
   if (await checkHealth()) return true;
+  if (bundled) {
+    dialog.showErrorBox(APP_NAME, `Veeco cannot reach the configured backend at ${VEECO_BASE}.`);
+    app.quit();
+    return false;
+  }
   const appPy = path.join(REPO_ROOT, 'app.py');
   if (!fs.existsSync(appPy)) return false;
-  const isPackagedBackend = Boolean(
-    process.resourcesPath && path.resolve(REPO_ROOT).startsWith(path.resolve(process.resourcesPath)),
-  );
-  const args = [appPy, 'serve'];
-  if (isPackagedBackend) {
-    const runtimeDir = path.join(app.getPath('appData'), 'Veeco', 'runtime');
-    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-    args.push('--data', runtimeDir);
-  }
-  const child = spawn(resolvePythonBinary(), args, {
+  const child = spawn(resolvePythonBinary(), [appPy, 'serve'], {
     cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      ...(isPackagedBackend ? { VEECO_DESKTOP_PACKAGED: '1' } : {}),
-    },
     detached: true,
     stdio: 'ignore',
   });
@@ -2772,8 +2800,16 @@ function readClipboardPathsMain() {
   });
 }
 
-async function createMainWindow() {
-  await ensureBackendServer();
+let openingMainWindow = null;
+function createMainWindow() {
+  if (!openingMainWindow) {
+    openingMainWindow = openMainWindow().finally(() => { openingMainWindow = null; });
+  }
+  return openingMainWindow;
+}
+
+async function openMainWindow() {
+  if (!await ensureBackendServer() && app.isPackaged) return false;
 
   sharedSession = session.fromPartition('persist:veeco-shared');
   const rawUA = sharedSession.getUserAgent() || '';
@@ -2923,7 +2959,7 @@ async function createMainWindow() {
       if (mainLoadRetryTimer) clearTimeout(mainLoadRetryTimer);
       mainLoadRetryTimer = setTimeout(async () => {
         mainLoadRetryTimer = null;
-        await ensureBackendServer().catch(() => false);
+        if (!await ensureBackendServer().catch(() => false) && app.isPackaged) return;
         loadWorkbench(attempt + 1);
       }, Math.min(2500, 500 + attempt * 350));
     }
@@ -3005,8 +3041,12 @@ app.whenReady().then(async () => {
   });
 
   try {
-    await createMainWindow();
-  } catch {}
+    if (await createMainWindow() === false) return;
+  } catch (err) {
+    dialog.showErrorBox(APP_NAME, err.message);
+    app.quit();
+    return;
+  }
   ensureNotchWindowReady();
   startNotchPolling();
   startDesktopUpdateMonitor();

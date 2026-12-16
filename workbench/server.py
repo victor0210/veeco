@@ -3066,6 +3066,8 @@ def handler(store, secure=False, *, local_desktop=False):
                     "device_name": ident["display_name"],
                 }
                 if eff_local_desktop and not eff_secure:
+                    if app_update.PACKAGED_VERSION:
+                        base_health["desktop_backend_pid"] = os.getpid()
                     base_health.update({
                         "python": platform.python_version(),
                         "subsystems": get_subsystem_health(),
@@ -7252,7 +7254,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif not post and path == "/api/remote/relay":
                         result = {"remote_relay": relay_push.get_relay_config(db)}
                     elif not post and path == "/api/update/download/status":
-                        result = app_update.DOWNLOAD_MANAGER.status()
+                        result = app_update.download_status(db)
                     elif post and path == "/api/update/prefs":
                         app_update.save_update_prefs(db, data)
                         result = {"ok": True, **app_update.get_update_status(db)}
@@ -7277,6 +7279,7 @@ def handler(store, secure=False, *, local_desktop=False):
                             target_url,
                             target_name,
                             expected_sha256=target_sha,
+                            target_version=upd_cur["latest_version"],
                             mirror_id=mirror_id,
                             custom_mirror=custom_m,
                         )
@@ -7286,8 +7289,10 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif post and path == "/api/update/open-installer":
                         if not eff_local_desktop:
                             raise Problem("仅限本机桌面端打开已下载安装包", 403)
-                        cur_dl = app_update.DOWNLOAD_MANAGER.status()
+                        cur_dl = app_update.download_status(db)
                         target_path = str(data.get("path") or cur_dl.get("file_path") or "")
+                        if cur_dl["status"] != "ready" or target_path != cur_dl.get("file_path"):
+                            raise Problem("安装包已失效，请重新检查更新", 409)
                         result = app_update.open_downloaded_installer(target_path, reveal=bool(data.get("reveal")))
                     elif not post and path == "/api/mobile/relay":
                         result = {"relay": relay_client.format_relay_ui_status(relay_client.get_relay_tunnel_status(store.root))}

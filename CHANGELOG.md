@@ -16,15 +16,35 @@ All notable changes to **Veeco** are documented in this file.
 - 本地开发版新增个人专项画布，支持按事项查看任务、讨论依赖、确认后并行排队、暂停单个事项和核对交付。
 - 旧版树图和新画布的推进记录支持富文本和只读 A2UI 卡片。已有专项保留原流程。
 
-## [v0.5.4] - Unreleased
+---
+
+## [v0.5.5] - 2026-12-15
+
+### Highlights (English)
+
+- Fixed repeated update prompts after installing Veeco. On startup, the desktop app checks the running backend and switches to the bundled version when idle. If a task or publication is in progress, let it finish and choose Retry.
+- On Mac, open the disk image, quit Veeco with ⌘Q, replace the copy in Applications, then reopen it from Applications. No computer restart is needed.
+
+### 更新摘要（简体中文）
+
+- 修复安装新版后仍提示升级的问题。桌面端启动时会核对正在运行的后台，空闲时自动切换到随包版本。若有任务正在执行或发布，等完成后点「重试」即可。
+- Mac 用户请打开安装包，按 ⌘Q 退出 Veeco，将新版拖入「应用程序」并替换旧版，再从「应用程序」打开。无需重启电脑。
+
+---
+
+## [v0.5.4] - 2026-12-15
 
 ### Highlights (English)
 
 - English interface preview for the main workbench, task status and review controls, the mobile web board, browser annotations and the Electron desktop pet. Choose English under Settings, Appearance. Project names and conversation content remain in their original language.
+- New mobile relay connections on a fresh desktop default to CN. Existing installations keep their previous relay. Choose CN, US or a self-hosted relay in Pair phone, then scan the new QR code after switching regions.
+- Fixed two delays when connecting a phone. Simultaneous startup requests now share one node identity, and switching regions interrupts the old connection immediately.
 
 ### 更新摘要（简体中文）
 
 - 扩展英语界面预览，覆盖工作台常用操作、任务状态与审批、手机网页看板、浏览器批注和 Electron 桌宠。在设置的「外观与界面」里切换，项目名称与对话内容保留原文。
+- 新安装的桌面端默认使用 CN 中继。已有配置保留原线路。在「连接手机端」的「中继设置」中可选 CN、US 或自托管，切换后用手机重新扫码即可。
+- 修复首次启动时多个请求同时创建节点导致的连接失败，以及切换区域时长时间等待旧连接退出的问题。
 
 ---
 
