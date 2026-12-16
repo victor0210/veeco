@@ -1143,8 +1143,60 @@ def turn(
 ):
     if audit is None:
         audit = {}
-    from . import intent_memory
+    from . import brain_harness, intent_memory, secretary_tools
     has_media = bool(attachments) or bool(burst and getattr(burst, "prior_attachments", None))
+    all_atts = list(attachments or ()) + list(getattr(burst, "prior_attachments", None) or ())
+    has_non_image_media = any(
+        (isinstance(a, dict) and (a.get("kind") in ("video", "audio") or str(a.get("mime") or "").startswith(("video/", "audio/"))))
+        for a in all_atts
+    )
+    has_offer = bool(
+        project_inspection.pending(history, "draft_project")
+        or project_inspection.pending(history, "inspect_project")
+    )
+    is_pure_light_qa = (
+        executor == "auto"
+        and not line
+        and not focus
+        and not all_atts
+        and not references
+        and not reference_ids
+        and not has_offer
+        and not audit.get("ocr_text")
+        and secretary_pulse.classify_light_qa_intent(str(text or "")).get("is_light_qa")
+    )
+    if (
+        runner is None
+        and not has_non_image_media
+        and not workspace_action
+        and user_authored
+        and not audit.get("force_legacy")
+        and not is_pure_light_qa
+    ):
+        tool_prov = brain_harness.resolve_tool_provider(store, engine, params)
+        if tool_prov is not None:
+            tool_res = secretary_tools.run_secretary_harness_turn(
+                store,
+                text=text,
+                history=history,
+                line=line,
+                engine=engine,
+                params=params,
+                attachments=attachments,
+                executor=executor,
+                focus=focus,
+                references=references,
+                reference_ids=reference_ids,
+                inherit_project_exec=inherit_project_exec,
+                inspection=inspection,
+                user_authored=user_authored,
+                audit=audit,
+                workspace_action=workspace_action,
+                burst=burst,
+                provider_cfg=tool_prov,
+            )
+            if tool_res is not None:
+                return tool_res
     session = ModelSession(store, engine, params, runner, audit, has_media=has_media)
     result = _decide(store, session, text, history, line, engine, params, attachments, executor,
                      focus, references, reference_ids, inherit_project_exec, inspection,
