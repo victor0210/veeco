@@ -221,3 +221,15 @@ class RehearsalTest(unittest.TestCase):
             self.assertFalse(journey.detail(db,current["id"])["runs"][0]["current"])
         measured=journey.exercise(self.ctx(source=self.source))["measure"]
         self.assertEqual((2,0),(measured["prior_batches"],measured["usable"]))
+
+    def test_trial_prompt_distinguishes_real_links_from_replaced_inputs(self):
+        ctx=self.ctx(phase="b")
+        ctx["engine"]={"cli_routing_spec":{}}
+        with patch.dict(os.environ,{"APLIOT_AGENT_MODE":"auto"}),patch.object(gp,"_goal_model_text",return_value="") as send:
+            journey.exercise(ctx)
+        clean,sign=json.loads(send.call_args.args[-1])["tasks"]
+        self.assertEqual(["collect"],clean["fixture_ids"])
+        self.assertEqual(["clean"],sign["deps"])
+        self.assertEqual([],sign["fixture_ids"])
+        self.assertTrue(sign["manual_gate"])
+        self.assertEqual("pending",sign["recorded_status"])

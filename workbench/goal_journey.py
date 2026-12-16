@@ -49,7 +49,15 @@ messages. Use the user's language. Return exactly one JSON object
 {"steps":[{"id":"exact task id","input":"synthetic example","output":"simulated output",
 "check":"test and observed limitation","result":"ok|revise|unknown"}],
 "advice":"next action, what changes and what stays fixed"}. Include all requested ids once.
-No real-world counts. An ok verdict only means the synthetic handoff works."""
+The deps array is the complete direct dependency graph. fixture_ids is ONLY the subset
+outside the requested scope. An empty fixture_ids never means missing dependencies.
+recorded_status is the live task state, not a grant of permission, and must not be changed.
+Use a hypothetical manual decision to test the next step, never claim a real approval.
+Revise only for concrete method or handoff defects. A rejected negative example correctly
+filtered by the process is a successful test. Distinguish unverified resources from faults.
+measurements are aggregate checks on a real source file when supplied, not simulated results.
+Do not attribute them to other steps or infer that an external action occurred. Do not mention
+protocol keys or internal task identifiers in advice. An ok verdict is only a synthetic handoff."""
 
 MAX_SIZE = 8 * 1024 * 1024
 MAX_ROWS = 100000
@@ -82,7 +90,7 @@ def _plan(db, gid):
               "owner_member_id","owner_capability","owner_label","progress_plan","playbook")
     contract = [{k:n[k] for k in fields if k in n} for n in nodes]
     criteria = goal_canvas.unverified(json.loads(row["criteria_json"]))
-    key = [1,gid,row["line"],row["title"],row["brief"],row["scope"],row["autonomy"],
+    key = [2,gid,row["line"],row["title"],row["brief"],row["scope"],row["autonomy"],
            row["phases_json"],row["questions_json"],row["boundaries_json"],criteria,contract]
     return row,nodes,digest(json.dumps(key,sort_keys=True,ensure_ascii=False).encode())
 
@@ -239,7 +247,9 @@ def detail(db,gid):
 
 def _simulation(ctx, tasks, checks, replay):
     from . import goals_plans as gp
-    payload = pack(dict(tasks=tasks,preconditions=checks,measurements=replay))
+    exercise_tasks = [dict(task,fixture_ids=check["upstream"],manual_gate=check["manual"])
+                      for task,check in zip(tasks,checks)]
+    payload = pack(dict(tasks=exercise_tasks,measurements=replay))
     if os.getenv("APLIOT_AGENT_MODE")=="local":
         return {}
     raw = gp._goal_model_text(ctx,EXERCISE,payload)
@@ -352,6 +362,10 @@ def prepare(db, root, data):
         ready.add(node["id"])
         tasks.append({k:node.get(k) for k in ("id","phase_id","title","deps","body",
                                               "criteria","owner_type","risk","playbook")})
+        recorded = db.execute("""SELECT t.status FROM tasks t JOIN candidates c ON t.id=c.id
+                                WHERE t.id=? AND c.goal=? AND c.line=? AND t.line=?""",
+                              (node.get("task_id"),gid,row["line"],row["line"])).fetchone()
+        tasks[-1]["recorded_status"]=recorded[0] if recorded else node.get("status","pending")
         checks.append(dict(id=node["id"],phase=node.get("phase_id"),title=node["title"],
             upstream=[d for d in node.get("deps",[]) if d not in wanted],
             manual=node.get("owner_type")!="agent" or node.get("risk")=="external",
@@ -389,6 +403,7 @@ def exercise(ctx):
             _,tokens=_table(_read(ctx["root"],ctx["line"],old),old["name"],rule)
             seen.update(tokens)
         measured,_=_table(raw,file["name"],ctx["source"],seen)
+        measured["source_task"]=file["node"]
         measured["prior_batches"]=len(ctx["previous"])
         report.update(measure=measured,source=ctx["source"],filename=file["name"],
                       version=[file["sha256"],file["size"]],node=file["node"])
