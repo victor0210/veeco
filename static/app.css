@@ -51439,7 +51439,13 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-focus.stale small{color:var(--warn-ink)}
 .gchat-clear{cursor:pointer;font-size:17px;border:0;background:none;color:var(--ink-2);margin-left:auto;padding:1px 6px}
 .gchat .bgt-v4-user-msg .gchat-quoted{color:var(--ink-2);border-left:2px solid var(--ink-3);padding-left:8px;margin:1px 0 6px;font-size:12px}
-.gchat-work{width:fit-content;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.6;animation:gchatAppear .2s ease-out}
+.gchat-answers{display:grid;gap:14px;margin:3px 1px;line-height:1.55;text-align:start;white-space:normal;overflow-wrap:anywhere}
+.gchat-answers dt{color:var(--ink-2);font-size:13px}
+.gchat-answers dd{margin:3px 0 0;color:var(--ink);font-size:15px;font-weight:500}
+.gchat-work{display:grid;grid-template-columns:20px minmax(0,auto);justify-content:start;row-gap:2px;max-width:100%;width:fit-content;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.6;animation:gchatAppear .2s ease-out}
+.gchat-line{display:flex;align-items:baseline;gap:8px}
+.gchat-work small{grid-column:2/-1;color:var(--ink-3);font-size:12px;line-height:1.55}
+.gchat-work small:empty{display:none}
 .gchat-work time{color:var(--ink-3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gchat-work .a2ui-think-glyph{width:20px;height:20px;color:var(--ink-2);--a2ui-glyph-accent:var(--ink-3)}
 .gchat-more[aria-expanded=true]{background:var(--bg-hover);color:var(--ink)}

@@ -50,6 +50,8 @@ class DraftTest(unittest.TestCase):
         with self.store.read() as db:
             ctx=gp.read_goal_pm_chat_context(db,self.store.root,req)
         ctx["fast_provider_cfg"]={"model":"fixture"}
+        self.progress=[]
+        ctx['_progress']=self.progress.append
         self.payloads=[]
         def run(engine, prompt, user):
             data=json.loads(user)
@@ -82,11 +84,13 @@ class DraftTest(unittest.TestCase):
         self.turn(self.plan)
         review=self.goal["pm_feed"][-1]["design_review"]
         self.assertEqual(review["reviewed"],["last"])
+        self.assertEqual(self.progress[-1], dict(phase="review",count=1,reused=4,attempt=1))
         self.assertEqual(len(review["feasibility"]),5)
         self.assertEqual([n["id"] for n in self.payloads[1]["tasks"]],["last"])
         self.turn(self.plan)
         self.assertEqual(len(self.payloads),1)
         self.assertEqual(self.goal["pm_feed"][-1]["design_review"]["count"],0)
+        self.assertEqual([s["phase"] for s in self.progress], ["reply","dependencies"])
         self.nodes[3]["deps"]=["copy"]
         self.turn(self.plan)
         self.assertEqual(self.goal["pm_feed"][-1]["design_review"]["reviewed"],["join","last"])

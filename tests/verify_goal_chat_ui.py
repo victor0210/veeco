@@ -57,7 +57,9 @@ def verify():
                 expect(p.locator('#bgtCreateIntentInput,[data-blank]')).to_have_count(0)
                 p.evaluate("() => applyTheme('dark')")
                 from threading import Event
-                wait=Event()
+                wait, retest = Event(), Event()
+                polls=[]
+                p.on('request',lambda r:polls.append(r.post_data_json) if r.url.endswith('/pm-chat/progress') else None)
                 titles=['付费内容分析','相似客群与渠道','获取与清洗','建连与跟进','监控与复盘']
                 names=['提取前三付费场景','校准相似信号','采集 YouTube 候选','清洗与分级','人工审核名单与文案','按主体回收回复']
                 nodes=[dict(id='m'+str(i),phase_id='p'+str(k),title=name,
@@ -65,7 +67,6 @@ def verify():
                          owner_type='me' if i==4 else 'agent') for i,(name,k) in enumerate(zip(names,[0,1,2,2,3,4]))]
                 def delayed(ctx):
                     if ctx['action']=='draft_plan':
-                        wait.wait(16)
                         assert ctx["auto_review"]
                         tasks=[dict(n,playbook={"input":"候选","method":"人工抽查","output":"名单",
                              "test":"核对来源","resource":"创作者库","stop":"无授权"}) for n in nodes]
@@ -84,8 +85,14 @@ def verify():
                             phases=[dict(id="p"+str(i),title=x) for i,x in enumerate(titles)],
                             milestones=tasks,criteria=[dict(text="有效回复",verifier="原始回复",
                                                     anti_proxy="不计自动回复")],design_review=audit)
+                        def model(*args):
+                            if args[1] == goals_plans.design_review.RECHECK:
+                                retest.wait(16)
+                                return revised
+                            wait.wait(16)
+                            return json.dumps(first)
                         with patch.dict(os.environ,{"APLIOT_AGENT_MODE":"auto"}), patch.object(
-                                goals_plans,"_goal_model_text",side_effect=[json.dumps(first),revised]) as engine:
+                                goals_plans,"_goal_model_text",side_effect=model) as engine:
                             result=compute(dict(ctx,fast_provider_cfg={"model":"fixture"}))
                             assert engine.call_count==2
                             return result
@@ -109,10 +116,23 @@ def verify():
                 clock=p.locator('[data-bgt-elapsed]')
                 start=clock.inner_text()
                 p.wait_for_function("s=>document.querySelector('[data-bgt-elapsed]')?.innerText!==s",arg=start)
+                work=p.locator('.gchat-work')
+                expect(work).to_contain_text('正在拟定方案')
+                expect(work).to_contain_text('已读取目标')
+                assert set(polls[-1]) == {'request_id','watch_id','goal_id'}
+                query=polls[-1]
+                assert not p.evaluate("q=>api('/api/goal/pm-chat/progress',q).then(x=>x.phase)",dict(query,watch_id="stale"))
                 shot('pending')
+                work.screenshot(path=str(out/'progress-draft.png'))
                 wait.set()
+                expect(work).to_contain_text('正在复核修订后的方案')
+                expect(work).to_contain_text('本轮检查 6 项任务')
+                work.screenshot(path=str(out/'progress-review.png'))
+                retest.set()
                 expect(p.locator('.gchat-stage')).to_have_count(5)
                 expect(p.locator('.gchat-work')).to_have_count(0)
+                assert p.evaluate("q=>api('/api/goal/pm-chat/progress',q)",query)=={}
+                settled=len(polls)
                 expect(p.locator('.gchat-reply .gchat-map')).to_have_count(1)
                 expect(p.locator('#botTaskPanel #agentInput')).to_have_count(0)
                 expect(p.locator('.gchat-task')).to_have_count(6)
@@ -181,6 +201,7 @@ def verify():
                 expect(p.locator('.gchat-focus')).to_contain_text('清洗与分级')
                 expect(p.locator('#agentInput')).to_have_value('先排除已联系过的，再按主体去重。')
                 shot('quoted')
+                assert settled == len(polls)
                 p.reload()
                 expect(p.locator('.gchat-focus')).to_contain_text('清洗与分级')
                 expect(p.locator('#agentInput')).to_have_value('先排除已联系过的，再按主体去重。')

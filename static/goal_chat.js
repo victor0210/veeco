@@ -6,7 +6,7 @@ const GoalChat=(()=>{
   const t=(zh,en)=>globalThis.ApliotI18n?.getLocale()==='en'?en:zh;
   const icon='<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 5H4v6h4V5m0 6q0 3-3 4M16 5h-4v6h4V5m0 6q0 3-3 4"/></svg>';
   const isChat=s=>s.home&&s.section==='chat';
-  const busy=g=>botGoalsState.pmBusy&&botGoalsState.pmBusyGoalId===g.id;
+  const busy=g=>botGoalsState.pmBusy&&botGoalsState.pmBusyGoalId===g.id&&(!turn||turn.peer===activePeerId);
   const control=(act,key,body,cls='',args='')=>`<button type="button" data-cmd="botgoalcanvas" data-act="${act}" data-key="${h(key)}" class="${cls}" ${args}>${body}</button>`;
   const quoteLabel=q=>(q.kind==='group'?t('环节','Stage'):t('任务','Task'))+' · '+q.title;
   const quoted=q=>q?`<span class="gchat-quoted">${icon}${h(quoteLabel(q))}</span>`:'';
@@ -28,16 +28,95 @@ const GoalChat=(()=>{
     return `<div class="gchat-focus${stale?' stale':''}">${quoted(q)}${stale?`<small>${t('方案已更新，请重新引用','Plan changed. Select again.')}</small>`:''}
       ${control('unquote','', '×','gchat-clear',`aria-label="${t('取消引用','Remove reference')}"`)}</div>`;
   }
+  // The foreground conversation has one active turn. A retry gets its own watcher,
+  // independent of the id used to deduplicate the submitted message.
+  let turn=null;
+  function progressText({phase,count,reused,attempt}={}){
+    let hint='';
+    const labels={
+      prepare:t('正在整理专项信息','is preparing the context'),
+      draft:t('正在拟定方案','is drafting the plan'),
+      adjust:t('正在根据你的选择调整方案','is updating the plan with your choices'),
+      clarify:t('正在梳理待确认项','is identifying open decisions'),
+      image:t('正在查看图片','is reviewing your images'),
+      reply:t('正在处理你的消息','is preparing a reply'),
+      dependencies:t('正在核对任务依赖','is checking task dependencies'),
+      review:t('正在模拟检查','is checking the plan'),
+      retest:t('正在复核修订后的方案','is rechecking the revised plan'),
+      save:t('正在保存本轮结果','is saving this turn'),
+      sync:t('正在同步最新内容','is refreshing the conversation')
+    };
+    if(phase==='draft')hint=t('已读取目标 · 下一步核对任务依赖','Goal received. Task dependencies will be checked once the draft is ready.');
+    if(phase==='adjust')hint=t('已收到回答，本次仅更新草稿','Answers received. Updating the draft without starting tasks.');
+    if(phase==='offline')hint=t('暂时无法获取进度','Progress temporarily unavailable');
+    if((phase==='review'||phase==='retest')&&count>0){
+      hint=t(`本轮检查 ${count} 项任务`,`Checking ${count} task${count===1?'':'s'}`);
+      if(reused)hint+=t(` · 沿用 ${reused} 项结果`,` · Reusing ${reused} results`);
+      if(attempt>1)hint+=t(` · 第 ${attempt} 次追加检查`,` · Follow-up ${attempt}`);
+    }
+    return ['Vixi '+(labels[phase]||t('正在处理你的消息','is processing your message')),hint];
+  }
   function working(g){
-    const img=botGoalsState.pmPendingAttachments?.length;
-    const drafting=botGoalsState.draftingGoalId===g.id||!g.nodes?.length;
-    const text=img?t('Vixi 正在查看图片','Vixi is reviewing your images'):
-      drafting?t('Vixi 正在设计和检查方案','Vixi is drafting and checking the plan'):
-      t('Vixi 正在思考','Vixi is thinking');
+    const [label,hint]=progressText(turn?.goal===g.id?turn.status:undefined);
     const sec=Math.max(0,Math.floor((Date.now()-botGoalsState.pmBusySince)/1000));
-    return `<div class="gchat-work" role="status" data-bot-key="working:${botGoalsState.pmBusySince}">
+    return `<div class="gchat-work" role="status" data-working-goal="${h(g.id)}" data-bot-key="working:${botGoalsState.pmBusySince}">
       ${A2UI_LIVE_THINK_GLYPH}
-      <span>${text}</span><time data-bgt-elapsed aria-hidden="true">${sec}s</time></div>`;
+      <span class="gchat-line"><span class="gchat-current">${h(label)}</span><time data-bgt-elapsed aria-hidden="true">${sec}s</time></span>
+      <small>${h(hint)}</small></div>`;
+  }
+  async function send(payload,opts={}){
+    const {goal_id,request_id}=payload;
+    const peerId=activePeerId;
+    const watch_id=_bgtReqId();
+    const current=turn={goal:goal_id,peer:peerId};
+    const stale=()=>turn!==current||activePeerId!==peerId;
+    const controller=new AbortController();
+    let timer,misses=0;
+    function show(status){
+      if(stale()||!busy({id:goal_id}))return;
+      current.status=status;
+      const row=document.querySelector('.gchat-work');
+      if(row?.dataset.workingGoal!==goal_id)return;
+      const [label,hint]=progressText(status);
+      const stream=row.closest('.gchat-stream');
+      const name=row.querySelector('.gchat-current'),detail=row.querySelector('small');
+      if(!name||!detail||name.textContent===label&&detail.textContent===hint)return;
+      const pinned=stream&&stream.scrollHeight-stream.scrollTop-stream.clientHeight<40;
+      if(name.textContent!==label)name.textContent=label;
+      if(detail.textContent!==hint)detail.textContent=hint;
+      if(pinned)stream.scrollTop=stream.scrollHeight;
+    }
+    async function poll(){
+      if(turn!==current||controller.signal.aborted)return;
+      let status;
+      try{
+        status=await api('/api/goal/pm-chat/progress',{goal_id,request_id,watch_id},
+          {peerId,timeoutMs:3000,signal:controller.signal});
+      }catch{/* Progress loss must never retry or interrupt a submitted turn. */}
+      if(turn!==current||controller.signal.aborted)return;
+      if(status?.phase){misses=0;show(status)}
+      else if(++misses>=2)show({phase:'offline'});
+      timer=setTimeout(poll,misses>=2?3500:1100);
+    }
+    timer=setTimeout(poll,350);
+    try{
+      const result=await api('/api/goal/pm-chat',{...payload,watch_id},{timeoutMs:105000,...opts,peerId});
+      if(stale())return null;
+      show({phase:'sync'});
+      return result;
+    }catch(err){
+      if(stale())return null;
+      throw err;
+    }finally{
+      clearTimeout(timer);
+      controller.abort();
+      if(turn===current)turn=null;
+    }
+  }
+  function userBody(text,answers){
+    if(!answers?.length)return h(text||'');
+    return '<dl class="gchat-answers">'+answers.map(({question,answer})=>
+      `<div><dt>${h(question)}</dt><dd>${h(answer)}</dd></div>`).join('')+'</dl>';
   }
 
   // Topological columns, with empty routing slots for links that skip columns.
@@ -215,16 +294,16 @@ const GoalChat=(()=>{
     const prior=checks.get(g.id);
     if(prior)clearTimeout(prior.timer);
     const exec=_bgtResolveActiveExec();
-    const job={revision:g.revision};
+    const job={revision:g.revision,peer:activePeerId};
     checks.set(g.id,job);
     job.timer=setTimeout(async()=>{
       try{
-        if(_bgtGetGoal(g.id)?.revision!==job.revision)return;
+        if(activePeerId!==job.peer||_bgtGetGoal(g.id)?.revision!==job.revision)return;
         const result=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:job.revision,
           action:'review_changes',request_id:_bgtReqId(),locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
-        if(checks.get(g.id)===job&&result?.goal)_bgtStoreGoal(result.goal);
+        if(activePeerId===job.peer&&checks.get(g.id)===job&&result?.goal)_bgtStoreGoal(result.goal);
       }catch(err){
-        if(checks.get(g.id)===job&&_bgtGetGoal(g.id)?.revision===job.revision&&botGoalsState.activeGoalId===g.id)
+        if(activePeerId===job.peer&&checks.get(g.id)===job&&_bgtGetGoal(g.id)?.revision===job.revision&&botGoalsState.activeGoalId===g.id)
           toast(t('草稿已保存，本次复核未完成','Draft saved. Review incomplete.'));
       }finally{
         if(checks.get(g.id)===job){
@@ -336,7 +415,7 @@ const GoalChat=(()=>{
   async function decide(g,s,act,key,el){
     if(botGoalsState.pmBusy||g.status!=='planning')return;
     const entry=g.pm_feed.at(-1);
-    let selections,preview=t('提炼待确认项','Identify open decisions');
+    let selections,answers,preview=t('提炼待确认项','Identify open decisions');
     if(act!=='clarify'){
       if(!entry?.decisions||entry.id!==el.closest('[data-mid]')?.dataset.mid)return;
       const p=optionsFor(s,entry);
@@ -353,27 +432,29 @@ const GoalChat=(()=>{
       selections=p.selected.map((k,i)=>k===entry.decisions[i].options.length?{custom:(p.custom[i]||'').trim()}:k);
       const empty=selections.findIndex(v=>typeof v==='object'&&!v.custom);
       if(empty>=0){document.querySelector(`.gchat-decide [data-custom="${empty}"]`)?.focus();return}
-      preview=entry.decisions.map((q,i)=>q.question+' · '+(q.options[selections[i]]??selections[i].custom)).join('\n');
+      answers=entry.decisions.map((q,i)=>({question:q.question,answer:q.options[selections[i]]??selections[i].custom}));
+      preview=answers.map(q=>q.question+' · '+q.answer).join('\n');
     }
     const signature=JSON.stringify([g.revision,entry?.id,act,selections]);
     const request=s.decisionRetry?.signature===signature?s.decisionRetry.id:_bgtReqId();
     s.decisionRetry={signature,id:request};
     const exec=_bgtResolveActiveExec();
-    Object.assign(botGoalsState,{pmBusy:true,pmBusyGoalId:g.id,pmBusySince:Date.now(),pmPendingUserText:preview});
+    Object.assign(botGoalsState,{pmBusy:true,pmBusyGoalId:g.id,pmBusySince:Date.now(),pmPendingAnswers:answers,pmPendingUserText:preview});
     s.followChat=true;
     _bgtSyncElapsedTimer();
     render();
     try{
-      const res=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:g.revision,request_id:request,
+      const res=await send({...exec,goal_id:g.id,revision:g.revision,request_id:request,
         auto_review:!!selections,action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
-      if(res?.goal)_bgtStoreGoal(res.goal);
+      if(!res)return;
+      if(res.goal)_bgtStoreGoal(res.goal);
       if(res?.no_decisions)toast(t('暂无需要你决定的问题，可直接补充偏好。','No open decisions. You can still add preferences.'));
       s.picks=null;s.decisionRetry=null;
     }catch(err){
       toast(err.message);
       await loadBotGoalDetail(g.id,{silent:true});
     }finally{
-      Object.assign(botGoalsState,{pmBusy:false,pmBusyGoalId:'',pmBusySince:0,pmPendingUserText:''});
+      Object.assign(botGoalsState,{pmBusy:false,pmBusyGoalId:'',pmBusySince:0,pmPendingAnswers:null,pmPendingUserText:''});
       _bgtSyncElapsedTimer();render();
     }
   }
@@ -417,7 +498,7 @@ const GoalChat=(()=>{
     const attached=map?list.findLastIndex(e=>e.diagram?.version===map.version&&!e.diagram.proposal):-1;
     const legacy=attached<0&&map?.groups?.length&&!list.some(e=>e.diagram)?list.findLastIndex(e=>e.role==='vixi'&&e.kind==='action'&&!e.diagram):-1;
     const history=list.map((entry,i)=>{
-      if(entry.role==='user')return `<div class="bgt-v4-user-msg" data-bot-key="pm:${h(entry.id)}">${quoted(entry.quote)}${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length&&entry.image_only?'':h(entry.body)}</div>`;
+      if(entry.role==='user')return `<div class="bgt-v4-user-msg" data-bot-key="pm:${h(entry.id)}">${quoted(entry.quote)}${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length&&entry.image_only?'':userBody(entry.body,entry.answers)}</div>`;
       if(entry.id?.startsWith('pm_init_')&&(pending||list.length>1))return '';
       const compact=entry.diagram||entry.decisions||i===legacy||(map?.groups.length&&attached<0&&i===list.length-1&&g.status==='planning');
       return `<div class="gchat-reply" data-bot-key="pm:${h(entry.id)}">
@@ -431,7 +512,7 @@ const GoalChat=(()=>{
     const sent=pending&&!!(botGoalsState.pmPendingUserText||botGoalsState.pmPendingAttachments?.length);
     const draft=!map?.groups.length&&!pending&&g.status==='planning'?'<div class="gchat-suggest"><button type="button" class="bgt-btn-subtle" data-cmd="botgoaldraftplan" data-key="'+h(g.id)+'">'+t('请 Vixi 拟一版方案','Draft with Vixi')+'</button></div>':'';
     const extra=attached<0&&legacy<0?notes(g)+review(g,g.draft_review):'';
-    return history+fallback+extra+draft+actions(g,s)+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${h(botGoalsState.pmPendingUserText||'')}</div>`:'')+(pending?working(g):'');
+    return history+fallback+extra+draft+actions(g,s)+(sent?`<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${quoted(botGoalsState.pmQuote)}${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${userBody(botGoalsState.pmPendingUserText,botGoalsState.pmPendingAnswers)}</div>`:'')+(pending?working(g):'');
   }
   function center(g,s,toolbar){
     const content=feed(g,s);
@@ -483,5 +564,5 @@ const GoalChat=(()=>{
     render();
     document.getElementById('agentInput')?.focus({preventScroll:true});
   }
-  return {checkEdits,forget,layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
+  return {busy,send,userBody,checkEdits,forget,layout,curve,center,chip,sync,select,isChat,working,quoted,find,decide,panel,toggle,dock};
 })();

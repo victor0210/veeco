@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import dataclass, field
 
+from . import goal_chat_progress as live
 from . import goal_journey as journey
 from .store import pack
 
@@ -235,6 +236,8 @@ def run(ctx, plan, initial, invoke):
         result.update(state="simulated", feasibility=evidence_kept, corrected=[])
         return Review(baseline, {}, result, _checkpoint(signatures, evidence_kept,
                       {k:v["output"] for k,v in kept.items()}))
+    if nodes:
+        live.report(ctx, "review", count=len(nodes), reused=len(kept))
     questions = []
     first_issue = ""
     case = ""
@@ -258,6 +261,9 @@ def run(ctx, plan, initial, invoke):
                            strategy=plan.get("summary"), counterexample=case, original_issue=first_issue,
                            tasks=[{k: n.get(k) for k in ("id", "title", "deps", "body", "criteria",
                                                         "owner_type", "risk", "playbook", "progress_plan", "due")} for n in tasks])
+            if nodes:
+                live.report(ctx, "retest" if pending else "review", count=len(nodes),
+                            reused=len(kept), attempt=index)
             raw = invoke(ctx, RECHECK, pack(payload))
         if time.monotonic() >= ctx["_deadline"]:
             break

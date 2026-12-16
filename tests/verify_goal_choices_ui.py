@@ -65,8 +65,11 @@ def verify():
                 proposals=[dict(question='用什么数据找相似客户？',options=['近 7 天付费客户','CRM 成交客户','已获授权的名单'],reason='按近期付费客户去重，可减少历史偏差。'),
                     dict(question='首轮优先验证哪个渠道？',options=['YouTube','独立官网','两路并行'],reason='先验证有公开视频和商务入口的频道。'),
                     dict(question='首批核验多少个候选？',options=['20 个','50 个','100 个'],reason='先小范围核对匹配质量，再决定是否扩大。')]
+                from threading import Event
+                release=Event()
                 def planner(ctx):
                     if ctx["action"]=="answer_plan":
+                        release.wait(12)
                         return dict(operation="replace_plan",phases=phases,reply='已按你的选择调整。',milestones=[dict(n,title='核验 36 个独立官网') if i==2 else n for i,n in enumerate(nodes)])
                     if ctx["action"]=="clarify_plan":
                         choices=[dict(proposals[0],explicit=True),*proposals[1:]]
@@ -90,10 +93,27 @@ def verify():
                 expect(second.locator('.gchat-option').first).to_contain_text('推荐')
                 expect(second.locator('.picked')).to_be_focused()
                 p.locator(".gchat-field").nth(2).get_by_text("自定义",exact=True).click()
-                p.locator('[data-custom="2"]').fill("36 个")
+                p.locator('[data-custom="2"]').fill("36 个 · 先核对 <A>")
                 p.fill('#agentInput','保留待发内容')
                 p.locator('[data-act=answer]').click()
+                answers=p.locator('.gchat-answers')
+                def check_answers():
+                    expect(answers.locator('dt')).to_have_text([q['question'] for q in proposals])
+                    expect(answers.locator('dd')).to_have_text([proposals[0]['options'][0],proposals[1]['options'][1],'36 个 · 先核对 <A>'])
+                    assert answers.evaluate("""list=>{
+                      const rows=[...list.children];
+                      return rows.every((row,i)=>{
+                        const [q,a]=row.children;
+                        return q.getBoundingClientRect().bottom<=a.getBoundingClientRect().top &&
+                          getComputedStyle(q).color!==getComputedStyle(a).color &&
+                          (!i || row.getBoundingClientRect().top-rows[i-1].getBoundingClientRect().bottom>=10);
+                      }) && list.scrollWidth<=list.clientWidth+1;
+                    }""")
+                check_answers()
+                release.set()
                 expect(p.locator('.gchat-reply').last).to_contain_text('已按你的选择调整')
+                check_answers()
+                answers.locator('..').screenshot(path=str(out/'progress-answers.png'))
                 expect(p.locator('#agentInput')).to_have_value('保留待发内容')
                 assert '36 个' in pm.call_args.args[0]["text"] and '独立官网' in pm.call_args.args[0]["text"]
                 expect(p.locator('.gchat-decide')).to_have_count(0)
@@ -148,6 +168,8 @@ def verify():
                 expect(p.locator('.gchat-note')).to_have_attribute("title","跨周去重 · 只用公开资料")
                 p.reload()
                 expect(p.locator('.gchat-note')).to_have_count(1)
+                check_answers()
+                answers.locator('..').screenshot(path=str(out/'progress-answers-mobile.png'))
                 p.locator('.gchat-note button').click()
                 expect(p.locator('.gchat-note')).to_have_count(0)
                 expect(p.locator('.gchat-review summary')).to_contain_text('演练未完成')
@@ -156,6 +178,27 @@ def verify():
                 assert p.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
                 with store.read() as db:
                     assert db.execute('select count(*) from tasks').fetchone()[0]==0
+                # A response or error arriving after a host switch must not touch the new host.
+                assert p.evaluate("""async()=>{
+                  const original=api, peer=activePeerId;
+                  const g=_bgtGetGoal(botGoalsState.activeGoalId);
+                  const s=VeecoCanvas.state(g);
+                  const calls=[];
+                  try{
+                    for(const fail of [false,true]){
+                      activePeerId=peer;
+                      api=async path=>{
+                        calls.push(path);
+                        activePeerId="other";
+                        if(fail)throw new Error("stale response");
+                        return {goal:{...g,id:"foreign-goal"}};
+                      };
+                      await GoalChat.decide(g,s,"clarify");
+                    }
+                    return !_bgtGetGoal('foreign-goal') && !botGoalsState.pmBusy &&
+                      calls.length===2 && calls.every(path=>path==='/api/goal/pm-chat');
+                  }finally{activePeerId=peer;api=original}
+                }""")
                 assert not errors, errors
                 print('Goal decision UI PASS')
             except Exception:

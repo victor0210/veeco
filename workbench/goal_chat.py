@@ -171,7 +171,11 @@ def attach(db,goal,spec):
             goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
             goal["title"], goal["summary"], goal["due"], goal["design_notes"]):
         goal["draft_review"] = latest["report"]
-    by_id={e["id"]:e for e in goal.get("pm_feed",[])}
+    feed = goal.get("pm_feed", [])
+    by_id = {e["id"]: e for e in feed}
+    # Match the exact original question, even when either field contains the separator.
+    answers = {prev["id"]: user for prev, user in zip(feed, feed[1:])
+               if user.get("design_choice") and user["role"] == "user"}
     for mid,payload in db.execute("SELECT message,payload FROM goal_chat_parts WHERE goal=? AND line=?",
                                   (goal["id"],goal["line"])):
         if mid in by_id:
@@ -180,6 +184,14 @@ def attach(db,goal,spec):
             if entry["role"]=="user":
                 entry["quote"]=dict(data,current=data.get("version")==goal["chat_map"]["version"])
             else:
+                if mid in answers and data.get("decisions"):
+                    user = answers[mid]
+                    lines = user["body"].splitlines()
+                    questions = [q["question"] for q in data["decisions"]]
+                    if len(lines) == len(questions) and all(
+                            line.startswith(q + " · ") for q, line in zip(questions, lines)):
+                        user["answers"] = [dict(question=q, answer=line[len(q + " · "):])
+                                           for q, line in zip(questions, lines)]
                 report = data.pop("design_review", None)
                 if (report and spec["status"] == "planning" and data.get("version") == goal["chat_map"]["version"]
                         and report.pop("fingerprint", None) == goal_design_review.fingerprint(

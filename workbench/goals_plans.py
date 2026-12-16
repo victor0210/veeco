@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import goal_chat_progress as live
 from . import goal_design_review as design_review
 from . import a2ui, goal_canvas, goal_progress, goal_repeat, goal_journey, goal_chat, uploads, collab, line_context, providers, schedules, weekly_goals
 from .deepseek_bridge import call_deepseek_chat
@@ -5036,6 +5037,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     }
     if ctx_bundle.get("media"):
         from . import goal_image
+        live.report(ctx_bundle, "image")
         return goal_image.turn(ctx_bundle, ctx_payload)
     if detail.get("status") == "planning" and cur_plan["milestones"]:
         ctx_payload["待检查的缺项（按需补充，不代表未通过）"] = goal_journey.design_gaps(cur_plan)
@@ -5100,6 +5102,8 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
                 sys_prompt += design_review.INCREMENTAL
                 ctx_payload["上轮模拟输出（仅供交接，非真实数据）"] = prior
     user_ctx_str = pack(ctx_payload)
+    phase = {"answer_plan": "adjust", "clarify_plan": "clarify", "draft_plan": "draft"}.get(ctx_bundle.get("action"), "reply")
+    live.report(ctx_bundle, phase)
     raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
     parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
     if not parsed:
@@ -5157,6 +5161,7 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
     if isinstance(parsed.get("repeat_plan"),dict):
         out["repeat_plan"] = parsed["repeat_plan"]
     if op == "replace_plan":
+        live.report(ctx_bundle, "dependencies")
         _check_model_plan(raw_ms, parsed.get("phases"))
         out["phases"] = parsed.get("phases") if isinstance(parsed.get("phases"), list) else []
         out["milestones"] = raw_ms

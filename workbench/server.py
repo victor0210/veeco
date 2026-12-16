@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_auth, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, device_identity, ext_bridge,
-               feishu_kb, feishu_proxy, followup_hints, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, peers, platform_os, providers, relay_client, relay_push,
+               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, peers, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, session_scope, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
                work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -2679,6 +2679,7 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
 
 
 def handler(store, secure=False, *, local_desktop=False):
+    live_turns = goal_chat_progress.LiveTurns()
     _base_secure = bool(secure)
     _base_local_desktop = bool(local_desktop)
     bp_root = browser_pool.pool_root_for_store(store.root)
@@ -6264,16 +6265,25 @@ def handler(store, secure=False, *, local_desktop=False):
                     result = goal_journey.detail(db, trial["gid"])
                 self.reply(200, result, headers=headers)
                 return
+            if post and path == "/api/goal/pm-chat/progress":
+                with store.read() as db:
+                    session = self.session(db)
+                    row = db.execute("SELECT line FROM goals WHERE id=?", (str(data.get("goal_id") or ""),)).fetchone()
+                    progress = live_turns.read(session, row["line"], data) if row else {}
+                self.reply(200, progress, headers=headers)
+                return
             if post and path == "/api/goal/pm-chat":
                 with store.read() as db:
-                    self.session(db)
+                    session = self.session(db)
                     pm_ctx = goals_plans.read_goal_pm_chat_context(db, store.root, data)
-                pm_turn = goals_plans.compute_goal_pm_chat_turn(pm_ctx)
-                if pm_ctx["goal_detail"].get("canvas"):
-                    data = dict(data, revision=pm_ctx["read_revision"])
-                with store.tx() as db:
-                    self.session(db)
-                    pm_res = goals_plans.apply_goal_pm_chat_turn(db, data, pm_turn)
+                with live_turns.track(session, pm_ctx, data.get("watch_id")):
+                    pm_turn = goals_plans.compute_goal_pm_chat_turn(pm_ctx)
+                    if pm_ctx["goal_detail"].get("canvas"):
+                        data = dict(data, revision=pm_ctx["read_revision"])
+                    goal_chat_progress.report(pm_ctx, "save")
+                    with store.tx() as db:
+                        self.session(db)
+                        pm_res = goals_plans.apply_goal_pm_chat_turn(db, data, pm_turn)
                 if pm_res.get("mutated"):
                     line_routing.invalidate_cache()
                 if pm_res.get("dispatched_task_id"):

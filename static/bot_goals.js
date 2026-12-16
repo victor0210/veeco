@@ -33,6 +33,7 @@ const botGoalsState = {
   pmBusy: false,
   pmBusyGoalId: '',
   pmPendingUserText: '',
+  pmPendingAnswers: null,
   pmPendingAttachments: [],
   pmRetries: new Map(),
   pmBusySince: 0,
@@ -1400,7 +1401,7 @@ function renderBotGoalRightPanelHtml() {
     const pmFeed = Array.isArray(g?.pm_feed) ? g.pm_feed : [];
     const feedItemsHtml = pmFeed.map(entry => {
       if (entry.role === 'user') {
-        return `<div class="bgt-v4-user-msg" data-bot-key="pm:${_bgtEsc(entry.id)}">${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length && entry.image_only ? '' : _bgtEsc(entry.body)}</div>`;
+        return `<div class="bgt-v4-user-msg" data-bot-key="pm:${_bgtEsc(entry.id)}">${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length && entry.image_only ? '' : GoalChat.userBody(entry.body,entry.answers)}</div>`;
       }
       const kindLabel = entry.kind === 'briefing'
         ? 'Vixi 自动简报'
@@ -1411,18 +1412,11 @@ function renderBotGoalRightPanelHtml() {
       </div>`;
     }).join('');
 
-    const showPendingTurn = Boolean(botGoalsState.pmBusy && (!botGoalsState.pmBusyGoalId || botGoalsState.pmBusyGoalId === g?.id));
+    const showPendingTurn = g && GoalChat.busy(g);
     const pendingUserHtml = (showPendingTurn && (botGoalsState.pmPendingUserText || botGoalsState.pmPendingAttachments?.length))
-      ? `<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${_bgtEsc(botGoalsState.pmPendingUserText)}</div>`
+      ? `<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${GoalChat.userBody(botGoalsState.pmPendingUserText,botGoalsState.pmPendingAnswers)}</div>`
       : '';
-    const elapsedSec = botGoalsState.pmBusySince ? Math.max(1, Math.round((Date.now() - botGoalsState.pmBusySince) / 1000)) : 1;
-    const thinkingHtml = showPendingTurn
-      ? `<div class="bgt-v4-thinking" data-bot-key="pm:thinking">
-          <span class="bgt-thinking-dot" aria-hidden="true"></span>
-          <span>${botGoalsState.draftingGoalId === g?.id ? 'Vixi 正在结合讨论整理方案草稿…' : 'Vixi 正在思考并同步计划…'}</span>
-          <span class="bgt-thinking-elapsed" data-bgt-elapsed>${elapsedSec}s</span>
-        </div>`
-      : '';
+    const thinkingHtml = showPendingTurn ? GoalChat.working(g) : '';
 
     bodyHtml = `<div class="bgt-rp-stream" id="bgtRpFeedView">
       ${g?.canvas ? "" : reviewCardHtml}
@@ -2500,7 +2494,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     _bgtSyncElapsedTimer();
     if (typeof render === 'function') render();
     try {
-      const res = await api('/api/goal/pm-chat', {
+      const res = await GoalChat.send({
         goal_id: gid, auto_review: true,
         action: 'draft_plan',
         text: '请结合目前讨论和目标意图，先梳理一版结构化阶段与节点方案，并补齐可核验的验收标准。',
@@ -2508,7 +2502,8 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
         request_id: _bgtReqId(),
         ...exec,
       });
-      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (!res) return true;
+      if (res.goal) _bgtStoreGoal(res.goal);
       if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
       if(res?.mutated&&botGoalsState.activeGoalId===gid&&VeecoCanvas.viewing(g)&&VeecoCanvas.state(g).home){
         botGoalsState.rpTab='guide';
@@ -2638,7 +2633,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       if (sc && botGoalsState.activeGoalId===gid && !sc.classList.contains('gchat-stream')) sc.scrollTop = sc.scrollHeight;
     }, 20);
     try {
-      const res = await api('/api/goal/pm-chat', {
+      const res = await GoalChat.send({
         goal_id: gid, auto_review: true,
         ...(first ? {action:'draft_plan'} : {}),
         text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
@@ -2647,6 +2642,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
         request_id: requestId,
         ...exec,
       }, {timeoutMs: 105000});
+      if(!res)return true;
       delivered = true;
       botGoalsState.pmRetries.delete(gid);
       if (res?.goal) _bgtStoreGoal(res.goal);
