@@ -7,7 +7,7 @@ const GoalJourney=(()=>{
     `<button type="button" data-cmd="botgoalcanvas" data-act="journey" data-j="${name}" data-key="${h(key)}" class="${cls}" ${disabled?'disabled':''}>${text}</button>`;
   const primary=(a,t,k='',off=false)=>action(a,t,k,'bgt-btn-primary',off);
   const link=(a,t,k='')=>action(a,t,k,'bgt-btn-text');
-  const mainTabs=()=>[['overview',tr('业务流程','Workflow')],['detail',tr('环节方案','Approach')],['ledger',tr('业务数据','Results')],['events',tr('动态','Activity')]];
+  const mainTabs=()=>[['chat',tr('对话','Chat')],['overview',tr('业务流程','Workflow')],['detail',tr('环节方案','Approach')],['ledger',tr('业务数据','Results')],['events',tr('动态','Activity')]];
   const props=list=>'<dl>'+list.filter(x=>x[1]).map(([a,b])=>'<div><dt>'+h(a)+'</dt><dd>'+h(b)+'</dd></div>').join('')+'</dl>';
   const date=epoch=>new Date(epoch*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
   const info=(name,desc,end='')=>`<div class="gj-line"><div><b>${h(name)}</b><small>${h(desc||'')}</small></div>${end}</div>`;
@@ -102,6 +102,11 @@ const GoalJourney=(()=>{
     const tab=s.section||'overview',n=nodes.find(x=>x.id===s.task)||priority(g,status);
     const where=map.get(s.focus)||all.find(a=>a.tasks.includes(n))||all[0];
     const title=g.brief||g.summary||g.title, r=latest(g);
+    const tabs=`<div class="gj-tabs">${mainTabs().map(([id,t])=>action('section',t,id,'gj-tab '+(tab===id||tab==='trial'&&id==='overview'?'selected':''))).join('')}</div>`;
+    if(GoalChat.isChat(s)){
+      const toolbar=`<div class="gc-mobile">${back}${nodes.length?mobile+actions:''}</div>`;
+      return GoalChat.center(g,s,toolbar,tabs);
+    }
     const flow=all.map((a,i)=>{
       const done=a.tasks.filter(x=>status(g,x)==='done').length;
       const state=['need','paused','running'].find(k=>a.tasks.some(x=>status(g,x)===k));
@@ -132,12 +137,12 @@ const GoalJourney=(()=>{
       <div class="gj-scroll" data-scroll-scope="journey-${h(g.id)}-${h(tab)}">
       <div class="gj-head"><small>${tr('专项','Goal')} · ${h(g.line_name||'')}</small>${GoalReporting.rollup(nodes)}</div>
       <h2>${h(g.title)}</h2><p class="gj-lead">${h(title===g.title?'':title)}</p>
-      <div class="gj-tabs">${mainTabs().map(([id,t])=>action('section',t,id,'gj-tab '+(tab===id||tab==='trial'&&id==='overview'?'selected':''))).join('')}</div>
+      ${tabs}
       ${!['ledger','events'].includes(tab)&&flow?'<div class="gj-flow">'+flow+'</div>':''}
       ${content}</div></div>`;
   }
 
-  function advice(g,s,status,button,native){
+  function advice(g,s,status,button,native,approvals){
     const r=latest(g), n=priority(g,status), draft=g.status==='planning';
     const hot=(g.nodes||[]).filter(t=>status(g,t)==='need'||status(g,t)==='paused');
     const busy=botGoalsState.pmBusyGoalId===g.id&&botGoalsState.pmBusy;
@@ -200,7 +205,7 @@ const GoalJourney=(()=>{
     }
     if(fresh&&!trialMode)actions+=link('result',tr('最近试跑 · ','Trial · ')+label(r.status));
     if(r&&!fresh)more+=note(tr('旧结论已失效','Trial stale'),tr('方案或证据版本已变化，请按当前内容重测。','Plan or evidence changed. Retest.'),true);
-    return `<div class="bgt-rp-stream gj-side" data-scroll-scope="gj-side-${h(g.id)}"><small>${tr('Vixi 的建议','Vixi suggests')}</small>
+    return `<div class="bgt-rp-stream gj-side" data-scroll-scope="gj-side-${h(g.id)}">${approvals}<small>${tr('Vixi 的建议','Vixi suggests')}</small>
       <h3>${h(title)}</h3><p>${h(desc)}</p>${more}<div class="gj-actions">${actions}</div>
       ${g.repeat?.error?note(tr('周期暂停','Cycle paused'),g.repeat.error,true):''}
       ${g.nodes.length?'<div class="gj-bottom">'+GoalReporting.repeatButton(g)+link('goal',tr('查看原始目标','Original goal'))+'</div>':''}
@@ -244,7 +249,7 @@ const GoalJourney=(()=>{
     const act=el.dataset.j;
     if(act==='open'){s.view=true;s.home=true;s.section='overview';botGoalsState.rpTab='guide'}
     if(act==='canvas'){s.view=true;s.home=false;s.auto=true;botGoalsState.rpTab=g.status==='planning'?'feed':'tasks'}
-    if(act==='section'){s.section=key;if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
+    if(act==='section'){s.section=key;if(key==='chat')botState.mobileRailOpen=false;if(key==='overview'){s.task='';s.focus=''}botGoalsState.rpTab='guide'}
     if(act==='phase'||act==='node'){
       s.section='detail';
       if(act==='phase'){s.focus=key;s.task=map.get(key)?.tasks[0]?.id||''}
@@ -320,7 +325,9 @@ const GoalJourney=(()=>{
     if(act==='result'){s.section='trial';botGoalsState.rpTab='guide'}
     if(act==='discuss'||act==='revise'){
       if(key)s.task=key;
-      botGoalsState.rpTab='feed';botState.mobileRailOpen=true;render();
+      const target=key&&GoalChat.find(g.chat_map,'task',key);
+      s.quote=target?{id:key,kind:'task',version:g.chat_map.version,title:target.title}:null;
+      s.section='chat';botGoalsState.rpTab='guide';botState.mobileRailOpen=false;render();
       const input=document.querySelector('#agentForm[data-goal-id] #agentInput');
       if(act==='revise'&&input&&!input.value.trim()){
         input.value=g.status==='planning'?tr('根据最近的试跑结果修订受影响的环节，保持其他环节与授权边界，说明改动和复测标准。','Revise affected steps from the latest trial, preserving permissions. Explain changes and retest criteria.'):tr('分析最近试跑对当前批次的影响，先提出修正建议，不改计划、不派工。','Discuss the impact of the last trial. Do not change the plan or dispatch work.');

@@ -69,6 +69,8 @@ def verify():
                 gid=g["id"]
                 p.evaluate("() => applyTheme('dark')")
                 p.evaluate('(gid)=>openBotGoalTree(gid)',gid)
+                expect(p.locator('.gchat-stage')).to_have_count(5)
+                p.locator('[data-j=section][data-key=overview]').click()
                 expect(p.locator('.gj-phase')).to_have_count(5)
                 expect(p.locator('.gj-side')).to_be_visible()
                 shot('journey-plan')

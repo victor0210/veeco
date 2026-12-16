@@ -298,7 +298,7 @@ function goalReloadView() {
   const tree = document.getElementById('bgtTreeViewport');
   const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
   return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
-    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g), home:v.home, section:v.section,
+    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g), home:v.home, section:v.section, chatVersion:1, quote:v.quote,
     viewport:{layout:"chains",mode:v.mode,lane:v.lane,x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
 }
 
@@ -326,7 +326,12 @@ async function restoreGoalReloadView(saved) {
   const v = VeecoCanvas.state(g);
   v.view = canvas;
   v.home = canvas && saved.home===true;
-  if (['overview','detail','ledger','events','trial'].includes(saved.section)) v.section=saved.section;
+  if (['chat','overview','detail','ledger','events','trial'].includes(saved.section)) v.section=saved.section;
+  if(v.home&&!saved.chatVersion&&v.section==='overview')v.section='chat';
+  if(v.home&&saved.quote){
+    const q=saved.quote,target=GoalChat.find(g.chat_map,q.kind,q.id);
+    v.quote=target&&g.chat_map.version===q.version?{id:q.id,kind:q.kind,title:target.title,version:q.version}:null;
+  }
   if (canvas) {
     const pos = saved.viewport;
     if(['full','overview'].includes(pos?.mode))v.mode=pos.mode;
@@ -357,6 +362,7 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
   botGoalsState.rpTab = rpTab === 'node' ? 'node' : 'feed';
   if (g && VeecoCanvas.viewing(g)) {
     const view = VeecoCanvas.state(g);
+    if(view.home&&!nodeId)view.section='chat';
     view.task = nodeId; view.focus = ''; view.from = ''; view.filter = 'all';
     botGoalsState.rpTab = view.home && !nodeId ? 'guide' : g.status === 'planning' ? 'feed' : 'tasks';
   }
@@ -1275,7 +1281,9 @@ function _bgtComposer(g, chips) {
     isBot: true, variant: 'pill', composerMode: 'goal', goalId: g.id,
     targetLine: g.line, draftScope: 'bot:goal:' + g.id, botExecKey: 'goal:' + g.id,
     sending: botGoalsState.pmBusy, aboveFocusChipHtml: chips,
-    inputPlaceholder: VeecoCanvas.lang('和 Vixi 讨论，或发流程图生成草稿…','Discuss with Vixi or send a workflow image…'),
+    inputPlaceholder: VeecoCanvas.state(g).quote
+      ?VeecoCanvas.lang('想怎样调整这一步？','What should change here?')
+      :VeecoCanvas.lang('和 Vixi 讨论，或发流程图生成草稿…','Discuss with Vixi or send a workflow image…'),
   });
   return `<div class="bgt-rp-composer bot-v4-composer-dock" data-bot-key="goal-chat:${_bgtEsc(g.id)}"><div class="composer-inner">${form}</div></div>`;
 }
@@ -1352,7 +1360,7 @@ function renderBotGoalRightPanelHtml() {
   </div>`;
 
   // TAB 1: Borderless Vixi Stream (AT MOST 1 bordered approval card expanded!)
-  let bodyHtml = '';
+  let bodyHtml = '', approvalHtml = '';
   if (rpTab === 'feed') {
     let reviewCardHtml = '';
     if (g && g.status === 'review') {
@@ -1379,7 +1387,6 @@ function renderBotGoalRightPanelHtml() {
         </div>
       </div><div class="bgt-v4-divider"></div>`;
     }
-    let approvalHtml = '';
     if (pendingApprovals.length > 0) {
       const shownList = botGoalsState.approvalsExpanded ? pendingApprovals : pendingApprovals.slice(0, 1);
       const hiddenCnt = pendingApprovals.length - shownList.length;
@@ -1655,7 +1662,7 @@ function renderBotGoalRightPanelHtml() {
     }
   }
 
-  if (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g)) return VeecoCanvas.panel(g, bodyHtml, railCls);
+  if (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g)) return VeecoCanvas.panel(g, bodyHtml, railCls, approvalHtml);
   // Keep the draft composer clear once a plan exists.
   const isPlanningGoal = g?.status === 'planning';
   const hasNodesInGoal = Array.isArray(g?.nodes) && g.nodes.length > 0;
@@ -2544,6 +2551,9 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     botGoalsState.draftingGoalId = gid;
     botGoalsState.pmPendingUserText = '请结合目前讨论帮我整理一版计划方案与验收标准';
     botGoalsState.pmBusySince = Date.now();
+    if(VeecoCanvas.viewing(g)&&VeecoCanvas.state(g).home){
+      VeecoCanvas.state(g).section='chat';botState.mobileRailOpen=false;
+    }
     botGoalsState.rpTab = 'feed';
     _bgtSyncElapsedTimer();
     if (typeof render === 'function') render();
@@ -2559,7 +2569,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       if (res?.goal) _bgtStoreGoal(res.goal);
       if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
       if(res?.mutated&&botGoalsState.activeGoalId===gid&&VeecoCanvas.viewing(g)&&VeecoCanvas.state(g).home){
-        botGoalsState.rpTab='guide';VeecoCanvas.state(g).section='overview';
+        botGoalsState.rpTab='guide';
       }
       if (typeof toast === 'function') toast(res?.mutated ? '已生成计划方案草案，可继续修改或定稿启动' : 'Vixi 已整理回复');
     } catch (err) {
@@ -2574,7 +2584,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       if (typeof render === 'function') render();
       setTimeout(() => {
         const sc = document.getElementById('bgtRpFeedView');
-        if (sc) sc.scrollTop = sc.scrollHeight;
+        if (sc && botGoalsState.activeGoalId===gid && !sc.classList.contains('gchat-stream')) sc.scrollTop = sc.scrollHeight;
       }, 20);
     }
     return true;
@@ -2646,7 +2656,16 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     const wasNode = botGoalsState.rpTab==='node';
     const draft = inp.value;
     const ids = attachments.map(a=>a.id);
-    const signature = JSON.stringify([text,ids]);
+    const v=VeecoCanvas.state(g);
+    const canvas=VeecoCanvas.viewing(g);
+    const quote=canvas?v.quote:null;
+    if(quote&&quote.version!==g.chat_map?.version){
+      toast(VeecoCanvas.lang('方案已更新，请重新引用','The plan changed. Select the step again.'));return true;
+    }
+    const focus=quote?{focus_id:quote.id,focus_kind:quote.kind,focus_version:quote.version}:
+      canvas&&!v.home?{focus_id:v.task||v.focus,focus_kind:v.task?'task':'group'}:
+      !canvas&&wasNode&&botGoalsState.selectedNodeId?{focus_id:botGoalsState.selectedNodeId,focus_kind:'task'}:{};
+    const signature = JSON.stringify([text,ids,focus]);
     const retry = botGoalsState.pmRetries.get(gid);
     const requestId = retry?.signature === signature ? retry.requestId : _bgtReqId();
     const first = firstTurn || (retry?.signature === signature && retry.first);
@@ -2656,6 +2675,9 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     botGoalsState.pmBusyGoalId = gid;
     botGoalsState.pmPendingUserText = text;
     botGoalsState.pmPendingAttachments = attachments;
+    botGoalsState.pmQuote=quote;
+    if(quote)v.quote=null;
+    if(canvas&&v.home){v.section='chat';v.followChat=true;botState.mobileRailOpen=false;}
     botGoalsState.pmBusySince = Date.now();
     clearAgentScopeDraft(scope);
     clearComposerAttachments('agent',scope);
@@ -2668,14 +2690,14 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     if (typeof render === 'function') render();
     setTimeout(() => {
       const sc = document.getElementById('bgtRpFeedView');
-      if (sc) sc.scrollTop = sc.scrollHeight;
+      if (sc && botGoalsState.activeGoalId===gid && !sc.classList.contains('gchat-stream')) sc.scrollTop = sc.scrollHeight;
     }, 20);
     try {
       const res = await api('/api/goal/pm-chat', {
         goal_id: gid,
         ...(first ? {action:'draft_plan'} : {}),
         text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
-        ...(VeecoCanvas.viewing(g) ? {focus_id: VeecoCanvas.state(g).task || VeecoCanvas.state(g).focus, focus_kind: VeecoCanvas.state(g).task ? 'task' : 'group'} : botGoalsState.selectedNodeId&&wasNode ? {focus_id:botGoalsState.selectedNodeId,focus_kind:'task'} : {}),
+        ...focus,
         revision: g?.revision,
         request_id: requestId,
         ...exec,
@@ -2694,7 +2716,8 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
         toast(VeecoCanvas.lang('已发送，刷新专项失败','Message sent. Could not refresh the goal.'));
         return true;
       }
-      if (ids.length || first) botGoalsState.pmRetries.set(gid,{signature,requestId,first});
+      if(quote&&!v.quote)v.quote=quote;
+      botGoalsState.pmRetries.set(gid,{signature,requestId,first});
       const restored = [draft,loadAgentScopeDraft(scope)].filter(Boolean).join('\n');
       saveAgentScopeDraft(scope,restored);
       for (const att of attachments) addComposerAttachment('agent',att,scope,g.line);
@@ -2713,12 +2736,13 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       botGoalsState.draftingGoalId = '';
       botGoalsState.pmPendingUserText = '';
       botGoalsState.pmPendingAttachments = [];
+      botGoalsState.pmQuote=null;
       botGoalsState.pmBusySince = 0;
       _bgtSyncElapsedTimer();
       if (typeof render === 'function') render();
       setTimeout(() => {
         const sc = document.getElementById('bgtRpFeedView');
-        if (sc) sc.scrollTop = sc.scrollHeight;
+        if (sc && botGoalsState.activeGoalId===gid && !sc.classList.contains('gchat-stream')) sc.scrollTop = sc.scrollHeight;
       }, 20);
     }
     return true;

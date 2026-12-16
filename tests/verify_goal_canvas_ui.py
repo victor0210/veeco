@@ -101,10 +101,10 @@ def verify():
                 p.fill('#agentInput','先和我讨论多路核验计划，不要外发。')
                 shot('create')
                 p.locator('#agentInput').press('Enter')
-                expect(p.locator('.gj-phase').first).to_be_visible()
+                expect(p.locator('.gchat-stage').first).to_be_visible()
                 assert pm.call_args.args[0]['text']=='先和我讨论多路核验计划，不要外发。'
                 expect(p.locator('.bgt-v4-user-msg').last).to_contain_text('先和我讨论多路核验计划，不要外发。')
-                p.locator('[data-j=canvas]:visible').first.click()
+                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
                 expect(p.locator('.gc-card')).to_have_count(6)
                 expect(p.locator('path.gc-hit')).to_have_count(5)
                 with store.read() as db:
@@ -483,8 +483,8 @@ def verify():
                     p.wait_for_function("()=>window.dropped && !botGoalsState.pmBusy")
                     expect(p.locator('.composer-att-item')).to_have_count(1)
                     p.locator('#agentSend').click()
-                    expect(p.locator('.gj-phase').first).to_be_visible()
-                    p.locator('[data-j=canvas]:visible').first.click()
+                    expect(p.locator('.gchat-stage').first).to_be_visible()
+                    p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
                     expect(p.locator('.gc-card')).to_have_count(4)
                     assert call.call_count==1
                 expect(p.locator('path.gc-hit')).to_have_count(4)

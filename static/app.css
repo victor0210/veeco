@@ -51469,3 +51469,87 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gj-source input{width:100%}.gj-confirm button{margin:6px 6px 0 0}
 @container (max-width:720px){.gj-split{grid-template-columns:1fr}.gj-flow{gap:10px}.gj-phase{flex-basis:124px}.gj-phase:not(:last-child)::after{display:none}.gj-split .gj-task{display:inline-block;width:auto;max-width:100%}}
 @container (max-width:480px){.gj-stats{grid-template-columns:1fr 1fr}.gj-flow{padding:14px 0}.gj-scroll h2{font-size:18px}.gj-tabs{gap:14px}.gj-phase{flex-basis:140px}.gj-overrow{padding:9px 2px}.gj-head .gr-meter{display:none}}
+
+/* Goal discussion is the main conversation. The side panel holds decisions only. */
+.gchat{--chat-width:830px;--chat-pad:clamp(18px,3.2vw,56px);min-height:0;overflow:hidden}
+.gchat .gj-tabs{padding:0 var(--chat-pad);flex-shrink:0;gap:24px}
+.gchat .gj-tab{padding:12px 0}
+.gchat-stream{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;scrollbar-width:thin;display:flex;flex-direction:column}
+.gchat-thread,.gchat .bgt-rp-composer.bot-v4-composer-dock{box-sizing:border-box;flex:none;width:100%;max-width:calc(var(--chat-width) + 2 * var(--chat-pad));margin-inline:auto;padding-inline:var(--chat-pad)}
+.gchat-thread{display:flex;flex-direction:column;gap:23px;padding-top:28px;padding-bottom:26px;min-width:0}
+.gchat .bgt-rp-composer.bot-v4-composer-dock{position:relative;inset:auto;margin-top:0;padding-top:5px;padding-bottom:20px;background:transparent;border:0}
+.gchat .bgt-rp-composer .composer-inner,.gchat .bgt-rp-composer .composer-shell{max-width:none;width:100%;margin:0;padding:0}
+.gchat .bgt-rp-composer .bot-pill-box{max-width:none;width:100%}
+.gchat .bgt-rp-composer .bot-pill-box #agentInput{font-size:15px;max-height:24dvh}
+.gchat .bgt-v4-user-msg{max-width:82%;width:fit-content;align-self:flex-end;padding:10px 15px;background:var(--bg-subtle);border-radius:17px;color:var(--ink);font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.72;margin:0}
+.gchat-reply{min-width:0;color:var(--ink);overflow-wrap:anywhere}
+.gchat-author{display:flex;align-items:baseline;gap:9px;font-size:13px;font-weight:600;margin-bottom:7px}
+.gchat-author small,.gchat-old summary{font-size:12px;color:var(--ink-3);font-weight:400}
+.gchat-old{margin-top:14px;font-size:13px;color:var(--ink-2)}
+.gchat-old summary{cursor:pointer}
+#bgtRpFeedView.gchat-stream .bgt-rich{font-size:15px;color:var(--ink);line-height:1.8}
+.gchat-map{container-type:inline-size;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);margin-top:12px;padding:10px 13px;min-width:0;overflow:hidden}
+.gchat-caption,.gchat-foot,.gchat-focus,.gchat-quoted,.gchat-work,.gchat-foot>span{display:flex;align-items:center;gap:8px}
+.gchat-caption,.gchat-foot{color:var(--ink-3);font-size:12px}
+.gchat-caption strong{font-size:13px;font-weight:600;color:var(--ink)}.gchat-caption button{margin-left:auto}
+.gchat-track{overflow-x:auto;scrollbar-width:thin;max-width:100%}
+.gchat-columns{display:flex;position:relative;min-width:100%;width:max-content}
+.gchat-columns>svg{position:absolute;width:100%;height:34px;top:0;left:0;pointer-events:none}
+.gchat-columns>svg path{stroke:var(--ink-3);fill:none;vector-effect:non-scaling-stroke;stroke-width:1.2;stroke-linejoin:round;stroke-linecap:round}
+.gchat-column{flex:1 0 125px;width:125px;min-width:0;padding:0 3px}
+.gchat-stage,.gchat-task,.gchat-more{cursor:pointer;border:0;background:none;position:relative;line-height:1.45;font:inherit;color:var(--ink);border-radius:6px}
+.gchat-stage{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;width:100%;padding:0 0 5px;gap:3px 5px;font-size:13px}
+.gchat-stage b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:calc(100% - 35px)}
+.gchat-num{display:grid;place-items:center;box-sizing:border-box;width:22px;height:22px;flex:0 0 22px;margin:11px calc(50% - 11px) 0;border-radius:50%;font-size:12px;font-weight:550;background:var(--bg-card);color:var(--ink-2);border:1px solid var(--border-strong);transition:color .15s,background .15s}
+.gchat-stage.chosen,.gchat-task.chosen,.gchat-stage:hover,.gchat-task:hover{color:var(--accent)}
+.gchat-stage.chosen .gchat-num,.gchat-stage:hover .gchat-num{background:var(--accent);color:white;border-color:var(--accent)}
+.gchat-count,.gchat-inputs{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.gchat-inputs{display:none}.gchat-count{line-height:16px;min-width:16px;padding:0 3px;background:var(--bg-subtle);border-radius:4px}
+.gchat-tasks{display:grid;gap:2px;max-height:180px;overflow:auto;scrollbar-width:thin}
+.gchat-task,.gchat-more{width:100%;min-width:0;text-align:left;display:flex;align-items:center;gap:5px;padding:4px 6px;font-size:12px;line-height:1.5;color:var(--ink-2)}
+.gchat-name,.gchat-parent{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gchat-sign{color:var(--ink-3);flex-shrink:0;font-weight:650}
+.gchat-done .gchat-sign{color:var(--ok-ink)}.gchat-paused .gchat-sign,.gchat-blocked .gchat-sign,.gchat-review .gchat-sign{color:var(--warn-ink)}
+.gchat-task.chosen,.gchat-task:hover,.gchat-more:hover{background:var(--accent-soft);color:var(--accent)}
+.gchat-more{color:var(--ink-3);padding-left:14px}
+.gchat-foot{margin-top:7px;border-top:1px solid var(--border);padding-top:7px;min-height:22px}
+.gchat-quoted svg{flex-shrink:0}
+@container (max-width:580px){
+ .gchat-columns{display:block;width:auto}
+ .gchat-columns>svg{display:none}
+ .gchat-column{width:100%;display:grid;grid-template-columns:minmax(0,43%) minmax(0,1fr);align-items:center;gap:6px;border-top:1px solid var(--border);padding:3px 0}
+ .gchat-stage{justify-content:flex-start;text-align:left;min-height:35px;padding:0;flex-wrap:nowrap}
+ .gchat-stage b{flex:1;min-width:0;max-width:none;white-space:normal;overflow-wrap:anywhere;font-size:12px}
+ .gchat-num{margin:0;flex-basis:19px;width:19px;height:19px;font-size:11px}
+ .gchat-count{display:none}
+ .gchat-inputs{display:block;font-size:10px}
+ .gchat-task,.gchat-more{padding-block:6px;min-height:30px}
+ .gchat-caption{padding-bottom:6px}
+ .gchat-caption strong{white-space:nowrap}
+}
+.gchat-focus{background:var(--accent-soft);padding:6px 9px;margin-bottom:6px;border-radius:9px;max-width:100%;min-width:0;animation:gchatAppear .15s ease-out}
+.gchat-quoted{font-size:13px;color:var(--accent);min-width:0;overflow-wrap:anywhere}
+.gchat-focus.stale small{color:var(--warn-ink)}
+.gchat-clear{cursor:pointer;font-size:17px;border:0;background:none;color:var(--ink-2);margin-left:auto;padding:1px 6px}
+.gchat .bgt-v4-user-msg .gchat-quoted{color:var(--ink-2);border-left:2px solid var(--ink-3);padding-left:8px;margin:1px 0 6px;font-size:12px}
+.gchat-work{width:fit-content;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.6;animation:gchatAppear .2s ease-out}
+.gchat-work time{color:var(--ink-3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gchat-wave{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 2px}
+.gchat-wave i{width:3px;height:16px;border-radius:4px;background:var(--accent);animation:gchatWave 1.05s ease-in-out infinite}
+.gchat-wave i:nth-child(2){animation-delay:-.86s}.gchat-wave i:nth-child(3){animation-delay:-.72s}.gchat-wave i:nth-child(4){animation-delay:-.58s}
+@keyframes gchatWave{0%,70%,100%{opacity:.55;transform:scaleY(.29)}35%{opacity:1;transform:scaleY(1.02)}}
+@keyframes gchatAppear{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@keyframes gchatGlow{from{background-position:100% 0}to{background-position:-100% 0}}
+@supports (background-clip:text){.gchat-glint{background:linear-gradient(100deg,var(--ink-2) 42%,var(--accent) 50%,var(--ink-2) 58%) 0 0/235% 100%;background-clip:text;color:transparent;animation:gchatGlow 2.6s linear infinite}}
+@media(prefers-reduced-motion:reduce),(forced-colors:active){
+  .gchat-work,.gchat-wave i,.gchat-glint,.gchat-focus,.gchat-tasks{animation:none;background-image:none}
+  .gchat-glint{color:var(--ink-2)}.gchat-stage .gchat-num{transition:none}
+}
+@media(max-width:760px){
+  .gchat{--chat-pad:16px}
+  .gchat .gj-tabs{gap:17px}
+  .gchat .bgt-rp-composer.bot-v4-composer-dock{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 12px)}
+  .gchat .bgt-rp-composer .bot-pill-box #agentInput{font-size:16px}
+  .gchat-map{padding:12px}
+  .gchat-clear{min-width:35px;min-height:34px}
+}
