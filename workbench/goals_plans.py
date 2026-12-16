@@ -5188,7 +5188,9 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
         "summary": _strip_model_markup(str(parsed.get("summary") or "")).strip()[:500],
     }
     if detail.get("status")=="planning":
-        out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")), generated=True)
+        raw_q = parsed.get("decisions", parsed.get("questions"))
+        out["decisions"] = goal_chat.decisions(raw_q, generated=True)
+        out["_defaults"] = goal_chat.default_assumptions(raw_q)
         if op in ("discuss", "replace_plan") and isinstance(parsed.get("answered_policy"), list):
             pending = goal_chat.pending_policy(detail)
             resolved = [item for item in parsed["answered_policy"]
@@ -5231,8 +5233,9 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
             out["_review"] = review
             if review.questions:
                 proposed = parsed.get("decisions", parsed.get("questions"))
-                out["decisions"] = goal_chat.decisions(
-                    (proposed if isinstance(proposed, list) else []) + review.questions, generated=True)
+                combined = (proposed if isinstance(proposed, list) else []) + review.questions
+                out["decisions"] = goal_chat.decisions(combined, generated=True)
+                out["_defaults"] = goal_chat.default_assumptions(combined)
     elif op == "draft_nudge" and isinstance(parsed.get("nudge"), dict):
         out["nudge"] = parsed["nudge"]
     return out
@@ -5540,8 +5543,15 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         card.update(decisions=choices,decision_revision=spec["revision"]+1,
                     version=current_chart["version"])
     goal_chat.save(db,gid,goal_row["line"],pm_feed,parts)
+    if "_defaults" in turn_result and spec["status"] == "planning" and op in ("replace_plan", "discuss"):
+        notes = dict(notes, defaults=turn_result["_defaults"])
+        notes_pruned = True
     if op == "replace_plan" and isinstance(review, design_review.Review):
-        checkpoint = {"reuse": review.reuse}
+        checkpoint = {"reuse": review.reuse, "latest": {
+            "fingerprint": design_review.fingerprint(
+                spec["brief"], fresh_criteria, boundaries, fresh_milestones, next_title, next_summary, next_due, notes.get("active")),
+            "report": review.report,
+        }}
     if notes_pruned or "_notes" in turn_result or isinstance(review, design_review.Review):
         goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
 
@@ -5605,7 +5615,7 @@ def goal_pm_chat(db, data: dict) -> dict:
 def goal_action(db, data: dict) -> dict:
     gid = str(data.get("id") or "").strip()
     action = str(data.get("action") or "").strip().lower()
-    if not gid or action not in ("repeat", "report_progress", "checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan", "canvas_link", "forget_preference"):
+    if not gid or action not in ("repeat", "report_progress", "checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan", "canvas_link", "forget_preference", "confirm_criterion", "resolve_structure", "confirm_root", "promote_default"):
         raise Problem("未知的目标操作")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
@@ -5643,6 +5653,79 @@ def goal_action(db, data: dict) -> dict:
                       updated=? WHERE goal=?""", (pack(ms),pack(phases),stamp,gid))
         return {"ok": True, "new_group": added, "goal": get_goal_detail(db, gid)}
 
+    if action in ("confirm_criterion", "resolve_structure", "confirm_root", "promote_default"):
+        if not spec.get("canvas") or spec["status"] != "planning" or data.get("revision") != spec["revision"]:
+            raise Problem("请刷新并核对最新草稿后再操作", 409)
+        notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
+        if action == "confirm_criterion":
+            cid = str(data.get("criterion_id") or "").strip()
+            criteria = _safe_json_loads(spec["criteria_json"], [])
+            matched = next((c for c in criteria if isinstance(c, dict) and c.get("id") == cid), None)
+            if not matched:
+                raise Problem("未找到对应的验收标准", 404)
+            matched["definition_basis"] = "given"
+            db.execute("UPDATE goal_specs SET criteria_json=?,revision=revision+1,updated=? WHERE goal=?",
+                       (pack(criteria), stamp, gid))
+        elif action == "resolve_structure":
+            op = str(data.get("operation") or "").strip()
+            src = str(data.get("source") or "").strip()
+            tgt = str(data.get("target") or "").strip()
+            ms = _safe_json_loads(spec["milestones_json"], [])
+            phases = _safe_json_loads(spec["phases_json"], [])
+            if op == "add_dep":
+                goal_canvas.change_link(ms, phases, {"operation": "add", "source": src, "target": tgt})
+                db.execute("UPDATE goal_specs SET milestones_json=?,phases_json=?,revision=revision+1,updated=? WHERE goal=?",
+                           (pack(ms), pack(phases), stamp, gid))
+            elif op == "dismiss_dep":
+                by_id = {m["id"]: m for m in ms if isinstance(m, dict) and m.get("id")}
+                if src not in by_id or tgt not in by_id:
+                    raise Problem("未找到对应任务", 404)
+                dismissed = [d for d in (notes.get("dismissed_edges") or []) if not (d.get("source") == src and d.get("target") == tgt)]
+                dismissed.append({"source": src, "target": tgt})
+                notes["dismissed_edges"] = dismissed[-40:]
+                goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
+                db.execute("UPDATE goal_specs SET revision=revision+1,updated=? WHERE goal=?", (stamp, gid))
+            else:
+                raise Problem("未知结构处理动作")
+        elif action == "confirm_root":
+            nid = str(data.get("node_id") or "").strip()
+            ms = _safe_json_loads(spec["milestones_json"], [])
+            if not any(m.get("id") == nid for m in ms):
+                raise Problem("未找到对应任务", 404)
+            roots = [r for r in (notes.get("confirmed_roots") or []) if r != nid]
+            roots.append(nid)
+            notes["confirmed_roots"] = roots[-40:]
+            dismissed = [d for d in (notes.get("dismissed_edges") or []) if d.get("target") != nid]
+            notes["dismissed_edges"] = dismissed
+            goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
+            db.execute("UPDATE goal_specs SET revision=revision+1,updated=? WHERE goal=?", (stamp, gid))
+        elif action == "promote_default":
+            q_txt = str(data.get("question") or "").strip()
+            defaults = list(notes.get("defaults") or [])
+            target_q = next((d for d in defaults if d.get("question") == q_txt), None)
+            if not target_q:
+                raise Problem("未找到对应默认项", 404)
+            notes["defaults"] = [d for d in defaults if d.get("question") != q_txt]
+            feed = _normalize_pm_feed_list(_safe_json_loads(spec["pm_feed_json"], []))
+            mid = "pm_" + uid()
+            feed.append({"id": mid, "role": "vixi", "kind": "chat",
+                         "body": target_q.get("reason") or target_q["question"],
+                         "created": stamp, "time_label": _fmt_time_hm(stamp)})
+            ms = _safe_json_loads(spec["milestones_json"], [])
+            phases = _safe_json_loads(spec["phases_json"], [])
+            version = goal_chat.diagram(gid, goal_row["line"], phases, ms)["version"]
+            choice_item = {
+                "question": target_q["question"], "options": target_q["options"],
+                "reason": target_q.get("reason") or "已从默认项转为待确认",
+                **({"phase_id": target_q["phase_id"]} if target_q.get("phase_id") else {}),
+            }
+            goal_chat.save(db, gid, goal_row["line"], feed, {
+                mid: {"decisions": [choice_item], "decision_revision": spec["revision"] + 1, "version": version}
+            })
+            goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
+            db.execute("UPDATE goal_specs SET pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?",
+                       (pack(feed[-40:]), stamp, gid))
+        return {"ok": True, "goal": get_goal_detail(db, gid)}
     if spec.get("canvas"):
         if spec["status"] == "planning" and action not in ("finalize", "delete"):
             raise Problem("请先核对方案并确认启动", 409)

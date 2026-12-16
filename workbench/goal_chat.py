@@ -159,6 +159,113 @@ def forget_note(db, gid, line, key):
     save_context(db, gid, line, notes, checkpoint)
 
 
+def default_assumptions(raw, *, limit=3):
+    """Extract safe_default=True decisions so users can inspect or override them without crowding choices."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict) or item.get("safe_default") is not True or item.get("resolved") is True:
+            continue
+        q = " ".join(str(item.get("question") or "").split())[:96]
+        opts = [
+            " ".join(str(o.get("label") if isinstance(o, dict) else o).split())[:55]
+            for o in (item.get("options") or [])[:4]
+        ]
+        opts = [o for o in opts if o]
+        reason = " ".join(str(item.get("reason") or "").split())[:100]
+        pid = " ".join(str(item.get("phase_id") or "").split())[:32]
+        if not q or len(opts) < 2 or (pid, q) in seen:
+            continue
+        seen.add((pid, q))
+        entry = {"question": q, "options": opts, "chosen": opts[0], "reason": reason}
+        if pid:
+            entry["phase_id"] = pid
+        out.append(entry)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _readiness(goal, spec, notes, latest_report, stale_review):
+    nodes = [m for m in (goal.get("milestones") or []) if m.get("enabled", True)]
+    by_id = {m["id"]: m for m in nodes if m.get("id")}
+    confirmed_roots = set(notes.get("confirmed_roots") or [])
+    dismissed = {(d.get("source"), d.get("target")) for d in (notes.get("dismissed_edges") or []) if isinstance(d, dict)}
+    roots = [
+        {"id": m["id"], "title": m["title"], "confirmed": m["id"] in confirmed_roots}
+        for m in nodes if not (m.get("deps") or [])
+    ]
+    struct = (latest_report or {}).get("structure") or {}
+    missing_raw = struct.get("missing") or []
+    struct_missing = []
+    for item in missing_raw:
+        t = item.get("task")
+        if t not in by_id or t in confirmed_roots:
+            continue
+        needs = [d for d in (item.get("needs") or []) if d in by_id and (d, t) not in dismissed]
+        if needs:
+            struct_missing.append({
+                "task": t,
+                "title": by_id[t]["title"],
+                "needs": needs,
+                "need_titles": [by_id[d]["title"] for d in needs],
+                "is_root": not (by_id[t].get("deps") or []),
+            })
+    struct_cycle = [item for item in (struct.get("cycle") or []) if item.get("task") in by_id]
+    struct_extra = [item for item in (struct.get("extra") or []) if item.get("task") in by_id]
+    criteria_unconfirmed = [
+        {"id": c["id"], "text": c["text"]}
+        for c in (goal.get("criteria") or [])
+        if isinstance(c, dict) and c.get("definition_basis") == "assumed"
+    ]
+    feed = goal.get("pm_feed") or []
+    last_decisions = (feed[-1].get("decisions") or []) if feed else []
+    deferred = goal.get("deferred") or []
+    dec_seen = set()
+    pending_decisions = []
+    for q in [*last_decisions, *deferred]:
+        key = decision_key(q)
+        if key not in dec_seen:
+            dec_seen.add(key)
+            pending_decisions.append(q)
+
+    feas_map = (latest_report or {}).get("feasibility") or {}
+    feas_assumed = []
+    for m in nodes:
+        ev = feas_map.get(m["id"])
+        if isinstance(ev, dict) and ev.get("basis") == "assumed":
+            book = m.get("playbook") or {}
+            feas_assumed.append({
+                "id": m["id"], "title": m["title"],
+                "resource": book.get("resource") or ev.get("path") or "",
+                "test": book.get("test") or ev.get("probe") or "",
+                "stop": book.get("stop") or "",
+            })
+    scale_sum = goal.get("scale_summary") or {}
+    scale_unverified = bool(scale_sum.get("has_target") and not scale_sum.get("committable"))
+    defaults = notes.get("defaults") or []
+
+    needs_count = len(struct_missing) + len(struct_cycle) + len(criteria_unconfirmed) + (1 if stale_review else 0)
+    decisions_count = len(pending_decisions)
+    unverified_count = len(feas_assumed) + (1 if scale_unverified else 0) + len(defaults)
+    return {
+        "needs_count": needs_count,
+        "decisions_count": decisions_count,
+        "unverified_count": unverified_count,
+        "stale_review": bool(stale_review),
+        "roots": roots,
+        "structure_missing": struct_missing,
+        "structure_cycle": struct_cycle,
+        "structure_extra": struct_extra,
+        "criteria_unconfirmed": criteria_unconfirmed,
+        "feasibility_assumed": feas_assumed,
+        "scale_unverified": scale_unverified,
+        "defaults": defaults,
+    }
+
+
 def attach(db,goal,spec):
     goal["chat_map"]=current(goal["id"],goal["line"],spec)
     labels=db.execute("SELECT value FROM meta WHERE key=?",(label_key(goal["id"],goal["line"]),)).fetchone()
@@ -169,10 +276,15 @@ def attach(db,goal,spec):
     if notes.get("deferred"):
         goal["deferred"] = scoped(notes["deferred"], goal["chat_map"])
     latest = checkpoint.get("latest")
-    if latest and spec["status"] == "planning" and latest["fingerprint"] == goal_design_review.fingerprint(
-            goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
-            goal["title"], goal["summary"], goal["due"], goal["design_notes"]):
-        goal["draft_review"] = latest["report"]
+    cur_fp = goal_design_review.fingerprint(
+        goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
+        goal["title"], goal["summary"], goal["due"], goal["design_notes"])
+    stale_review = False
+    if latest and spec["status"] == "planning":
+        if latest["fingerprint"] == cur_fp:
+            goal["draft_review"] = latest["report"]
+        else:
+            stale_review = True
     feed = goal.get("pm_feed", [])
     by_id = {e["id"]: e for e in feed}
     # Match the exact original question, even when either field contains the separator.
@@ -198,11 +310,12 @@ def attach(db,goal,spec):
                         user["answers"] = [dict(question=q, answer=line[len(q + " · "):])
                                            for q, line in zip(questions, lines)]
                 report = data.pop("design_review", None)
-                if (report and spec["status"] == "planning" and data.get("version") == goal["chat_map"]["version"]
-                        and report.pop("fingerprint", None) == goal_design_review.fingerprint(
-                            goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
-                            goal["title"], goal["summary"], goal["due"], goal["design_notes"])):
-                    entry["design_review"] = report
+                if report and spec["status"] == "planning":
+                    rep_fp = report.pop("fingerprint", None)
+                    if data.get("version") == goal["chat_map"]["version"] and rep_fp == cur_fp:
+                        entry["design_review"] = report
+                    elif not goal.get("draft_review"):
+                        stale_review = True
                 if data.get("changes"):
                     entry["changes"] = data.pop("changes")
                 if data.get("groups"):
@@ -214,6 +327,12 @@ def attach(db,goal,spec):
                     current_choices = scoped(data["decisions"], goal["chat_map"])
                     if current_choices:
                         entry["decisions"] = current_choices
+    if spec["status"] == "planning" and goal.get("canvas"):
+        latest_rep = goal.get("draft_review")
+        if not latest_rep:
+            latest_rep = next((e.get("design_review") for e in reversed(feed) if e.get("design_review")), None)
+        goal["draft_review_stale"] = bool(stale_review and not latest_rep)
+        goal["readiness"] = _readiness(goal, spec, notes, latest_rep, goal["draft_review_stale"])
 
 
 def save(db,gid,line,feed,parts):
