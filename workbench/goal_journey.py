@@ -9,6 +9,7 @@ import os
 import sqlite3
 import stat
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 from . import artifacts, goal_canvas
@@ -713,7 +714,7 @@ def exercise(ctx):
         ledger_fn = None
         if ctx.get("salt") and ctx.get("has_ledger") and ctx.get("db_file"):
             def ledger_fn(hashes):
-                with sqlite3.connect(f"file:{ctx['db_file']}?mode=ro", uri=True) as ro:
+                with closing(sqlite3.connect(f"file:{ctx['db_file']}?mode=ro", uri=True)) as ro:
                     ro.row_factory = sqlite3.Row
                     return goal_runs.check_ledger(ro, ctx["gid"], ctx["line"], hashes,
                                                 current_run_key=ctx.get("run_key", ""))

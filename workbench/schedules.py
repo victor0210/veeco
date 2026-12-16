@@ -837,15 +837,18 @@ def tick_due(store, now_ts: int | None = None) -> int:
                     "UPDATE schedules SET last_error=?, next_run_at=?, updated=? WHERE id=?",
                     (msg[:300], cur_ts + 60, cur_ts, s["id"]),
                 )
-        from . import goal_repeat
+        from . import goal_repeat, goal_runs
         triggered += goal_repeat.tick(db,cur_ts,store.root)
+        triggered += goal_runs.tick_windows(db, cur_ts)
     return triggered
 
 
 def poll_loop(store, stop) -> None:
     while not stop.is_set():
         try:
-            tick_due(store)
+            if tick_due(store) > 0:
+                from . import agents
+                agents.wake_workers()
         except Exception:
             pass
         stop.wait(15)

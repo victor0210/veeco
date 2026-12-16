@@ -95,13 +95,23 @@ def worker_contract(db, job):
         (job["goal"], job["line"], job["id"], job["lease"], now())).fetchone()
     if not row:
         return None
-    node = next((m for m in json.loads(row[0]) if m.get("task_id")==job["id"]), None)
+    milestones = json.loads(row[0])
+    node = next((m for m in milestones if m.get("task_id") == job["id"]), None)
+    run_suffix = ""
+    if not node:
+        run_row = db.execute(
+            "SELECT node,run_key,attempt FROM goal_node_runs WHERE goal=? AND task_id=? AND status!='stale'",
+            (job["goal"], job["id"]),
+        ).fetchone()
+        if run_row:
+            node = next((m for m in milestones if m.get("id") == run_row["node"]), None)
+            run_suffix = f":{run_row['run_key']}:{run_row['attempt']}"
     if not node or node.get("owner_type") != "agent":
         return None
     plan = normalize(node.get("progress_plan"))
     if plan["mode"] == "auto":
         return None
-    key = _key(job["goal"], job["line"], node, _turn(db, job["id"]))
+    key = _key(job["goal"], job["line"], node, _turn(db, job["id"])) + run_suffix
     return dict(plan=plan, key=key, file=_file(key, job["lease"]), node_id=node["id"])
 
 
@@ -149,6 +159,34 @@ def attach(db, goal, root=None):
         plan = node["progress_plan"]
         if plan["mode"] == "auto":
             continue
+        if node.get("runs"):
+            best = None
+            for r in node["runs"]:
+                if r.get("status") == "stale":
+                    continue
+                tid = r.get("task_id") or ""
+                run_suffix = f":{r['run_key']}:{r['attempt']}"
+                job = None
+                if tid:
+                    job = db.execute(
+                        """SELECT t.status,t.lease,t.expires FROM tasks t
+                           JOIN candidates c ON c.id=t.id AND c.line=t.line WHERE t.id=? AND t.line=? AND c.goal=?""",
+                        (tid, goal["line"], goal["id"]),
+                    ).fetchone()
+                key = _key(goal["id"], goal["line"], node, _turn(db, tid) if tid else 0) + run_suffix
+                rep = None
+                if job and job["status"] == "running" and job["lease"] and job["expires"] > now():
+                    rep = read_report(root, goal["line"], tid, dict(plan=plan, file=_file(key, job["lease"])))
+                if not rep:
+                    saved = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                    if saved:
+                        rep = json.loads(saved[0])
+                if rep and valid_value(plan, rep.get("value")):
+                    r["progress_report"] = rep
+                    best = rep
+            if best:
+                node["progress_report"] = best
+            continue
         tid = node.get("task_id")
         job = None
         if tid:
@@ -176,13 +214,26 @@ def manual(db, goal, spec, data):
         raise Problem("请先核对最新的运行中专项",409)
     nodes = json.loads(spec["milestones_json"])
     node = next((m for m in nodes if m["id"]==data.get("node_id")),None)
-    if not node or node.get("owner_type")!="me" or not goal_canvas.ready(node,nodes,spec):
-        raise Problem("只可汇报本人已就绪且未完成的任务",409)
+    run_key = str(data.get("run_key") or "").strip()
+    if run_key:
+        if not node or node.get("owner_type") != "me" or goal_canvas.phase_held(node, spec):
+            raise Problem("只可汇报本人未被暂停的任务批次", 409)
+        r_row = db.execute(
+            "SELECT attempt,status FROM goal_node_runs WHERE goal=? AND node=? AND run_key=? ORDER BY attempt DESC LIMIT 1",
+            (goal["id"], node["id"], run_key),
+        ).fetchone()
+        if not r_row or r_row["status"] not in ("pending", "running"):
+            raise Problem("该批次尚未就绪或已完成", 409)
+        run_suffix = f":{run_key}:{r_row['attempt']}"
+    else:
+        if not node or node.get("owner_type")!="me" or not goal_canvas.ready(node,nodes,spec):
+            raise Problem("只可汇报本人已就绪且未完成的任务",409)
+        run_suffix = ""
     plan = normalize(node.get("progress_plan"))
     if not valid_value(plan,data.get("value")):
         raise Problem("进度值超出范围或任务使用自动跟踪")
     from . import goal_repeat
     goal_repeat.measured(db,goal["id"],node,data["value"])
     stamp=now()
-    save_report(db,_key(goal["id"],goal["line"],node,0),dict(value=data["value"],updated=stamp))
+    save_report(db,_key(goal["id"],goal["line"],node,0) + run_suffix,dict(value=data["value"],updated=stamp))
     db.execute("UPDATE goal_specs SET revision=revision+1,updated=? WHERE goal=?",(stamp,goal["id"]))

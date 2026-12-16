@@ -315,18 +315,30 @@ def prepare(nodes, existing=()):
     return result
 
 
-def locked(node):
-    return bool(node.get("task_id") or node.get("delegation_id") or node.get("status") != "pending")
+def locked(node, runs=()):
+    return bool(node.get("task_id") or node.get("delegation_id") or node.get("status") != "pending" or bool(runs))
+
+
+def phase_held(node, spec):
+    return node.get("phase_id") in json.loads(spec["canvas_holds_json"])
 
 
 def ready(node, nodes, spec):
+    if node_cadence_mode(node) != "once":
+        return False
     done = {m["id"] for m in nodes if m.get("enabled", True) and m["status"] == "done"}
     return (node.get("enabled", True) and not locked(node)
-            and node.get("phase_id") not in json.loads(spec["canvas_holds_json"])
+            and not phase_held(node, spec)
             and set(node.get("deps") or []) <= done)
 
 
-def dispatch_inputs(db, goal, spec, nodes, node):
+def dispatch_inputs(db, goal, spec, nodes, node, *, run_key="", run_context=""):
+    if run_key:
+        if (spec["status"] not in ("active", "blocked", "review")
+                or not node.get("enabled", True) or phase_held(node, spec)
+                or node["owner_type"] != "agent" or node.get("risk") == "external"):
+            raise Problem("此任务需要人工处理、被暂停或状态不允许派发", 409)
+        return direct_inputs(db, goal, nodes, node, run_key=run_key, run_context=run_context)
     if (spec["status"] not in ("active", "blocked", "review")
             or not ready(node, nodes, spec) or node["owner_type"] != "agent"
             or node.get("risk") == "external"):
@@ -334,11 +346,39 @@ def dispatch_inputs(db, goal, spec, nodes, node):
     return direct_inputs(db, goal, nodes, node)
 
 
-def direct_inputs(db, goal, nodes, node):
+def direct_inputs(db, goal, nodes, node, *, run_key="", run_context=""):
     sources = []
     parts = []
     for parent in nodes:
         if parent["id"] not in node.get("deps", []):
+            continue
+        p_mode = node_cadence_mode(parent)
+        if run_key and p_mode == "batch" and node_cadence_mode(node) == "batch":
+            row = db.execute(
+                """SELECT task_id,excerpt,label,status FROM goal_node_runs
+                   WHERE goal=? AND node=? AND run_key=? ORDER BY attempt DESC LIMIT 1""",
+                (goal["id"], parent["id"], run_key),
+            ).fetchone()
+            if not row or row["status"] != "done":
+                raise Problem(f"上游批次 {run_key} 尚未完成", 409)
+            tid = str(row["task_id"] or "")
+            excerpt = row["excerpt"] or "已完成，未提供摘要"
+            if tid:
+                d_row = db.execute(
+                    """SELECT substr(d.body,1,850) AS excerpt
+                       FROM tasks t JOIN candidates c ON t.id=c.id LEFT JOIN deliveries d ON d.task=t.id
+                       WHERE t.id=? AND t.status='done' AND t.line=? AND c.line=? AND c.goal=?""",
+                    (tid, goal["line"], goal["line"], goal["id"]),
+                ).fetchone()
+                if d_row:
+                    sources.append(tid)
+                    excerpt = d_row["excerpt"] or excerpt
+            lbl = row["label"] or run_key
+            parts.append(f"【前置批次 {lbl} · {parent['title']}】\n{excerpt}")
+            continue
+        if p_mode != "once":
+            # window or once-after-batch consumer summarizes via run_context / parent excerpt
+            parts.append(f"【前置节点 · {parent['title']}】\n{parent.get('excerpt') or '已完成'}")
             continue
         tid = parent.get("task_id")
         excerpt = parent.get("excerpt") or "已完成，未提供摘要"
@@ -353,6 +393,8 @@ def direct_inputs(db, goal, nodes, node):
             sources.append(tid)
             excerpt = row["excerpt"] or parent.get("excerpt") or "无交付摘要"
         parts.append(f"【前置交付 · {parent['title']}】\n{excerpt}")
+    if run_context:
+        parts.append(run_context)
     return sources, "\n\n".join(parts)
 
 
@@ -370,20 +412,26 @@ def hold_phase(db, gid, spec, nodes, phase, hold):
     prior = holds.pop(phase, {})
     saved = {}
     for n in branch:
-        tid = n.get("task_id")
-        if not tid:
-            continue
-        row = db.execute("""SELECT t.status,t.revision FROM tasks t JOIN candidates c ON t.id=c.id
-                            JOIN goals g ON g.id=c.goal WHERE c.goal=? AND t.line=g.line
-                            AND c.line=g.line AND t.id=?""", (gid, tid)).fetchone()
-        if not row:
-            raise Problem("事项与任务归属不一致", 409)
-        if hold and row["status"] in ("queued", "running", "remote"):
-            task_action(db, tid, "pause", {"revision": row["revision"]})
-            saved[tid] = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
-            stopped.append(tid)
-        elif not hold and row["status"] == "paused" and prior.get(tid) == row["revision"]:
-            task_action(db, tid, "resume", {"revision": row["revision"]})
+        tids = [n["task_id"]] if n.get("task_id") else []
+        if node_cadence_mode(n) != "once":
+            run_tids = db.execute(
+                """SELECT task_id FROM goal_node_runs
+                   WHERE goal=? AND node=? AND task_id!='' AND status IN ('pending','running','blocked')""",
+                (gid, n["id"]),
+            ).fetchall()
+            tids.extend(r[0] for r in run_tids if r[0])
+        for tid in tids:
+            row = db.execute("""SELECT t.status,t.revision FROM tasks t JOIN candidates c ON t.id=c.id
+                                JOIN goals g ON g.id=c.goal WHERE c.goal=? AND t.line=g.line
+                                AND c.line=g.line AND t.id=?""", (gid, tid)).fetchone()
+            if not row:
+                raise Problem("事项与任务归属不一致", 409)
+            if hold and row["status"] in ("queued", "running", "remote"):
+                task_action(db, tid, "pause", {"revision": row["revision"]})
+                saved[tid] = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+                stopped.append(tid)
+            elif not hold and row["status"] == "paused" and prior.get(tid) == row["revision"]:
+                task_action(db, tid, "resume", {"revision": row["revision"]})
     if hold:
         holds[phase] = saved
     db.execute("UPDATE goal_specs SET canvas_holds_json=?, revision=revision+1,updated=? WHERE goal=?",
@@ -400,6 +448,10 @@ def attach_status(db, goal):
                       (goal["id"], goal["line"], goal["line"])).fetchall()
     tasks = {row["id"]: dict(row) for row in rows}
     for n in goal.get("nodes", []):
+        for r in n.get("runs") or []:
+            rt = tasks.get(r.get("task_id"))
+            if rt:
+                r["execution"] = rt
         t = tasks.get(n.get("task_id"))
         if not t:
             continue

@@ -90,7 +90,8 @@ def _run_verifier_command(argv: list[str], cwd: str, timeout_sec: float = 25.0) 
 
 def _check_canvas_review(spec):
     if spec.get("canvas") and (spec["status"] not in ("review", "blocked")
-             or any(m.get("status") != "done" for m in goals_plans._safe_json_loads(spec["milestones_json"], []))):
+             or any(m.get("enabled", True) and m.get("status") not in ("done", "skipped")
+                    for m in goals_plans._safe_json_loads(spec["milestones_json"], []))):
         raise Problem("请等待全部画布任务交付后再验收或返工", 409)
 
 

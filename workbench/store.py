@@ -3179,8 +3179,13 @@ def claim(db, available, line=None, *, remote=False):
                     continue
                 if canvas["canvas_holds_json"] != "{}":
                     held = json.loads(canvas["canvas_holds_json"])
-                    if any(m.get("task_id") == c["id"] and m.get("phase_id") in held
-                           for m in json.loads(canvas["milestones_json"])):
+                    ms_list = json.loads(canvas["milestones_json"])
+                    held_match = any(m.get("task_id") == c["id"] and m.get("phase_id") in held for m in ms_list)
+                    if not held_match:
+                        r_row = db.execute("SELECT node FROM goal_node_runs WHERE task_id=?", (c["id"],)).fetchone()
+                        if r_row and any(m.get("id") == r_row["node"] and m.get("phase_id") in held for m in ms_list):
+                            held_match = True
+                    if held_match:
                         continue
         from . import uploads
         atts = uploads.resolved_attachments(db, c["id"])

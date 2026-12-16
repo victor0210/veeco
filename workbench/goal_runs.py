@@ -213,6 +213,38 @@ def excluded_task_ids(db, gid: str) -> set[str]:
     }
 
 
+def excluded_task_ids_for_goals(db, gids: list[str]) -> dict[str, set[str]]:
+    clean_ids = [g for g in gids if g]
+    if not clean_ids:
+        return {}
+    marks = ",".join("?" for _ in clean_ids)
+    out: dict[str, set[str]] = {}
+    for gid, tid in db.execute(
+        f"SELECT goal, task_id FROM goal_node_runs WHERE goal IN ({marks}) AND task_id!=''",
+        tuple(clean_ids),
+    ).fetchall():
+        if tid:
+            out.setdefault(str(gid), set()).add(str(tid))
+    return out
+
+
+def superseded_task_ids(db, gid: str) -> set[str]:
+    """Return task_ids from goal_node_runs that are stale or replaced by a higher attempt."""
+    max_attempts: dict[tuple[str, str], int] = {}
+    all_items = all_runs(db, gid)
+    for r in all_items:
+        k = (r["node"], r["run_key"])
+        max_attempts[k] = max(max_attempts.get(k, 0), int(r["attempt"]))
+    out: set[str] = set()
+    for r in all_items:
+        tid = str(r.get("task_id") or "").strip()
+        if not tid:
+            continue
+        if r["status"] == "stale" or int(r["attempt"]) < max_attempts.get((r["node"], r["run_key"]), 0):
+            out.add(tid)
+    return out
+
+
 def node_has_runs(db, gid: str, node_id: str) -> bool:
     return bool(db.execute("SELECT 1 FROM goal_node_runs WHERE goal=? AND node=? LIMIT 1", (gid, node_id)).fetchone())
 
@@ -237,7 +269,15 @@ def lookup_by_delegation(db, deleg_id: str) -> dict | None:
         "SELECT * FROM goal_node_runs WHERE delegation_id=? ORDER BY attempt DESC LIMIT 1",
         (deleg_id,),
     ).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    d = dict(row)
+    max_row = db.execute(
+        "SELECT MAX(attempt) FROM goal_node_runs WHERE goal=? AND node=? AND run_key=?",
+        (d["goal"], d["node"], d["run_key"]),
+    ).fetchone()
+    d["is_current"] = bool(max_row and int(max_row[0] or 0) == int(d["attempt"]))
+    return d
 
 
 def _valid_done_keys(runs_list: list[dict]) -> set[str]:
@@ -360,22 +400,21 @@ def create_window_run(db, gid: str, line: str, node_id: str, run_key: str, *, la
     total = db.execute("SELECT COUNT(*) FROM goal_node_runs WHERE goal=?", (gid,)).fetchone()[0]
     if int(total or 0) >= MAX_RUNS_PER_GOAL:
         return None
-    exists = db.execute(
-        "SELECT 1 FROM goal_node_runs WHERE goal=? AND node=? AND run_key=? LIMIT 1",
-        (gid, node_id, run_key),
-    ).fetchone()
-    if exists:
+    _, by_key = latest_runs(db, gid)
+    prev = by_key.get((node_id, run_key))
+    if prev and prev["status"] != "stale":
         return None
+    attempt = (int(prev["attempt"]) + 1) if prev else 1
     stamp = now()
     lbl = (label or ("收尾汇总" if run_key.endswith("#final") else f"每日窗口 {run_key}"))[:60]
     db.execute(
         """INSERT INTO goal_node_runs
            (goal,line,node,run_key,attempt,task_id,delegation_id,status,amount,label,excerpt,reason,created,updated)
-           VALUES(?,?,?,?,1,'','','pending',NULL,?,'','',?,?)""",
-        (gid, line, node_id, run_key, lbl, stamp, stamp),
+           VALUES(?,?,?,?,?,'','','pending',NULL,?,'','',?,?)""",
+        (gid, line, node_id, run_key, attempt, lbl, stamp, stamp),
     )
     return dict(
-        goal=gid, line=line, node=node_id, run_key=run_key, attempt=1,
+        goal=gid, line=line, node=node_id, run_key=run_key, attempt=attempt,
         task_id="", delegation_id="", status="pending", amount=None,
         label=lbl, excerpt="", reason="", created=stamp, updated=stamp,
     )
@@ -444,6 +483,17 @@ def redo_run(db, gid: str, line: str, node_id: str, run_key: str, reason: str, m
                     )
                     if _pause_run_task(db, down_cur.get("task_id") or "", stamp):
                         cancel_ids.append(down_cur["task_id"])
+            elif mode == "window":
+                queue.append(mid)
+                reopened.add(mid)
+                for wr in latest_by_node.get(mid, []):
+                    if wr["run_key"].endswith("#final") and wr["status"] != "stale":
+                        db.execute(
+                            "UPDATE goal_node_runs SET status='stale',reason=?,updated=? WHERE goal=? AND node=? AND run_key=? AND attempt=?",
+                            (f"上游重做：{clean_reason}"[:240], stamp, gid, mid, wr["run_key"], wr["attempt"]),
+                        )
+                        if _pause_run_task(db, wr.get("task_id") or "", stamp):
+                            cancel_ids.append(wr["task_id"])
             elif mode == "once":
                 if m.get("status") == "done":
                     rework_once.append(m)
@@ -484,7 +534,7 @@ def tick_windows(db, stamp: int | None = None) -> int:
     triggered = 0
     goal_specs = rows(
         db,
-        """SELECT g.id,g.line,s.status,s.milestones_json,s.updated,s.created
+        """SELECT g.id,g.line,s.status,s.milestones_json,s.canvas_holds_json,s.autonomy,s.updated,s.created
            FROM goals g JOIN goal_specs s ON s.goal=g.id
            WHERE s.canvas=1 AND s.weekly_target=0 AND s.status IN ('active','blocked')""",
     )
@@ -498,6 +548,8 @@ def tick_windows(db, stamp: int | None = None) -> int:
         activated_ts = int(act_row[0]) if act_row and str(act_row[0]).isdigit() else int(row["created"] or 0)
         for m in milestones:
             if not m.get("enabled", True) or goal_canvas.node_cadence_mode(m) != "window" or m.get("status") == "done":
+                continue
+            if goal_canvas.phase_held(m, row):
                 continue
             nid = m["id"]
             cad = goal_canvas.normalize_cadence(m.get("cadence"))
@@ -521,16 +573,16 @@ def tick_windows(db, stamp: int | None = None) -> int:
                 if not has_active:
                     if all_deps_closed:
                         final_key = f"{day_key}#final"
-                        if not any(r["run_key"].endswith("#final") for r in node_runs):
+                        if not any(r["run_key"].endswith("#final") and r["status"] != "stale" for r in node_runs):
                             created = create_window_run(db, gid, row["line"], nid, final_key)
                             if created:
                                 triggered += 1
-                                gp._dispatch_node_run(db, gid, nid, final_key, created["attempt"])
+                                gp._activate_created_run(db, gid, m, created)
                     elif ts >= today_at_ts and today_at_ts >= activated_ts:
                         created = create_window_run(db, gid, row["line"], nid, day_key)
                         if created:
                             triggered += 1
-                            gp._dispatch_node_run(db, gid, nid, day_key, created["attempt"])
+                            gp._activate_created_run(db, gid, m, created)
                 db.execute(f"RELEASE SAVEPOINT {sp_name}")
             except Exception:
                 db.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")

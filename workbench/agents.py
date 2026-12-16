@@ -3258,7 +3258,15 @@ def _execute_claimed_job(store, job):
                             _en = [m for m in _ms if m.get("enabled", True)]
                             _active_gt = _rdb.execute(
                                 """SELECT 1 FROM tasks t JOIN candidates c ON c.id=t.id
-                                   WHERE c.goal=? AND t.status IN ('queued','running','waiting','publishing') LIMIT 1""",
+                                   WHERE c.goal=? AND t.status IN ('queued','running','waiting','publishing')
+                                     AND NOT EXISTS (
+                                         SELECT 1 FROM goal_node_runs r
+                                         WHERE r.task_id=t.id
+                                           AND (r.status='stale' OR r.attempt < (
+                                               SELECT MAX(r2.attempt) FROM goal_node_runs r2
+                                               WHERE r2.goal=r.goal AND r2.node=r.node AND r2.run_key=r.run_key
+                                           ))
+                                     ) LIMIT 1""",
                                 (gid_done,),
                             ).fetchone()
                             should_eval = bool(_en) and not _active_gt and all(m.get("status") in ("done", "skipped") for m in _en)
