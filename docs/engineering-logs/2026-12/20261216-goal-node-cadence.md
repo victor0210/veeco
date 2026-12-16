@@ -144,3 +144,26 @@ CREATE TABLE IF NOT EXISTS goal_identity_index(
 | M11/M12 当日截账与日结 | `window` 节点（`every: "day"`）：不等待未到件，按截至时点如实列缺口 |
 | M8 按唯一联系人总账对账 | `once` 节点：自动等待 M9/M10 关闭后执行，配合 `goal_identity_index` 跨批去重 |
 | 退信 / 撤评冲回 | 对对应批 `redo`：下游重跑新 attempt，M8 若已 `done` 则触发 `review_rework` 人工复核提醒 |
+
+## 7. M-A..M-E 就绪度增强与 UI 落地摘要
+
+- **M-A / M-C / M-D（规划结构与依据分级）**：`goal_design_review.py` 按拓扑祖先闭包分层核对 `requires`，输出 `structure`（`missing`/`cycle`/`ok`）与 `roots`（`确认可立即开始 / 补前置`）；按 `structure` / `rehearsal` / `evidence` 分层展示，保留 `outcome` 验收追问。
+- **M-B（双向联动复核与预算保护）**：变更 `playbook.input` 或新增 `deps` 时拉取最多 3 个直接上游进增量复核，受影响未补测后代移出 `kept`，剩余预算 `< 12s` 不提前写入检查点。
+- **M-E（漏斗规模与可承诺校验）**：`goal_specs.scale_json` 与 `goal_canvas.compute_scale_summary` 沿 DAG 到汇路径折算周期，含未实测假设或缺失样本时标为 `committable=False`。
+- **UI（I-1..I-5 + 运行批次列表）**：`goal_chat.js`、`goal_canvas.js`、`bot_goals.js` 实现就绪条（非零才显）、验收口径与规模常显、缺前置虚线建议路径、按批/每日节点徽标、per-node 运行列表（`新增一批`、`不再新增批次`、`立即汇总`、`重做`、人工运行 `确认完成`、`review_rework` 复核卡片），无按批/按日节点的小型 `once` 专项保持零额外干扰。
+
+## 8. 实现期真实缺陷修复记录（测试驱动发现）
+
+1. **`goal_journey._files()` 漏索引 `goal_node_runs` 批次任务产物 CSV**：原实现仅映射 `milestone.task_id`，导致按批/按日 run 产出的 `.csv`/`.tsv` 无法被 `goal_journey` 扫描与核对。已改为合并 `goal_runs.latest_runs` 中非 `stale` 任务的 `task_id -> node_id`（`7f265b2`）。
+2. **`goal_progress.attach()` 仅检查 `running`/`done` 导致待开始手工批进度失配**：已改为遍历非 `stale` runs 并按 `(run_key, attempt)` 隔离读写（`89ccc81`）。
+3. **`redo_run` 与 `#final` / `review_rework` 闭环细节**：`redo_run` 同步遍历下游 `window` 节点将既有 `#final` 置为 `stale` 并支持同日新 attempt；`review_rework` 记录 `prev_task_ids` 与 `rework_seq` 防止旧候选复燃或幽灵节点；`_dispatch_node_run` 增加 `allow_delegated_fallback` 允许非画布 `external` 批审批降级本地跟踪；`bot_goals.js` 为批名称/重做原因输入绑定草稿态防后台刷新清空（`89ccc81` / `daa0e9c`）。
+
+## 9. 验证与实测记录
+
+- **隔离真人/CLI 规划时延实测（Codex CLI，隔离临时 Store）**：
+  - 改动前基线（`4d6654d`）：`64.64s`（9 项任务，1 次通过）。
+  - 改动后（含 M-A..M-E + `cadence` + `scale`）：`82.61s`（`1.28x`，≤ `1.5x` 与 `< 90s` 预算内；生成 9 项含 `m3..m8` 按批、`m9` 每日窗口、`scale`、`2` 项决策与 `9` 项待验证标注）。
+- **三阶段验证与回归（`feat/goal-canvas-v0.6.0`，合成/隔离库 + Playwright 无头浏览器）**：
+  - 全量 CI（`bash scripts/verify.sh --ci`）：Python 126 文件 / JS 45 文件语法、合规扫描 PASS；离线调度回放 460/460 PASS；`unittest` 共 **1886** 项通过（10 项条件跳过）。
+  - 专项目标单测（`test_goal*.py`，含 `test_goal_runs.py` 与 `test_goal_vmeg_e2e.py`）：`verify.sh --ci` 全量已覆盖并通过；单独跑 `test_goal*.py` 含 142 项（1 项条件跳过）。
+  - Playwright UI 验证（含桌面深浅色与 `390x844` 移动端人工看图核查）：`verify_goal_runs_ui.py`、`verify_goal_vmeg_and_clean_ui.py`、`verify_goal_canvas_ui.py`、`verify_goal_chat_ui.py`、`verify_goal_journey_ui.py`、`verify_goal_reporting_ui.py` 均输出 PASS，且 3 节点纯 `once` 对照专项确认零徽标、零运行面板、零就绪噪音。
