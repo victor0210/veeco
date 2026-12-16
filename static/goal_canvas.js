@@ -453,7 +453,7 @@ const VeecoCanvas = (() => {
           ${planning?(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>'):''}
           <span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span>
           ${planning?'':`<span class="gc-meta"><span class="gc-state is-${st}">${h(statuses()[st])}</span>
-          <span class="gr-card-value" title="${h(progress.text)}">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total} ${lang('批','runs')}`:(st==='done'&&!n.progress_report?n.due||'':progress.text))}</span></span>
+          <span class="gr-card-value" title="${h(progress.text)}">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total} ${n.cadence?.mode==='window'?lang('期','runs'):lang('批','runs')}`:(st==='done'&&!n.progress_report?n.due||'':progress.text))}</span></span>
           ${['running','need','paused'].includes(st)?progress.bar:''}`}</button>
           ${planning?button('edit',lang('编辑','Edit'),n.id,'gc-pencil'):''}
           ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下游任务或空白处','Drag to another task or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`: ''}

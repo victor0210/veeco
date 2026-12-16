@@ -355,6 +355,15 @@ def _check_caps(db, gid: str, node_id: str) -> None:
         raise Problem(f"同一节点最多并发 {MAX_CONCURRENT_RUNS} 个活跃批次，请等待前序批次完成", 409)
 
 
+def _parse_optional_int(val, *, label: str = "数量") -> int | None:
+    if val is None or str(val).strip() == "":
+        return None
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        raise Problem(f"{label}需为有效整数", 400)
+
+
 def create_batch_run(
     db,
     gid: str,
@@ -382,7 +391,7 @@ def create_batch_run(
     attempt = (int(prev["attempt"]) + 1) if prev else 1
     stamp = now()
     clean_lbl = str(label or run_key).strip()[:60]
-    clean_amt = int(amount) if amount is not None and str(amount).strip() != "" else None
+    clean_amt = _parse_optional_int(amount, label="批次数量")
     db.execute(
         """INSERT INTO goal_node_runs
            (goal,line,node,run_key,attempt,task_id,delegation_id,status,amount,label,excerpt,reason,created,updated)
@@ -459,48 +468,20 @@ def redo_run(db, gid: str, line: str, node_id: str, run_key: str, reason: str, m
         (gid, line, node_id, run_key, next_attempt, cur.get("amount"), cur.get("label") or run_key, "", clean_reason, stamp, stamp),
     )
 
-    by_id = {m["id"]: m for m in milestones if isinstance(m, dict) and m.get("id")}
-    reopened = {node_id}
-    queue = [node_id]
-    seen = {node_id}
-    rework_once: list[dict] = []
-    while queue:
-        src = queue.pop(0)
-        for m in milestones:
-            mid = m.get("id")
-            if not mid or mid in seen or src not in (m.get("deps") or []):
-                continue
-            seen.add(mid)
-            mode = goal_canvas.node_cadence_mode(m)
-            if mode == "batch":
-                queue.append(mid)
-                reopened.add(mid)
-                down_cur = by_key.get((mid, run_key))
-                if down_cur and down_cur["status"] != "stale":
-                    db.execute(
-                        "UPDATE goal_node_runs SET status='stale',reason=?,updated=? WHERE goal=? AND node=? AND run_key=? AND attempt=?",
-                        (f"上游重做：{clean_reason}"[:240], stamp, gid, mid, run_key, down_cur["attempt"]),
-                    )
-                    if _pause_run_task(db, down_cur.get("task_id") or "", stamp):
-                        cancel_ids.append(down_cur["task_id"])
-            elif mode == "window":
-                queue.append(mid)
-                reopened.add(mid)
-                for wr in latest_by_node.get(mid, []):
-                    if wr["run_key"].endswith("#final") and wr["status"] != "stale":
-                        db.execute(
-                            "UPDATE goal_node_runs SET status='stale',reason=?,updated=? WHERE goal=? AND node=? AND run_key=? AND attempt=?",
-                            (f"上游重做：{clean_reason}"[:240], stamp, gid, mid, wr["run_key"], wr["attempt"]),
-                        )
-                        if _pause_run_task(db, wr.get("task_id") or "", stamp):
-                            cancel_ids.append(wr["task_id"])
-            elif mode == "once":
-                if m.get("status") == "done":
-                    rework_once.append(m)
-    for m in milestones:
-        if m.get("id") in reopened and m.get("status") == "done":
-            m["status"] = "running"
-    return {"attempt": next_attempt, "cancel_ids": cancel_ids, "rework_once": rework_once, "reopened": sorted(reopened)}
+    from . import goal_reuse
+
+    inv = goal_reuse.invalidate_downstream(
+        db, gid, milestones, node_id, run_key=run_key, reason=clean_reason, stamp=stamp,
+    )
+    cancel_ids.extend(inv["cancel_ids"])
+    return {
+        "attempt": next_attempt,
+        "cancel_ids": cancel_ids,
+        "rework_once": inv["rework_once"],
+        "reset_once": inv["reset_once"],
+        "staled_windows": inv["staled_windows"],
+        "reopened": inv["reopened"],
+    }
 
 
 def window_snapshot_context(db, gid: str, node: dict, milestones: list[dict]) -> str:

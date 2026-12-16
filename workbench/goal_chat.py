@@ -189,8 +189,11 @@ def default_assumptions(raw, *, limit=3):
 
 
 def _readiness(goal, spec, notes, latest_report, stale_review):
+    from . import goal_reuse
+
     nodes = [m for m in (goal.get("milestones") or []) if m.get("enabled", True)]
     by_id = {m["id"]: m for m in nodes if m.get("id")}
+    ancestors = goal_reuse.compute_ancestors(nodes)
     confirmed_roots = set(notes.get("confirmed_roots") or [])
     dismissed = {(d.get("source"), d.get("target")) for d in (notes.get("dismissed_edges") or []) if isinstance(d, dict)}
     roots = [
@@ -204,7 +207,11 @@ def _readiness(goal, spec, notes, latest_report, stale_review):
         t = item.get("task")
         if t not in by_id or t in confirmed_roots:
             continue
-        needs = [d for d in (item.get("needs") or []) if d in by_id and (d, t) not in dismissed]
+        t_ancestors = ancestors.get(t, set())
+        needs = [
+            d for d in (item.get("needs") or [])
+            if d in by_id and d not in t_ancestors and (d, t) not in dismissed
+        ]
         if needs:
             struct_missing.append({
                 "task": t,
@@ -246,15 +253,18 @@ def _readiness(goal, spec, notes, latest_report, stale_review):
     scale_sum = goal.get("scale_summary") or {}
     scale_unverified = bool(scale_sum.get("has_target") and not scale_sum.get("committable"))
     defaults = notes.get("defaults") or []
+    missing_dims = [str(d) for d in ((latest_report or {}).get("missing_dimensions") or []) if str(d).strip()]
+    verifier_failed = str((latest_report or {}).get("verifier_status") or "") == "failed"
 
-    needs_count = len(struct_missing) + len(struct_cycle) + len(criteria_unconfirmed) + (1 if stale_review else 0)
+    needs_count = len(struct_missing) + len(struct_cycle) + len(criteria_unconfirmed) + (1 if stale_review else 0) + (1 if verifier_failed else 0)
     decisions_count = len(pending_decisions)
-    unverified_count = len(feas_assumed) + (1 if scale_unverified else 0) + len(defaults)
+    unverified_count = len(feas_assumed) + (1 if scale_unverified else 0) + len(defaults) + (1 if missing_dims else 0)
     return {
         "needs_count": needs_count,
         "decisions_count": decisions_count,
         "unverified_count": unverified_count,
         "stale_review": bool(stale_review),
+        "verifier_missing_dims": missing_dims,
         "roots": roots,
         "structure_missing": struct_missing,
         "structure_cycle": struct_cycle,
@@ -332,7 +342,9 @@ def attach(db,goal,spec):
         if not latest_rep:
             latest_rep = next((e.get("design_review") for e in reversed(feed) if e.get("design_review")), None)
         goal["draft_review_stale"] = bool(stale_review and not latest_rep)
-        goal["readiness"] = _readiness(goal, spec, notes, latest_rep, goal["draft_review_stale"])
+        # Reconcile unresolved structural needs against latest available checkpoint even after single-edge edits.
+        reconcile_rep = latest_rep or (latest.get("report") if isinstance(latest, dict) else None)
+        goal["readiness"] = _readiness(goal, spec, notes, reconcile_rep, goal["draft_review_stale"])
 
 
 def save(db,gid,line,feed,parts):

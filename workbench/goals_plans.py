@@ -3476,6 +3476,10 @@ def on_goal_delegation_updated(
         return {"updated": False, "dispatched_task_id": ""}
 
     m = milestones[m_idx]
+    if not run_info:
+        from . import goal_reuse
+        if goal_reuse.is_stale_delegation_update(m, deleg_id):
+            return {"updated": False, "dispatched_task_id": ""}
     stamp = now()
     approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
@@ -3774,9 +3778,16 @@ def on_goal_task_finished(db, tid: str) -> None:
             pass
         return
 
+    from . import goal_reuse
+
     milestones = _safe_json_loads(spec["milestones_json"], [])
     matched_idx = next((i for i, m in enumerate(milestones) if m.get("task_id") == tid), -1)
-    if spec.get("canvas") and (matched_idx < 0 or milestones[matched_idx]["status"] == "done"):
+    if matched_idx < 0:
+        return
+    m_cur = milestones[matched_idx]
+    if goal_reuse.is_stale_task_completion(m_cur, tid):
+        return
+    if spec.get("canvas") and m_cur.get("status") in ("done", "pending", "paused"):
         return
     done_node_title = ""
     if matched_idx >= 0:
@@ -4497,18 +4508,9 @@ def handle_goal_approval(db, data: dict) -> dict:
         elif target_ap["kind"] == "review_rework":
             m_idx = next((i for i, m in enumerate(milestones) if m.get("id") == target_ap.get("node_id")), -1)
             if m_idx >= 0:
+                from . import goal_reuse
                 m_ref = milestones[m_idx]
-                old_tid = str(m_ref.get("task_id") or "").strip()
-                if old_tid:
-                    prev_list = [str(x) for x in (m_ref.get("prev_task_ids") or []) if x]
-                    if old_tid not in prev_list:
-                        prev_list.append(old_tid)
-                    m_ref["prev_task_ids"] = prev_list
-                m_ref["rework_seq"] = int(m_ref.get("rework_seq") or 0) + 1
-                m_ref["status"] = "pending"
-                m_ref["progress"] = 0
-                m_ref["task_id"] = ""
-                m_ref["wait_text"] = "等待复核重跑"
+                goal_reuse.clear_node_execution_bindings(m_ref, target_status="pending", wait_text="等待复核重跑")
                 milestones[m_idx] = m_ref
                 for ap in approvals:
                     if ap.get("id") != aid and ap.get("kind") == "review_rework" and ap.get("node_id") == m_ref.get("id") and ap.get("status") == "pending":
@@ -4790,26 +4792,17 @@ def update_goal_node(db, data: dict) -> dict:
                 raise Problem("消费型批次节点由上游自动派生，请在来源节点新增批次", 409)
             if any(nodes_by_id[d].get("status") != "done" for d in deps):
                 raise Problem("前置一次任务尚未完成，暂不可新增批次", 409)
+            from . import goal_reuse
+
             was_closed = bool(m.get("source_closed")) or m.get("status") == "done"
             m["source_closed"] = False
             m["status"] = "running"
-            downstream_once: list[dict] = []
-            bfs = [nid]
-            seen_bfs = {nid}
-            while bfs:
-                cur_id = bfs.pop(0)
-                for cand_m in milestones:
-                    cid_m = cand_m.get("id")
-                    if not cid_m or cid_m in seen_bfs or cur_id not in (cand_m.get("deps") or []):
-                        continue
-                    seen_bfs.add(cid_m)
-                    cm = goal_canvas.node_cadence_mode(cand_m)
-                    if cm in ("batch", "window"):
-                        bfs.append(cid_m)
-                        if cand_m.get("status") == "done":
-                            cand_m["status"] = "running"
-                    elif cm == "once" and cand_m.get("status") == "done":
-                        downstream_once.append(cand_m)
+            inv = goal_reuse.invalidate_downstream(
+                db, gid, milestones, nid,
+                run_key="", reason=("关源后新增迟到批次" if was_closed else "新增批次"),
+                approvals=approvals, stamp=stamp,
+            )
+            downstream_once = inv["rework_once"]
             run_row = goal_runs.create_batch_run(
                 db, gid, goal_row["line"], nid,
                 run_key=req_rk,
@@ -4830,8 +4823,9 @@ def update_goal_node(db, data: dict) -> dict:
                 "body": f"节点「{m['title']}」新增批次「{run_row['label']}」。",
                 "created": stamp,
             })
+            needs_reopen = bool(spec["status"] == "review" or was_closed or inv["reset_once"] or inv["staled_windows"])
             next_spec_st = "active" if spec["status"] == "review" else spec["status"]
-            next_eval = "{}" if (spec["status"] == "review" or was_closed) else (spec.get("outcome_eval_json") or "{}")
+            next_eval = "{}" if needs_reopen else (spec.get("outcome_eval_json") or "{}")
             db.execute(
                 """UPDATE goal_specs SET status=?,milestones_json=?,pending_approvals_json=?,pm_feed_json=?,
                    outcome_eval_json=?,revision=revision+1,updated=? WHERE goal=?""",
@@ -4839,7 +4833,7 @@ def update_goal_node(db, data: dict) -> dict:
             )
             dispatched = _activate_created_run(db, gid, m, run_row)
             _advance_goal_after_node_done(db, gid)
-            return {"ok": True, "run": run_row, "task_id": dispatched, "cancel_ids": [], "goal": get_goal_detail(db, gid)}
+            return {"ok": True, "run": run_row, "task_id": dispatched, "cancel_ids": inv["cancel_ids"], "goal": get_goal_detail(db, gid)}
 
         if run_op == "close_source":
             if mode != "batch":
@@ -4914,11 +4908,13 @@ def update_goal_node(db, data: dict) -> dict:
                 raise Problem("缺少要重做的批次号 run_key")
             reason = str(data.get("reason") or "").strip()
             redo_res = goal_runs.redo_run(db, gid, goal_row["line"], nid, req_rk, reason, milestones)
-            reopened_set = set(redo_res["reopened"])
+            reopened_set = set(redo_res["reopened"]) | {m.get("id") for m in (redo_res.get("reset_once") or []) if m.get("id")}
+            reset_set = {m.get("id") for m in (redo_res.get("reset_once") or []) if m.get("id")}
             for ap in approvals:
-                if ap.get("status") == "pending" and ap.get("node_id") in reopened_set and ap.get("run_key") == req_rk and ap.get("kind") in ("delegate", "verify_delegation"):
-                    ap["status"] = "dismissed"
-                    ap["updated"] = stamp
+                if ap.get("status") == "pending" and ap.get("kind") in ("delegate", "verify_delegation"):
+                    if (ap.get("node_id") in reopened_set and ap.get("run_key") == req_rk) or ap.get("node_id") in reset_set:
+                        ap["status"] = "dismissed"
+                        ap["updated"] = stamp
             _enqueue_review_rework_cards(
                 approvals, redo_res["rework_once"],
                 src_title=str(m.get("title") or ""), run_key=req_rk,
@@ -4926,8 +4922,9 @@ def update_goal_node(db, data: dict) -> dict:
             )
             latest_by_node, by_key = goal_runs.latest_runs(db, gid)
             m["status"] = goal_runs.aggregate_node_status(m, latest_by_node.get(nid, []))
+            reopened_eval = bool(spec["status"] == "review" or redo_res["rework_once"] or redo_res.get("reset_once") or redo_res.get("staled_windows"))
             next_spec_st = "active" if (spec["status"] == "review" or redo_res["rework_once"]) else spec["status"]
-            next_eval = "{}" if (spec["status"] == "review" or redo_res["rework_once"]) else (spec.get("outcome_eval_json") or "{}")
+            next_eval = "{}" if reopened_eval else (spec.get("outcome_eval_json") or "{}")
             pm_feed.append({
                 "id": f"pm_rd_{uid()[:6]}",
                 "role": "vixi",
@@ -4961,7 +4958,8 @@ def update_goal_node(db, data: dict) -> dict:
         if not cur_run or cur_run["status"] in ("done", "stale"):
             raise Problem("该批次尚未就绪、已作废或已完成", 409)
         excerpt_txt = str(data.get("excerpt") or cur_run.get("excerpt") or "人工已确认完成该批次").strip()[:360]
-        amt_val = int(data["amount"]) if data.get("amount") is not None and str(data["amount"]).strip() != "" else cur_run.get("amount")
+        parsed_amt = goal_runs._parse_optional_int(data.get("amount"), label="批次数量")
+        amt_val = parsed_amt if parsed_amt is not None else cur_run.get("amount")
         db.execute(
             "UPDATE goal_node_runs SET status='done',amount=?,excerpt=?,updated=? WHERE goal=? AND node=? AND run_key=? AND attempt=?",
             (amt_val, excerpt_txt, stamp, gid, nid, req_rk, int(cur_run["attempt"])),
@@ -5784,6 +5782,19 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     if ctx_bundle.get("action") == "review_changes":
         goal = ctx_bundle["goal_detail"]
         plan = {k: goal[k] for k in ("title","milestones","summary","due","criteria")}
+        prov = ctx_bundle.get("fast_provider_cfg")
+        if (
+            not ctx_bundle.get("replay")
+            and not ctx_bundle.get("verifier_result")
+            and isinstance(prov, dict)
+            and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() != "local"
+            and (os.getenv("APLIOT_HARNESS_ENGINE") or "").strip().lower() != "legacy"
+        ):
+            from . import goal_harness
+            ctx_bundle = dict(
+                ctx_bundle,
+                verifier_result=goal_harness.run_parallel_goal_verifier(prov, ctx_bundle, plan),
+            )
         result = {"_review": design_review.run(ctx_bundle, plan, None, _invoke_goal_review)}
     else:
         result = _compute_goal_pm_chat_turn(ctx_bundle)
@@ -6134,13 +6145,18 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
     user_ctx_str = pack(ctx_payload)
     phase = {"answer_plan": "adjust", "clarify_plan": "clarify", "draft_plan": "draft"}.get(ctx_bundle.get("action"), "reply")
     live.report(ctx_bundle, phase)
-    raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
-    parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
-    if not parsed:
-        cleaned_plain = _strip_model_markup(raw_txt).strip()
-        if cleaned_plain and not cleaned_plain.startswith("{") and not cleaned_plain.startswith("```") and ctx_bundle.get("action") != "draft_plan":
-            return {"operation": "discuss", "reply": cleaned_plain[:1500]}
-        return _canvas_offline_turn(ctx_bundle)
+    parsed = None
+    if prov and not ctx_bundle.get("replay"):
+        from . import goal_harness
+        parsed = goal_harness.plan_with_harness(ctx_bundle, ctx_payload, prov=prov)
+    if parsed is None:
+        raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
+        parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
+        if not parsed:
+            cleaned_plain = _strip_model_markup(raw_txt).strip()
+            if cleaned_plain and not cleaned_plain.startswith("{") and not cleaned_plain.startswith("```") and ctx_bundle.get("action") != "draft_plan":
+                return {"operation": "discuss", "reply": cleaned_plain[:1500]}
+            return _canvas_offline_turn(ctx_bundle)
 
     op = str(parsed.get("operation") or "").strip().lower()
     raw_ms = parsed.get("milestones")
@@ -6955,7 +6971,7 @@ def goal_action(db, data: dict) -> dict:
                 m["progress"] = 100
         approvals = _normalize_approvals_list(_safe_json_loads(spec.get("pending_approvals_json"), []))
         for ap in approvals:
-            if ap.get("kind") == "replan_decision" and ap.get("status") == "pending":
+            if ap.get("kind") in ("replan_decision", "review_rework", "verify_delegation", "delegate") and ap.get("status") == "pending":
                 ap["status"] = "dismissed"
                 ap["updated"] = stamp
         budget = _normalize_budget(_safe_json_loads(spec.get("budget_json"), {}))

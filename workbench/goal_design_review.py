@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from . import goal_chat_progress as live
 from . import goal_journey as journey
+from . import goal_verifier
 from .store import pack
 
 # One ordinary planner response includes a first pass. Only a failed/incomplete pass
@@ -342,13 +343,25 @@ def run(ctx, plan, initial, invoke):
     inputs = {k: kept[k]["output"] for n in nodes.values() for k in n.get("deps", []) if k in kept}
     pending = {}
     result = {"state": "unchecked", "passes": 0, "count": len(nodes)}
+    verifier_rep = ctx.get("verifier_result")
+    if isinstance(verifier_rep, dict):
+        result["verifier_status"] = str(verifier_rep.get("status") or "complete")
+        if verifier_rep.get("missing_dimensions"):
+            result["missing_dimensions"] = list(verifier_rep["missing_dimensions"])
+        if verifier_rep.get("findings"):
+            result["verifier_findings"] = list(verifier_rep["findings"])
+    else:
+        det_info = goal_verifier.deterministic_structure_issues(list(all_nodes.values()))
+        result["verifier_status"] = "complete"
+        if det_info.get("orphan_synthesis_roots"):
+            result["orphan_synthesis_roots"] = det_info["orphan_synthesis_roots"]
     if pulled:
         result["pulled_upstreams"] = [all_nodes[k]["title"] for k in pulled]
     if upstream_overflow:
         result["upstream_unchecked"] = upstream_overflow
     if kept or pulled:
         result.update(reused=len(kept), reviewed=list(nodes))
-    if not nodes and kept:
+    if not nodes and kept and not result.get("missing_dimensions"):
         result.update(state="simulated", feasibility=evidence_kept, corrected=[])
         _layered_report(result, all_nodes, evidence=evidence_kept, rehearsal_status="ok")
         return Review(baseline, {}, result, _checkpoint(signatures, evidence_kept,
@@ -465,7 +478,8 @@ def run(ctx, plan, initial, invoke):
             if not blocked:
                 result["missing_evidence"] = True
         if (len(evidence) == len(nodes) and not blocked and status == "simulated"
-                and not any(step.get("repair") for step in raw["steps"])):
+                and not any(step.get("repair") for step in raw["steps"])
+                and not result.get("missing_dimensions")):
             result.update(state="simulated", example=case, observed=observed, feasibility=evidence,
                           advice=parsed["advice"], corrected=[nodes[k]["title"] for k in pending])
             if pending:
@@ -489,7 +503,15 @@ def run(ctx, plan, initial, invoke):
                           advice=("Missing a verifiable method or failure check." if ctx.get("locale") == "en"
                                   else "缺少可核对的执行路径或失败情形检查。"))
         elif not pending and not first_issue:
-            first_issue = issues.get(affected) or parsed["advice"] or (samples[affected]["check"] if affected else "")
+            if result.get("missing_dimensions"):
+                miss_txt = ", ".join(str(x) for x in result["missing_dimensions"])
+                first_issue = (
+                    f"Partial review only (missing checks: {miss_txt}). Re-run before finalizing."
+                    if ctx.get("locale") == "en"
+                    else f"设计复核未完整完成（缺失维度：{miss_txt}），暂不能认定为可免检通过。"
+                )
+            else:
+                first_issue = issues.get(affected) or parsed["advice"] or (samples[affected]["check"] if affected else "")
             result.update(state="review" if blocked else "unchecked", advice=first_issue,
                           example=case, observed=observed,
                           affected=nodes[affected]["title"] if affected else "")
