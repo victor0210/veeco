@@ -1206,16 +1206,41 @@ function renderBotGoalCenterHtml() {
 
 // ── Scene 1 Right Panel (Mode B): Serene, Single-Focus v4 PM Stream / Node ───
 
-// Read-only goal discussion. User text and approval controls keep their own renderers.
-function _bgtDiscussionBody(entry) {
-  const raw = String(entry.body || '');
+// Shared read-only prose. Keep chat surfaces and approval actions outside task content.
+function _bgtProse(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) return '';
   const prose = typeof renderA2uiProseHtml === 'function'
     ? renderA2uiProseHtml(raw, 'brief', {stripProtocol: true, suppressDiff: false})
     : _bgtEsc(raw);
+  return prose ? `<div class="a2ui-prose-seg reading bgt-rich">${prose}</div>` : '';
+}
+
+function _bgtDeliveryPreview(g, node) {
+  const excerpt = String(node.excerpt || '');
+  if (!excerpt) return '';
+  // The node projection caps excerpts at 240 characters. Only extend from the
+  // matching delivery, never from another attempt or a different node.
+  if (Array.from(excerpt).length !== 240) return _bgtProse(excerpt);
+  const delivery = node.task_id && g.tasks?.find(t => t.id === node.task_id)?.delivery_excerpt;
+  const matches = delivery && delivery.startsWith(excerpt);
+  let text = matches ? delivery : excerpt;
+  // The detail API caps deliveries at 500 characters. Mark a bounded preview
+  // and avoid showing half a pipe-delimited row as the final figures.
+  if (!matches || Array.from(text).length === 500) {
+    const lastBreak = text.lastIndexOf('\n');
+    const tail = text.slice(lastBreak + 1).trim();
+    if (lastBreak > 0 && tail.startsWith('|') && !tail.endsWith('|')) text = text.slice(0, lastBreak);
+    text += '\n\n…';
+  }
+  return _bgtProse(text);
+}
+
+function _bgtDiscussionBody(entry) {
   const cards = typeof renderA2uiSurface === 'function' && Array.isArray(entry.surfaces)
     ? entry.surfaces.filter(b => b?.type === 'a2ui' && ['veeco.callout', 'veeco.metric_grid'].includes(b.component))
       .slice(0, 3).map(b => renderA2uiSurface(b)).join('') : '';
-  return `<div class="a2ui-prose-seg reading bgt-rich">${prose}</div>${cards}`;
+  return _bgtProse(entry.body) + cards;
 }
 
 function _bgtLiveSummary(g) {
@@ -1575,8 +1600,8 @@ function renderBotGoalRightPanelHtml() {
           </div>
         </div>
 
-        ${node.body && node.body !== node.title ? `<div class="bgt-ins-body">${_bgtEsc(node.body)}</div>` : ''}
-        ${node.excerpt ? `<div class="bgt-app-quote">${_bgtEsc(node.excerpt)}</div>` : ''}
+        ${node.body && node.body !== node.title ? `<div class="bgt-ins-body">${_bgtProse(node.body)}</div>` : ''}
+        ${node.excerpt ? `<div class="bgt-app-quote">${_bgtDeliveryPreview(g, node)}</div>` : ''}
 
         ${nodeAp ? `<button type="button" class="bgt-ins-nudge-link" data-cmd="botgoalrptab" data-key="feed">
           <span class="bgt-ins-nudge-l"><span class="bgt-dot is-warn" aria-hidden="true"></span><span>有 1 条待确认的${nodeAp.kind === 'verify_delegation' ? '交付验收' : (nodeAp.kind === 'delegate' ? '跨人委派' : '催办')}</span></span>

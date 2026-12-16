@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright, expect
 from workbench.server import handler
-from workbench import bot_hub, goals_plans, providers
+from workbench import bot_hub, goals_plans, providers, secretary_prep
 from workbench.store import Store, now, digest, claim, finish
 
 
@@ -197,17 +197,72 @@ def verify():
                 shot('running')
                 act('scope','video');act('resume_phase')
                 expect(p.locator('[data-act=hold_phase]')).to_be_visible()
+                # The node preview stops at 240 characters. The same task has a longer delivery preview.
+                report = (
+                    '**分级核验已完成。** 核对了来源和联系方式，以下为三个场景的统计。每个样例仅计算一次，待补充项单独标注。\n\n'
+                    '### 分级结果\n\n'
+                    '| 场景 | A 双片确认 | B 单片确认 | C 暂缓 | 合计 |\n'
+                    '| --- | ---: | ---: | ---: | ---: |\n'
+                    '| 教育培训 | 11 | 3 | 6 | 20 |\n'
+                    '| 短剧与影视制作 | 3 | 0 | 1 | 4 |\n'
+                    '| 产品演示与推广 | 2 | 1 | 0 | 3 |\n'
+                    '| **合计** | 16 | 4 | 7 | **27** |\n\n'
+                    '- 已核对分类依据。\n- 仅作内部核验。'
+                )
+                with store.read() as db:
+                    target=next(n['task_id'] for n in goals_plans.get_goal_detail(db,gid)['nodes'] if n['id']=='yt')
+                assert report.index('**合计**') < 240 < report.index('**27**') and target
                 for _ in range(16):
                     with store.tx() as db:
                         job=claim(db,{'codex','claude','antigravity','deepseek','local'})
                         if not job: break
-                        finish(db, job, {'output':'已核验测试样例','pass':True})
+                        finish(db, job, {'output':report if job['id']==target else '已核验测试样例','pass':True})
+                with store.tx() as db:
+                    secretary_prep.sync_matters_from_sources(db,store_root=store.root)
                 p.evaluate("() => loadBotGoalDetail(botGoalsState.activeGoalId)")
-                act('tab','tasks')
+                act('task','yt')
+                detail = p.locator('.gc-detail')
+                p.evaluate("() => { toast(''); applyBubbleSkin('codex'); }")
+                shot('delivery-dark')
+                p.locator('.gc-item.picked').screenshot(path=str(out/'report-panel.png'))
+                expect(detail.locator('[data-cmd="botgoalnodeverify"]')).to_be_visible()
+                expect(detail.locator('h4')).to_have_text('分级结果')
+                expect(detail.locator('tbody tr')).to_have_count(4)
+                expect(detail.locator('tbody tr:last-child td:last-child strong')).to_have_text('27')
+                expect(detail.locator('li')).to_have_count(2)
+                expect(detail).not_to_contain_text('**')
+                assert detail.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                # Read-only Markdown cannot introduce actionable HTML or protocol widgets.
+                assert p.evaluate("""() => {
+                    const template = document.createElement('template');
+                    template.innerHTML = _bgtProse('**note** <button data-cmd="botgoalact">text</button> [VEECO_QUESTION]hidden[/VEECO_QUESTION]');
+                    const body = template.content;
+                    return body.querySelector('strong')?.textContent === 'note' &&
+                        !body.querySelector('button,[data-cmd]') && !body.textContent.includes('hidden');
+                }""")
+                # Never fill a clipped total from a different task or a mismatched preview.
+                assert p.evaluate('''report => {
+                    const g = {tasks: [{id:'another',delivery_excerpt:report},
+                                       {id:'same',delivery_excerpt:'Revised: ' + report}]};
+                    const preview = _bgtDeliveryPreview(g,{task_id:'same',excerpt:Array.from(report).slice(0,240).join('')});
+                    return !preview.includes('27</strong>') && !preview.includes('Revised:') && preview.includes('…');
+                }''',report)
+                p.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); }")
+                shot('delivery-light')
+                p.set_viewport_size({'width':390,'height':844})
+                p.evaluate("()=>{botState.mobileRailOpen=true;render()}")
+                expect(detail.locator('table')).to_be_visible()
+                shot('delivery-mobile')
+                assert detail.locator('.table-scroll').evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                assert detail.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                p.set_viewport_size({'width':1440,'height':900})
+                p.evaluate("()=>{applyTheme('dark');botState.mobileRailOpen=false;render()}")
+                act('clear')
                 act('row','ok')
                 click('botgoalnodedone')
                 expect(p.locator('[data-act=finish]:visible')).to_be_visible()
                 act('finish');shot('review')
+                expect(p.locator('.gc-review tbody tr:last-child td:last-child strong')).to_have_text('27')
                 act('complete')
                 expect(p.locator('.gc-bar')).to_contain_text('已验收')
                 with store.read() as db:

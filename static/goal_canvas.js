@@ -682,9 +682,9 @@ const VeecoCanvas = (() => {
       [!s.focus?parent:'',st==='done'?n.owner_label:p.text].filter(Boolean).join(' · ');
     const detail = selected ? `<div class="gc-detail">
         ${GoalReporting.detail(g,n,p)}
-        ${n.body && n.body!==n.title?(isPlan(g)?'<p>'+h(n.body)+'</p>':
-          '<details class="gr-description"><summary>'+lang('任务说明','Instructions')+'</summary><p>'+h(n.body)+'</p></details>'):''}
-        ${n.excerpt?'<p>'+h(n.excerpt)+'</p>':''}
+        ${n.body && n.body!==n.title?(isPlan(g)?_bgtProse(n.body):
+          '<details class="gr-description"><summary>'+lang('任务说明','Instructions')+'</summary>'+_bgtProse(n.body)+'</details>'):''}
+        ${_bgtDeliveryPreview(g,n)}
         ${t.reason?'<p>'+h(t.reason)+'</p>':''}
         ${upstream.length?'<p>'+lang('前置','Inputs')+' · '+upstream.map(p=>h(p.title)+(p.status==='done'?' ✓':'')).join(' / ')+'</p>':''}
         <div class="gc-actions">
@@ -741,7 +741,7 @@ const VeecoCanvas = (() => {
      ${removed.map(n=>'<del>'+h(n.title)+'</del>').join('')}
      ${ms.map((n,i)=>`<div><strong>${i+1}. ${h(n.title)}</strong>
        <small>${h(n.owner_label)} · ${h((proposal.phases||[]).find(p=>p.id===n.phase_id)?.title||n.phase_id)}</small>
-       <p>${h(n.body)}</p><small>${h(n.criteria)}</small>
+       ${_bgtProse(n.body)}<small>${h(n.criteria)}</small>
        <small class="gr-review">${lang('进度汇报 · ','Reporting · ')}${h(GoalReporting.describe(n.progress_plan))}</small>
        ${n.deps?.length?'<p>'+lang('需要','Requires')+' · '+n.deps.map(k=>h(names.get(k))).join(' / ')+'</p>':''}</div>`).join('')}
      <strong>${lang('验收标准','Success criteria')}</strong>
@@ -770,7 +770,7 @@ const VeecoCanvas = (() => {
     if(tab==='check'||tab==='changes')body=review(g,tab==='changes');
     if(tab==='finish')body=`<div class="bgt-rp-stream gc-review">${stats}
       <strong>${lang('核对实际交付后确认','Check deliveries before accepting')}</strong>
-      ${nodes.map(n=>`<div><b>${h(n.title)}</b><p>${h(n.excerpt||n.status_text)}</p>${n.task_id?native('botopentaskdetail',lang('打开交付','Open delivery'),n.task_id,'data-kind="task"'):''}</div>`).join('')}
+      ${nodes.map(n=>`<div><b>${h(n.title)}</b>${_bgtDeliveryPreview(g,n)||'<p>'+h(n.status_text)+'</p>'}${n.task_id?native('botopentaskdetail',lang('打开交付','Open delivery'),n.task_id,'data-kind="task"'):''}</div>`).join('')}
       ${(g.criteria||[]).map(c=>'<p>'+h(c.text)+'</p>').join('')}
       ${button('complete',lang('确认验收达成','Confirm completion'),String(g.revision),'bgt-btn-primary')}</div>`;
     const tabs=[['tasks',lang('任务','Tasks')+' '+nodes.filter(n=>status(g,n)!=='done').length],['feed','Vixi'],['criteria',lang('验收','Review')]];

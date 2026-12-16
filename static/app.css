@@ -51117,6 +51117,41 @@ dialog#modal:has(.task-progress) .feedback:empty,
   .gc-intent p{margin:4px 0}
 }
 
+/* Keep wide Markdown inside the delivery preview, including mobile drawers. */
+:is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich {
+  margin-block: 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: normal;
+}
+:is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich :is(p,ul,ol,h2,h3,h4,h5) {
+  font-size: inherit;
+  line-height: inherit;
+  margin: 0 0 6px;
+}
+:is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich :is(ul,ol) { padding-inline-start: 18px; }
+:is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich :is(.table-scroll,pre) {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 5px 0 8px;
+}
+:is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table :is(th,td) {
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
+@media (max-width: 760px) {
+  :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table :is(th,td).col-compact {
+    width: auto;
+    white-space: normal;
+    word-break: keep-all;
+    padding-inline: 3px;
+  }
+  :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table th { min-width: 3em; }
+  :is(.gc-detail,.gc-review,.bgt-rp-inspector) .bgt-rich .doc-table td:first-child { min-width: 7.5em; }
+}
+
 /* Goal discussions share the safe A2UI component catalog with Bot conversations. */
 #bgtRpFeedView .bgt-v4-entry,.bgt-rich{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #bgtRpFeedView .bgt-v4-entry-body{white-space:normal}
