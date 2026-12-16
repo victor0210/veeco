@@ -12,7 +12,7 @@ from typing import Any
 
 from . import goal_chat_progress as live
 from . import goal_design_review as design_review
-from . import a2ui, goal_canvas, goal_progress, goal_repeat, goal_journey, goal_chat, uploads, collab, line_context, providers, schedules, weekly_goals
+from . import a2ui, goal_canvas, goal_progress, goal_repeat, goal_journey, goal_chat, goal_runs, uploads, collab, line_context, providers, schedules, weekly_goals
 from .deepseek_bridge import call_deepseek_chat
 from .store import Problem, confirm, create_candidate, event, field, now, one, pack, rows, uid
 
@@ -57,7 +57,7 @@ GOAL_OWNER_TYPES = ("agent", "external", "me")
 PLAN_STATUSES = ("planning", "awaiting_confirm", "approved", "executing", "revising", "cancelled")
 PLAN_AUTONOMIES = ("auto", "step_confirm")
 
-SCHEMA = goal_chat.SCHEMA + goal_journey.SCHEMA + goal_repeat.SCHEMA + """
+SCHEMA = goal_chat.SCHEMA + goal_journey.SCHEMA + goal_repeat.SCHEMA + goal_runs.SCHEMA + """
 CREATE TABLE IF NOT EXISTS goal_specs(
  goal TEXT PRIMARY KEY REFERENCES goals(id) ON DELETE CASCADE,
  status TEXT NOT NULL DEFAULT 'active',
@@ -1812,6 +1812,7 @@ def launch_goal(db, data: dict) -> dict:
         )
         if canvas:
             db.execute("UPDATE goal_specs SET canvas=1,report_schedule='' WHERE goal=?", (gid,))
+        goal_runs.ensure_salt(db, gid)
         if req_key:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (req_key, gid))
         return {"id": gid, "goal": get_goal_detail(db, gid), "first_task_id": "", "schedule_id": ""}
@@ -5800,6 +5801,8 @@ def goal_action(db, data: dict) -> dict:
     if action == "delete":
         db.execute("DELETE FROM meta WHERE key=?",("goal_repeat_hint:"+gid,))
         db.execute("DELETE FROM meta WHERE key=?",(goal_chat.label_key(gid,goal_row["line"]),))
+        goal_runs.delete_salt(db, gid)
+        db.execute("DELETE FROM meta WHERE key=?", (f"goal_activated:{gid}",))
         sched_id = spec.get("schedule_id") or ""
         if sched_id:
             try:
@@ -5866,6 +5869,8 @@ def goal_action(db, data: dict) -> dict:
                 gid,
             ),
         )
+        goal_runs.ensure_salt(db, gid)
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"goal_activated:{gid}", str(stamp)))
         adv = _advance_goal_after_node_done(db, gid)
         dispatched_tid = str(adv.get("dispatched_task_id") or "")
         pm_feed.append({

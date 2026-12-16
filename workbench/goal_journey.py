@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 from collections import Counter
 from pathlib import Path
@@ -275,7 +276,8 @@ def _read(root, line, file, *, metadata=False):
     return blob
 
 
-def _table(blob, name, rule, prior=()):
+def _table(blob, name, rule, prior=(), *, salt="", ledger_check=None, collect_ledger=False):
+    from . import goal_runs
     try:
         table = csv.reader(io.StringIO(blob.decode("utf-8-sig"),newline=""),
                            delimiter='\t' if name.lower().endswith(".tsv") else ',',strict=True)
@@ -349,8 +351,20 @@ def _table(blob, name, rule, prior=()):
             else:
                 tokens.update("unknown:"+value for value in pair)
 
+    ledger_matches = {}
+    if salt and ledger_check is not None:
+        salted_all = []
+        for r in records:
+            if r["identity"]:
+                salted_all.append(goal_runs.hash_identity(salt, "i", r["identity"]))
+            if r["contact"]:
+                salted_all.append(goal_runs.hash_identity(salt, "c", r["contact"]))
+        ledger_matches = ledger_check(salted_all)
+    ledger_entries = []
+
     usable, rejects, pending, relations = [], Counter(), Counter(), Counter()
     seen, counted = set(), set()
+    prior_batch_dups = 0
     for r in records:
         key, addr = r["identity"], r["contact"].casefold()
         pair = keys_for(r)
@@ -358,7 +372,26 @@ def _table(blob, name, rule, prior=()):
         group = key if policy == "once" else event
         operation = digest(("a:"+event).encode()) if event else None
         repeated = ids[key] > 1 or addresses[addr] > 1
-        historical = bool(pair & old)
+        salted_hits = []
+        if salt and ledger_matches:
+            if key:
+                h_i = goal_runs.hash_identity(salt, "i", key)
+                if h_i in ledger_matches:
+                    salted_hits.append(ledger_matches[h_i])
+            if addr:
+                h_c = goal_runs.hash_identity(salt, "c", addr)
+                if h_c in ledger_matches:
+                    salted_hits.append(ledger_matches[h_c])
+        if salted_hits:
+            prior_batch_dups += 1
+        ledger_excluded = any(m.get("status") == "excluded" for m in salted_hits)
+        historical = bool(pair & old) or bool(salted_hits)
+        if collect_ledger and salt and (yes(r, "excluded") or yes(r, "contacted")):
+            st_val = "excluded" if yes(r, "excluded") else "contacted"
+            if key:
+                ledger_entries.append((goal_runs.hash_identity(salt, "i", key), st_val))
+            if addr:
+                ledger_entries.append((goal_runs.hash_identity(salt, "c", addr), st_val))
         if repeated:
             relations["duplicate"] += 1
         if historical:
@@ -367,7 +400,7 @@ def _table(blob, name, rule, prior=()):
         if shared_path:
             relations["shared"] += 1
 
-        if yes(r,"excluded") or pair & excluded:
+        if yes(r,"excluded") or (pair & excluded) or ledger_excluded:
             reason = "excluded"
         elif yes(r,"contacted"):
             reason = "completed"
@@ -408,15 +441,19 @@ def _table(blob, name, rule, prior=()):
     usable_count = len(usable)
     threshold = rule["minimum"]
     approved = sum(yes(r,"approved") for r in usable) if "approved" in index else None
-    return dict(total=count,unique=len(ids),contacts=sum(bool(r["contact"]) for r in records),
+    out_measure = dict(total=count,unique=len(ids),contacts=sum(bool(r["contact"]) for r in records),
                 usable=usable_count,approved=approved,excluded_checked="excluded" in index,
                 outcomes=sum(yes(r,"outcome") for r in usable) if "outcome" in index else None,
                 repeat_policy=policy, pending=dict(pending), relations=dict(relations),
+                prior_batch_duplicates=prior_batch_dups,
                 subjects=len(seen), recorded_actions=sum(yes(r,"contacted") for r in records) if "contacted" in index else None,
                 recorded_outcomes=sum(yes(r,"outcome") for r in records) if "outcome" in index else None,
                 rejected=dict(rejects),minimum=threshold,rate=round(100*usable_count/count,1),
                 status="review" if approved==0 or pending or rejects["excluded"] or
-                    usable_count*100<count*threshold else "checked",sha=digest(blob)), tokens
+                    usable_count*100<count*threshold else "checked",sha=digest(blob))
+    if collect_ledger:
+        out_measure["_ledger_entries"] = ledger_entries
+    return out_measure, tokens
 
 
 def _rule(raw):
@@ -439,6 +476,7 @@ def _recent(db,row,limit=12):
 
 
 def detail(db,gid):
+    from . import goal_runs
     row,nodes,fp = _plan(db,gid)
     files = _files(db,row,nodes)
     versions = {f["id"]: [f["sha256"],f["size"]] for f in files}
@@ -455,7 +493,15 @@ def detail(db,gid):
             try:
                 if prior_key is None:
                     prior_key = _history_key(root,row["line"],_prior(db,row))
-                current = (prior_key==report.get("history_key") and
+                ledger_meta = report.get("ledger")
+                ledger_ok = True
+                if isinstance(ledger_meta, dict):
+                    ledger_ok = not goal_runs.has_newer_ledger(
+                        db, gid, row["line"], ledger_meta.get("seq", 0),
+                        exclude_run_key=str(ledger_meta.get("run_key") or ""),
+                        excl_count=ledger_meta.get("excl"),
+                    )
+                current = (prior_key==report.get("history_key") and ledger_ok and
                            _read(root,row["line"],by_id[source["artifact"]],metadata=True)==report.get("snapshot"))
             except (OSError,Problem,RuntimeError):
                 current=False
@@ -571,7 +617,7 @@ def propose_columns(ctx, approved=None):
 
 
 def prepare(db, root, data):
-    from . import goals_plans as gp
+    from . import goal_runs, goals_plans as gp
     gid = clean(data.get("id"),80)
     phase = clean(data.get("phase"),80)
     request = clean(data.get("request_id"),120)
@@ -615,8 +661,14 @@ def prepare(db, root, data):
     if data.get("simulate") is True:
         engine=dict(gp._resolve_goal_ai_engine(db,root,data),store_root=root)
     previous = _prior(db,row) if source else []
+    salt = goal_runs.get_salt(db, gid)
+    l_count, l_seq, l_excl = goal_runs.ledger_stats(db, gid, row["line"])
+    db_file = str((db.execute("PRAGMA database_list").fetchone() or ("", "", ""))[2] or "")
+    run_key = clean(data.get("run_key"), 64) or (file["id"] if file else "")
     return dict(gid=gid,line=row["line"],tasks=tasks,checks=checks,phase=phase,revision=row["revision"],previous=previous,
-                fp=fp,request=request,root=root,engine=engine,source=source,file=file)
+                fp=fp,request=request,root=root,engine=engine,source=source,file=file,
+                salt=salt,has_ledger=l_count>0,ledger_seq=l_seq,ledger_excl=l_excl,db_file=db_file,
+                commit_ledger=bool(data.get("commit_ledger")),run_key=run_key)
 
 
 def check_samples(tasks, checks, samples, failed_node=None, measured=False):
@@ -647,16 +699,30 @@ def exercise(ctx):
     file=ctx["file"]
     report={"checks":checks}
     if file:
+        from . import goal_runs
         report["snapshot"]=_read(ctx["root"],ctx["line"],file,metadata=True)
         raw=_read(ctx["root"],ctx["line"],file)
         if sum(f["size"] for f,_ in ctx["previous"])>MAX_SIZE*12:
             raise Problem("历史表格超过核对上限，请先按批次归并已发记录")
         report["history_key"]=_history_key(ctx["root"],ctx["line"],ctx["previous"])
+        report["ledger"]={"seq":ctx.get("ledger_seq",0),"excl":ctx.get("ledger_excl",0),"run_key":ctx.get("run_key","")}
         seen=set()
         for old,rule in ctx["previous"]:
             _,tokens=_table(_read(ctx["root"],ctx["line"],old),old["name"],rule)
             seen.update(tokens)
-        measured,_=_table(raw,file["name"],ctx["source"],seen)
+        ledger_fn = None
+        if ctx.get("salt") and ctx.get("has_ledger") and ctx.get("db_file"):
+            def ledger_fn(hashes):
+                with sqlite3.connect(f"file:{ctx['db_file']}?mode=ro", uri=True) as ro:
+                    ro.row_factory = sqlite3.Row
+                    return goal_runs.check_ledger(ro, ctx["gid"], ctx["line"], hashes,
+                                                current_run_key=ctx.get("run_key", ""))
+        salt = ctx.get("salt") or ""
+        measured,_=_table(raw,file["name"],ctx["source"],seen,salt=salt,ledger_check=ledger_fn,
+                          collect_ledger=bool(ctx.get("commit_ledger") and salt))
+        ledger_entries = measured.pop("_ledger_entries", None)
+        if ledger_entries is not None:
+            report["_ledger_entries"] = ledger_entries
         measured["source_task"]=file["node"]
         measured["prior_batches"]=len({f["id"] for f,_ in ctx["previous"]})
         report.update(measure=measured,source=ctx["source"],filename=file["name"],
@@ -673,6 +739,7 @@ def exercise(ctx):
 
 
 def record(db,ctx,report):
+    from . import goal_runs
     row,nodes,fp=_plan(db,ctx["gid"])
     if row["line"]!=ctx["line"]:
         raise Problem("工作线已变更",409)
@@ -683,8 +750,29 @@ def record(db,ctx,report):
         raise Problem("试跑期间方案或产物有变更，请重新核对",409)
     if ctx["file"] and report.get("history_key")!=_history_key(ctx["root"],row["line"],_prior(db,row)):
         raise Problem("历史批次已更新，请重新试跑",409)
+    if ctx["file"] and goal_runs.has_newer_ledger(
+            db, ctx["gid"], row["line"], ctx.get("ledger_seq", 0),
+            exclude_run_key=ctx.get("run_key", ""), excl_count=ctx.get("ledger_excl")):
+        raise Problem("历史批次已更新，请重新试跑", 409)
     if ctx["file"] and _read(ctx["root"],row["line"],ctx["file"],metadata=True)!=report.get("snapshot"):
         raise Problem("试跑期间表格已变化，请重新核对",409)
+    saved_report = {k: v for k, v in report.items() if k != "_ledger_entries"}
+    ledger_entries = report.get("_ledger_entries")
+    if ctx.get("commit_ledger") and ctx.get("file"):
+        real_salt = goal_runs.ensure_salt(db, ctx["gid"])
+        if not ctx.get("salt"):
+            # Re-compute salted entries under the real persisted salt when goal had no salt at prepare time.
+            raw = _read(ctx["root"], ctx["line"], ctx["file"])
+            m2, _ = _table(raw, ctx["file"]["name"], ctx["source"], (), salt=real_salt, collect_ledger=True)
+            ledger_entries = m2.get("_ledger_entries") or []
+        if ledger_entries:
+            goal_runs.commit_ledger(
+                db, ctx["gid"], row["line"], ctx["file"]["node"],
+                ctx.get("run_key") or ctx["file"]["id"], ledger_entries,
+            )
+            _, _, post_excl = goal_runs.ledger_stats(db, ctx["gid"], row["line"])
+            if isinstance(saved_report.get("ledger"), dict):
+                saved_report["ledger"] = {**saved_report["ledger"], "excl": post_excl}
     db.execute("""INSERT INTO goal_trials(goal,line,request,fingerprint,phase,revision,created,report)
                   VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(goal,request) DO NOTHING""",
-               (ctx["gid"],ctx["line"],ctx["request"],fp,ctx["phase"],ctx["revision"],now(),pack(report)))
+               (ctx["gid"],ctx["line"],ctx["request"],fp,ctx["phase"],ctx["revision"],now(),pack(saved_report)))

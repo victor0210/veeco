@@ -32,6 +32,8 @@ def _template(db, goal, spec):
     nodes = [n for n in json.loads(spec["milestones_json"]) if n.get("enabled",True)]
     if not nodes or any(n.get("is_replan") for n in nodes):
         raise Problem("请先核对一份可重复的任务方案")
+    if any(goal_canvas.node_cadence_mode(n) != "once" for n in nodes):
+        raise Problem("单节点按批/按日运行时请勿同时启用整图周期")
     goal_canvas.check_graph(nodes)
     allowed = ("id","title","body","criteria","flow","risk","phase_id","phase_title","owner_type",
                "owner_label","owner_tone","owner_member_id","owner_capability","owner_feishu_open_id",
