@@ -214,6 +214,28 @@ class AppUpdateTests(unittest.TestCase):
             self.assertFalse((dl_dir / "Veeco-0.2.0-bad.dmg").exists())
             self.assertFalse((dl_dir / "Veeco-0.2.0-bad.dmg.part").exists())
 
+    def test_ready_installer_only_for_pending_release(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app_update, "DOWNLOAD_MANAGER", app_update.DownloadManager()):
+            store = Store(Path(tmp))
+            name = "Veeco-0.5.4-arm64.dmg"
+            app_update.DOWNLOAD_MANAGER.start_download(
+                "https://github.com/victor0210/veeco/releases/download/v0.5.4/" + name, name,
+                target_version="0.5.4", downloads_dir=Path(tmp), mirror_id="direct",
+                urlopen_fn=lambda *a, **kw: _FakeDownloadResponse(b"fixture"), wait=True,
+            )
+            with store.tx() as db:
+                for current, latest, want in [
+                    ("0.5.0", "0.5.4", "ready"), ("0.5.4", "0.5.4", "idle"),
+                    ("0.5.4", "0.5.5", "idle"),
+                ]:
+                    app_update._save_cached_release(db, {"latest_version": latest})
+                    with patch.object(app_update, "current_version", return_value=current):
+                        result = app_update.get_update_status(db)
+                        self.assertEqual(result["download"]["status"], want)
+                        self.assertEqual(app_update.download_status(db), result["download"])
+                        self.assertEqual(bool(result["download"]["file_path"]), want == "ready")
+            self.assertTrue((Path(tmp) / name).is_file())
+
     def test_http_update_endpoints_health_and_remote_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp))
@@ -256,6 +278,14 @@ class AppUpdateTests(unittest.TestCase):
                         h = json.loads(r.read().decode("utf-8"))
                         self.assertTrue(h["ok"])
                         self.assertEqual(h["version"], app_update.current_version())
+
+                    with patch.object(app_update, "PACKAGED_VERSION", "0.5.0"):
+                        with urllib.request.urlopen(base + "/health", timeout=3) as r:
+                            running = json.load(r)
+                            self.assertEqual(running["desktop_backend_pid"], os.getpid())
+                            self.assertEqual(running["version"], "0.5.0")
+                        with urllib.request.urlopen(remote_base + "/health", timeout=3) as r:
+                            self.assertNotIn("desktop_backend_pid", json.load(r))
 
                     with urllib.request.urlopen(base + "/app_update.js", timeout=3) as r:
                         self.assertEqual(r.status, 200)

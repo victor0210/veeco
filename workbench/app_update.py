@@ -94,7 +94,7 @@ def update_repo() -> str:
     return DEFAULT_REPO
 
 
-def current_version() -> str:
+def _read_version() -> str:
     ver_file = ROOT / "VERSION"
     if ver_file.is_file():
         try:
@@ -113,6 +113,14 @@ def current_version() -> str:
         except (OSError, ValueError, TypeError):
             pass
     return "0.1.0"
+
+
+# A replaced bundle can change on disk while this detached process is still alive.
+PACKAGED_VERSION = _read_version() if os.getenv("VEECO_DESKTOP_PACKAGED") == "1" else None
+
+
+def current_version() -> str:
+    return PACKAGED_VERSION or _read_version()
 
 
 def parse_semver(raw: str) -> tuple[int, int, int, tuple]:
@@ -455,6 +463,17 @@ def _parse_latest_json_manifest(payload: dict, *, repo: str) -> dict:
     }
 
 
+def download_status(db, latest=None) -> dict:
+    state = DOWNLOAD_MANAGER.status()
+    if state["status"] == "ready":
+        target = state.get("target_version")
+        if latest is None:
+            latest = _get_cached_release(db).get("latest_version")
+        if not latest or not is_newer(latest, current_version()) or (target and target != latest):
+            return {**state, "status": "idle", "file_path": "", "filename": "", "percent": 0}
+    return state
+
+
 def get_update_status(db) -> dict:
     cur_ver = current_version()
     plat = detect_platform_target()
@@ -488,7 +507,7 @@ def get_update_status(db) -> dict:
         "assets": assets,
         "channels": channels,
         "prefs": prefs,
-        "download": DOWNLOAD_MANAGER.status(),
+        "download": download_status(db, latest_ver),
     }
 
 
@@ -703,6 +722,7 @@ class DownloadManager:
         filename: str,
         *,
         expected_sha256: str = "",
+        target_version: str = "",
         mirror_id: str = "auto",
         custom_mirror: str = "",
         downloads_dir: Path | None = None,
@@ -727,6 +747,7 @@ class DownloadManager:
             self._state = {
                 "status": "probing" if mirror_id == "auto" else "downloading",
                 "filename": clean_name,
+                "target_version": target_version,
                 "file_path": "",
                 "downloaded_bytes": 0,
                 "total_bytes": 0,

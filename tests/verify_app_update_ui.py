@@ -223,6 +223,22 @@ def run(_current_version) -> None:
                     page.wait_for_selector("#veecoUpdateModal[open]", timeout=5000)
                     page.click('[data-vu-action="close-modal"]')
 
+                    # A stale ready response from a legacy process must not resurrect installation.
+                    page.evaluate("document.documentElement.dataset.localDesktop = 'on'")
+                    status = page.evaluate("VeecoAppUpdate.getState().status")
+                    status["platform"]["os"] = "macos"
+                    status["download"] = {"status": "ready", "file_path": "/tmp/Veeco.dmg", "target_version": "0.3.1"}
+                    page.route("**/api/update/status", lambda route: route.fulfill(json=status))
+                    page.evaluate("VeecoAppUpdate.refreshStatus()")
+                    page.click("#vuRailUpdateBtn")
+                    page.wait_for_selector('[data-vu-action="open-installer"][data-reveal="0"]')
+                    assert "⌘Q" in page.locator("#veecoUpdateModal").inner_text()
+                    page.screenshot(path=str(out_dir / "09-ready-installer.png"))
+                    status.update(has_update=False, current_version="0.3.1")
+                    page.evaluate("VeecoAppUpdate.refreshStatus()")
+                    assert page.locator('#vuRailUpdateBtn:not([hidden]), [data-vu-action="open-installer"], [data-vu-action="start-download"]').count() == 0
+                    page.screenshot(path=str(out_dir / "10-after-install.png"))
+
                     # Reset dismissed_version so mobile test verifies fresh push banner + dismiss flow
                     with store.tx() as db:
                         app_update.save_update_prefs(db, {"dismissed_version": ""})
