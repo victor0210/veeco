@@ -34,6 +34,8 @@ const botGoalsState = {
   pmBusy: false,
   pmBusyGoalId: '',
   pmPendingUserText: '',
+  pmPendingAttachments: [],
+  pmRetries: new Map(),
   pmBusySince: 0,
   draftingGoalId: '',
   finalizingGoalId: '',
@@ -53,7 +55,7 @@ let _bgtElapsedTimer = null;
 function _bgtResolveActiveExec() {
   try {
     if (typeof resolveBotComposerExec === 'function') {
-      const ex = resolveBotComposerExec('global');
+      const ex = resolveBotComposerExec('goal:' + botGoalsState.activeGoalId);
       if (ex && ex.agent && ex.agent !== 'auto' && ex.agent !== 'local') {
         return { agent: String(ex.agent), model_params: ex.params || undefined };
       }
@@ -163,7 +165,6 @@ const _BGT_CHEVRON_SVG = '<svg class="bgt-chev-svg" viewBox="0 0 16 16" aria-hid
 const _BGT_CHEVRON_DOWN_SVG = '<svg class="bgt-chev-down-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>';
 const _BGT_BACK_SVG = '<svg class="bgt-back-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H3.75"/><path d="M7.25 4.5 3.75 8l3.5 3.5"/></svg>';
 const _BGT_MORE_SVG = '<svg class="bgt-more-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.4" cy="8" r="1.15"/></svg>';
-const _BGT_SEND_UP_SVG = '<svg class="bgt-send-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.25V3.75"/><path d="M4.5 7.25 8 3.75l3.5 3.5"/></svg>';
 const _BGT_CLOSE_SVG = '<svg class="bgt-close-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.75 4.25 4.25 11.75"/><path d="m4.25 4.25 7.5 7.5"/></svg>';
 const _BGT_MINUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>';
 const _BGT_PLUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8"/><path d="M4 8h8"/></svg>';
@@ -268,6 +269,55 @@ async function loadBotGoalDetail(gid, { silent = false } = {}) {
     if (botGoalsState.loadingGoalId === id) botGoalsState.loadingGoalId = '';
     if (!silent && typeof render === 'function') render();
   }
+}
+
+function goalReloadView() {
+  const {activeGoalId, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsedBranches} = botGoalsState;
+  const g = _bgtGetGoal(activeGoalId);
+  if (!g) return null;
+  const v = VeecoCanvas.state(g);
+  const tree = document.getElementById('bgtTreeViewport');
+  const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
+  return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
+    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:g.canvas || VeecoCanvas.viewing(g),
+    viewport:{x:v.x, y:v.y, zoom:v.zoom, auto:v.auto}, focus:v.focus, task:v.task, filter:v.filter};
+}
+
+async function restoreGoalReloadView(saved) {
+  const hit = data.goals?.find(g => g.id === saved.id && g.line === saved.line);
+  if (!hit) return;
+  const g = await loadBotGoalDetail(hit.id,{silent:true});
+  if (!g || g.line !== saved.line || g.id !== hit.id) return;
+  const canvas = g.canvas || saved.canvas === true;
+  const tabs = canvas ? ['tasks','feed','criteria'] : ['feed','node','criteria'];
+  if (canvas && g.canvas_proposal?.milestones?.length) tabs.push('changes');
+  if (canvas && g.status === 'planning' && g.nodes?.length) tabs.push('check');
+  if (canvas && g.status === 'review') tabs.push('finish');
+  const hasNode = id => (g.nodes || []).some(n => n.id === id);
+  const node = hasNode(saved.selectedNodeId) ? saved.selectedNodeId : '';
+  const rpTab = tabs.includes(saved.rpTab) && (saved.rpTab !== 'node' || node) ? saved.rpTab : 'feed';
+  Object.assign(botGoalsState, {
+    activeGoalId:g.id, rpTab, selectedNodeId:node, groupBy:saved.groupBy === 'owner' ? 'owner' : 'phase',
+    zoom:Math.min(1.4,Math.max(.6,Number(saved.zoom)||1)), highlightRisk:saved.highlightRisk === true,
+  });
+  for (const key of saved.collapsed || []) {
+    if (typeof key === 'string' && key.startsWith(g.id+':')) botGoalsState.collapsedBranches[key] = true;
+  }
+  const v = VeecoCanvas.state(g);
+  v.view = canvas;
+  if (canvas) {
+    const pos = saved.viewport;
+    if (pos && [pos.x,pos.y,pos.zoom].every(Number.isFinite) && pos.zoom>0 && pos.zoom<=3 && !pos.auto) {
+      Object.assign(v,{x:pos.x,y:pos.y,zoom:pos.zoom,auto:false});
+    }
+    v.focus = g.phases?.some(p => p.id === saved.focus) ? saved.focus : '';
+    v.task = hasNode(saved.task) ? saved.task : '';
+    if (v.task) v.closed.clear();
+    if (['all','running','need','queued','paused','wait','done'].includes(saved.filter)) v.filter = saved.filter;
+  } else {
+    botGoalsState.restoreScroll = {id:g.id, left:saved.left, top:saved.top};
+  }
+  botState.rightMode = 'goal';
 }
 
 function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
@@ -999,7 +1049,7 @@ function renderBotGoalCenterHtml() {
       </div>
       <div class="bgt-branch-sub">
         <span>${_bgtEsc(b.summary || '')}</span>
-        <span>${_bgtEsc(b.date || '')}</span>
+        <span class="bgt-range" title="${_bgtEsc(b.date || '')}">${_bgtEsc(String(b.date || '').replace(/\b\d{4}-(\d{2})-(\d{2})\b/g, '$1/$2').replace(/\s*[~～]\s*/g, ' – '))}</span>
       </div>
       <div class="bgt-branch-prog-row">
         <div class="bgt-prog-track"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(b.pct || 0)))}%"></div></div>
@@ -1158,6 +1208,17 @@ function _bgtLiveSummary(g) {
     {label:en?'Blocked':'受阻',value:tasks.filter(t=>t.status==='blocked').length},
   ];
   return renderA2uiSurface({type:'a2ui',component:'veeco.metric_grid',props:{items:stats}});
+}
+
+function _bgtComposer(g, chips) {
+  if (!g?.id || !g.line) return '';
+  const form = renderStandardAgentComposerHtml({
+    isBot: true, variant: 'pill', composerMode: 'goal', goalId: g.id,
+    targetLine: g.line, draftScope: 'bot:goal:' + g.id, botExecKey: 'goal:' + g.id,
+    sending: botGoalsState.pmBusy, aboveFocusChipHtml: chips,
+    inputPlaceholder: VeecoCanvas.lang('和 Vixi 讨论，或发流程图生成草稿…','Discuss with Vixi or send a workflow image…'),
+  });
+  return `<div class="bgt-rp-composer bot-v4-composer-dock" data-bot-key="goal-chat:${_bgtEsc(g.id)}"><div class="composer-inner">${form}</div></div>`;
 }
 
 function renderBotGoalRightPanelHtml() {
@@ -1320,7 +1381,7 @@ function renderBotGoalRightPanelHtml() {
     const pmFeed = Array.isArray(g?.pm_feed) ? g.pm_feed : [];
     const feedItemsHtml = pmFeed.map(entry => {
       if (entry.role === 'user') {
-        return `<div class="bgt-v4-user-msg" data-bot-key="pm:${_bgtEsc(entry.id)}">${_bgtEsc(entry.body)}</div>`;
+        return `<div class="bgt-v4-user-msg" data-bot-key="pm:${_bgtEsc(entry.id)}">${_renderBotMsgAttachmentsHtml(entry)}${entry.attachments?.length && entry.image_only ? '' : _bgtEsc(entry.body)}</div>`;
       }
       const kindLabel = entry.kind === 'briefing'
         ? 'Vixi 自动简报'
@@ -1332,8 +1393,8 @@ function renderBotGoalRightPanelHtml() {
     }).join('');
 
     const showPendingTurn = Boolean(botGoalsState.pmBusy && (!botGoalsState.pmBusyGoalId || botGoalsState.pmBusyGoalId === g?.id));
-    const pendingUserHtml = (showPendingTurn && botGoalsState.pmPendingUserText)
-      ? `<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${_bgtEsc(botGoalsState.pmPendingUserText)}</div>`
+    const pendingUserHtml = (showPendingTurn && (botGoalsState.pmPendingUserText || botGoalsState.pmPendingAttachments?.length))
+      ? `<div class="bgt-v4-user-msg" data-bot-key="pm:pending-user">${_renderBotMsgAttachmentsHtml({attachments:botGoalsState.pmPendingAttachments})}${_bgtEsc(botGoalsState.pmPendingUserText)}</div>`
       : '';
     const elapsedSec = botGoalsState.pmBusySince ? Math.max(1, Math.round((Date.now() - botGoalsState.pmBusySince) / 1000)) : 1;
     const thinkingHtml = showPendingTurn
@@ -1533,16 +1594,11 @@ function renderBotGoalRightPanelHtml() {
   }
 
   if (g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) return VeecoCanvas.panel(g, bodyHtml, railCls);
-  // Sleek single-row bottom composer + quick co-planning / risk chips
+  // Keep the draft composer clear once a plan exists.
   const isPlanningGoal = g?.status === 'planning';
   const hasNodesInGoal = Array.isArray(g?.nodes) && g.nodes.length > 0;
   const quickChips = isPlanningGoal
-    ? (hasNodesInGoal
-      ? [
-          { label: '精简为 3 步', prompt: '帮我精简计划为核心 3 步并明确验收标准' },
-          { label: '补充验收标准', prompt: '补充更具体、可核验的验收标准' },
-        ]
-      : [
+    ? (hasNodesInGoal ? [] : [
           { label: '先出一版方案', cmd: 'botgoaldraftplan' },
           { label: '明确关键风险', prompt: '先帮我梳理做这件事最关键的卡点和风险边界' },
         ])
@@ -1551,22 +1607,12 @@ function renderBotGoalRightPanelHtml() {
         { label: '调整后续计划', prompt: '根据当前进展，帮我优化调整后续未开始的节点计划' },
         { label: '出周报简报', prompt: '给我出一份当前专项进展简报' },
       ];
-  const quickChipsHtml = g
+  const quickChipsHtml = g && quickChips.length
     ? `<div class="bgt-quick-chips">${quickChips.map(c => c.cmd
       ? `<button type="button" class="bgt-quick-chip" data-cmd="${c.cmd}" data-key="${_bgtEsc(g.id)}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_bgtEsc(c.label)}</button>`
       : `<button type="button" class="bgt-quick-chip" data-cmd="botgoalquickprompt" data-prompt="${_bgtEsc(c.prompt)}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_bgtEsc(c.label)}</button>`).join('')}</div>`
     : '';
-  const compPlaceholder = isPlanningGoal
-    ? '和 Vixi 聊思路、约束或修改意见，自动生成/更新计划…'
-    : '随时让 Vixi 调整计划、分析风险或出进展简报…';
-
-  const compHtml = `<div class="bgt-rp-composer">
-    ${quickChipsHtml}
-    <div class="bgt-rp-comp-box">
-      <input type="text" class="bgt-rp-comp-input" id="bgtRpGoalInput" value="${_bgtEsc(botGoalsState.pmDraft || '')}" placeholder="${compPlaceholder}" autocomplete="off"${botGoalsState.pmBusy ? ' disabled' : ''}>
-      <button type="button" class="bgt-send-circle" data-cmd="botgoalpmsend" title="${goalUiText('发送')}" aria-label="${goalUiText('发送')}"${botGoalsState.pmBusy ? ' disabled' : ''}>${_BGT_SEND_UP_SVG}</button>
-    </div>
-  </div>`;
+  const compHtml = _bgtComposer(g, quickChipsHtml);
 
   return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项推进与节点详情">
     <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="${goalUiText('拖动调整右侧面板宽度，双击重置')}" tabindex="0"></div>
@@ -2033,25 +2079,13 @@ function syncBotGoalsDom(scope) {
     });
   }
 
-  // Bind sleek right-panel PM input Enter + live draft sync
-  const pmInp = document.getElementById('bgtRpGoalInput');
-  if (pmInp && !pmInp.dataset.bgtBound) {
-    pmInp.dataset.bgtBound = '1';
-    pmInp.addEventListener('input', () => {
-      const g = _bgtGetGoal(botGoalsState.activeGoalId);
-      if (g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) VeecoCanvas.state(g).text = pmInp.value;
-      else botGoalsState.pmDraft = pmInp.value;
-    });
-    pmInp.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        handleBotGoalCommand('botgoalpmsend', '', pmInp);
-      }
-    });
-  }
-
   // Bind Ctrl/Cmd + wheel zoom on tree viewport
   const vp = document.getElementById('bgtTreeViewport');
+  if (vp && botGoalsState.restoreScroll?.id === vp.dataset.bgtGoal) {
+    const saved = botGoalsState.restoreScroll;
+    botGoalsState.restoreScroll = null;
+    vp.scrollTo(saved.left||0,saved.top||0);
+  }
   if (vp && !vp.dataset.bgtWheelBound) {
     vp.dataset.bgtWheelBound = '1';
     vp.addEventListener('wheel', e => {
@@ -2320,9 +2354,10 @@ async function handleBotGoalCommand(cmd, key, el) {
     botGoalsState.pmDraft = title ? `帮我看下「${title}」怎么推进最快` : '';
     if (typeof render === 'function') render();
     setTimeout(() => {
-      const inp = document.getElementById('bgtRpGoalInput');
+      const inp = document.querySelector('#agentForm[data-goal-id] #agentInput');
       if (inp) {
         inp.value = botGoalsState.pmDraft;
+        inp.dispatchEvent(new Event('input',{bubbles:true}));
         inp.focus();
       }
     }, 20);
@@ -2405,9 +2440,13 @@ async function handleBotGoalCommand(cmd, key, el) {
 
   if (cmd === 'botgoalquickprompt') {
     const prompt = String(el?.dataset?.prompt || '').trim();
-    const inp = document.getElementById('bgtRpGoalInput');
+    const inp = document.querySelector('#agentForm[data-goal-id] #agentInput');
     if (prompt) {
-      botGoalsState.pmDraft = prompt;
+      if (inp?.value.trim() || getComposerAttBucket('agent',inp?.dataset.draftScope).items.length) {
+        inp?.focus();
+        toast(VeecoCanvas.lang('请先发送或移除当前草稿','Send or clear the current draft first'));
+        return true;
+      }
       if (inp) inp.value = prompt;
       return await handleBotGoalCommand('botgoalpmsend', '', inp || el);
     }
@@ -2433,9 +2472,10 @@ async function handleBotGoalCommand(cmd, key, el) {
     if (ask) {
       const prompt = '请分析当前最主要卡点或逾期风险，并给出调整方案与下一步建议';
       botGoalsState.pmDraft = prompt;
-      const inp = document.getElementById('bgtRpGoalInput');
+      const inp = document.querySelector('#agentForm[data-goal-id] #agentInput');
       if (inp) {
         inp.value = prompt;
+        inp.dispatchEvent(new Event('input',{bubbles:true}));
         inp.focus();
       } else if (typeof render === 'function') {
         render();
@@ -2447,18 +2487,38 @@ async function handleBotGoalCommand(cmd, key, el) {
 
   if (cmd === 'botgoalpmsend') {
     const gid = botGoalsState.activeGoalId;
-    const inp = document.getElementById('bgtRpGoalInput');
-    const text = String(inp ? inp.value : botGoalsState.pmDraft || '').trim();
-    if (!gid || !text || botGoalsState.pmBusy) return true;
+    const inp = document.querySelector('#agentForm[data-goal-id] #agentInput');
+    if (!gid || (key && key !== gid) || !inp || inp.form.dataset.goalId !== gid || botGoalsState.pmBusy) return true;
+    const scope = inp.dataset.draftScope;
+    const bucket = getComposerAttBucket('agent',scope);
+    if (bucket.uploading) return true;
+    const attachments = [...bucket.items];
+    const text = appendComposerCtxToText(inp.value,'agent',scope).trim();
+    if (!text && !attachments.length) return true;
+    if (attachments.length > 3 || attachments.some(a=>!a.id || !isImageAttachment(a))) {
+      toast(VeecoCanvas.lang('专项讨论每次可发送 1–3 张图片','Goal chat supports up to three images per turn'));return true;
+    }
     const g = _bgtGetGoal(gid);
+    if (!g || inp.form.dataset.goalLine !== g.line) return true;
     const exec = _bgtResolveActiveExec();
+    const draft = inp.value;
+    const ids = attachments.map(a=>a.id);
+    const signature = JSON.stringify([text,ids]);
+    const retry = botGoalsState.pmRetries.get(gid);
+    const requestId = retry?.signature === signature ? retry.requestId : _bgtReqId();
+    let delivered = false;
+    const context = getComposerCtxItems('agent',scope).slice();
     botGoalsState.pmBusy = true;
     botGoalsState.pmBusyGoalId = gid;
     botGoalsState.pmPendingUserText = text;
+    botGoalsState.pmPendingAttachments = attachments;
     botGoalsState.pmBusySince = Date.now();
-    if (g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) VeecoCanvas.state(g).text = '';
-    botGoalsState.pmDraft = '';
-    if (inp) inp.value = '';
+    clearAgentScopeDraft(scope);
+    clearComposerAttachments('agent',scope);
+    clearComposerCtxItems('agent',scope);
+    inp.value = '';
+    syncKbMentionBackdrop(inp);
+    syncComposerTextareaHeight(inp,{keepScrollPinned:false});
     botGoalsState.rpTab = 'feed';
     _bgtSyncElapsedTimer();
     if (typeof render === 'function') render();
@@ -2469,26 +2529,45 @@ async function handleBotGoalCommand(cmd, key, el) {
     try {
       const res = await api('/api/goal/pm-chat', {
         goal_id: gid,
-        text,
+        text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
         ...((g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) ? {focus_id: VeecoCanvas.state(g).task || VeecoCanvas.state(g).focus, focus_kind: VeecoCanvas.state(g).task ? 'task' : 'group'} : {}),
         revision: g?.revision,
-        request_id: _bgtReqId(),
+        request_id: requestId,
         ...exec,
-      });
+      }, {timeoutMs: 105000});
+      delivered = true;
+      botGoalsState.pmRetries.delete(gid);
       if (res?.goal) _bgtStoreGoal(res.goal);
+      if (res?.operation === 'append_workflow') VeecoCanvas.state(g).auto=true;
       if (res?.goal?.canvas_proposal?.milestones && botGoalsState.activeGoalId === gid) botGoalsState.rpTab = 'changes';
       if (res?.mutated || res?.dispatched_task_id) {
         if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
         if (typeof refresh === 'function') await refresh(true);
       }
     } catch (err) {
-      if (g && (g.canvas || VeecoCanvas.viewing(g)) && !VeecoCanvas.state(g).text) VeecoCanvas.state(g).text = text;
+      if (delivered) {
+        toast(VeecoCanvas.lang('已发送，刷新专项失败','Message sent. Could not refresh the goal.'));
+        return true;
+      }
+      if (ids.length) botGoalsState.pmRetries.set(gid,{signature,requestId});
+      const restored = [draft,loadAgentScopeDraft(scope)].filter(Boolean).join('\n');
+      saveAgentScopeDraft(scope,restored);
+      for (const att of attachments) addComposerAttachment('agent',att,scope,g.line);
+      for (const item of context) addComposerCtxItem('agent',item,scope);
+      const current = document.getElementById('agentInput');
+      if (current?.dataset.draftScope === scope) {
+        current.value = restored;
+        syncKbMentionBackdrop(current);
+        syncComposerTextareaHeight(current,{keepScrollPinned:false});
+      }
+      if (err.status===409) await loadBotGoalDetail(gid,{silent:true});
       if (typeof toast === 'function') toast(err?.message || '发送失败');
     } finally {
       botGoalsState.pmBusy = false;
       botGoalsState.pmBusyGoalId = '';
       botGoalsState.draftingGoalId = '';
       botGoalsState.pmPendingUserText = '';
+      botGoalsState.pmPendingAttachments = [];
       botGoalsState.pmBusySince = 0;
       _bgtSyncElapsedTimer();
       if (typeof render === 'function') render();
@@ -2695,7 +2774,9 @@ async function handleBotGoalCommand(cmd, key, el) {
     const intentEl = document.getElementById('bgtCreateIntentInput');
     const dueEl = document.getElementById('bgtCreateDueInput');
     const lineEl = document.getElementById('bgtCreateLinePicker');
-    const intent = String(intentEl ? intentEl.value : botGoalsState.createDraft.intent || '').trim();
+    const blank = cmd === 'botgoalnewcanvas' && el?.dataset?.blank === '1';
+    const intent = String(intentEl ? intentEl.value : botGoalsState.createDraft.intent || '').trim() ||
+      (blank ? VeecoCanvas.lang('流程图草稿','Workflow draft') : '');
     const targetLine = String(lineEl ? lineEl.value : botGoalsState.createDraft.line || 'personal').trim() || 'personal';
     const due = String(dueEl ? dueEl.value : botGoalsState.createDraft.due || '').trim();
     const scope = cmd === 'botgoalnewcanvas' ? 'personal' : botGoalsState.createDraft.scope || (targetLine === 'personal' ? 'personal' : 'org');
@@ -2736,7 +2817,10 @@ async function handleBotGoalCommand(cmd, key, el) {
       } else if (res?.id) {
         await openBotGoalTree(res.id, { rpTab: 'feed' });
         if (canvas && res.goal?.canvas) {
-          if (botGoalsState.activeGoalId === res.id) await handleBotGoalCommand('botgoaldraftplan', res.id);
+          if (botGoalsState.activeGoalId === res.id) {
+            if (blank) document.getElementById('agentInput')?.focus();
+            else await handleBotGoalCommand('botgoaldraftplan', res.id);
+          }
           return true;
         }
         if (typeof toast === 'function') toast('已立项！先和 Vixi 聊聊方案，聊满意后再定稿启动');

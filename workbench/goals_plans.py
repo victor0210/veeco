@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import a2ui, goal_canvas, collab, line_context, providers, schedules, weekly_goals
+from . import a2ui, goal_canvas, uploads, collab, line_context, providers, schedules, weekly_goals
 from .deepseek_bridge import call_deepseek_chat
 from .store import Problem, confirm, create_candidate, event, field, now, one, pack, rows, uid
 
@@ -643,6 +643,7 @@ def _normalize_pm_feed_list(raw_items) -> list[dict]:
             "time_label": str(it.get("time_label") or "").strip()[:40],
             **({"surfaces": _pm_surfaces(it["surfaces"])} if role == "vixi" and it.get("surfaces") else {}),
             "body": body[:1600],
+            **({"image_only": True} if role == "user" and it.get("image_only") else {}),
             "created": int(it.get("created") or 0),
         })
         if len(out) >= 40:
@@ -2767,6 +2768,12 @@ def get_goal_detail(db, gid: str) -> dict:
         line_name=line_name,
         pending_verify_by_task=_pending_verify_matter_map(db),
     )
+    feed = enriched["pm_feed"]
+    atts = uploads.message_attachments_map(db, "goal_pm", [f"{gid}:{e['id']}" for e in feed if e["role"] == "user"])
+    for entry in feed:
+        key = f"{gid}:{entry['id']}"
+        if key in atts:
+            entry["attachments"] = atts[key]
     enriched["tasks"] = t_rows
     enriched["pending_candidates"] = [c for c in c_rows if c["status"] == "pending"]
     try:
@@ -4474,7 +4481,9 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         raise Problem("缺少目标 ID")
     action = str(data.get("action") or "").strip().lower()
     raw_text = str(data.get("text") or "").strip()
-    if action == "draft_plan" and not raw_text:
+    if data.get("attachment_ids") and not raw_text:
+        text = ""
+    elif action == "draft_plan" and not raw_text:
         text = "请基于当前专项描述与讨论记录，先整理出一版结构清晰的阶段、任务节点与验收标准草稿。"
     else:
         text = field({"text": raw_text}, "text", 1200)
@@ -4484,8 +4493,19 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
     if spec["weekly_target"]:
         raise Problem("此目标按本人打卡记录跟踪，请打开打卡记录")
     detail = get_goal_detail(db, gid)
+    media = None
+    if data.get("attachment_ids"):
+        from . import goal_image
+        if spec["status"] == "archived":
+            raise Problem("该专项已归档", 409)
+        req = str(data.get("request_id") or "").strip()[:120]
+        if req and db.execute("SELECT 1 FROM meta WHERE key=?", (f"goal_pm_req:{gid}:{req}",)).fetchone():
+            return {"replay": True, "goal_detail": detail, "read_revision": spec["revision"]}
+        media = goal_image.resolve(db, store_root, detail, data)
     lctx = line_context.build_prompt_context(db, goal_row["line"], include_excerpts=False)
-    eng = _resolve_goal_ai_engine(db, store_root, data)
+    eng = (_resolve_goal_ai_engine(db, store_root, data) if not media else
+           dict(fast_provider_cfg=None, has_deepseek_key=False, cli_routing_spec=None,
+                model_params=data.get("model_params") or {}))
     team_members = []
     team_capabilities = []
     try:
@@ -4515,6 +4535,8 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         "focus": focus,
         "read_revision": int(spec.get("revision") or 1),
         "goal_detail": detail,
+        "media": media,
+        "locale": data.get("locale"),
         "line_ctx": lctx,
         "team_members": team_members,
         "team_capabilities": team_capabilities,
@@ -4533,7 +4555,13 @@ def _canvas_offline_turn(ctx_bundle):
 
 
 def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
+    if ctx_bundle.get("replay"):
+        return {}
     result = _compute_goal_pm_chat_turn(ctx_bundle)
+    if ctx_bundle.get("media"):
+        result["_attachments"] = ctx_bundle["media"]["public"]
+        result["_line"] = ctx_bundle["goal_detail"]["line"]
+        result["_revision"] = ctx_bundle["read_revision"]
     if ctx_bundle.get("goal_detail", {}).get("status") == "planning":
         result["_draft_revision"] = ctx_bundle.get("read_revision")
     return result
@@ -4541,13 +4569,13 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
 
 def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     """Execute at most 1 out-of-transaction model call for co-planning, plan edits, or risk advice."""
-    if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
+    if not ctx_bundle.get("media") and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return _canvas_offline_turn(ctx_bundle)
     prov = ctx_bundle.get("fast_provider_cfg")
     use_ds = ctx_bundle.get("has_deepseek_key")
     cli_spec = ctx_bundle.get("cli_routing_spec")
     store_root = ctx_bundle.get("store_root")
-    if not prov and not use_ds and not (cli_spec and store_root):
+    if not ctx_bundle.get("media") and not prov and not use_ds and not (cli_spec and store_root):
         return _canvas_offline_turn(ctx_bundle)
 
     detail = ctx_bundle["goal_detail"]
@@ -4610,6 +4638,9 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "当前动作": ctx_bundle.get("action") or "chat",
         "用户消息": ctx_bundle.get("text") or "",
     }
+    if ctx_bundle.get("media"):
+        from . import goal_image
+        return goal_image.turn(ctx_bundle, ctx_payload)
     sys_prompt = (
         "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项工作区右侧与用户协作，帮助用户：\n"
         "A) 在立项共创期（status='planning'）先聊清楚目标、范围、取舍与分工，再配合生成或反复修改可执行的 2 层计划树（phases -> milestones）与结果验收标准（criteria）。\n"
@@ -4763,13 +4794,22 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" else "")
 
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
+    attachments = turn_result.get("_attachments")
+    user_id = "pm_u_" + uid()
+    if attachments:
+        if (turn_result["_line"] != goal_row["line"] or turn_result["_revision"] != spec["revision"]
+                or data.get("revision") != spec["revision"]):
+            raise Problem("专项已变化，保留图片，请核对后重新发送", 409)
+        uploads.bind_message_attachments(db, "goal_pm", f"{gid}:{user_id}", attachments)
+        user_display = user_display or ("Image" if data.get("locale") == "en" else "图片")
     if user_display:
         pm_feed.append({
-            "id": f"pm_u_{uid()[:8]}",
+            "id": user_id,
             "role": "user",
             "kind": "chat",
             "time_label": time_lbl,
             "body": user_display[:1200],
+            **({"image_only": True} if attachments and not raw_user else {}),
             "created": stamp,
         })
 
@@ -4796,6 +4836,14 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     next_due = goal_row["due"]
     next_summary = spec.get("summary") or ""
 
+    if op == "append_workflow":
+        if (not attachments or spec["status"] != "planning" or any(goal_canvas.locked(n) for n in fresh_milestones)):
+            raise Problem("只允许向未启动的草稿追加流程", 409)
+        graph = turn_result["graph"]
+        fresh_milestones.extend(_normalize_milestones_list(graph["nodes"]))
+        goal_canvas.check_graph(fresh_milestones)
+        fresh_phases.extend(graph["phases"])
+        mutated = True
     if spec.get("canvas") and op == "draft_nudge":
         op = "discuss"
         reply_body = "个人画布仅支持本人操作，未发起对外催办。"

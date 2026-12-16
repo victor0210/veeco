@@ -1,6 +1,8 @@
 """Real HTTP + canvas; use an isolated Store and deterministic planning responses."""
 from pathlib import Path
 import os
+import json
+import base64
 import tempfile
 from threading import Thread
 from http.server import ThreadingHTTPServer
@@ -12,7 +14,12 @@ from workbench import bot_hub, goals_plans, providers
 from workbench.store import Store, now, digest, claim, finish
 
 
+real_turn = goals_plans.compute_goal_pm_chat_turn
+
+
 def proposal(context):
+    if context.get('media') or context.get('replay'):
+        return real_turn(context)
     title = context['text']
     if context['action'] != 'draft_plan':
         return dict(operation='discuss', reply='已收到，**计划保持不变**。',
@@ -90,14 +97,14 @@ def verify():
                 act('cancelEdit')
                 act('scope','video')
                 expect(p.locator('.gc-row')).to_have_count(2)
-                p.fill('#bgtRpGoalInput','这两个任务怎么分工？')
-                p.locator('#bgtRpGoalInput').press('Enter')
+                p.fill('#agentInput','这两个任务怎么分工？')
+                p.locator('#agentInput').press('Enter')
                 expect(p.locator('#bgtRpFeedView')).to_contain_text('已收到')
                 expect(p.locator('#bgtRpFeedView .a2ui-callout')).to_contain_text('两路独立推进')
                 assert pm.call_args.args[0]['focus']==['yt','audio']
                 p.set_viewport_size({'width':390,'height':844})
                 shot('mobile')
-                expect(p.locator('#bgtRpGoalInput')).to_be_visible()
+                expect(p.locator('#agentInput')).to_be_visible()
                 p.set_viewport_size({'width':1440,'height':900})
                 act('check');shot('start')
                 act('finalize')
@@ -130,6 +137,8 @@ def verify():
                     old=goals_plans.launch_goal(db,dict(mode='planning',line='personal',title='Outreach 演示',scope='org'))
                     old_data=dict(goal_id=old['id'],text='保留 **用户原文**')
                     old_turn=proposal(dict(text='旧计划',action='draft_plan'))
+                    for i, stage in enumerate(old_turn['phases']):
+                        stage['date_range'] = '2026-12-26 ~ 2027-01-05' if i==1 else '2026-12-16 ~ 2026-12-25'
                     old_turn['reply']='本轮共四个阶段。\n\n1. **目标画像与名单准备**：按公开证据整理需求。\n2. **渠道核验**：核实每个商务入口。\n3. **分批拟稿**：保留独立来源。\n4. **效果复盘**：等待真实回执。'
                     goals_plans.apply_goal_pm_chat_turn(db,old_data,old_turn)
                 p.evaluate('(gid) => openBotGoalTree(gid)',old['id'])
@@ -138,6 +147,11 @@ def verify():
                 expect(p.locator('#bgtRpFeedView li strong')).to_have_count(4)
                 expect(p.locator('#bgtRpFeedView .bgt-v4-user-msg').last).to_have_text('保留 **用户原文**')
                 p.wait_for_timeout(2600)
+                expect(p.locator('.bgt-range').nth(1)).to_have_text('12/26 – 01/05')
+                assert p.locator('.bgt-range').evaluate_all('''els=>els.every(el=>{
+                    const box=el.closest('.bgt-node-branch').getBoundingClientRect();
+                    return el.getBoundingClientRect().right < box.right && el.scrollWidth<=el.clientWidth+1;
+                })''')
                 shot('old-goal')
                 p.locator('#bgt-node-site').click()
                 click('botgoaleditnodeopen')
@@ -205,16 +219,125 @@ def verify():
                 act('place')
                 expect(p.locator('.gc-card')).to_have_count(7)
                 assert not old_plan()['tasks']
+                act('scope','video')
+                act('minus')
+                current_zoom=p.locator('.gc-zoom').inner_text()
                 p.reload()
-                p.wait_for_function("() => Boolean(data?.tasks)")
-                p.evaluate("() => command('page','bot')")
-                p.wait_for_selector('.bgt-rail-tabs')
-                p.evaluate('(gid) => openBotGoalTree(gid)',old['id'])
-                expect(p.locator('#bgtTreeBoard')).to_be_visible()
-                act('view')
                 expect(p.locator('.gc-card')).to_have_count(7)
+                expect(p.locator('[data-phase=video] .gc-card')).to_have_class('gc-card picked')
+                expect(p.locator('.gc-zoom')).to_have_text(current_zoom)
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
+                p.locator('#bgt-node-site').click()
+                # A second tab may change the shared last-page preference before reload.
+                p.evaluate("()=>localStorage.setItem(NAV_STATE_KEY,JSON.stringify({page:'schedules'}))")
+                p.reload()
+                expect(p.locator('#bgtRpNodeView')).to_contain_text('核对官方网站')
+                expect(p.locator('.bgt-rp-composer .bgt-quick-chips')).to_have_count(0)
+                p.locator('[data-cmd=botgoalrptab][data-key=feed]').click()
+                page=ctx.new_page()
+                page.set_viewport_size({'width':1080,'height':460})
+                cards=[(35,192,"Define ICP"),(380,70,"Website leads"),(380,317,"Video channels"),(760,192,"Merge and dedupe")]
+                page.set_content("""<style>body{margin:0;background:#f2f5fb}svg{font:600 23px Arial;fill:#24304f}</style><svg width="1080" height="460"><defs><marker id="arr" refX="10" refY="5" orient="auto-start-reverse" markerWidth="10" markerHeight="10"><path d="M0 0L10 5L0 10" fill="#38598e"/></marker></defs>"""+''.join(f'<rect x="{x}" y="{y}" height="76" width="255" fill="#fff" stroke="#89a0c3" stroke-width="2" rx="14"/><text x="{x+127}" y="{y+46}" text-anchor="middle">{t}</text>' for x,y,t in cards)+''.join(f'<path d="{path}" fill="none" stroke="#38598e" stroke-width="2.5" marker-end="url(#arr)"/>' for path in ["M290 230H335V108H378","M290 230H335V355H378","M635 108H698V230H758","M635 355H698V230H758"])+"</svg>")
+                png=page.screenshot()
+                page.close()
+                data64=base64.b64encode(png).decode()
+                event='''([type,b64])=>{
+                  const dt=new DataTransfer();
+                  dt.items.add(new File([Uint8Array.from(atob(b64), c=>c.charCodeAt(0))],'diagram.png',{type:'image/png'}));
+                  const e=type==='drop'?new DragEvent(type,{bubbles:true,dataTransfer:dt,cancelable:true}):
+                    new ClipboardEvent(type,{bubbles:true,clipboardData:dt,cancelable:true});
+                  document.querySelector(type==='drop'?'#agentForm':'#agentInput').dispatchEvent(e);
+                }'''
+                p.fill('#agentInput','只分析这张流程图，暂时不修改。')
+                p.evaluate(event,['paste',data64])
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                p.reload()
+                expect(p.locator('#bgtTreeBoard')).to_be_visible()
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                expect(p.locator('#agentInput')).to_have_value('只分析这张流程图，暂时不修改。')
+                shot('tree-attachment')
+                act('view')
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                expect(p.locator('#agentInput')).to_have_value('只分析这张流程图，暂时不修改。')
+                p.evaluate('(id)=>openBotGoalTree(id)',gid)
+                expect(p.locator('.composer-att-item')).to_have_count(0)
+                expect(p.locator('#agentInput')).to_have_value('')
+                p.evaluate('(id)=>openBotGoalTree(id)',old['id'])
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                act('tree')
+                mock_api=dict(kind='api',provider_cfg=dict(id='test'),supports_vision=True)
+                def respond(op,reply):
+                    diagram=dict(operation=op,reply=reply,tasks=[
+                        dict(id=str(i),title=t,deps=d) for i,(t,d) in enumerate([
+                            ('Define ICP',[]),('Website leads',['0']),('Video channels',['0']),('Merge and dedupe',['1','2'])])])
+                    return {'choices':[{'message':{'content':json.dumps(diagram)}}]}
+                with patch('workbench.line_routing._resolve_routing_engine',return_value=mock_api),patch(
+                        'workbench.providers.call_provider_chat',return_value=respond('discuss','两路来源并行。')) as call:
+                    p.locator('#agentSend').click()
+                    expect(p.locator('#bgtRpFeedView')).to_contain_text('两路来源并行。')
+                    assert call.call_count==1
+                assert len(old_plan()['nodes'])==9
+                expect(p.locator('.bgt-v4-user-msg img')).to_have_count(1)
+                p.evaluate(event,['drop',data64])
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                p.locator('.composer-att-rm').click()
+                expect(p.locator('.composer-att-item')).to_have_count(0)
+                p.evaluate("() => handleBotGoalCommand('botgoalcanvascreate','')")
+                p.locator('[data-blank="1"]').click()
+                expect(p.locator('.gc-intent')).to_be_visible()
+                p.locator('#agentImageFile').set_input_files(dict(name='diagram.png',mimeType='image/png',buffer=png))
+                expect(p.locator('.composer-att-item')).to_have_count(1)
+                with patch('workbench.line_routing._resolve_routing_engine',return_value=mock_api),patch(
+                        'workbench.providers.call_provider_chat',return_value=respond('append_workflow','两路汇合去重。')) as call:
+                    # Drop the first successful HTTP response after the server committed it.
+                    p.evaluate('''()=>{
+                        const original=window.fetch;
+                        window.fetch=async(...args)=>{
+                            const res=await original(...args);
+                            if(String(args[0]).endsWith('/api/goal/pm-chat') && res.ok){
+                                window.fetch=original;
+                                window.dropped=true;
+                                throw new TypeError('response lost');
+                            }
+                            return res;
+                        }
+                    }''')
+                    p.locator('#agentSend').click()
+                    p.wait_for_function("()=>window.dropped && !botGoalsState.pmBusy")
+                    expect(p.locator('.composer-att-item')).to_have_count(1)
+                    p.locator('#agentSend').click()
+                    expect(p.locator('.gc-card')).to_have_count(4)
+                    assert call.call_count==1
+                expect(p.locator('path.gc-hit')).to_have_count(4)
+                new_id=p.evaluate("() => botGoalsState.activeGoalId")
+                with store.read() as db:
+                    fresh=goals_plans.get_goal_detail(db,new_id)
+                    assert not fresh['tasks'] and fresh['status']=='planning'
+                    assert all(m['owner_type']=='me' for m in fresh['milestones'])
+                p.reload()
+                p.wait_for_function("() => Boolean(data?.tasks)")
+                expect(p.locator('.gc-card')).to_have_count(4)
+                assert p.evaluate('()=>botGoalsState.activeGoalId')==new_id
+                expect(p.locator('.bgt-v4-user-msg img')).to_have_count(1)
+                shot('chat-canvas')
+                act('check')
+                p.reload()
+                expect(p.locator('[data-act=finalize]')).to_be_visible()
+                with store.read() as db:
+                    assert not goals_plans.get_goal_detail(db,new_id)['tasks']
+                # A missing goal must not be replaced with another goal on the same line.
+                with store.tx() as db:
+                    goals_plans.goal_action(db,dict(id=new_id,action='delete',revision=fresh['revision']))
+                p.reload()
+                p.wait_for_function("()=>navStateRestored && botState.loaded")
+                assert p.evaluate("()=>botState.rightMode!=='goal' && !botGoalsState.activeGoalId")
+                p.evaluate("()=>{page='schedules';render()}")
+                p.reload()
+                p.wait_for_function("()=>data && page==='schedules'")
+                p.evaluate("()=>{page='workflow';myWorkflowsState.viewMode='list';render()}")
+                p.reload()
+                p.wait_for_function("()=>data && page==='workflow' && myWorkflowsState.viewMode==='list'")
                 assert not errors,errors
                 print('Goal canvas UI PASS')
             except Exception:

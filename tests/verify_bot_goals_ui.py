@@ -166,7 +166,8 @@ def run_verify(out_dir: Path | None = None) -> None:
         try:
             url = f"http://127.0.0.1:{port}"
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+                endpoint = os.getenv("VEECO_TEST_CDP_URL")
+                browser = p.chromium.connect_over_cdp(endpoint) if endpoint else p.chromium.launch(headless=True)
                 ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
                 page = ctx.new_page()
                 console_errs: list[str] = []
@@ -357,7 +358,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert page.evaluate("""() => {
                     return Array.from(document.querySelectorAll('#botTaskPanel select, #bgtTreeViewport select')).filter(s => !s.classList.contains('sr-only') && !s.closest('.is-custom-picker') && s.offsetParent !== null).length;
                 }""") == 0
-                expect(page.locator('#botTaskPanel [style], #bgtTreeViewport [style]')).to_have_count(0)
+                # The shared auto-growing textarea uses CSSOM to hide its empty scrollbar.
+                expect(page.locator('#botTaskPanel [style]:not(#agentInput), #bgtTreeViewport [style]')).to_have_count(0)
+                assert page.locator('#agentInput').evaluate("el=>[...el.style].every(k=>k==='overflow-y' && el.style.overflowY==='hidden')")
                 if out_dir:
                     page.screenshot(path=str(out_dir / "impl-4a-coplan-empty-dark.png"))
 
@@ -374,8 +377,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.screenshot(path=str(out_dir / "impl-4-chat-directory-mini-tree.png"))
 
                 page.locator(".bgt-node-task").first.click()
-                expect(page.locator('[data-cmd="botgoaleditnodeopen"]')).to_be_visible()
-                page.locator('[data-cmd="botgoaleditnodeopen"]').click()
+                expect(page.locator('#bgtRpNodeView [data-cmd="botgoaleditnodeopen"]')).to_be_visible()
+                page.locator('#bgtRpNodeView [data-cmd="botgoaleditnodeopen"]').click()
                 expect(page.locator('[data-bgt-backdrop="addnode"]')).to_be_visible()
                 expect(page.locator('[data-bgt-backdrop="addnode"] .bgt-dep-chips')).to_be_visible()
                 assert page.evaluate("""() => {
@@ -421,8 +424,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                     const brSvgs = document.querySelectorAll('.bgt-branch-toggle svg.bgt-chev-down-svg');
                     const moreSvg = document.querySelector('.bgt-more-btn svg.bgt-more-svg');
                     const backSvg = document.querySelector('.bgt-head-back svg.bgt-back-svg');
-                    const sendBtn = document.querySelector('.bgt-send-circle');
-                    const sendSvg = sendBtn?.querySelector('svg.bgt-send-svg');
+                    const sendBtn = document.querySelector('#agentSend');
+                    const sendSvg = sendBtn?.querySelector('svg');
                     const sb = sendBtn?.getBoundingClientRect();
                     const ss = sendSvg?.getBoundingClientRect();
                     const rawTriangles = ['▾', '▸', '▴', '◂'].some(ch => (document.getElementById('botTaskPanel')?.textContent || '').includes(ch) || (document.getElementById('bgtTreeViewport')?.textContent || '').includes(ch));
@@ -491,8 +494,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bgt-v4-approval")).to_have_count(0, timeout=5000)
                 expect(page.locator(".bgt-rp-tab-count")).to_have_count(0)
 
-                page.fill("#bgtRpGoalInput", "加一个任务：补充上线前压测回归")
-                page.locator('[data-cmd="botgoalpmsend"]').click()
+                page.fill("#agentInput", "加一个任务：补充上线前压测回归")
+                page.locator('#agentSend').click()
                 expect(page.locator(".bgt-node-task")).to_have_count(8, timeout=5000)
 
                 # 6. Open linked task t3 -> Verify 38px Goal Link Bar
@@ -520,7 +523,9 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 assert not page_errs, f"Uncaught page errors: {page_errs}"
                 assert not console_errs, f"Console errors: {console_errs}"
-                browser.close()
+                ctx.close()
+                if not endpoint:
+                    browser.close()
         finally:
             httpd.shutdown()
 

@@ -1515,7 +1515,7 @@ def _unwrap_single_json_fence(raw: str) -> str:
     return s
 
 
-def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None, fast_text: bool = False):
+def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None, fast_text: bool = False, original_png: bool = False):
     from . import line_routing, providers
 
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
@@ -1533,7 +1533,11 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             message = payload["messages"][-1]
             parts = [{"type": "text", "text": message["content"]}]
             for path in image_paths[:3]:
-                url = line_routing._encode_image_for_vision(path)
+                if original_png:
+                    import base64
+                    url = "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                else:
+                    url = line_routing._encode_image_for_vision(path)
                 if url:
                     parts.append({"type": "image_url", "image_url": {"url": url}})
             message["content"] = parts
@@ -1586,7 +1590,7 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         eff_agy_model = low_model or model
         image_blocks: list[dict[str, Any]] = []
         for path in (image_paths or [])[:3]:
-            prep = line_routing._prepare_image_path_for_cli(path, qa_cwd)
+            prep = path if original_png else line_routing._prepare_image_path_for_cli(path, qa_cwd)
             try:
                 p_obj = Path(prep)
                 if p_obj.is_file() and p_obj.stat().st_size <= 4 * 1024 * 1024:
@@ -1668,7 +1672,7 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             disable_tools=True,
             work_dir=td,
         )
-        images = [line_routing._prepare_image_path_for_cli(path, qa_cwd)
+        images = [path if original_png else line_routing._prepare_image_path_for_cli(path, qa_cwd)
                   for path in (image_paths or [])[:3]]
         if codex_client.is_enabled() and codex_client.supports_app_server(bin_path, timeout=_remaining(deadline)):
             try:

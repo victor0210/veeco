@@ -44042,8 +44042,6 @@ html[data-theme="dark"] .ap-task-island-pop .ti-foot-switch.ap-switch.is-on .ap-
   --bgt-dot-grid: rgba(0, 0, 0, 0.05);
   --bgt-popover-bg: #FFFFFF;
   --bgt-popover-shadow: 0 8px 24px rgba(0, 0, 0, 0.10);
-  --bgt-composer-bg: #FFFFFF;
-  --bgt-composer-focus: #FFFFFF;
   --bgt-bar-track: rgba(0, 0, 0, 0.065);
   --bgt-bar-active: linear-gradient(90deg, #52525B 0%, #27272A 100%);
   --bgt-bar-accent: linear-gradient(90deg, #6492EB 0%, #3B6FD8 100%);
@@ -44068,8 +44066,6 @@ html[data-theme="dark"],
   --bgt-dot-grid: rgba(255, 255, 255, 0.045);
   --bgt-popover-bg: #252525;
   --bgt-popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-  --bgt-composer-bg: #262626;
-  --bgt-composer-focus: #282828;
   --bgt-bar-track: rgba(255, 255, 255, 0.09);
   --bgt-bar-active: linear-gradient(90deg, #9A9AA2 0%, #E4E4E7 100%);
   --bgt-bar-accent: linear-gradient(90deg, #5B8BF0 0%, #8CB4FA 100%);
@@ -44138,17 +44134,6 @@ html[data-theme="dark"],
   height: 14px;
   fill: currentColor;
   stroke: none;
-  display: block;
-  flex-shrink: 0;
-}
-.bgt-send-svg {
-  width: 13.5px;
-  height: 13.5px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   display: block;
   flex-shrink: 0;
 }
@@ -46122,62 +46107,13 @@ html[data-theme="dark"] .bot-matter-wrap.has-goal-link,
 .bgt-ins-nudge-r { display: inline-flex; align-items: center; gap: 3px; color: var(--sb-ink-muted, var(--ink-3)); flex-shrink: 0; }
 .bgt-ins-actions { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
 
-/* Sleek Single-Row Bottom Composer (Clean Focus Contract) */
+/* Shared Bot composer in the Goal panel */
 .bgt-rp-composer {
   padding: 10px 14px 14px;
   border-top: 1px solid var(--sb-border);
   background: var(--bg-sidebar);
   flex-shrink: 0;
 }
-.bgt-rp-comp-box {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bgt-composer-bg);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  padding: 6px 7px 6px 12px;
-  transition: border-color 0.14s, background-color 0.14s;
-}
-.bgt-rp-comp-box:focus-within {
-  border-color: var(--focus-border);
-  background: var(--bgt-composer-focus);
-}
-.bgt-rp-comp-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 12.5px;
-  height: 24px;
-  line-height: 24px;
-  outline: none;
-  box-shadow: none;
-}
-.bgt-rp-comp-input:focus,
-.bgt-rp-comp-input:focus-visible { outline: none; box-shadow: none; border: 0; }
-.bgt-rp-comp-input::placeholder { color: var(--ink-placeholder); }
-.bgt-send-circle {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--sb-primary-bg);
-  color: var(--sb-primary-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: 0;
-  cursor: pointer;
-  outline: none;
-  transition: background-color 0.14s ease, opacity 0.14s ease, transform 0.12s ease;
-}
-.bgt-send-circle:hover:not(:disabled) { background: var(--sb-primary-hover); }
-.bgt-send-circle:active:not(:disabled) { transform: scale(0.93); }
-.bgt-send-circle:disabled { opacity: 0.45; cursor: default; }
-
 /* ── Goal Create / Add Node Modals ── */
 .bgt-modal-backdrop {
   position: fixed;
@@ -51145,7 +51081,6 @@ dialog#modal:has(.task-progress) .feedback:empty,
 .gc-rail .bgt-rp-composer{flex-shrink:0;padding:9px 12px 12px}
 .gc-rail .gc-actions{margin-bottom:7px;font-size:12px;color:var(--ink-3)}
 .gc-rail .bgt-quick-chip{max-width:75%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gc-rail .bgt-rp-comp-input{resize:none;min-height:42px;line-height:1.5;font-size:13px}
 .gc-rail .bgt-v4-entry-body,.gc-rail .bgt-v4-user-msg{white-space:pre-wrap;overflow-wrap:anywhere}
 .gc-rail .bgt-rp-stream>div,.gc-rail .bgt-rp-stream>section{flex-shrink:0}
 .gc-list{flex:1;min-height:0;padding:4px 9px;overflow:auto;overflow-anchor:none}
@@ -51224,9 +51159,6 @@ dialog#modal:has(.task-progress) .feedback:empty,
 .gc-cluster{position:absolute;background:color-mix(in srgb,var(--bg-subtle) 70%,transparent);color:var(--ink-3);width:246px;box-sizing:border-box;border:1px dashed var(--border-strong);border-radius:15px;padding:8px 14px;font-size:11.5px;pointer-events:none}
 .gc-link-label.gc-hit{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;background:var(--bg-card);color:var(--ink-3);border:1px solid var(--border);padding:2px 4px;font-size:10.5px;border-radius:6px;z-index:2;cursor:pointer;pointer-events:auto}
 .gc-link-label:hover{color:var(--accent);border-color:var(--accent)}
-.gc-rail .bgt-rp-comp-box{flex-wrap:wrap;padding:9px 12px;gap:4px 8px}
-.gc-rail .bgt-rp-comp-box .gc-actions{width:100%;margin-bottom:1px}
-.gc-rail .bgt-rp-comp-box small{font-size:11px}
 .gc-rail .gc-progress{margin-right:6px;display:inline-block;vertical-align:middle;width:36px;height:4px;accent-color:var(--accent)}
 .gc-rail .gc-row{font-weight:400}
 .gc-rail .gc-row strong{font-size:13px;font-weight:520}
@@ -51322,3 +51254,17 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gc-choose.selected{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-soft-ink,var(--ink))}
 .gc-wire-editor{max-height:calc(100% - 22px)}
 .gc-wire-editor>*{flex-shrink:0}
+
+/* Keep the standard Bot composer within the Goal rail, including narrow split views. */
+.bgt-rp-composer.bot-v4-composer-dock{width:100%;min-width:0;max-height:45%;scrollbar-gutter:auto;box-sizing:border-box}
+.bgt-rp-composer .composer-inner,.bgt-rp-composer .composer-shell.is-pill-variant{width:100%;min-width:0;max-width:100%;margin:0;padding:0}
+.bgt-rp-composer .bot-pill-above-row{padding:0;min-width:0}
+.bgt-rp-composer .bot-pill-box{width:100%;min-width:0;margin:0}
+.bgt-rp-composer .bot-pill-box #agentInput{font-size:13px;max-height:125px}
+.bgt-rp-composer .composer-meta{min-width:0;overflow:hidden}
+.bgt-rp-composer .select-pill-exec{min-width:0;max-width:calc(100% - 40px)}
+.bgt-v4-user-msg img{max-width:100%;object-fit:contain}
+.bgt-branch-sub{min-width:0;max-width:100%;flex-wrap:wrap;row-gap:2px;font-variant-numeric:tabular-nums}
+.bgt-branch-sub>span{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.bgt-branch-sub .bgt-range{margin-left:auto}
+.bgt-branch-title{min-width:0;overflow-wrap:anywhere}

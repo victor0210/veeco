@@ -404,19 +404,60 @@ function persistNavSnapshot(snap){
   try{localStorage.setItem(NAV_STATE_KEY,JSON.stringify(snap));}catch{}
   persistLastChatView(snap);
 }
+// Only a reload of this tab may recover the inner route. Cold starts keep the
+// existing home-page policy. Never store messages, actions or approval state.
+const reloadKey = 'veeco.reloadView.v1';
+window.addEventListener('pagehide',()=>{
+  try{
+    if(!data){sessionStorage.removeItem(reloadKey);return;}
+    const snap={...navSnapshot(),peer:activePeerId,sessionTab,settingsOpen,settingsSection,selectedScheduleId};
+    if(page==='workflow'&&typeof myWorkflowsState!=='undefined'){
+      const {activeId,viewMode,surface}=myWorkflowsState;
+      snap.workflow={activeId,viewMode,surface};
+    }
+    if((page==='bot'||page==='today')&&typeof botReloadView==='function')snap.bot=botReloadView();
+    sessionStorage.setItem(reloadKey,JSON.stringify(snap));
+  }catch{}
+});
+function takeReloadView(){
+  try{
+    const saved=sessionStorage.getItem(reloadKey);
+    sessionStorage.removeItem(reloadKey);
+    if(!saved||performance.getEntriesByType('navigation')[0]?.type!=='reload')return null;
+    const view=JSON.parse(saved);
+    if(view?.peer!==activePeerId||!view.page)return null;
+    return view;
+  }catch{return null;}
+}
+
 async function restorePersistedNavState(){
   if(navStateRestored||!data)return;
   navStateRestored=true;
   lastChatView=loadPersistedLastChatView();
-  let snap=null;
-  try{snap=JSON.parse(localStorage.getItem(NAV_STATE_KEY)||'null');}catch{snap=null;}
+  const reload=takeReloadView();
+  let snap=reload;
+  if(!snap)try{snap=JSON.parse(localStorage.getItem(NAV_STATE_KEY)||'null');}catch{snap=null;}
   if(!snap||typeof snap!=='object')return;
   const isMob=typeof isMobileViewport==='function'&&isMobileViewport();
   const validPages=new Set(['bot','agent','session','office','workflow','skins','today','team','schedules','projects','skills','knowledge','usage','settings','mhome','mdeliveries','mterminal']);
   let nextPage=String(snap.page||'').trim();
   if(!validPages.has(nextPage))return;
-  if(nextPage==='today'||nextPage==='workflow'||nextPage==='projects'||nextPage==='office'||nextPage==='skins')nextPage='bot';
-  if(!isMob&&nextPage==='agent')nextPage='bot';
+  if(nextPage==='projects'||(!reload&&['today','workflow','office','skins'].includes(nextPage)))nextPage='bot';
+  if(!reload&&!isMob&&nextPage==='agent')nextPage='bot';
+  if(reload){
+    if(['process','result'].includes(reload.sessionTab))sessionTab=reload.sessionTab;
+    if(nextPage==='schedules')selectedScheduleId=reload.selectedScheduleId||'';
+    if(nextPage==='workflow'&&reload.workflow&&typeof myWorkflowsState!=='undefined'){
+      const {activeId,viewMode,surface}=reload.workflow;
+      if(typeof activeId==='string')myWorkflowsState.activeId=activeId;
+      if(['canvas','list','runs'].includes(viewMode))myWorkflowsState.viewMode=viewMode;
+      if(surface==='system_hub')myWorkflowsState.surface=surface;
+    }
+    if(reload.settingsOpen||nextPage==='settings'){
+      settingsSection=normalizeSettingsSection(reload.settingsSection);
+      settingsOpen=!isMob;
+    }
+  }
   if(!isMob&&(nextPage==='mhome'||nextPage==='mdeliveries'||nextPage==='mterminal'))nextPage='bot';
   if(snap.line&&(data.lines||[]).some(l=>l.id===snap.line))line=snap.line;
   else if(snap.line==='')line='';
@@ -490,6 +531,9 @@ async function restorePersistedNavState(){
     if(sec==='set-sec-skills'&&typeof loadSkills==='function')loadSkills(false);
   }
   if(page==='bot'||page==='today'){
+    if(reload?.bot&&typeof restoreBotReloadView==='function'){
+      try{await restoreBotReloadView(reload.bot);}catch{botState.rightMode='chat';}
+    }
     if(typeof ensureBotThread==='function')ensureBotThread(false);
     if(typeof loadBotOverview==='function')loadBotOverview(false);
   }
@@ -8807,7 +8851,8 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
     if(isMobPlus){
       items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="mpickmedia" data-key="camera">${ICONS.camera}<span>拍照与录像</span></button>`);
     }
-    items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:files">${ICONS.paperclip}<span>${isMobPlus?'相册与文件':'上传图片或文件'}</span>${isMobPlus?'':'<em class="ap-ctx-item-badge">⌘U</em>'}</button>`);
+    const goalComposer=Boolean(triggerEl?.closest?.('form[data-goal-id]'));
+    items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:files">${ICONS.paperclip}<span>${goalComposer?VeecoCanvas.lang('上传图片','Upload images'):isMobPlus?'相册与文件':'上传图片或文件'}</span>${isMobPlus?'':'<em class="ap-ctx-item-badge">⌘U</em>'}</button>`);
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:mentions">${ICONS.atSign}<span>引用知识库</span><em class="ap-ctx-item-badge">@</em></button>`);
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:actions">${ICONS.slashBox}<span>快捷指令</span><em class="ap-ctx-item-badge">/</em></button>`);
     if(isMobPlus){
@@ -14524,6 +14569,10 @@ document.addEventListener('submit',async e=>{
     const agentCtx=typeof getComposerCtxItems==='function'?getComposerCtxItems('agent',agentScopeKey):[];
     const rawMsg=String(f.elements.message?.value||'').trim();
     if(!rawMsg&&!agentAtts.length&&!agentCtx.length){document.getElementById('agentInput')?.focus();return;}
+    if(f.dataset.goalId){
+      await handleBotGoalCommand('botgoalpmsend',f.dataset.goalId,f);
+      return;
+    }
     if(isBotForm&&typeof botState!=='undefined'&&botState.rightMode==='chat'&&(!hasEnabledCliAgent()||botState.ob?.simMode==='empty')&&typeof focusBotInlineOnboardingForDraft==='function'){
       if(focusBotInlineOnboardingForDraft(rawMsg,{scopeKey:agentScopeKey}))return;
     }

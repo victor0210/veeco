@@ -4994,7 +4994,48 @@ function _botResolveFollowupTargetTask(taskId = '') {
   return allTasks.find(x => x && x.id === tid) || null;
 }
 
+function botReloadView() {
+  const {activeBotId, rightMode, tab, sub, line, rightScope, rightPanelOpen, mobileRailOpen,
+    selectedTaskId, selectedMatterId, selectedNodeId, dagComposerTarget} = botState;
+  const route = {activeBotId, rightMode, tab, sub, line, rightScope, rightPanelOpen, mobileRailOpen,
+    selectedTaskId, selectedMatterId, selectedNodeId, dagComposerTarget};
+  if (rightMode === 'goal') route.goal = goalReloadView();
+  return route;
+}
+
+async function restoreBotReloadView(route) {
+  const member = _getBotGroupMembers().find(b => b.id === route.activeBotId);
+  if (!member) return;
+  botState.activeBotId = member.id;
+  if (['current','all','auto'].includes(route.rightScope)) botState.rightScope = route.rightScope;
+  botState.line = _botRailBoundLine(member) || _botValidLineId(route.line);
+  botState.dispatchLine = (!member.is_master && member.line) || botState.line;
+  if (['all','goals','tracking','todo','info'].includes(route.tab)) botState.tab = route.tab;
+  if (typeof route.sub === 'string') botState.sub = route.sub;
+  if (typeof route.rightPanelOpen === 'boolean') botState.rightPanelOpen = route.rightPanelOpen;
+  botState.mobileRailOpen = route.mobileRailOpen === true;
+  if (route.rightMode === 'goal' && route.goal) {
+    await restoreGoalReloadView(route.goal);
+  } else if (route.rightMode === 'task') {
+    const task = data.tasks?.find(t => t.id === route.selectedTaskId);
+    const item = task || data.candidates?.find(t => t.id === route.selectedTaskId);
+    if (!item) return;
+    botState.rightMode = 'task';
+    botState.selectedTaskId = item.id;
+    botState.selectedTaskKind = task ? 'task' : 'candidate';
+    if (task) fetchSessionTaskDetail(task.id);
+  } else if (['tracking','matter'].includes(route.rightMode) && route.selectedMatterId) {
+    const detail = await loadBotMatterDetail(route.selectedMatterId, route.selectedNodeId, true,
+      {quiet:true,acceptDetail:det=>det?.matter?.id===route.selectedMatterId});
+    if (detail && route.dagComposerTarget === 'matter') botState.dagComposerTarget = 'matter';
+  } else if (['rules','overview'].includes(route.rightMode)) {
+    botState.rightMode = route.rightMode;
+  }
+}
+
 function _botComposerUploadLine() {
+  const goal = document.getElementById('agentForm')?.dataset;
+  if (goal?.goalId) return goal.goalLine;
   const task = botState.rightMode === 'chat' && botState.followupTaskId
     ? _botResolveFollowupTargetTask() : null;
   const isMatterView = botState.rightMode !== 'chat' && botState.rightMode !== 'rules' && botState.rightMode !== 'overview';

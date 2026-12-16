@@ -77,6 +77,7 @@ const VeecoCanvas = (() => {
         <div class="gc-plan-note"><b>${lang('先讨论，再确认启动','Discuss, then confirm')}</b>
         <p>${lang('已列入方案的独立分支可以并行，按具体任务交接。本轮完成后由你验收，可继续追加批次。','Independent branches queue together. Review deliveries or propose another batch.')}</p></div>
         ${native('botgoalnewcanvas',locked?lang('正在立项…','Creating…'):lang('创建草稿，讨论方案','Create draft and discuss'),'',locked,'bgt-btn-primary gc-submit')}
+        ${native('botgoalnewcanvas',lang('创建空白草稿，直接聊天发图','Start blank and send a diagram'),'',locked+' data-blank="1"','bgt-btn-subtle gc-submit')}
         <p>${lang('会使用当前配置的模型生成草稿。确认启动前不会派工。','Uses the configured model to plan. No work starts before confirmation.')}</p>
       </div></div>`;
   }
@@ -291,7 +292,7 @@ const VeecoCanvas = (() => {
       const hint = b.tasks.find(n=>n.execution?.status==='running') || b.tasks.find(n=>n.status!=='done') || b.tasks[0];
       return `<div class="gc-frame" data-phase="${h(b.id)}"><button type="button" class="gc-card${s.focus===b.id ? ' picked':''}" data-cmd="botgoalcanvas" data-act="scope" data-key="${h(b.id)}">
         <span class="gc-name">${glyph(b.tasks.every(n=>n.owner_type==='me')?glyphs.person:b.upstream.size>1?glyphs.join:b.upstream.size?glyphs.tasks:glyphs.source)}<span>${h(b.name)}</span></span>
-        <span class="gc-sub">${h(hint.title)}</span>
+        <span class="gc-sub">${h(hint.title!==b.name?hint.title:[hint.owner_label,hint.deps?.length?lang(hint.deps.length+' 项前置',hint.deps.length+' prerequisites'):lang('无前置','No prerequisites')].filter(Boolean).join(' · '))}</span>
         <span class="gc-states">${planning ? h(lang('草稿 · '+b.tasks.length+' 项任务','Draft · '+b.tasks.length+' tasks')) : activity(g,b.tasks)}</span></button>
         ${planning?button('edit',lang('编辑','Edit'),b.id,'gc-pencil'):''}
         ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下一事项或空白处','Drag to the next step or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`:''}</div>`;
@@ -338,8 +339,7 @@ const VeecoCanvas = (() => {
     const s=state(g), map=groups(g), world=view.querySelector('.gc-world');
     const shell=view.closest('.bot-v4-shell');
     if(shell)shell.classList.toggle('gc-planning',isPlan(g));
-    const editor=document.getElementById('bgtRpGoalInput');
-    if(editor&&editor!==document.activeElement&&editor.value!==s.text)editor.value=s.text;
+    const editor=document.getElementById('agentInput');
     const editBox=shell?.querySelector('.gc-editor');
     if(editBox&&s.edit){
       const title=editBox.querySelector('#gcEditTitle'),body=editBox.querySelector('#gcEditBody');
@@ -587,17 +587,11 @@ const VeecoCanvas = (() => {
       <div class="bgt-rail-tabs">${tabs.map(([k,label])=>button('tab',label,k,'bgt-rail-tab'+(tab===k?' is-active':''))).join('')}
         <span class="gc-flex"></span>${native('botmobrailclose','×',g.id,'','bot-icon-btn mobile-only gc-dismiss')}</div>
       ${body}
-      <div class="bgt-rp-composer" data-bot-key="gc-chat:${h(g.id)}">
-        <div class="bgt-rp-comp-box">
-        <div class="gc-actions">${glyph(glyphs.pin)}
+      ${_bgtComposer(g,`<div class="gc-actions">${glyph(glyphs.pin)}
           ${isPlan(g)?native('botgoaldraftplan',nodes.length?lang('重拟方案','Redraft'):lang('生成方案','Draft plan'),g.id,botGoalsState.pmBusy?'disabled':'','bgt-quick-chip'):''}
           ${topic?button('whole',topic+' ×','','bgt-quick-chip'):'<small>'+lang('整个专项','Whole goal')+'</small>'}
           ${busy?'<small>'+lang('Vixi 正在处理…','Vixi is working…')+'</small>':''}
-        </div>
-          <textarea id="bgtRpGoalInput" rows="2" maxlength="1200" class="bgt-rp-comp-input" placeholder="${lang('与 Vixi 讨论目标、任务和交接…','Discuss goals, tasks and handoffs…')}" aria-label="Vixi">${h(s.text)}</textarea>
-          <button type="button" class="bgt-send-circle" data-cmd="botgoalpmsend" aria-label="${lang('发送','Send')}" ${botGoalsState.pmBusy?'disabled':''}>${_BGT_SEND_UP_SVG}</button>
-        </div>
-      </div></aside>`;
+        </div>`)}</aside>`;
   }
   function scope(g,id,keepEdge=false){
     const s=state(g);
@@ -611,8 +605,6 @@ const VeecoCanvas = (() => {
     if (el.dataset.act === 'view' || el.dataset.act === 'tree') {
       const view = state(g);
       view.view = el.dataset.act === 'view';
-      if (view.view) view.text = botGoalsState.pmDraft || '';
-      else botGoalsState.pmDraft = view.text;
       botGoalsState.rpTab = view.view && !isPlan(g) ? 'tasks' : 'feed';
       render();
       return true;
@@ -674,7 +666,7 @@ const VeecoCanvas = (() => {
     }
     if(['tab','check','finish'].includes(act))botState.mobileRailOpen=true;
     render();
-    if(act==='discuss')document.getElementById('bgtRpGoalInput')?.focus();
+    if(act==='discuss')document.getElementById('agentInput')?.focus();
     return true;
   }
   if(typeof document!=='undefined')document.addEventListener('keydown',e=>{

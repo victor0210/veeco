@@ -99,6 +99,7 @@ function _resolveLineIdForComposerEl(el){
     return String(form?.querySelector?.('[name="line"]')?.value||(typeof line!=='undefined'&&line)||'');
   }
   if(id==='agentInput'){
+    if(form?.dataset?.goalId)return form.dataset.goalLine;
     if(form?.dataset?.botComposer==='1'&&typeof botState!=='undefined'&&botState?.dispatchLine)return String(botState.dispatchLine);
     if(typeof activeThread!=='undefined'&&activeThread?.line)return String(activeThread.line);
     return (typeof line!=='undefined'&&line)?String(line):'';
@@ -851,9 +852,9 @@ function renderStandardAgentComposerHtml(opts = {}){
   const agentBranchInlineHtml=typeof renderChatBranchTrigger==='function'
     ?renderChatBranchTrigger({lineId:curLine,inline:true})
     :'';
-  const draftScopeKey=typeof resolveActiveAgentDraftScope==='function'
+  const draftScopeKey=opts.draftScope||(typeof resolveActiveAgentDraftScope==='function'
     ?resolveActiveAgentDraftScope({isBot,thread,isDraft:isDraftNew,line:curLine,matterId:opts.matterId||'',mode:opts.composerMode||'',botId:opts.botId||''})
-    :(isBot?(opts.composerMode==='rules'?'bot:rules':('bot:'+(opts.matterId?('matter:'+opts.matterId):'global'))):(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||''))));
+    :(isBot?(opts.composerMode==='rules'?'bot:rules':('bot:'+(opts.matterId?('matter:'+opts.matterId):'global'))):(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||'')))));
   const savedScopedDraft=(!isDraftNew&&typeof loadAgentScopeDraft==='function')?loadAgentScopeDraft(draftScopeKey):'';
   const draftVal=isDraftNew
     ?String(thread.draftText||'')
@@ -870,10 +871,10 @@ function renderStandardAgentComposerHtml(opts = {}){
     const hasExecOverride=Boolean(botExecKey?(resolvedExec.turn||resolvedExec.saved):isTempOverride);
     return `<div class="composer-shell is-pill-variant">
       ${aboveChipHtml?`<div class="bot-pill-above-row">${aboveChipHtml}</div>`:''}
-      <form id="agentForm" class="session-composer-box bot-pill-box" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}">
+      <form id="agentForm" class="session-composer-box bot-pill-box" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}"${opts.goalId?` data-goal-id="${esc(opts.goalId)}" data-goal-line="${esc(curLine)}"`:''}>
         ${attStripHtml}
         <div class="bot-pill-row">
-          <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
+          <input id="agentImageFile" type="file" accept="${esc(opts.goalId?'image/png,image/jpeg,image/webp,image/gif':typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
           <div class="kb-mention-wrap bot-pill-input-wrap">
             <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
             <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${agentUiText('给 Veeco Bot 发消息')}">${esc(draftVal)}</textarea>
@@ -885,9 +886,9 @@ function renderStandardAgentComposerHtml(opts = {}){
               ${botExecKey?execSelectorHtml:''}
             </div>
             <div class="composer-actions">
-              ${(isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
+              ${(!opts.goalId&&isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
                 ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-                :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+                :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading||opts.sending?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
             </div>
           </div>
         </div>
