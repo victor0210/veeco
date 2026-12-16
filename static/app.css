@@ -41766,6 +41766,10 @@ button.bot-cm-submit:hover:not(:disabled) {
     box-shadow: -4px 0 24px rgba(0, 0, 0, 0.22);
     padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
   }
+  body:not(.mc-has-tabbar) .bot-v4-rail.is-right-panel:has(> .bgt-dir-footer) {
+    padding-bottom: 0;
+  }
+  body.mc-has-tabbar .bot-v4-rail .bgt-dir-footer {padding-bottom:12px}
   .bot-v4-rail.is-right-panel > .ap-resize-handle {
     display: none;
   }
@@ -44437,43 +44441,32 @@ html[data-theme="dark"],
   opacity: 1;
 }
 
-/* Goal directory: compact rows within personal and team groups */
-.bgt-dir-grp {
-  margin-top: 2px;
+/* Goal directory: a single scrolling list and a separate, persistent action. */
+.bgt-dir-footer {
+  flex:none; container-type:inline-size;
+  padding:10px 12px max(12px,env(safe-area-inset-bottom));
+  border-top:1px solid var(--bot-line,var(--sb-border));
 }
-.bgt-dir-grp + .bgt-dir-grp {
-  margin-top: 0;
-}
-.bgt-dir-grp-head {
-  color: var(--bot-ink-2);
-}
-.bgt-grp-glyph .bgt-grp-ico {
-  width: 12px;
-  height: 12px;
-  display: block;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.bgt-grp-new-btn {
-  color: var(--bot-row-meta);
-  outline: none;
-  box-shadow: none;
-}
-.bgt-grp-new-btn:hover {
-  background: var(--bot-hover);
-  color: var(--bot-ink);
-}
-
 .bgt-dir-new {
-  display:inline-flex; align-items:center; gap:7px; min-height:32px; margin:1px 0 8px;
-  border:0; background:none; padding:5px 9px; border-radius:8px;
-  color:var(--ink-2); font-size:13px; font-weight:550; cursor:pointer;
+  display:flex; align-items:center; gap:12px; width:100%; padding:12px 14px;
+  border:1px solid var(--bot-line,var(--sb-border)); border-radius:14px;
+  background:var(--bg-canvas); color:var(--ink); text-align:left; cursor:pointer;
 }
-.bgt-dir-new .icon {width:16px;height:16px}
-.bgt-dir-new:hover {color:var(--ink);background:var(--bot-hover)}
+.bgt-dir-new:hover {background:var(--bot-hover)}
+.bgt-dir-new .bgt-dir-avatar,.bgt-dir-avatar img {
+  display:block; flex:none; width:40px; height:40px; border-radius:11px;
+}
+.bgt-dir-copy {
+  flex:1; min-width:0; display:grid; gap:3px; overflow-wrap:anywhere;
+  color:var(--ink-2); font-size:12px; line-height:1.45;
+}
+.bgt-dir-copy strong {color:var(--ink); font-size:14px; font-weight:600}
+.bgt-dir-new .bot-chev-ico {flex:none; color:var(--ink-2)}
+@container (max-width:250px) {
+  .bgt-dir-new {gap:8px; padding:10px 8px}
+  .bgt-dir-new .bgt-dir-avatar,.bgt-dir-avatar img {width:32px; height:32px}
+  .bgt-dir-new .bot-chev-ico {display:none}
+}
 .bgt-dir-list {
   container-type:inline-size; display:flex; flex-direction:column; padding:2px 0 6px;
 }
@@ -44600,16 +44593,8 @@ html[data-theme="dark"],
   color: var(--ink);
 }
 
-.bgt-dir-all-done-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 24px;
-  padding: 4px 8px 6px;
-}
 .bgt-dir-all-done-hint {
-  padding: 0;
+  padding: 10px 8px;
   font-size: 11.5px;
   color: var(--bot-row-meta, var(--ink-3));
   opacity: 0.85;
@@ -44636,7 +44621,6 @@ html[data-theme="dark"],
   box-shadow: none;
   text-align: left;
 }
-.bgt-dir-grp-head .bot-v4-grp-lbl:hover,
 .bgt-dir-completed-head:hover {
   background: transparent;
   color: var(--bot-ink);
@@ -44654,22 +44638,8 @@ html[data-theme="dark"],
 .bgt-dir-empty {
   padding: 28px 14px;
   text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-.bgt-dir-empty-title {
   font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
-}
-.bgt-dir-empty-sub {
-  max-width: 268px;
-  font-size: 12px;
-  color: var(--ink-3);
-  line-height: 1.55;
-  text-wrap: balance;
+  color: var(--ink-2);
 }
 
 /* Bidirectional Goal Link Sub-Chip on Goal-Linked Task Rows */
@@ -51092,7 +51062,7 @@ dialog#modal:has(.task-progress) .feedback:empty,
 #bgtRpFeedView .bgt-live-summary .a2ui-metric-cell+.a2ui-metric-cell{border-left:1px solid var(--border);border-radius:0;padding-left:12px}
 #bgtRpFeedView .bgt-live-summary .a2ui-metric-val{font-size:16px}
 #bgtRpFeedView .bgt-live-summary .a2ui-card{margin-bottom:0}
-.bgt-dir-empty .bgt-dir-new{margin:6px 0 0}
+.gc-chat .gc-start-more{margin-top:12px;color:var(--ink-2);font-size:12px}
 .gc-start.bot-v4-main{min-width:0;display:flex;align-items:center;justify-content:center;overflow:auto;padding:32px 22px;background:var(--bg-canvas)}
 .gc-chat{width:min(100%,720px);margin:auto;padding-bottom:clamp(0px,8vh,110px);text-align:center}
 .gc-chat-avatar,.gc-chat-avatar img{display:block;width:54px;height:54px;border-radius:15px;margin:0 auto}

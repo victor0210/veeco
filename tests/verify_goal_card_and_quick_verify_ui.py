@@ -179,13 +179,41 @@ def run_verify(out_dir: Path | None = None) -> None:
                 if out_dir:
                     page.locator("#botTaskPanel").screenshot(path=str(out_dir / "1-matters-quick-verify-light.png"))
 
-                # 2. Switch to `专项` tab -> verify collapsible `个人 / 团队` dimension groups + 1 DEFAULT-COLLAPSED `已达成` goal (zero subbar)
+                # 2. Switch to `专项` tab -> verify one prioritized list + 1 DEFAULT-COLLAPSED `已达成` goal (zero subbar)
                 goals_tab = page.locator('.bgt-rail-tab[data-key="goals"]')
                 expect(goals_tab).to_contain_text("3")
                 goals_tab.click()
                 expect(page.locator(".bgt-dir-subbar")).to_have_count(0)
-                expect(page.locator('.bgt-dir-grp[data-goal-scope="personal"] .bot-v4-grp-cnt')).to_have_text("2")
-                expect(page.locator('.bgt-dir-grp[data-goal-scope="org"] .bot-v4-grp-cnt')).to_have_text("1")
+                expect(page.locator('#botTaskList [data-goal-scope]')).to_have_count(0)
+                expect(page.locator('[data-bot-key="goals-dir-list"]')).to_have_count(1)
+                expect(page.locator('.bgt-dir-card').first).to_have_attribute('data-key', gid_warn)
+
+                def check_fixed_footer():
+                    action = page.locator('#botTaskPanel [data-cmd="botgoalcanvascreate"]')
+                    expect(action).to_have_count(1)
+                    expect(action).to_be_in_viewport(ratio=1)
+                    positions = page.locator('#botTaskList').evaluate("""list => {
+                        const rail = list.closest('#botTaskPanel');
+                        const footer = rail.querySelector('.bgt-dir-footer');
+                        const top = footer.getBoundingClientRect().top;
+                        const extra = document.createElement('div');
+                        const row = list.querySelector('.bgt-dir-card');
+                        for (let i=0; i<24; ++i) extra.append(row.cloneNode(true));
+                        list.append(extra);
+                        list.scrollTop = list.scrollHeight;
+                        const results = {
+                            scrolled: list.scrollTop, moved: footer.getBoundingClientRect().top - top,
+                            gap: rail.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom,
+                            overlap: extra.lastChild.getBoundingClientRect().bottom - top,
+                        };
+                        extra.remove();
+                        list.scrollTop = 0;
+                        return results;
+                    }""")
+                    assert positions['scrolled'] > 0 and abs(positions['moved']) < 1, positions
+                    assert abs(positions['gap']) <= 1 and positions['overlap'] <= 1, positions
+
+                check_fixed_footer()
                 expect(page.locator('[data-bot-key="goals-dir-list"] .bgt-dir-card')).to_have_count(3)
                 expect(page.locator(".bgt-dir-completed-cnt")).to_have_text("1")
                 expect(page.locator(".bgt-dir-completed-head")).to_have_attribute("aria-expanded", "false")
@@ -265,16 +293,18 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(280)
                 overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+                check_fixed_footer()
                 assert overflow <= 2, f"Mobile horizontal overflow detected: {overflow}px"
                 if out_dir:
                     page.screenshot(path=str(out_dir / "5-mobile-goal-cards-390.png"))
 
-                # 7. Verify 0-active-goals state: `已达成` STILL stays collapsed by default, compact `+ 新建` stays inline, and toggles cleanly!
+                # 7. Verify 0-active-goals state: `已达成` STILL stays collapsed by default, the single footer stays visible, and toggles cleanly!
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); botState.mobileRailOpen = false; render(); }")
                 page.locator(f'.bgt-dir-card[data-key="{gid_warn}"] .bgt-dc-verify-btn').click()
                 expect(page.locator(".bgt-dir-all-done-hint")).to_be_visible(timeout=5000)
-                expect(page.locator('.bgt-dir-all-done-row [data-cmd="botgoalopencreate"]')).to_be_visible()
+                expect(page.locator('#botTaskPanel [data-cmd="botgoalcanvascreate"]')).to_have_count(1)
+                expect(page.locator('#botTaskList button[data-cmd="botgoalopencreate"]')).to_have_count(0)
                 expect(page.locator(".bgt-dir-completed-cnt")).to_have_text("4")
                 expect(page.locator(".bgt-dir-completed-head")).to_have_attribute("aria-expanded", "false")
                 expect(page.locator(".bgt-dir-card.is-done-card")).to_have_count(0)

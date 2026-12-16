@@ -25,8 +25,6 @@ const botGoalsState = {
   selectedNodeId: '',
   collapsedBranches: {},    // `${gid}:${branchId}` -> boolean
   zoom: 1,
-  dirScope: 'all',          // legacy fallback
-  collapsedDirGroups: {},   // 'personal' | 'org' -> boolean
   switcherOpen: false,
   moreMenuOpen: false,
   approvalsExpanded: false,
@@ -171,8 +169,6 @@ const _BGT_CLOSE_SVG = '<svg class="bgt-close-svg" viewBox="0 0 16 16" aria-hidd
 const _BGT_MINUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>';
 const _BGT_PLUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8"/><path d="M4 8h8"/></svg>';
 const _BGT_GRP_CHEV_SM_SVG = '<svg class="bot-chev-ico is-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.2 10 8l-4 3.8"/></svg>';
-const _BGT_GRP_PERSONAL_SVG = '<svg class="bgt-grp-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.4" r="2.5"/><path d="M3.4 13.2c0-2.2 2.05-3.8 4.6-3.8s4.6 1.6 4.6 3.8"/></svg>';
-const _BGT_GRP_TEAM_SVG = '<svg class="bgt-grp-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.2" cy="5.6" r="2.2"/><path d="M2.4 12.8c0-2 1.7-3.4 3.8-3.4s3.8 1.4 3.8 3.4"/><circle cx="11.4" cy="6.1" r="1.7"/><path d="M11.6 9.7c1.4.2 2.4 1.2 2.4 2.7"/></svg>';
 
 function _bgtAllGoals() {
   const raw = (typeof data !== 'undefined' && Array.isArray(data?.goals)) ? data.goals : [];
@@ -473,14 +469,28 @@ function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
   return timePct >= 5 && timePct <= 95;
 }
 
-// ── Mode A: Collapsible Dimension Goal Directory (Right Panel) ───────────────
+// The action lives outside the scrolling list, including in the weekly goal panel.
+function renderBotGoalFooterHtml() {
+  const {lang} = VeecoCanvas;
+  const bot = _getActiveBotMember();
+  const name = _bgtEsc(bot?.name || 'Vixi');
+  return `<footer class="bgt-dir-footer" data-bot-key="goals-create-footer">
+    <button type="button" class="bgt-dir-new" data-cmd="botgoalcanvascreate">
+      ${_renderBotMascot(bot?.shape, bot?.color, 'bgt-dir-avatar', bot?.is_master)}
+      <span class="bgt-dir-copy">
+        <strong>${lang('新建专项','New goal')}</strong>
+        <span>${lang(`说说目标，让 ${name} 拟方案`, `Describe a goal and let ${name} plan it`)}</span>
+      </span>
+      ${_botChevronSvg()}
+    </button>
+  </footer>`;
+}
 
 function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
   const {lang} = VeecoCanvas;
-  const createCanvas = `<button type="button" class="bgt-dir-new" data-cmd="botgoalcanvascreate">${ICONS.spark}${lang('让 Vixi 拟方案','Plan with Vixi')}</button>`;
   const all = _bgtActiveGoals(lineFilter, ownerBotId);
   const states = new Map(all.map(g => [g.id, _bgtDirectoryState(g)]));
-  all.sort((a,b) => states.get(a.id)[0] - states.get(b.id)[0]);
+  all.sort((a,b) => states.get(a.id)[0] - states.get(b.id)[0] || (b.updated || 0) - (a.updated || 0));
   const completedAll = _bgtCompletedGoals(lineFilter, ownerBotId);
   const chevSvg = typeof _botChevronSvg === 'function' ? _botChevronSvg('bot-chev-ico is-sm') : _BGT_GRP_CHEV_SM_SVG;
   const completedGlyphHtml = typeof _botGroupGlyphHtml === 'function'
@@ -521,55 +531,19 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
     </article>`;
   };
 
-  const scopedOwnerBotId = _bgtResolveScopedFilterOwnerBotId(ownerBotId);
   if (!all.length && !completedAll.length) {
-    const hasOtherLineGoal = Boolean(lineFilter) && (_bgtActiveGoals('', scopedOwnerBotId).length + _bgtCompletedGoals('', scopedOwnerBotId).length) > 0;
-    return `<div class="bgt-dir-empty" data-bot-key="goals-dir-empty">
-      <div class="bgt-dir-empty-title">${hasOtherLineGoal ? '当前工作线暂无专项' : '还没有发起专项'}</div>
-      <div class="bgt-dir-empty-sub">把跨阶段、需持续跟进与人工确认验收的工作立为专项，Vixi 帮你拆解推进树、盯紧卡点并把关终验。</div>
-      ${createCanvas}
-      <button type="button" class="bgt-btn-subtle" data-cmd="botgoalopencreate">${hasOtherLineGoal ? '+ 发起专项' : '+ 发起第一个专项'}</button>
-    </div>`;
+    return `<div class="bgt-dir-empty" data-bot-key="goals-dir-empty">${lineFilter
+      ? lang('当前工作线暂无专项','No goals in this project')
+      : lang('暂无专项','No goals yet')}</div>`;
   }
-
-  const personalGoals = all.filter(g => g.scope !== 'org');
-  const orgGoals = all.filter(g => g.scope === 'org');
-  const activeDims = [
-    { id: 'personal', label: goalUiText('个人'), newTip: '发起个人专项', glyph: _BGT_GRP_PERSONAL_SVG, items: personalGoals },
-    { id: 'org', label: goalUiText('团队'), newTip: '发起团队专项', glyph: _BGT_GRP_TEAM_SVG, items: orgGoals },
-  ].filter(grp => grp.items.length > 0);
-
-  const collapsedMap = (botGoalsState.collapsedDirGroups && typeof botGoalsState.collapsedDirGroups === 'object')
-    ? botGoalsState.collapsedDirGroups
-    : {};
-
-  const activeSectionsHtml = activeDims.length
-    ? activeDims.map(grp => {
-        const grpCollapsed = Boolean(collapsedMap[grp.id]);
-        return `<section class="bot-v4-grp bgt-dir-grp${grpCollapsed ? ' is-collapsed' : ''}" data-bot-key="goals-grp:${grp.id}" data-goal-scope="${grp.id}">
-          <div class="bot-v4-grp-head bgt-dir-grp-head">
-            <button type="button" class="bot-v4-grp-lbl" data-cmd="botgoaldirgrptoggle" data-key="${grp.id}" aria-expanded="${!grpCollapsed}">
-              <span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${chevSvg}</span>
-              <span class="bot-grp-glyph bgt-grp-glyph" aria-hidden="true">${grp.glyph}</span>
-              <span>${_bgtEsc(grp.label)}</span>
-            </button>
-            <span class="bot-v4-grp-right">
-              <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" data-scope="${grp.id}" aria-label="${_bgtEsc(grp.newTip)}" title="${_bgtEsc(grp.newTip)}">+ 新建</button>
-              <span class="bot-v4-grp-cnt">${grp.items.length}</span>
-            </span>
-          </div>
-          ${grpCollapsed ? '' : `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${grp.items.map(renderCard).join('')}</div>`}
-        </section>`;
-      }).join('')
-    : `<div class="bgt-dir-all-done-row" data-bot-key="goals-dir-all-done">
-        <span class="bgt-dir-all-done-hint">暂无进行中专项</span>
-        <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" aria-label="${goalUiText('发起专项')}" title="${goalUiText('发起专项')}">+ 新建</button>
-      </div>`;
+  const activeHtml = all.length
+    ? `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${all.map(renderCard).join('')}</div>`
+    : `<div class="bgt-dir-all-done-hint" data-bot-key="goals-dir-all-done">${lang('暂无进行中的专项','No active goals')}</div>`;
 
   let completedSecHtml = '';
   if (completedAll.length > 0) {
     const isOpen = Boolean(botGoalsState.completedOpen);
-    completedSecHtml = `<section class="bot-v4-grp bot-completed-grp bgt-dir-grp bgt-dir-completed${isOpen ? ' is-open' : ' is-collapsed'}${activeDims.length ? '' : ' is-leading'}" data-bot-key="goals-dir-completed">
+    completedSecHtml = `<section class="bot-v4-grp bot-completed-grp bgt-dir-completed${isOpen ? ' is-open' : ' is-collapsed'}${all.length ? '' : ' is-leading'}" data-bot-key="goals-dir-completed">
       <button type="button" class="bot-v4-grp-head is-completed bgt-dir-completed-head" data-cmd="botgoalcompletedtoggle" aria-expanded="${isOpen}">
         <span class="bot-v4-grp-lbl bgt-dir-completed-l">
           <span class="bot-grp-caret bgt-dir-completed-caret${isOpen ? ' is-open' : ''}" aria-hidden="true">${chevSvg}</span>
@@ -582,7 +556,7 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
     </section>`;
   }
 
-  return `${createCanvas}${activeSectionsHtml}${completedSecHtml}`;
+  return activeHtml + completedSecHtml;
 }
 
 // ── Bidirectional Link: Compact Goal Strip on Goal-Linked Task/Matter Rows ───
@@ -1282,7 +1256,10 @@ function renderBotGoalRightPanelHtml() {
     (typeof botState !== 'undefined' && botState.mobileRailOpen) ? 'is-mobile-open' : '',
   ].filter(Boolean).join(' ');
 
-  if (g?.weekly) return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项目录">${renderBotGoalDirectoryHtml(g.line, scopedOwnerBotId)}</aside>`;
+  if (g?.weekly) return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项目录">
+    <div id="botTaskList" class="bot-v4-list-scroll">${renderBotGoalDirectoryHtml(g.line, scopedOwnerBotId)}</div>
+    ${renderBotGoalFooterHtml()}
+  </aside>`;
 
   const allApprovals = Array.isArray(g?.pending_approvals) ? g.pending_approvals : [];
   const pendingApprovals = allApprovals.filter(a => a.status === 'pending');
@@ -2307,24 +2284,6 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     return true;
   }
 
-  if (cmd === 'botgoaldirscope') {
-    botGoalsState.dirScope = ['all', 'personal', 'org'].includes(key) ? key : 'all';
-    if (typeof render === 'function') render();
-    return true;
-  }
-
-  if (cmd === 'botgoaldirgrptoggle') {
-    const gk = String(key || '').trim();
-    if (gk) {
-      if (!botGoalsState.collapsedDirGroups || typeof botGoalsState.collapsedDirGroups !== 'object') {
-        botGoalsState.collapsedDirGroups = {};
-      }
-      botGoalsState.collapsedDirGroups[gk] = !botGoalsState.collapsedDirGroups[gk];
-      if (typeof render === 'function') render();
-    }
-    return true;
-  }
-
   if (cmd === 'botgoalgroupby') {
     botGoalsState.groupBy = key === 'owner' ? 'owner' : 'phase';
     if (typeof render === 'function') render();
@@ -2927,6 +2886,16 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
   }
 
   if (cmd === 'botgoalopencreate' || cmd === 'botgoalcanvascreate') {
+    if (cmd === 'botgoalopencreate' && botGoalsState.createModalOpen && botGoalsState.createDraft.canvas) {
+      if (botGoalsState.createLoading || botGoalsState.pmBusy) return true;
+      const draft = botGoalsState.createDraft;
+      draft.intent = document.getElementById('agentInput')?.value || '';
+      draft.scope = draft.line === 'personal' ? 'personal' : 'org';
+      draft.canvas = false;
+      render();
+      document.getElementById('bgtCreateIntentInput')?.focus();
+      return true;
+    }
     const requestedScope = String(el?.dataset?.scope || '').trim();
     const curRailLine = (typeof botState !== 'undefined' && String(botState.line || '').trim()) || '';
     const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];

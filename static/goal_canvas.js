@@ -83,6 +83,7 @@ const VeecoCanvas = (() => {
         ${_renderBotMascot(bot?.shape,bot?.color,'gc-chat-avatar',bot?.is_master)}
         <h2 id="gc-greeting">${lang('这次，想一起做成什么？','What should we work on?')}</h2>
         <div class="bot-v4-composer-dock"><div class="composer-inner">${form}</div></div>
+        ${!botGoalsState.createLoading && !botGoalsState.pmBusy ? `<button type="button" class="bgt-btn-text gc-start-more" data-cmd="botgoalopencreate">${lang('更多方式 · 团队专项或每周打卡','More options · Team goal or weekly check-in')}</button>` : ''}
         ${botGoalsState.createLoading?`<div class="gc-chat-wait" role="status">${lang('正在创建专项…','Creating your goal…')}</div>`:''}
       </section>
     </main>`;

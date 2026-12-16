@@ -208,7 +208,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.locator('.bgt-icon-close[data-cmd="botgoalclosecreate"]').click()
                 page.locator('.bgt-rail-tab[data-key="matters"]').click()
 
-                # 1. Right panel Mode A -> Verify `任务` | `专项` tabs & collapsible `个人 / 团队` dimension groups (zero 2nd-layer filter bar)
+                # 1. Right panel Mode A -> Verify `任务` | `专项` tabs & the shared goal directory (zero 2nd-layer filter bar)
                 matters_tab = page.locator('.bgt-rail-tab[data-key="matters"]')
                 expect(matters_tab).to_contain_text("任务")
                 goals_tab = page.locator('.bgt-rail-tab[data-key="goals"]')
@@ -230,33 +230,28 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(goals_tab.locator(".bgt-rail-tab-cnt")).to_have_text("3")
                 page.keyboard.press("Escape")
 
-                personal_grp = page.locator('.bgt-dir-grp[data-goal-scope="personal"]')
-                org_grp = page.locator('.bgt-dir-grp[data-goal-scope="org"]')
-                expect(personal_grp.locator(".bot-v4-grp-lbl")).to_contain_text("个人")
-                expect(personal_grp.locator(".bot-v4-grp-cnt")).to_have_text("1")
-                expect(org_grp.locator(".bot-v4-grp-lbl")).to_contain_text("团队")
-                expect(org_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
-
-                # Verify collapsible behavior on `团队` dimension group
-                org_toggle = org_grp.locator('[data-cmd="botgoaldirgrptoggle"][data-key="org"]')
-                expect(org_toggle).to_have_attribute("aria-expanded", "true")
-                org_toggle.click()
-                expect(org_toggle).to_have_attribute("aria-expanded", "false")
-                expect(page.locator(".bgt-dir-card")).to_have_count(1)
-                org_toggle.click()
-                expect(org_toggle).to_have_attribute("aria-expanded", "true")
-                expect(page.locator(".bgt-dir-card")).to_have_count(3)
-
-                # Verify `+ 新建` on `团队` pre-selects `团队专项`, then close & open from `个人`
-                org_grp.locator('[data-cmd="botgoalopencreate"][data-scope="org"]').click()
+                expect(page.locator('[data-bot-key="goals-dir-list"]')).to_have_count(1)
+                expect(page.locator('#botTaskList [data-goal-scope], #botTaskList [data-cmd="botgoalopencreate"]')).to_have_count(0)
+                new_goal = page.locator('#botTaskPanel > .bgt-dir-footer [data-cmd="botgoalcanvascreate"]')
+                expect(new_goal).to_have_count(1)
+                expect(new_goal.locator('.bgt-dir-avatar')).to_be_visible()
+                expect(new_goal).to_contain_text('新建专项')
+                new_goal.click()
+                page.locator('.gc-chat #agentInput').fill('每周运动四次')
+                page.locator('.gc-start-more').click()
+                expect(page.locator('#bgtCreateIntentInput')).to_have_value('每周运动四次')
+                expect(page.locator('#bgtWeeklyTarget')).to_be_visible()
+                page.locator('[data-cmd="botgoalcreatescope"][data-key="org"]').click()
+                expect(page.locator('#bgtWeeklyTarget')).to_have_count(0)
                 expect(page.locator('[data-cmd="botgoalcreatescope"][data-key="org"]')).to_have_class(
                     "bgt-seg-btn is-active"
                 )
                 page.locator('.bgt-icon-close[data-cmd="botgoalclosecreate"]').click()
                 expect(page.locator('[data-bgt-backdrop="create"]')).to_have_count(0)
 
-                # Test Create Initiative Modal copy, pixel-level row alignment, custom date picker & Propose -> Vixi Chat Mini-Tree Proposal Card
-                personal_grp.locator('[data-cmd="botgoalopencreate"][data-scope="personal"]').click()
+                # Open the optional form again and exercise the existing personal flow.
+                new_goal.click()
+                page.locator('.gc-start-more').click()
                 expect(page.locator('[data-cmd="botgoalcreatescope"][data-key="personal"]')).to_have_class(
                     "bgt-seg-btn is-active"
                 )
