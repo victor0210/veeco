@@ -232,10 +232,10 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 expect(page.locator('[data-bot-key="goals-dir-list"]')).to_have_count(1)
                 expect(page.locator('#botTaskList [data-goal-scope], #botTaskList [data-cmd="botgoalopencreate"]')).to_have_count(0)
-                new_goal = page.locator('#botTaskPanel > .bgt-dir-footer [data-cmd="botgoalcanvascreate"]')
+                new_goal = page.locator('#botTaskPanel > .bgt-dir-create [data-cmd="botgoalcanvascreate"]')
                 expect(new_goal).to_have_count(1)
-                expect(new_goal.locator('.bgt-dir-avatar')).to_be_visible()
-                expect(new_goal).to_contain_text('新建专项')
+                expect(new_goal.locator('.bgt-dir-avatar')).to_have_count(0)
+                expect(new_goal).to_have_text('+ New Goal')
                 new_goal.click()
                 page.locator('.gc-chat #agentInput').fill('每周运动四次')
                 page.locator('.gc-start-more').click()

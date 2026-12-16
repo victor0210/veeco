@@ -188,32 +188,35 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator('[data-bot-key="goals-dir-list"]')).to_have_count(1)
                 expect(page.locator('.bgt-dir-card').first).to_have_attribute('data-key', gid_warn)
 
-                def check_fixed_footer():
+                def check_creation_above_list():
                     action = page.locator('#botTaskPanel [data-cmd="botgoalcanvascreate"]')
                     expect(action).to_have_count(1)
+                    expect(action).to_have_text("+ New Goal")
                     expect(action).to_be_in_viewport(ratio=1)
                     positions = page.locator('#botTaskList').evaluate("""list => {
                         const rail = list.closest('#botTaskPanel');
-                        const footer = rail.querySelector('.bgt-dir-footer');
-                        const top = footer.getBoundingClientRect().top;
+                        const header = rail.querySelector('.bgt-dir-create');
+                        const tabs = rail.querySelector('.bgt-rail-tabs');
+                        const top = header.getBoundingClientRect().top;
                         const extra = document.createElement('div');
                         const row = list.querySelector('.bgt-dir-card');
                         for (let i=0; i<24; ++i) extra.append(row.cloneNode(true));
                         list.append(extra);
                         list.scrollTop = list.scrollHeight;
                         const results = {
-                            scrolled: list.scrollTop, moved: footer.getBoundingClientRect().top - top,
-                            gap: rail.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom,
-                            overlap: extra.lastChild.getBoundingClientRect().bottom - top,
+                            scrolled: list.scrollTop, moved: header.getBoundingClientRect().top - top,
+                            gap: top - tabs.getBoundingClientRect().bottom,
+                            overlap: header.getBoundingClientRect().bottom - list.getBoundingClientRect().top,
+                            clipped: extra.lastChild.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom,
                         };
                         extra.remove();
                         list.scrollTop = 0;
                         return results;
                     }""")
                     assert positions['scrolled'] > 0 and abs(positions['moved']) < 1, positions
-                    assert abs(positions['gap']) <= 1 and positions['overlap'] <= 1, positions
+                    assert abs(positions['gap']) <= 1 and max(positions['overlap'],positions['clipped']) <= 1, positions
 
-                check_fixed_footer()
+                check_creation_above_list()
                 expect(page.locator('[data-bot-key="goals-dir-list"] .bgt-dir-card')).to_have_count(3)
                 expect(page.locator(".bgt-dir-completed-cnt")).to_have_text("1")
                 expect(page.locator(".bgt-dir-completed-head")).to_have_attribute("aria-expanded", "false")
@@ -293,16 +296,20 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(280)
                 overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
-                check_fixed_footer()
+                check_creation_above_list()
                 assert overflow <= 2, f"Mobile horizontal overflow detected: {overflow}px"
                 if out_dir:
                     page.screenshot(path=str(out_dir / "5-mobile-goal-cards-390.png"))
 
-                # 7. Verify 0-active-goals state: `已达成` STILL stays collapsed by default, the single footer stays visible, and toggles cleanly!
+                # 7. Verify 0-active-goals state: `已达成` STILL stays collapsed by default, the large creation prompt appears above history, and toggles cleanly!
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); botState.mobileRailOpen = false; render(); }")
                 page.locator(f'.bgt-dir-card[data-key="{gid_warn}"] .bgt-dc-verify-btn').click()
-                expect(page.locator(".bgt-dir-all-done-hint")).to_be_visible(timeout=5000)
+                intro = page.locator("#botTaskPanel > .bgt-dir-create.is-empty")
+                expect(intro.locator(".bgt-dir-avatar")).to_be_visible(timeout=5000)
+                expect(intro.locator(".bgt-dir-cta")).to_have_text("+ 新建专项")
+                expect(page.locator("#botTaskPanel")).not_to_contain_text("暂无进行中的专项")
+                assert intro.evaluate("el=>el.getBoundingClientRect().bottom<=document.querySelector('.bgt-dir-completed').getBoundingClientRect().top")
                 expect(page.locator('#botTaskPanel [data-cmd="botgoalcanvascreate"]')).to_have_count(1)
                 expect(page.locator('#botTaskList button[data-cmd="botgoalopencreate"]')).to_have_count(0)
                 expect(page.locator(".bgt-dir-completed-cnt")).to_have_text("4")
@@ -335,6 +342,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     return page.locator(f'.bgt-dir-card[data-key="{goal}"]')
                 row = card(draft["id"])
                 expect(row).to_contain_text("待定稿")
+                expect(page.locator(".bgt-dir-cta")).to_have_text("+ New Goal")
                 expect(row).to_contain_text("1 项任务")
                 expect(row).not_to_contain_text("画布")
                 expect(card(empty["id"])).not_to_contain_text("0/0")
@@ -372,6 +380,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 card(empty["id"]).locator(".bgt-dc-delete").click()
                 confirm_delete.click()
                 expect(card(empty["id"])).to_have_count(0)
+                expect(intro.locator('.bgt-dir-avatar')).to_be_in_viewport(ratio=1)
                 page.locator('[data-cmd="botgoalcompletedtoggle"]').click()
                 card(gid_rev).locator(".bgt-dc-delete").click()
                 confirm_delete.click()

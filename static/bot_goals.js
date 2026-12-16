@@ -469,21 +469,20 @@ function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
   return timePct >= 5 && timePct <= 95;
 }
 
-// The action lives outside the scrolling list, including in the weekly goal panel.
-function renderBotGoalFooterHtml() {
+// Both goal directories pin a single action above the scrolling results.
+function renderBotGoalCreateHtml(count) {
   const {lang} = VeecoCanvas;
   const bot = _getActiveBotMember();
   const name = _bgtEsc(bot?.name || 'Vixi');
-  return `<footer class="bgt-dir-footer" data-bot-key="goals-create-footer">
+  const intro = count ? '' : `
+    ${_renderBotMascot(bot?.shape, bot?.color, 'bgt-dir-avatar', bot?.is_master)}
+    <strong>${lang(`说说目标，让 ${name} 拟方案`, `Tell ${name} your goal to get a plan`)}</strong>`;
+  return `<div class="bgt-dir-create${count ? '' : ' is-empty'}" data-bot-key="goals-create">
     <button type="button" class="bgt-dir-new" data-cmd="botgoalcanvascreate">
-      ${_renderBotMascot(bot?.shape, bot?.color, 'bgt-dir-avatar', bot?.is_master)}
-      <span class="bgt-dir-copy">
-        <strong>${lang('新建专项','New goal')}</strong>
-        <span>${lang(`说说目标，让 ${name} 拟方案`, `Describe a goal and let ${name} plan it`)}</span>
-      </span>
-      ${_botChevronSvg()}
+      ${intro}
+      <span class="bgt-dir-cta">${count ? '+ New Goal' : lang('+ 新建专项', '+ New Goal')}</span>
     </button>
-  </footer>`;
+  </div>`;
 }
 
 function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
@@ -531,14 +530,9 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
     </article>`;
   };
 
-  if (!all.length && !completedAll.length) {
-    return `<div class="bgt-dir-empty" data-bot-key="goals-dir-empty">${lineFilter
-      ? lang('当前工作线暂无专项','No goals in this project')
-      : lang('暂无专项','No goals yet')}</div>`;
-  }
   const activeHtml = all.length
     ? `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${all.map(renderCard).join('')}</div>`
-    : `<div class="bgt-dir-all-done-hint" data-bot-key="goals-dir-all-done">${lang('暂无进行中的专项','No active goals')}</div>`;
+    : '';
 
   let completedSecHtml = '';
   if (completedAll.length > 0) {
@@ -1259,8 +1253,8 @@ function renderBotGoalRightPanelHtml() {
   ].filter(Boolean).join(' ');
 
   if (g?.weekly) return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项目录">
+    ${renderBotGoalCreateHtml(getBotGoalsSummary(g.line, scopedOwnerBotId).count)}
     <div id="botTaskList" class="bot-v4-list-scroll">${renderBotGoalDirectoryHtml(g.line, scopedOwnerBotId)}</div>
-    ${renderBotGoalFooterHtml()}
   </aside>`;
 
   const allApprovals = Array.isArray(g?.pending_approvals) ? g.pending_approvals : [];

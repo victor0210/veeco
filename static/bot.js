@@ -4153,8 +4153,8 @@ function _renderBotLeftRailHtml() {
     ${searchBarHtml}
     ${railModeTabsHtml}
     ${hasActiveSearch ? searchView.metaHtml : `${cooldownHtml}${modeBarHtml}`}
+    ${isGoalsTab && !hasActiveSearch && typeof renderBotGoalCreateHtml === 'function' ? renderBotGoalCreateHtml(goalsSummary.count) : ''}
     <div id="botTaskList" class="bot-v4-list-scroll">${hasActiveSearch ? searchView.listHtml : `${listHtml}${completedHtml}`}</div>
-    ${isGoalsTab && !hasActiveSearch && typeof renderBotGoalFooterHtml === 'function' ? renderBotGoalFooterHtml() : ''}
   </aside>`;
 }
 
