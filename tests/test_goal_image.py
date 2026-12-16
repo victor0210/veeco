@@ -99,7 +99,7 @@ class WorkflowImageTests(unittest.TestCase):
         for tasks in ([], self.tasks*2, [dict(self.tasks[0], deps=["a"])],
                       [dict(self.tasks[0], deps=["missing"])], [dict(id="x", title="No deps")],
                       [dict(self.tasks[0], deps=["b"]), dict(self.tasks[1], deps=["a"])],
-                      [dict(id=str(i), title="test", deps=[]) for i in range(24)]):
+                      [dict(id=str(i), title="test", deps=[]) for i in range(gi.goal_canvas.MAX_TASKS)]):
             with self.assertRaises(Problem):
                 gi._graph(dict(tasks=tasks), 1)
 

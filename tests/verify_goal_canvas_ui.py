@@ -75,24 +75,55 @@ def verify():
                 p.fill('#bgtCreateIntentInput','先和我讨论多路核验计划，不要外发。')
                 shot('create')
                 click('botgoalnewcanvas')
-                expect(p.locator('.gc-card')).to_have_count(4)
-                expect(p.locator('path.gc-hit')).to_have_count(3)
+                expect(p.locator('.gc-card')).to_have_count(6)
+                expect(p.locator('path.gc-hit')).to_have_count(5)
                 with store.read() as db:
                     gid=db.execute('SELECT goal FROM goal_specs WHERE canvas=1').fetchone()[0]
                     assert db.execute('SELECT COUNT(*) FROM tasks WHERE id IN (SELECT id FROM candidates WHERE goal=?)',(gid,)).fetchone()[0]==0
                 expect(p.locator('#bgtRpFeedView .a2ui-metric-grid')).to_be_visible()
                 expect(p.locator('#bgtRpFeedView .bgt-rich li strong')).to_have_count(2)
                 shot('plan')
-                act('edit','web')
+                assert p.locator('.gc-world').evaluate('''el=>{
+                    const cols=[...el.querySelectorAll('.gc-stage')];
+                    const boxes=cols.map(c=>c.getBoundingClientRect());
+                    return cols.map(c=>c.dataset.stage).join(',')==='web,video,audit,human' &&
+                      boxes.every((b,i)=>Math.abs(b.top-boxes[0].top)<1 && (!i||b.left>boxes[i-1].right)) &&
+                      cols.every((c,i)=>{
+                        const rows=[...el.querySelectorAll('.gc-frame')].filter(t=>t.dataset.phase===c.dataset.stage)
+                          .map(t=>t.getBoundingClientRect());
+                        return rows.every((r,j)=>r.left>=boxes[i].left && r.right<=boxes[i].right &&
+                          Math.abs(r.left-rows[0].left)<1 && (!j||r.top>rows[j-1].bottom));
+                      });
+                }''')
+                def edges(selector):
+                    return set(map(tuple,p.locator(selector).evaluate_all(
+                        'els=>els.map(el=>[el.dataset.from,el.dataset.to])')))
+                pairs={('site','sitecheck'),('yt','audio'),('audio','both'),('sitecheck','both'),('both','ok')}
+                assert edges('path.gc-hit')==pairs
+                act('collapse','video')
+                expect(p.locator('.gc-card')).to_have_count(4)
+                assert edges('path.gc-hit')=={('site','sitecheck'),('sitecheck','both'),('both','ok')}
+                act('tree')
+                expect(p.locator('#bgtTreeBoard')).to_be_visible()
+                expect(p.locator('[data-key=video].bgt-node-branch')).to_have_attribute('aria-expanded','false')
+                p.locator('[data-key=video].bgt-node-branch').click()
+                expect(p.locator('#bgtTreeSvg path[data-from]')).to_have_count(5)
+                assert edges('#bgtTreeSvg path[data-from]')==pairs
+                act('view')
+                expect(p.locator('.gc-frame')).to_have_count(6)
+                assert edges('path.gc-hit')==pairs
+                p.evaluate("()=>window.initialPlan=_bgtGetGoal(botGoalsState.activeGoalId)")
+                act('edit','site')
                 p.fill('#gcEditTitle','核对官网来源和更新频率')
                 p.fill('#gcEditBody','对照两个版本的更新日期。')
                 shot('inline')
                 act('saveEdit')
                 expect(p.locator('[data-phase=web]')).to_contain_text('核对官网来源和更新频率')
+                p.evaluate('()=>{_bgtStoreGoal(window.initialPlan);render()}')
+                expect(p.locator('[data-task=site]')).to_contain_text('核对官网来源和更新频率')
                 with store.read() as db:
                     assert goals_plans.get_goal_detail(db,gid)['nodes'][0]['body']=='对照两个版本的更新日期。'
-                act('edit','video')
-                act('pickEdit','audio')
+                act('edit','audio')
                 expect(p.locator('#gcEditTitle')).to_have_value('收集多语证据')
                 act('cancelEdit')
                 act('scope','video')
@@ -175,8 +206,8 @@ def verify():
                 click('botgoaladdnodeclose')
                 p.set_viewport_size({'width':1440,'height':900})
                 act('view')
-                expect(p.locator('.gc-card')).to_have_count(4)
-                act('edit','web')
+                expect(p.locator('.gc-card')).to_have_count(6)
+                act('edit','site')
                 expect(p.locator('#gcEditTitle')).to_have_value('核对官方网站')
                 act('cancelEdit')
                 def drag(start, end):
@@ -191,40 +222,44 @@ def verify():
                 def old_plan():
                     with store.read() as db:
                         return goals_plans.get_goal_detail(db, old['id'])
-                drag('[data-phase=web] .gc-port.out',point('[data-phase=video] .gc-card'))
-                act('target','yt')
+                drag('[data-phase=web] .gc-port.out',point('[data-task=yt] .gc-card'))
+                expect(p.locator('.gc-wire-editor')).to_contain_text('筛选公开视频')
                 shot('link-preview')
                 act('link')
                 expect(p.locator('.gc-wire-editor')).to_have_count(0)
                 assert old_plan()['nodes'][1]['deps']==['site']
-                p.locator('.gc-link-label[data-from="web"][data-to="video"]').click()
+                def click_link(source,target):
+                    edge=p.locator(f'path.gc-hit[data-from="{source}"][data-to="{target}"]')
+                    x,y=edge.evaluate('''e=>{const p=e.getPointAtLength(e.getTotalLength()/2).matrixTransform(e.getScreenCTM());return [p.x,p.y]}''')
+                    p.mouse.click(x,y)
+                click_link('site','yt')
                 act('unlink')
                 expect(p.locator('.gc-wire-editor')).to_have_count(0)
                 assert old_plan()['nodes'][1]['deps']==[]
-                p.locator('.gc-link-label[data-from="web"][data-to="audit"]').click()
+                click_link('site','sitecheck')
                 act('split')
                 p.fill('#gcNewName','初步核验')
                 act('place')
-                expect(p.locator('.gc-card')).to_have_count(5)
+                expect(p.locator('.gc-card')).to_have_count(7)
                 assert old_plan()['nodes'][3]['deps']==[old_plan()['nodes'][-1]['id']]
                 shot('after-split')
                 view=p.locator('.gc-view').bounding_box()
                 drag('[data-phase=web] .gc-port.out',(view['x']+view['width']-100,view['y']+view['height']-100))
                 p.fill('#gcNewName','补充证据')
                 act('place')
-                expect(p.locator('.gc-card')).to_have_count(6)
+                expect(p.locator('.gc-card')).to_have_count(8)
                 assert old_plan()['nodes'][-1]['deps']==['site']
                 p.mouse.dblclick(view['x']+35,view['y']+view['height']-60)
                 p.fill('#gcNewName','独立事项')
                 act('place')
-                expect(p.locator('.gc-card')).to_have_count(7)
+                expect(p.locator('.gc-card')).to_have_count(9)
                 assert not old_plan()['tasks']
                 act('scope','video')
                 act('minus')
                 current_zoom=p.locator('.gc-zoom').inner_text()
                 p.reload()
-                expect(p.locator('.gc-card')).to_have_count(7)
-                expect(p.locator('[data-phase=video] .gc-card')).to_have_class('gc-card picked')
+                expect(p.locator('.gc-card')).to_have_count(9)
+                expect(p.locator('[data-stage=video]')).to_have_class('gc-stage picked')
                 expect(p.locator('.gc-zoom')).to_have_text(current_zoom)
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
@@ -326,6 +361,16 @@ def verify():
                 expect(p.locator('[data-act=finalize]')).to_be_visible()
                 with store.read() as db:
                     assert not goals_plans.get_goal_detail(db,new_id)['tasks']
+                act('tab','tasks')
+                act('task',fresh['nodes'][0]['id'])
+                click('botgoaldeletenode')
+                expect(p.locator('.gc-frame')).to_have_count(3)
+                p.fill('#agentInput','请说明整个专项')
+                p.locator('#agentInput').press('Enter')
+                expect(p.locator('#bgtRpFeedView')).to_contain_text('已收到')
+                assert not pm.call_args.args[0]['focus']
+                with store.read() as db:
+                    fresh=goals_plans.get_goal_detail(db,new_id)
                 # A missing goal must not be replaced with another goal on the same line.
                 with store.tx() as db:
                     goals_plans.goal_action(db,dict(id=new_id,action='delete',revision=fresh['revision']))

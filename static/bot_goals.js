@@ -234,6 +234,23 @@ function _bgtGetGoal(gid) {
 
 function _bgtStoreGoal(goal) {
   if (!goal || !goal.id) return;
+  // A detail request started before an edit can arrive after its committed result.
+  if (Number(_bgtGetGoal(goal.id)?.revision || 0) > Number(goal.revision || 0)) return;
+  if (Array.isArray(goal.nodes) && typeof VeecoCanvas !== 'undefined') {
+    const v = VeecoCanvas.state(goal);
+    const selected = goal.nodes.find(n=>n.id===v.task);
+    if (v.task && !selected) {
+      v.task=''; v.focus=''; v.filter='all';
+    } else if (selected && v.focus) {
+      v.focus=selected.phase_id;
+    }
+    if (v.focus && !goal.nodes.some(n=>n.phase_id===v.focus)) v.focus='';
+    if (goal.id===botGoalsState.activeGoalId && botGoalsState.selectedNodeId &&
+        !goal.nodes.some(n=>n.id===botGoalsState.selectedNodeId)) {
+      botGoalsState.selectedNodeId='';
+      if (botGoalsState.rpTab==='node') botGoalsState.rpTab='feed';
+    }
+  }
   botGoalsState.detailById[goal.id] = goal;
   if (typeof data !== 'undefined' && Array.isArray(data?.goals)) {
     const idx = data.goals.findIndex(g => g && g.id === goal.id);
@@ -249,6 +266,7 @@ async function loadBotGoalDetail(gid, { silent = false } = {}) {
   try {
     const det = await api('/api/goal/' + encodeURIComponent(id));
     if (det && det.id) {
+      if (Number(_bgtGetGoal(id)?.revision || 0) > Number(det.revision || 0)) return _bgtGetGoal(id);
       _bgtStoreGoal(det);
       if (botGoalsState.activeGoalId === id) {
         const nodes = Array.isArray(det.nodes) ? det.nodes : [];
@@ -279,8 +297,8 @@ function goalReloadView() {
   const tree = document.getElementById('bgtTreeViewport');
   const collapsed = Object.keys(collapsedBranches).filter(k => collapsedBranches[k] && k.startsWith(g.id+':'));
   return {id:g.id, line:g.line, rpTab, groupBy, highlightRisk, selectedNodeId, zoom, collapsed,
-    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:g.canvas || VeecoCanvas.viewing(g),
-    viewport:{x:v.x, y:v.y, zoom:v.zoom, auto:v.auto}, focus:v.focus, task:v.task, filter:v.filter};
+    left:tree?.scrollLeft, top:tree?.scrollTop, canvas:VeecoCanvas.viewing(g),
+    viewport:{x:v.x, y:v.y, zoom:v.zoom, auto:v.auto, fitAll:v.fitAll}, focus:v.focus, task:v.task, filter:v.filter};
 }
 
 async function restoreGoalReloadView(saved) {
@@ -288,7 +306,7 @@ async function restoreGoalReloadView(saved) {
   if (!hit) return;
   const g = await loadBotGoalDetail(hit.id,{silent:true});
   if (!g || g.line !== saved.line || g.id !== hit.id) return;
-  const canvas = g.canvas || saved.canvas === true;
+  const canvas = saved.canvas === true;
   const tabs = canvas ? ['tasks','feed','criteria'] : ['feed','node','criteria'];
   if (canvas && g.canvas_proposal?.milestones?.length) tabs.push('changes');
   if (canvas && g.status === 'planning' && g.nodes?.length) tabs.push('check');
@@ -307,6 +325,7 @@ async function restoreGoalReloadView(saved) {
   v.view = canvas;
   if (canvas) {
     const pos = saved.viewport;
+    v.fitAll=pos?.fitAll===true;
     if (pos && [pos.x,pos.y,pos.zoom].every(Number.isFinite) && pos.zoom>0 && pos.zoom<=3 && !pos.auto) {
       Object.assign(v,{x:pos.x,y:pos.y,zoom:pos.zoom,auto:false});
     }
@@ -330,7 +349,7 @@ function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
   botGoalsState.moreMenuOpen = false;
   botGoalsState.zoom = 1;
   botGoalsState.rpTab = rpTab === 'node' ? 'node' : 'feed';
-  if (g?.canvas) {
+  if (g && VeecoCanvas.viewing(g)) {
     const view = VeecoCanvas.state(g);
     view.task = nodeId; view.focus = ''; view.from = ''; view.filter = 'all';
     botGoalsState.rpTab = g.status === 'planning' ? 'feed' : 'tasks';
@@ -887,7 +906,7 @@ function renderBotGoalCenterHtml() {
     </div>`;
   }
 
-  if (g.canvas || (typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) return VeecoCanvas.center(g);
+  if (typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g)) return VeecoCanvas.center(g);
   if (g.weekly) {
     if (typeof _applyBotDesktopTitlebar === 'function') _applyBotDesktopTitlebar({title: g.title, customCrumbHtml: backBtnHtml});
     return `<main class="bot-v4-main bgt-center-shell"><div class="bgt-weekly-page">${isNarrow ? backBtnHtml : ''}${renderWeeklyGoalHtml(g)}</div></main>`;
@@ -1042,7 +1061,7 @@ function renderBotGoalCenterHtml() {
     const dim = highlightRisk && !riskSet.has(b.id) ? ' is-dimmed' : '';
     const toneCls = b.status === 'warn' ? ' is-warn' : (b.status === 'ok' ? ' is-ok' : '');
     const fillCls = b.status === 'warn' ? 'is-warn' : (b.status === 'ok' ? 'is-ok' : (b.status === 'accent' ? 'is-active' : 'is-muted'));
-    return `<div class="bgt-node-branch${toneCls}${dim}${isCol ? ' is-collapsed' : ''}" id="bgt-node-${_bgtEsc(b.id)}" data-cmd="botgoaltogglebranch" data-key="${_bgtEsc(b.id)}" aria-expanded="${!isCol}">
+    return `<div class="bgt-node-branch${toneCls}${dim}${isCol ? ' is-collapsed' : ''}" id="bgt-branch-${_bgtEsc(b.id)}" data-cmd="botgoaltogglebranch" data-key="${_bgtEsc(b.id)}" aria-expanded="${!isCol}">
       <div class="bgt-branch-head">
         <span class="bgt-branch-title">${_bgtEsc(b.title)}</span>
         <span class="bgt-branch-toggle${isCol ? ' is-collapsed' : ''}" aria-hidden="true">${_BGT_CHEVRON_DOWN_SVG}</span>
@@ -1199,7 +1218,7 @@ function _bgtLiveSummary(g) {
   const tasks = g.nodes || [];
   const planning = g.status === 'planning';
   const stats = planning ? [
-    {label: g.canvas ? (en?'Groups':'事项') : (en?'Stages':'阶段'), value:(g.phases||[]).length},
+    {label: en?'Stages':'阶段', value:(g.phases||[]).length},
     {label:en?'Tasks':'任务',value:tasks.length},
     {label:en?'Criteria':'验收标准',value:(g.criteria||[]).length},
   ] : [
@@ -1507,12 +1526,13 @@ function renderBotGoalRightPanelHtml() {
       const canVerifyDeleg = Boolean(delegId && delegStatus === 'waiting_review');
       const canVerifyMatter = Boolean(node.pending_verify && node.verify_matter_id);
       const canNudgeDeleg = Boolean(delegId && !['completed', 'canceled', 'waiting_review'].includes(delegStatus));
+      const inputsReady = (node.deps||[]).every(id=>g.nodes.some(n=>n.id===id && n.status==='done'));
       const canDelegateNow = Boolean(
-        !canOpenTask && !delegId && node.owner_type === 'external' && node.status !== 'done' && teamCtx.bound
+        inputsReady && !canOpenTask && !delegId && node.owner_type === 'external' && node.status !== 'done' && teamCtx.bound
       );
       const canMarkDone = node.status !== 'done';
       const canUndoDone = node.status === 'done' && !canVerifyMatter && g.status !== 'archived';
-      const canLaunchLocal = !canOpenTask && node.owner_type === 'agent' && node.status === 'waiting';
+      const canLaunchLocal = inputsReady && !canOpenTask && node.owner_type === 'agent' && node.status === 'waiting';
 
       bodyHtml = `<div class="bgt-rp-inspector" id="bgtRpNodeView">
         <div>
@@ -1593,7 +1613,7 @@ function renderBotGoalRightPanelHtml() {
     }
   }
 
-  if (g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) return VeecoCanvas.panel(g, bodyHtml, railCls);
+  if (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g)) return VeecoCanvas.panel(g, bodyHtml, railCls);
   // Keep the draft composer clear once a plan exists.
   const isPlanningGoal = g?.status === 'planning';
   const hasNodesInGoal = Array.isArray(g?.nodes) && g.nodes.length > 0;
@@ -1850,8 +1870,8 @@ function _bgtDrawFullTreeEdges(scope) {
   svg.setAttribute('height', String(Math.ceil(bh)));
   svg.setAttribute('viewBox', `0 0 ${bw.toFixed(1)} ${bh.toFixed(1)}`);
 
-  const getAnchor = (id, side) => {
-    const el = document.getElementById('bgt-node-' + id);
+  const getAnchor = (id, side, prefix='bgt-node-') => {
+    const el = document.getElementById(prefix + id);
     if (!el || el.offsetParent === null) return null;
     const r = el.getBoundingClientRect();
     const x = (side === 'right' ? (r.right - br.left) : (r.left - br.left)) / zoom;
@@ -1879,7 +1899,7 @@ function _bgtDrawFullTreeEdges(scope) {
   const rootPt = getAnchor(g.id, 'right');
   if (rootPt) {
     for (const b of branches) {
-      const bPt = getAnchor(b.id, 'left');
+      const bPt = getAnchor(b.id, 'left','bgt-branch-');
       if (!bPt) continue;
       const dx = (bPt.x - rootPt.x) * 0.52;
       const dimmed = highlightRisk && !riskSet.has(b.id);
@@ -1892,7 +1912,7 @@ function _bgtDrawFullTreeEdges(scope) {
 
   for (const b of branches) {
     if (botGoalsState.collapsedBranches[`${g.id}:${b.id}`]) continue;
-    const bOut = getAnchor(b.id, 'right');
+    const bOut = getAnchor(b.id, 'right','bgt-branch-');
     if (!bOut) continue;
     const bTasks = nodes.filter(t => t[keyField] === b.id);
     for (const t of bTasks) {
@@ -1919,14 +1939,14 @@ function _bgtDrawFullTreeEdges(scope) {
       if (!src) continue;
       const key = `${depId}->${t.id}`;
       const isRiskEdge = riskEdges.has(key);
-      if (highlightRisk && !isRiskEdge) continue;
+      // Keep every task edge visible when highlighting blockers.
       const bulge = Math.max(src.right, dst.right) + 20 + (arcIdx % 4) * 11;
       arcIdx += 1;
       const stroke = isRiskEdge ? 'var(--danger)' : 'var(--bgt-dep-edge)';
       const marker = isRiskEdge ? 'url(#bgt-arr-risk)' : 'url(#bgt-arr-dep)';
       const y1 = src.y + 4;
       const y2 = dst.y - 3;
-      paths += `<path d="M ${(src.right + 2).toFixed(1)} ${y1.toFixed(1)} C ${bulge.toFixed(1)} ${y1.toFixed(1)}, ${bulge.toFixed(1)} ${y2.toFixed(1)}, ${(dst.right + 4).toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isRiskEdge ? 1.8 : 1.3}" stroke-dasharray="4 3" marker-end="${marker}"/>`;
+      paths += `<path data-from="${_bgtEsc(depId)}" data-to="${_bgtEsc(t.id)}" d="M ${(src.right + 2).toFixed(1)} ${y1.toFixed(1)} C ${bulge.toFixed(1)} ${y1.toFixed(1)}, ${bulge.toFixed(1)} ${y2.toFixed(1)}, ${(dst.right + 4).toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isRiskEdge ? 1.8 : 1.3}" stroke-dasharray="4 3" marker-end="${marker}"/>`;
     }
   }
 
@@ -2501,6 +2521,7 @@ async function handleBotGoalCommand(cmd, key, el) {
     const g = _bgtGetGoal(gid);
     if (!g || inp.form.dataset.goalLine !== g.line) return true;
     const exec = _bgtResolveActiveExec();
+    const wasNode = botGoalsState.rpTab==='node';
     const draft = inp.value;
     const ids = attachments.map(a=>a.id);
     const signature = JSON.stringify([text,ids]);
@@ -2530,7 +2551,7 @@ async function handleBotGoalCommand(cmd, key, el) {
       const res = await api('/api/goal/pm-chat', {
         goal_id: gid,
         text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
-        ...((g?.canvas || (g && typeof VeecoCanvas !== 'undefined' && VeecoCanvas.viewing(g))) ? {focus_id: VeecoCanvas.state(g).task || VeecoCanvas.state(g).focus, focus_kind: VeecoCanvas.state(g).task ? 'task' : 'group'} : {}),
+        ...(VeecoCanvas.viewing(g) ? {focus_id: VeecoCanvas.state(g).task || VeecoCanvas.state(g).focus, focus_kind: VeecoCanvas.state(g).task ? 'task' : 'group'} : botGoalsState.selectedNodeId&&wasNode ? {focus_id:botGoalsState.selectedNodeId,focus_kind:'task'} : {}),
         revision: g?.revision,
         request_id: requestId,
         ...exec,
@@ -2886,7 +2907,7 @@ async function handleBotGoalCommand(cmd, key, el) {
     botGoalsState.addNodeDraft = {
       title: '',
       body: '',
-      phase_id: phases[phases.length - 1].id,
+      phase_id: phases.find(p=>p.id===el?.dataset?.phaseId)?.id || phases[phases.length - 1].id,
       owner_type: 'agent',
       owner_label: '',
       owner_target: '',
@@ -2943,7 +2964,10 @@ async function handleBotGoalCommand(cmd, key, el) {
     const curDeps = Array.isArray(botGoalsState.addNodeDraft.deps) ? botGoalsState.addNodeDraft.deps.slice() : [];
     const idx = curDeps.indexOf(depId);
     if (idx >= 0) curDeps.splice(idx, 1);
-    else curDeps.push(depId);
+    else if (curDeps.length >= 8) {
+      toast(VeecoCanvas.lang('每项任务最多 8 个前置，请拆分汇总任务','Up to 8 prerequisites. Split the join into steps.'));
+      return true;
+    } else curDeps.push(depId);
     botGoalsState.addNodeDraft.deps = curDeps;
     if (typeof render === 'function') render();
     return true;
@@ -3035,7 +3059,7 @@ async function handleBotGoalCommand(cmd, key, el) {
       botGoalsState.addNodeBusy = false;
       botGoalsState.editingNodeId = '';
       if (res?.goal) _bgtStoreGoal(res.goal);
-      if (g.canvas) {
+      if (VeecoCanvas.viewing(g)) {
         const view = VeecoCanvas.state(g);
         view.task = editingId || res.node_id || '';
         view.focus = ''; view.from = ''; view.filter = 'all';

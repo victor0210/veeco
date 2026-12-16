@@ -24,7 +24,10 @@ Preserve the diagram language. One task per actionable box, unique short IDs. Om
 if no explicit grouping; do not merge unrelated boxes. deps lists IDs of DIRECT prerequisite
 tasks, including all inputs of an AND join. Preserve parallel paths. Never infer ordering from
 placement alone. Do not encode conditional, ambiguous or feedback arrows as mandatory edges;
-describe them in warnings with both ends and the condition. Report unreadable parts. For unreadable images or over 24 tasks discuss limits instead. No truncation."""
+describe them in warnings with both ends and the condition. Report unreadable parts. For unreadable images discuss limits. No truncation.
+The group field identifies the phase. For transcription keep visible labels and direct arrows.
+If the user asks to operationalize the diagram, represent independent branches as separate tasks.
+""" + goal_canvas.PLAN_RULES
 
 
 
@@ -83,9 +86,9 @@ def _graph(result, count):
         notes = [notes]
     warnings = [_text(w, 500) for w in notes[:24]] if isinstance(notes, list) else []
     if not isinstance(items, list) or not items:
-        raise Problem("未识别到可导入的流程，请提供包含节点和箭头的清晰截图，单次最多 24 项任务")
-    if len(items) + count > 24:
-        raise Problem(f"当前草稿还有 {24-count} 个任务位置，请分段截图或新建专项")
+        raise Problem(f"未识别到可导入的流程，请提供包含节点和箭头的清晰截图，单次最多 {goal_canvas.MAX_TASKS} 项任务")
+    if len(items) + count > goal_canvas.MAX_TASKS:
+        raise Problem(f"当前草稿还有 {goal_canvas.MAX_TASKS-count} 个任务位置，请分段截图或新建专项")
     nodes, phases, groups = [], [], {}
     for i, item in enumerate(items):
         if not isinstance(item, dict):
@@ -125,7 +128,7 @@ def turn(ctx, payload):
         try:
             reply = secretary_pulse._light_transport(
                 ctx["store_root"], media["engine"], time.monotonic()+90, question, _PROMPT,
-                "", _PROMPT+"\n"+question, paths, max_tokens=5200, original_png=True,
+                "", _PROMPT+"\n"+question, paths, max_tokens=12000, original_png=True,
                 model_params=ctx.get("model_params"))
         except (TimeoutError, OSError):
             reply = None

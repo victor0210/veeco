@@ -5,9 +5,46 @@ import json
 from .store import Problem, now, pack, task_action, task_phases
 
 
+MAX_TASKS = 40
+PLAN_RULES = f"""
+Both canvas and tree consume exactly one Goal > phases > tasks graph.
+A phase groups tasks for display, never a scheduling barrier or dependency endpoint.
+Every task needs a stable unique id, phase_id and deps listing IDs of only its direct
+prerequisite tasks (max 8). Include intra-phase links. No dependency means [].
+Separate independently deliverable sources, channels, regions or batches into concrete
+tasks, not a list in one task's body. Carry each branch independently through downstream
+handoffs. For example A.collect -> A.verify -> A.review and B.collect -> B.verify ->
+B.review share only real prerequisites. A.review must not wait for B.verify. Only genuine
+joins such as the final aggregate report wait for all relevant branches. Break slow work
+into finite deliverable batches. Each handoff names its artifact and acceptance check.
+Keep human review and existing safety boundaries. Never automate external sends or payments.
+When the user chooses all branches proposed earlier, materialize each branch in the graph,
+preserve their names and verify your reply against the returned tasks and deps. Do not
+claim a branch exists if it only appears in prose. Max {MAX_TASKS} tasks. If it will not
+fit, discuss a smaller first batch; never silently omit branches. Reply in the user's language.
+"""
+
+
+def dependency_ids(ids):
+    if not isinstance(ids, list) or len(ids) > 8:
+        raise Problem("每项任务最多 8 个前置，请拆分汇总任务")
+    clean = [str(i).strip() for i in ids]
+    if len(set(clean)) != len(clean) or any(not i or len(i) > 32 for i in clean):
+        raise Problem("前置任务标识重复或无效")
+    return clean
+
+
+def require_ready_inputs(nodes, node, spec):
+    if spec["status"] not in ("active", "blocked", "review"):
+        raise Problem("请先启动或恢复专项", 409)
+    done = {n["id"] for n in nodes if n.get("enabled", True) and n.get("status") == "done"}
+    if not set(node.get("deps") or []) <= done:
+        raise Problem("请先完成这项任务的直接前置", 409)
+
+
 def check_graph(nodes):
-    if not isinstance(nodes, list) or len(nodes) > 24:
-        raise Problem("单次方案最多 24 项任务，请先拆出一批")
+    if not isinstance(nodes, list) or len(nodes) > MAX_TASKS:
+        raise Problem(f"单次方案最多 {MAX_TASKS} 项任务，请先拆出一批")
     graph = {}
     for i, node in enumerate(nodes):
         if not isinstance(node, dict) or not str(node.get("title") or "").strip():
@@ -67,13 +104,17 @@ def dispatch_inputs(db, goal, spec, nodes, node):
             or not ready(node, nodes, spec) or node["owner_type"] != "agent"
             or node.get("risk") == "external"):
         raise Problem("此任务需要人工处理、已启动、被暂停或前置尚未完成", 409)
+    return direct_inputs(db, goal, nodes, node)
+
+
+def direct_inputs(db, goal, nodes, node):
     sources = []
     parts = []
     for parent in nodes:
         if parent["id"] not in node.get("deps", []):
             continue
         tid = parent.get("task_id")
-        excerpt = parent.get("excerpt") or "人工确认已完成"
+        excerpt = parent.get("excerpt") or "已完成，未提供摘要"
         if tid:
             row = db.execute(
                 """SELECT substr(d.body,1,850) AS excerpt

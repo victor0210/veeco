@@ -234,3 +234,68 @@ class CanvasTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 gp.apply_goal_pm_chat_turn(db,request,reply)
             self.assertEqual(["a"],gp.get_goal_detail(db,detail["id"])["nodes"][1]["deps"])
+
+    def test_team_branch_draft_round_trip_and_manual_resume(self):
+        branches = [f"source{i}" for i in range(7)]
+        plan = [task("gate",phase="inputs",owner_type="me"),
+                task("copy","gate",phase="prepare"),task("test","copy",phase="prepare",owner_type="me")]
+        for k in branches:
+            plan.extend([task(k,"gate",phase="inputs"),task(k+"-verify",k,phase="inputs"),
+                         task(k+"-approve",k+"-verify","test",phase="send",owner_type="me"),
+                         task(k+"-reply",k+"-approve",phase="send",owner_type="external")])
+        plan.append(task("review",*[k+"-reply" for k in branches],phase="report"))
+        with self.store.tx() as db:
+            goal = gp.launch_goal(db,dict(line="personal",title="Test",mode="planning"))["goal"]
+            self.gid = goal["id"]
+            data = dict(goal_id=self.gid, revision=goal["revision"],text="全部保留")
+            goal = gp.apply_goal_pm_chat_turn(db,data,dict(operation="replace_plan",milestones=plan))["goal"]
+            self.assertEqual(4,len(goal["phases"]))
+            self.assertEqual(32,len(goal["nodes"]))
+            self.assertEqual({m["id"]:m["deps"] for m in plan},{n["id"]:n["deps"] for n in goal["nodes"]})
+            self.assertFalse(goal["tasks"])
+        self.assertFalse(self.operate("finalize")["tasks"])
+        self.operate("pause")
+        self.assertFalse(self.operate("resume")["tasks"])
+
+    def test_generated_graph_rejects_foreign_or_phase_dependencies(self):
+        self.plan([task("baseline")])
+        with self.store.tx() as db:
+            ctx=gp.read_goal_pm_chat_context(db,self.store.root,dict(goal_id=self.gid,text="generate"))
+        ctx["fast_provider_cfg"]={"model":"test"}
+        with patch.dict(os.environ,{"APLIOT_AGENT_MODE":"auto"}):
+            for node in (task("a","phase",phase="p"),task("a",phase="missing")):
+                import json
+                raw=json.dumps(dict(operation="replace_plan",milestones=[node],phases=[dict(id="p",title="Phase")]))
+                with patch("workbench.secretary_pulse._light_transport",return_value=(raw,"","")) as transport:
+                    with self.assertRaises(Problem):
+                        gp.compute_goal_pm_chat_turn(ctx)
+                    self.assertEqual(transport.call_count,1)
+        with self.store.read() as db:
+            self.assertEqual(["baseline"],[n["id"] for n in gp.get_goal_detail(db,self.gid)["nodes"]])
+
+    def test_dependencies_never_truncate_and_team_dispatch_uses_only_direct_input(self):
+        for canvas in (True, False):
+            with self.store.tx() as db:
+                plan = [task(f"n{i}",owner_type="me") for i in range(9)]
+                g = gp.launch_goal(db,dict(line="personal",canvas=canvas,title="Nine",mode="planning",
+                                           milestones=plan+[task("join")]))["goal"]
+                data = dict(goal_id=g["id"],node_id="join",title="Join",deps=[m["id"] for m in plan],
+                            revision=g["revision"])
+                for action in (gp.add_goal_node,gp.update_goal_node):
+                    with self.assertRaises(Problem):
+                        action(db,data)
+                self.assertEqual(g["revision"],gp.get_goal_detail(db,g["id"])["revision"])
+        with self.store.tx() as db:
+            plan=[task(" a ",phase="p",owner_type="me"),task("b",phase="p",owner_type="me"),
+                  task("c","a",phase="q")]
+            g=gp.launch_goal(db,dict(line="personal",title="Branches",mode="planning",milestones=plan))["goal"]
+            self.gid=g["id"]
+            self.assertEqual(["a"],g["nodes"][2]["deps"])
+        self.operate("finalize")
+        with self.assertRaises(Problem), self.store.tx() as db:
+            gp.update_goal_node(db,dict(goal_id=self.gid,node_id="c",launch_task=True))
+        with self.store.tx() as db:
+            gp.update_goal_node(db,dict(goal_id=self.gid,node_id="a",status="done"))
+            body=db.execute("SELECT body FROM candidates WHERE goal=?",(self.gid,)).fetchone()[0]
+            self.assertIn("前置交付 · a",body)
+            self.assertNotIn("前置交付 · b",body)
