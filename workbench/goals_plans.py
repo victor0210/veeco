@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS goal_specs(
  updated INTEGER NOT NULL DEFAULT 0,
  outcome_eval_json TEXT NOT NULL DEFAULT '{}',
  replan_history_json TEXT NOT NULL DEFAULT '[]',
- budget_json TEXT NOT NULL DEFAULT '{}'
+ budget_json TEXT NOT NULL DEFAULT '{}',
+ scale_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS task_plans(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -121,6 +122,7 @@ def ensure_schema_columns(db) -> None:
         ("replan_history_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("budget_json", "TEXT NOT NULL DEFAULT '{}'"),
         ("brief", "TEXT NOT NULL DEFAULT ''"),
+        ("scale_json", "TEXT NOT NULL DEFAULT '{}'"),
     )
     for col_name, col_def in additions:
         if col_name not in cols:
@@ -328,7 +330,9 @@ def _normalize_criteria_list(raw_items, fallback_text: str = "", *, allow_empty:
                     raw_st = str(item.get("status") or "").strip().lower()
                     if raw_st not in CRITERION_STATUSES:
                         raw_st = "need_human" if kind == "human" else "pending"
-                    items.append({
+                    raw_basis = str(item.get("definition_basis") or "").strip().lower()
+                    def_basis = raw_basis if raw_basis in ("given", "assumed") else ""
+                    c_entry = {
                         "id": str(item.get("id") or f"c{idx + 1}")[:32],
                         "text": txt[:240],
                         "kind": kind,
@@ -342,7 +346,10 @@ def _normalize_criteria_list(raw_items, fallback_text: str = "", *, allow_empty:
                         "verified_by": str(item.get("verified_by") or "")[:24],
                         "verified_at": int(item.get("verified_at") or 0),
                         "failure_streak": max(0, int(item.get("failure_streak") or 0)),
-                    })
+                    }
+                    if def_basis:
+                        c_entry["definition_basis"] = def_basis
+                    items.append(c_entry)
     if not items and fallback_text.strip():
         for idx, ln in enumerate(fallback_text.splitlines()):
             s = ln.strip(" -•*\t")
@@ -861,6 +868,12 @@ def _normalize_milestones_list(
                 item["playbook"] = goal_journey.playbook(m["playbook"])
             if isinstance(m, dict) and "progress_plan" in m:
                 item["progress_plan"] = goal_progress.normalize(m["progress_plan"])
+            if isinstance(m, dict) and m.get("cadence"):
+                cad = goal_canvas.normalize_cadence(m["cadence"])
+                if cad["mode"] != "once":
+                    item["cadence"] = cad
+            if isinstance(m, dict) and m.get("source_closed"):
+                item["source_closed"] = True
             if progress is not None:
                 item["progress"] = progress
             out.append(item)
@@ -2692,6 +2705,10 @@ def _enrich_goal_row(
         "outcome_summary": outcome_summary,
         "replan_history": replan_history,
         "budget": budget,
+        "scale": _safe_json_loads(spec_d.get("scale_json"), {}) if spec_row else {},
+        "scale_summary": goal_canvas.compute_scale_summary(
+            _safe_json_loads(spec_d.get("scale_json"), {}) if spec_row else {}, milestones
+        ),
         "boundaries": boundaries,
         "questions": questions,
         "milestones": milestones,
@@ -4369,6 +4386,10 @@ def _merge_plan_update_safely(
                 item["owner_feishu_open_id"] = inc.get("owner_feishu_open_id") or ""
                 item["flow"] = inc["flow"]
                 item["risk"] = inc["risk"]
+                if inc.get("cadence"):
+                    item["cadence"] = inc["cadence"]
+                else:
+                    item.pop("cadence", None)
             else:
                 item["task_id"] = prev_tid
                 item["status"] = "done" if live_st == "done" else ("blocked" if live_st == "blocked" else ("running" if live_st in ("queued", "running", "waiting", "publishing", "remote") else prev.get("status", "pending")))
@@ -4430,7 +4451,7 @@ def _planning_tasks(items, existing=(), *, aliases_out=None):
         "id", "title", "short_title", "phase", "phase_id", "phase_title", "phase_date",
         "body", "detail", "criteria", "deps", "due", "due_offset_days", "flow", "risk",
         "owner_type", "ownerGroup", "owner_label", "owner", "owner_member_id", "owner_capability",
-        "owner_tone", "ownerTone", "progress_plan", "playbook",
+        "owner_tone", "ownerTone", "progress_plan", "playbook", "cadence",
     }
     if any(not isinstance(raw, dict) for raw in items):
         raise Problem("请为每项任务提供独立的节点说明")
@@ -4534,7 +4555,11 @@ def _merge_criteria_safely(fresh_criteria: list[dict], incoming_raw) -> list[dic
         for key in ("verifier", "anti_proxy"):
             if not c[key]:
                 c[key] = prev.get(key, "")
-        if all(c[k] == prev.get(k, "") for k in ("verifier", "anti_proxy")):
+        if not c.get("definition_basis") and prev.get("definition_basis"):
+            c["definition_basis"] = prev["definition_basis"]
+        elif prev.get("definition_basis") == "given" and c.get("definition_basis") != "assumed":
+            c["definition_basis"] = "given"
+        if all(c[k] == prev.get(k, "") for k in ("verifier", "anti_proxy")) and c.get("definition_basis") == prev.get("definition_basis"):
             c.update(prev)
     revised = {c["id"]: c for c in incoming}
     if len(revised) != len(incoming):
@@ -5012,13 +5037,16 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
                 "deps": m.get("deps") or [],
                 "due": m.get("due") or "",
                 "flow": m.get("flow") or "auto",
+                **({"cadence": m["cadence"]} if isinstance(m.get("cadence"), dict) and m["cadence"].get("mode", "once") != "once" else {}),
             }
             for m in (detail.get("milestones") or [])
         ],
         "criteria": [
-            {k: c.get(k) for k in ("id", "text", "kind", "status", "verifier", "anti_proxy", "required", "checked")}
+            {k: c.get(k) for k in ("id", "text", "kind", "definition_basis", "status", "verifier", "anti_proxy", "required", "checked")
+             if k != "definition_basis" or c.get(k)}
             for c in (detail.get("criteria") or [])
         ],
+        **({"scale": detail["scale"]} if detail.get("scale") else {}),
         "risk_alerts": detail.get("risk_alerts") or [],
     }
     team_info = {}
@@ -5097,9 +5125,10 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         sys_prompt += (
             "\n画布专项：用用户语言回复。按业务分为 1-10 个阶段 phases，"
             "每个阶段包含一项或多项任务 milestones，必须填写对应 phase_id。"
-            "每个任务 id 唯一且稳定，最多 8 个 deps，仅填写真正需要的任务 id，所有所列前置完成才可执行。"
+            "每个任务 id 唯一且稳定，最多 8 个 deps，仅填写真正需要的任务 id。按 cadence 区分节奏："
+            "once（默认）等全部直接前置完成后执行；batch 按批随到随处理（禁止依赖 window 节点）；window（every=day）按时点读截至当时已交付批次，不等待缺件。"
             "独立交付的工作各自推进，只有真实依赖才等待。"
-            "同批必须等齐才列多个 deps。长任务拆出可先交付的小批次。不要杜撰百分比、已执行状态、后台监控或额外批次。"
+            "单次总结必须等齐才列多个 deps。长任务拆出可先交付的小批次。不要杜撰百分比、已执行状态或后台监控。"
             "外发、支付、发布及人工决策设为 owner_type=me、risk=external，禁止放进 agent 自动任务。"
             "执行期改动须返回完整提议，只改尚未启动的任务，标明尚待用户采用；不修改目标验收标准。"
             "当前焦点只用于消歧，不构成授权。不要把一般问答理解为要求改计划。"
@@ -5195,6 +5224,8 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
         out["phases"] = parsed.get("phases") if isinstance(parsed.get("phases"), list) else []
         out["milestones"] = raw_ms
         out["criteria"] = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
+        if isinstance(parsed.get("scale"), dict):
+            out["scale"] = parsed["scale"]
         if ctx_bundle.get("auto_review") and detail.get("canvas") and detail["status"] == "planning":
             review = _review_draft(ctx_bundle, out, parsed.get("design_review"))
             out["_review"] = review
@@ -5355,6 +5386,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     next_title = goal_row["title"]
     next_due = goal_row["due"]
     next_summary = spec.get("summary") or ""
+    next_scale = _safe_json_loads(spec.get("scale_json"), {})
 
     if op == "append_workflow":
         if (not attachments or spec["status"] != "planning" or any(goal_canvas.locked(n) for n in fresh_milestones)):
@@ -5415,6 +5447,10 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
                 next_summary = str(turn_result["summary"])[:500]
             elif spec["status"] == "planning" and not had_plan:
                 next_summary = _draft_summary(fresh_phases, fresh_milestones)
+            if isinstance(turn_result.get("scale"), dict) and spec["status"] == "planning":
+                norm_scale = goal_canvas.normalize_scale(turn_result["scale"], fresh_milestones)
+                if norm_scale:
+                    next_scale = norm_scale
             if isinstance(review, design_review.Review) and spec["status"] == "planning" and spec.get("canvas"):
                 boundaries = _safe_json_loads(spec["boundaries_json"], [])
                 actual = design_review.fingerprint(spec["brief"], fresh_criteria, boundaries, fresh_milestones,
@@ -5525,7 +5561,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     db.execute("UPDATE goals SET title=?,metric=?,due=? WHERE id=?", (next_title, metric, next_due, gid))
     db.execute(
         """UPDATE goal_specs SET status=?,phases_json=?,milestones_json=?,criteria_json=?,
-           pending_approvals_json=?,pm_feed_json=?,summary=?,revision=revision+1,updated=? WHERE goal=?""",
+           pending_approvals_json=?,pm_feed_json=?,summary=?,scale_json=?,revision=revision+1,updated=? WHERE goal=?""",
         (
             next_status,
             pack(fresh_phases),
@@ -5534,6 +5570,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             pack(approvals),
             pack(pm_feed[-40:]),
             next_summary,
+            pack(next_scale),
             stamp,
             gid,
         ),

@@ -2,8 +2,220 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
 from . import goal_progress
 from .store import Problem, now, pack, task_action, task_phases
+
+
+def normalize_cadence(raw, *, strict: bool = False) -> dict:
+    """Validate and normalize optional per-node cadence (once | batch | window)."""
+    if not raw:
+        return {"mode": "once"}
+    if not isinstance(raw, dict):
+        if strict:
+            raise Problem("任务运行节奏格式无效")
+        return {"mode": "once"}
+    mode = str(raw.get("mode") or "once").strip().lower()
+    if mode not in ("once", "batch", "window"):
+        if strict:
+            raise Problem("仅支持单次、按批或每日窗口节奏")
+        return {"mode": "once"}
+    if mode == "once":
+        return {"mode": "once"}
+    if mode == "batch":
+        return {"mode": "batch"}
+    every = str(raw.get("every") or "day").strip().lower()
+    if every != "day":
+        if strict:
+            raise Problem("定时窗口目前仅支持按天（day）汇总")
+        every = "day"
+    at_raw = str(raw.get("at") or "18:00").strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", at_raw)
+    if not m or not (0 <= int(m.group(1)) <= 23 and 0 <= int(m.group(2)) <= 59):
+        if strict:
+            raise Problem("每日窗口截止时间请使用 HH:MM（00:00–23:59）")
+        at_raw = "18:00"
+    else:
+        at_raw = f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+    return {"mode": "window", "every": "day", "at": at_raw}
+
+
+def node_cadence_mode(node: dict) -> str:
+    return normalize_cadence((node or {}).get("cadence"))["mode"]
+
+
+def normalize_scale(raw, milestones=()) -> dict:
+    """Sanitize optional funnel/capacity scale metadata without assuming unverified metrics."""
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        target = float(raw.get("target") or 0)
+    except (TypeError, ValueError):
+        target = 0.0
+    unit = str(raw.get("unit") or "").strip()[:40]
+    due = str(raw.get("due") or "").strip()[:20]
+    if target <= 0 and not isinstance(raw.get("steps"), list):
+        return {}
+    node_ids = {str(m.get("id") or "") for m in (milestones or []) if isinstance(m, dict)}
+    steps = []
+    seen = set()
+    for item in (raw.get("steps") or []):
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("task_id") or item.get("id") or "").strip()[:32]
+        if not tid or tid in seen or (node_ids and tid not in node_ids):
+            continue
+        seen.add(tid)
+        def _pos_float(val):
+            try:
+                num = float(val)
+                return num if num > 0 else None
+            except (TypeError, ValueError):
+                return None
+        cap = _pos_float(item.get("per_day_capacity"))
+        bsize = _pos_float(item.get("batch_size"))
+        bday = _pos_float(item.get("batches_per_day"))
+        try:
+            yld = float(item.get("yield")) if item.get("yield") is not None else None
+        except (TypeError, ValueError):
+            yld = None
+        if yld is not None and not (0 < yld <= 1.0):
+            yld = None
+        basis = str(item.get("basis") or "assumed").strip().lower()
+        if basis not in ("given", "derived", "assumed"):
+            basis = "assumed"
+        step_unit = str(item.get("unit") or "").strip()[:40]
+        entry = {"task_id": tid, "basis": basis}
+        if cap is not None:
+            entry["per_day_capacity"] = cap
+        if bsize is not None:
+            entry["batch_size"] = bsize
+        if bday is not None:
+            entry["batches_per_day"] = bday
+        if yld is not None:
+            entry["yield"] = yld
+        elif "yield" in item:
+            entry["yield"] = None
+        if step_unit:
+            entry["unit"] = step_unit
+        steps.append(entry)
+    out = {"target": int(target) if target.is_integer() else round(target, 2), "unit": unit, "steps": steps}
+    if due:
+        out["due"] = due
+    return out
+
+
+def compute_scale_summary(scale: dict, milestones=(), *, today_date=None) -> dict:
+    """Compute DAG path-to-sink funnel capacity without multiplying parallel sibling branches."""
+    if not isinstance(scale, dict) or not scale.get("target") or float(scale.get("target") or 0) <= 0:
+        return {"status": "none", "has_target": False, "committable": False}
+    target = float(scale["target"])
+    unit = str(scale.get("unit") or "").strip()
+    steps_raw = scale.get("steps") if isinstance(scale.get("steps"), list) else []
+    if not steps_raw:
+        return {
+            "status": "unassessed", "has_target": True, "target": scale["target"], "unit": unit,
+            "days": None, "assumed": True, "committable": False, "bottleneck": None, "steps": [],
+        }
+    unit_mismatch = any(s.get("unit") and unit and s["unit"] != unit for s in steps_raw)
+    if unit_mismatch:
+        return {
+            "status": "unit_mismatch", "has_target": True, "target": scale["target"], "unit": unit,
+            "days": None, "assumed": True, "committable": False, "bottleneck": None, "steps": [],
+        }
+    nodes = [m for m in (milestones or []) if isinstance(m, dict) and m.get("enabled", True)]
+    node_map = {m["id"]: m for m in nodes if m.get("id")}
+    step_map = {s["task_id"]: s for s in steps_raw if isinstance(s, dict) and s.get("task_id")}
+    succs = {k: [] for k in node_map}
+    for m in nodes:
+        for d in (m.get("deps") or []):
+            if d in succs:
+                succs[d].append(m["id"])
+    # Topological reverse order for path-to-sink retention (avoids multiplying sibling branches).
+    order = []
+    seen = set()
+    rem = {k: set(m.get("deps") or []) & set(node_map) for k, m in node_map.items()}
+    while len(seen) < len(node_map):
+        layer = [k for k, ds in rem.items() if k not in seen and ds <= seen]
+        if not layer:
+            break
+        order.extend(layer)
+        seen.update(layer)
+    path_yield = {}
+    for k in reversed(order):
+        step = step_map.get(k) or {}
+        own = step.get("yield")
+        if step and "yield" in step and own is None:
+            path_yield[k] = None
+            continue
+        own_val = float(own) if own is not None else 1.0
+        children = [path_yield[c] for c in succs.get(k, []) if c in path_yield]
+        if not succs.get(k):
+            path_yield[k] = own_val
+        elif any(v is None for v in children):
+            path_yield[k] = None
+        else:
+            down = max(children) if children else 1.0
+            path_yield[k] = own_val * down
+
+    assessed = []
+    any_assumed = False
+    unknown_step = None
+    bottleneck = None
+    for s in steps_raw:
+        tid = s["task_id"]
+        node = node_map.get(tid, {})
+        mode = node_cadence_mode(node)
+        cap = s.get("per_day_capacity")
+        if cap is None and mode == "batch" and s.get("batch_size") and s.get("batches_per_day"):
+            cap = float(s["batch_size"]) * float(s["batches_per_day"])
+        py = path_yield.get(tid, s.get("yield", 1.0))
+        req = round(target / py, 1) if (py is not None and py > 0) else None
+        days = round(req / cap, 1) if (req is not None and cap is not None and cap > 0) else None
+        assumed = s.get("basis", "assumed") != "given"
+        if assumed:
+            any_assumed = True
+        info = {
+            "task_id": tid,
+            "title": str(node.get("title") or tid),
+            "per_day_capacity": cap,
+            "required_total": req,
+            "days": days,
+            "basis": s.get("basis", "assumed"),
+        }
+        assessed.append(info)
+        if days is None and unknown_step is None:
+            unknown_step = info
+        if days is not None and (bottleneck is None or days > bottleneck["days"]):
+            bottleneck = info
+
+    max_days = bottleneck["days"] if (bottleneck and not unknown_step) else None
+    exceeds_due = False
+    due_str = str(scale.get("due") or "").strip()
+    if max_days is not None and due_str:
+        try:
+            due_d = datetime.strptime(due_str[:10], "%Y-%m-%d").date()
+            base_d = today_date or datetime.now().date()
+            avail = max(0, (due_d - base_d).days)
+            if max_days > avail:
+                exceeds_due = True
+        except ValueError:
+            pass
+    committable = (max_days is not None) and (not any_assumed) and (not exceeds_due) and (unknown_step is None)
+    status = "ok" if committable else ("exceeds_due" if exceeds_due else ("assumed" if max_days is not None else "unassessed"))
+    return {
+        "status": status,
+        "has_target": True,
+        "target": scale["target"],
+        "unit": unit,
+        "days": max_days,
+        "assumed": any_assumed or (max_days is None),
+        "exceeds_due": exceeds_due,
+        "committable": committable,
+        "bottleneck": unknown_step or bottleneck,
+        "steps": assessed,
+    }
 
 
 MAX_TASKS = 40
@@ -22,8 +234,9 @@ Both canvas and tree consume exactly one Goal > phases > tasks graph.
 A phase groups tasks for display, never a scheduling barrier or dependency endpoint.
 Every task needs a stable unique id, phase_id and deps listing IDs of only its direct
 prerequisite tasks (max 8). Include intra-phase links. No dependency means [].
-All listed dependencies are required. Only name inputs that must be complete before
-the task starts. A display group, shared object or similar name is not a prerequisite.
+Optional cadence: {{"mode":"once"}} (default), {{"mode":"batch"}}, or {{"mode":"window","every":"day","at":"HH:MM"}}.
+For "once" all listed dependencies must finish/close; "batch" matches batches across batch deps (never depend on a "window" task);
+"window" runs daily at cut-off using delivered inputs without waiting. Only name inputs that must be available or linked. A display group, shared object or similar name is not a prerequisite.
 Keep human review and existing safety boundaries. Never automate external sends or payments.
 When the user chooses all branches proposed earlier, materialize each branch in the graph,
 preserve their names and verify your reply against the returned tasks and deps. Do not
@@ -53,6 +266,7 @@ def check_graph(nodes):
     if not isinstance(nodes, list) or len(nodes) > MAX_TASKS:
         raise Problem(f"单次方案最多 {MAX_TASKS} 项任务，请先拆出一批")
     graph = {}
+    modes = {}
     for i, node in enumerate(nodes):
         if not isinstance(node, dict) or not str(node.get("title") or "").strip():
             raise Problem("请为每项任务填写标题")
@@ -60,6 +274,7 @@ def check_graph(nodes):
         deps = node.get("deps") or []
         if not key or key in graph or len(key) > 32 or not isinstance(deps, list) or len(deps) > 8:
             raise Problem("任务标识重复或前置无效（每项最多 8 个前置）")
+        modes[key] = normalize_cadence(node.get("cadence"), strict=True)["mode"]
         graph[key] = {str(d).strip() for d in deps}
         if len(graph[key]) != len(deps):
             raise Problem("同一前置不能重复")
@@ -69,6 +284,9 @@ def check_graph(nodes):
         if not layer:
             raise Problem("前置任务缺失或形成循环，请检查交接关系")
         ready.update(layer)
+    for key, deps in graph.items():
+        if modes[key] == "batch" and any(modes.get(d) == "window" for d in deps):
+            raise Problem("按日汇总节点不能作为按批节点的前置，请调整依赖或改用单次结算节点")
 
 
 def prepare(nodes, existing=()):
@@ -201,7 +419,7 @@ def unverified(items):
     """A proposed criterion must not import a verdict or evidence."""
     if not isinstance(items, list):
         return items
-    fields = {"id", "text", "title", "kind", "verifier", "anti_proxy"}
+    fields = {"id", "text", "title", "kind", "verifier", "anti_proxy", "definition_basis"}
     return [{k: v for k, v in item.items() if k in fields} if isinstance(item, dict) else item
             for item in items]
 
