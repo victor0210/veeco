@@ -26,14 +26,22 @@ const VeecoCanvas = (() => {
   const held = (g, id) => (g.canvas_holds || []).includes(id);
   const deps = (g, n) => (n.deps || []).map(id => g.nodes.find(m => m.id === id)).filter(Boolean);
   function status(g, n) {
+    const runs = Array.isArray(n.runs) ? n.runs : [];
+    const mode = n.cadence?.mode || 'once';
     const st = n.execution?.status || n.status;
-    if (n.pending_verify || n.delegation_status==='waiting_review') return 'need';
+    if (n.pending_verify || n.delegation_status === 'waiting_review'
+      || runs.some(r => r.pending_verify || r.delegation_status === 'waiting_review')) return 'need';
     if (st === 'done') return 'done';
-    if (g.status === 'paused' || held(g,n.phase_id) || st === 'paused') return 'paused';
-    if (st === 'blocked'||n.execution?.status==='waiting'&&['agent_question','plan_confirm'].includes(n.execution?.reason)) return 'need';
+    if (g.status === 'paused' || held(g, n.phase_id) || st === 'paused') return 'paused';
+    if (runs.some(r => r.status === 'blocked')) return 'need';
+    if (st === 'blocked' || (n.execution?.status === 'waiting' && ['agent_question', 'plan_confirm'].includes(n.execution?.reason))) return 'need';
+    if (n.owner_type !== 'agent' && runs.some(r => r.status === 'pending')) return 'need';
     if (st === 'queued') return 'queued';
-    if (['running','remote','publishing'].includes(st)) return 'running';
-    if (!isPlan(g) && !n.task_id && n.owner_type !== 'agent' && deps(g,n).every(m => m.status === 'done')) return 'need';
+    if (['running', 'remote', 'publishing'].includes(st) || runs.some(r => r.status === 'running')) return 'running';
+    const up = deps(g, n);
+    if (!isPlan(g) && mode === 'once' && !n.task_id && n.owner_type !== 'agent' && up.every(m => m.status === 'done')) return 'need';
+    if (!isPlan(g) && mode === 'batch' && !n.source_closed && runs.length === 0
+      && !up.some(m => m.cadence?.mode === 'batch') && up.every(m => m.status === 'done')) return 'need';
     return 'wait';
   }
   function groups(g) {
@@ -443,9 +451,9 @@ const VeecoCanvas = (() => {
         return `<div class="gc-frame" data-bot-key="task:${h(n.id)}" data-phase="${h(b.id)}" data-task="${h(n.id)}">
           <button type="button" class="gc-card${selected?' picked':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(title)}" aria-label="${h(title)}">
           ${planning?(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>'):''}
-          <span class="gc-task-title">${h(display)}</span>
+          <span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span>
           ${planning?'':`<span class="gc-meta"><span class="gc-state is-${st}">${h(statuses()[st])}</span>
-          <span class="gr-card-value" title="${h(progress.text)}">${h(st==='done'&&!n.progress_report?n.due||'':progress.text)}</span></span>
+          <span class="gr-card-value" title="${h(progress.text)}">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total} ${lang('批','runs')}`:(st==='done'&&!n.progress_report?n.due||'':progress.text))}</span></span>
           ${['running','need','paused'].includes(st)?progress.bar:''}`}</button>
           ${planning?button('edit',lang('编辑','Edit'),n.id,'gc-pencil'):''}
           ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下游任务或空白处','Drag to another task or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`: ''}
@@ -789,20 +797,23 @@ const VeecoCanvas = (() => {
     const p=GoalReporting.progress(g,n);
     const parent=groups(g).get(n.phase_id)?.name||'';
     const busy=st==='running'||st==='need'||st==='paused';
-    const hint=n.pending_verify||n.delegation_status==='waiting_review'?lang('请验收交付','Review delivery'):
+    const upstream = deps(g,n);
+    const hasRuns = (n.cadence?.mode && n.cadence.mode !== 'once') || (Array.isArray(n.runs) && n.runs.length > 0);
+    const hint=(n.pending_verify||n.delegation_status==='waiting_review'||(n.runs||[]).some(r=>r.pending_verify))?lang('请验收交付','Review delivery'):
+      (!isPlan(g)&&n.cadence?.mode==='batch'&&!n.source_closed&&!(n.runs||[]).length&&!upstream.some(m=>m.cadence?.mode==='batch')&&upstream.every(m=>m.status==='done'))?lang('可新增批次或结束来源','Add batch or close source'):
       t.reason==='agent_question'?lang('请回答执行方的问题','Answer the pending question'):
       t.reason==='plan_confirm'?lang('请确认方案','Review the plan'):
       n.owner_type==='me'?lang('请完成并确认','Complete and confirm'):
       n.owner_type==='external'?lang('请确认委派','Confirm delegation'):t.reason||n.wait_text||lang('查看卡点','Check blocker');
     const labels = statuses(), selected = s.task===n.id;
-    const upstream = deps(g,n);
     const hold = held(g,n.phase_id), done = n.status==='done';
-    const enabled = !n.task_id && !hold && mutable(g) && !done && upstream.every(m=>m.status==='done');
+    const enabled = (!n.cadence || n.cadence.mode === 'once') && !n.task_id && !hold && mutable(g) && !done && upstream.every(m=>m.status==='done');
     const attrs = `data-node="${h(n.id)}" data-goal="${h(g.id)}"`;
     const meta=isPlan(g)?p.text:st==='need'?hint:busy?[p.phase!==p.text?p.phase:'',p.kind==='report'&&selected?'':p.step].filter(Boolean).join(' · '):
       [!s.focus?parent:'',st==='done'?n.owner_label:p.text].filter(Boolean).join(' · ');
     const detail = selected ? `<div class="gc-detail">
         ${GoalReporting.detail(g,n,p)}
+        ${hasRuns?_bgtRenderNodeRunsHtml(g,n):''}
         ${n.body && n.body!==n.title?(isPlan(g)?_bgtProse(n.body):
           '<details class="gr-description"><summary>'+lang('任务说明','Instructions')+'</summary>'+_bgtProse(n.body)+'</details>'):''}
         ${_bgtDeliveryPreview(g,n)}
@@ -819,8 +830,8 @@ const VeecoCanvas = (() => {
     return `<div class="gc-item gr-${st}${selected?' picked':''}" data-bot-key="gc-task:${h(n.id)}">
       <button type="button" data-cmd="botgoalcanvas" data-act="row" data-key="${h(n.id)}" class="gc-row" aria-expanded="${selected}">
         <span class="gc-state is-${st}" aria-label="${h(labels[st])}"></span>
-        <span class="gc-elide"><strong>${h(n.title)}</strong>${meta?`<small title="${h(meta)}">${h(meta)}</small>`:''}</span>
-        <span class="gc-end">${h(isPlan(g)?n.owner_label:labels[st])}</span>
+        <span class="gc-elide"><strong>${h(n.title)}${_bgtCadenceBadgeHtml(n)}</strong>${meta?`<small title="${h(meta)}">${h(meta)}</small>`:''}</span>
+        <span class="gc-end">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total}`:(isPlan(g)?n.owner_label:labels[st]))}</span>
         ${busy&&!isPlan(g)?`<span class="gr-row-meter"><b>${h(p.text)}</b>${p.bar}
           <time>${p.updated?new Date(p.updated*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</time></span>`:''}
       </button>${detail}</div>`;

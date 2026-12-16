@@ -51589,3 +51589,25 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-dock .bgt-rp-composer .composer-inner{max-width:100%;padding:0}
 .gchat-dock .gc-actions{margin-top:4px}
 .bot-v4-rail.bgt-pm-panel.is-collapsed:not(.is-mobile-open){display:none}
+.gc-cadence{display:inline-flex;align-items:center;margin-left:6px;padding:1px 6px;border-radius:5px;font-size:11px;font-weight:500;line-height:1.4;color:var(--ink-2);background:var(--bg-inset);border:1px solid var(--border);vertical-align:middle}
+.bgt-runs-box{margin:8px 0;padding:10px 11px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.bgt-runs-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bgt-runs-head strong{font-size:12.5px;font-weight:600;color:var(--ink)}
+.bgt-runs-head-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bgt-run-closed{font-size:11px;color:var(--ink-3);padding:2px 7px;border-radius:6px;background:var(--bg-inset)}
+.bgt-runs-list{display:flex;flex-direction:column;gap:6px}
+.bgt-run-row{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border)}
+.bgt-run-row.is-stale{opacity:.65}
+.bgt-run-main{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
+.bgt-run-title{font-weight:550;color:var(--ink)}
+.bgt-run-att,.bgt-run-amt{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.bgt-run-st{margin-left:auto;font-size:11px;padding:1px 6px;border-radius:5px;background:var(--bg-inset);color:var(--ink-2)}
+.bgt-run-st.is-ok{background:var(--ok-soft);color:var(--ok-ink)}
+.bgt-run-st.is-warn{background:var(--warn-soft);color:var(--warn-ink)}
+.bgt-run-st.is-accent{background:var(--accent-soft);color:var(--accent-soft-ink)}
+.bgt-run-reason{font-size:11.5px;color:var(--ink-3);overflow-wrap:anywhere}
+.bgt-run-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bgt-run-prompt{padding:8px 9px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border-strong);display:flex;flex-direction:column;gap:6px}
+.bgt-run-prompt-title{font-size:12px;font-weight:600;color:var(--ink)}
+.bgt-run-prompt-acts{display:flex;justify-content:flex-end;gap:6px}
+.bgt-runs-empty{font-size:12px;color:var(--ink-3)}

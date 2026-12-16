@@ -47,6 +47,8 @@ const botGoalsState = {
   addNodeBusy: false,
   editingNodeId: '',
   deletingNodeId: '',
+  runPrompt: null,          // { goalId, nodeId, op: 'add_batch'|'redo_run', runKey }
+  runBusy: false,
   addNodeDraft: { title: '', body: '', phase_id: '', owner_type: 'agent', owner_label: '', owner_target: '', due: '', deps: [], launch_now: false },
 };
 
@@ -468,6 +470,94 @@ function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
   if (!g || g.status === 'done' || g.status === 'review' || g.status === 'archived') return false;
   if (pct >= 100) return false;
   return timePct >= 5 && timePct <= 95;
+}
+
+function _bgtCadenceBadgeHtml(node) {
+  const mode = node?.cadence?.mode;
+  if (mode !== 'batch' && mode !== 'window') return '';
+  const en = globalThis.ApliotI18n?.getLocale() === 'en';
+  const lbl = mode === 'batch' ? (en ? 'Batch' : '按批') : (en ? 'Daily' : '每日');
+  return `<span class="gc-cadence">${lbl}</span>`;
+}
+
+function _bgtRenderNodeRunsHtml(g, node) {
+  if (!g || !node) return '';
+  const mode = node?.cadence?.mode || 'once';
+  const runs = Array.isArray(node.runs) ? node.runs : [];
+  if (mode === 'once' && runs.length === 0) return '';
+  const en = globalThis.ApliotI18n?.getLocale() === 'en';
+  const lang = (zh, e) => (en ? e : zh);
+  const allNodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const deps = (node.deps || []).map(id => allNodes.find(m => m.id === id)).filter(Boolean);
+  const onceDepsDone = deps.filter(d => !d.cadence?.mode || d.cadence.mode === 'once').every(d => d.status === 'done');
+  const hasBatchDep = deps.some(d => d.cadence?.mode === 'batch');
+  const held = Array.isArray(g.canvas_holds) && g.canvas_holds.includes(node.phase_id);
+  const canMutateRuns = ['active', 'blocked', 'review'].includes(g.status) && !held;
+  const hasActiveRun = runs.some(r => ['pending', 'running', 'blocked'].includes(r.status));
+  const stMap = {
+    pending: [lang('待开始', 'Pending'), 'muted'],
+    running: [lang('执行中', 'Running'), 'accent'],
+    blocked: [lang('待处理', 'Blocked'), 'warn'],
+    done: [lang('已完成', 'Done'), 'ok'],
+    stale: [lang('已作废', 'Stale'), 'muted'],
+    skipped: [lang('已跳过', 'Skipped'), 'muted'],
+  };
+  const headerActs = [];
+  if (canMutateRuns && mode === 'batch' && !hasBatchDep && onceDepsDone) {
+    headerActs.push(`<button type="button" class="bgt-btn-primary" data-cmd="botgoalrunprompt" data-op="add_batch" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}"${botGoalsState.runBusy ? ' disabled' : ''}>${lang('新增一批', 'Add batch')}</button>`);
+    if (!node.source_closed) {
+      headerActs.push(`<button type="button" class="bgt-btn-subtle" data-cmd="botgoalrunop" data-op="close_source" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}"${botGoalsState.runBusy ? ' disabled' : ''}>${lang('不再新增批次', 'No more batches')}</button>`);
+    } else {
+      headerActs.push(`<span class="bgt-run-closed">${lang('已关闭新增', 'Source closed')}</span>`);
+    }
+  }
+  if (canMutateRuns && mode === 'window' && onceDepsDone && !hasActiveRun) {
+    headerActs.push(`<button type="button" class="bgt-btn-primary" data-cmd="botgoalrunop" data-op="trigger_window" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}"${botGoalsState.runBusy ? ' disabled' : ''}>${lang('立即汇总', 'Run rollup now')}</button>`);
+  }
+  const rp = botGoalsState.runPrompt;
+  const promptOpen = rp && rp.goalId === g.id && rp.nodeId === node.id;
+  const promptHtml = promptOpen
+    ? `<div class="bgt-run-prompt" data-bot-key="run-prompt:${_bgtEsc(rp.op)}">
+        <div class="bgt-run-prompt-title">${rp.op === 'add_batch' ? lang('新增一批执行', 'Add new batch') : lang(`重做批次 ${rp.runKey}`, `Redo batch ${rp.runKey}`)}</div>
+        ${rp.op === 'add_batch'
+          ? `<input id="bgtRunLabel" class="bgt-input" maxlength="60" value="${_bgtEsc(rp.label || '')}" placeholder="${lang('批次名称（如：第 1 批 2w）', 'Batch label (e.g. Batch 1)')}">
+             <input id="bgtRunAmount" class="bgt-input" type="number" min="0" value="${_bgtEsc(rp.amount || '')}" placeholder="${lang('数量/规模（可选）', 'Amount (optional)')}">`
+          : `<input id="bgtRunReason" class="bgt-input" maxlength="200" value="${_bgtEsc(rp.reason || '')}" placeholder="${lang('必填：说明重做原因（将作废下游对应批）', 'Reason for redo (required)')}">`}
+        <div class="bgt-run-prompt-acts">
+          <button type="button" class="bgt-btn-text" data-cmd="botgoalruncancel">${lang('取消', 'Cancel')}</button>
+          <button type="button" class="bgt-btn-primary" data-cmd="botgoalrunsubmit"${botGoalsState.runBusy ? ' disabled' : ''}>${botGoalsState.runBusy ? lang('提交中…', 'Saving…') : lang('确认提交', 'Confirm')}</button>
+        </div>
+      </div>`
+    : '';
+  const rowsHtml = runs.length
+    ? runs.map(r => {
+        const [stTxt, stTone] = stMap[r.status] || [r.status || '—', 'muted'];
+        const lbl = r.label && r.label !== r.run_key ? `${r.label} (${r.run_key})` : r.run_key;
+        const canMeDone = canMutateRuns && node.owner_type === 'me' && !['done', 'stale', 'skipped'].includes(r.status);
+        const canRedo = canMutateRuns && r.status !== 'stale';
+        return `<div class="bgt-run-row is-${_bgtEsc(r.status)}" data-bot-key="run-row:${_bgtEsc(node.id)}:${_bgtEsc(r.run_key)}">
+          <div class="bgt-run-main">
+            <span class="bgt-run-title">${_bgtEsc(lbl)}</span>
+            <span class="bgt-run-att">v${Number(r.attempt || 1)}</span>
+            ${r.amount != null ? `<span class="bgt-run-amt">${_bgtEsc(String(r.amount))}</span>` : ''}
+            <span class="bgt-run-st is-${stTone}">${_bgtEsc(stTxt)}</span>
+          </div>
+          ${r.reason ? `<div class="bgt-run-reason">${_bgtEsc(r.reason)}</div>` : ''}
+          <div class="bgt-run-acts">
+            ${r.task_id ? `<button type="button" class="bgt-btn-text" data-cmd="botopentaskdetail" data-key="${_bgtEsc(r.task_id)}" data-kind="task">${lang('看任务', 'Task')}</button>` : ''}
+            ${r.pending_verify && r.verify_matter_id ? `<button type="button" class="bgt-btn-primary" data-cmd="botgoalnodeverify" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}" data-matter="${_bgtEsc(r.verify_matter_id)}" data-rev="${_bgtEsc(r.verify_matter_revision || '')}">${lang('验收通过', 'Accept')}</button>` : ''}
+            ${canMeDone ? `<button type="button" class="bgt-btn-primary" data-cmd="botgoalrunop" data-op="complete_me" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}" data-run="${_bgtEsc(r.run_key)}"${botGoalsState.runBusy ? ' disabled' : ''}>${lang('确认完成', 'Confirm done')}</button>` : ''}
+            ${canRedo ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalrunprompt" data-op="redo_run" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}" data-run="${_bgtEsc(r.run_key)}"${botGoalsState.runBusy ? ' disabled' : ''}>${lang('重做', 'Redo')}</button>` : ''}
+          </div>
+        </div>`;
+      }).join('')
+    : `<div class="bgt-runs-empty">${mode === 'batch' ? (hasBatchDep ? lang('等待上游交付可用批次', 'Waiting for completed upstream batches') : lang('暂无批次，可点击「新增一批」开始', 'No batches yet. Add a batch to start.')) : lang('每日到点自动汇总，或点「立即汇总」', 'Runs daily or manually on demand.')}</div>`;
+  const titleTxt = mode === 'batch' ? lang('按批运行记录', 'Batch runs') : (mode === 'window' ? lang('每日汇总窗口', 'Daily window runs') : lang('运行批次', 'Node runs'));
+  return `<section class="bgt-runs-box" data-bot-key="node-runs:${_bgtEsc(node.id)}">
+    <div class="bgt-runs-head"><strong>${titleTxt}</strong><div class="bgt-runs-head-acts">${headerActs.join('')}</div></div>
+    ${promptHtml}
+    <div class="bgt-runs-list">${rowsHtml}</div>
+  </section>`;
 }
 
 // Both goal directories pin a single action above the scrolling results.
@@ -1347,13 +1437,17 @@ function renderBotGoalRightPanelHtml() {
       approvalHtml = shownList.map(ap => {
         const primaryLabel = ap.kind === 'verify_delegation'
           ? '验收通过并解锁'
-          : (ap.kind === 'replan_decision'
-            ? '确认补课重跑'
-            : (ap.kind === 'delegate' ? '确认委派' : '发送飞书提醒'));
+          : (ap.kind === 'review_rework'
+            ? '重开复核'
+            : (ap.kind === 'replan_decision'
+              ? '确认补课重跑'
+              : (ap.kind === 'delegate' ? '确认委派' : '发送飞书提醒')));
         const secondaryLabel = ap.kind === 'verify_delegation'
           ? '退回修改'
-          : (ap.kind === 'replan_decision' ? '暂不补课' : '我自己聊');
-        const secondaryOp = ap.kind === 'replan_decision' ? 'dismiss' : 'manual';
+          : (ap.kind === 'review_rework'
+            ? '保留结论'
+            : (ap.kind === 'replan_decision' ? '暂不补课' : '我自己聊'));
+        const secondaryOp = (ap.kind === 'replan_decision' || ap.kind === 'review_rework') ? 'dismiss' : 'manual';
         return `<div class="bgt-v4-approval" data-bot-key="goal-ap:${_bgtEsc(ap.id)}">
           <div class="bgt-app-top">
             <span class="bgt-app-title">
@@ -1567,9 +1661,11 @@ function renderBotGoalRightPanelHtml() {
         ${node.excerpt ? `<div class="bgt-app-quote">${_bgtDeliveryPreview(g, node)}</div>` : ''}
 
         ${nodeAp ? `<button type="button" class="bgt-ins-nudge-link" data-cmd="botgoalrptab" data-key="feed">
-          <span class="bgt-ins-nudge-l"><span class="bgt-dot is-warn" aria-hidden="true"></span><span>有 1 条待确认的${nodeAp.kind === 'verify_delegation' ? '交付验收' : (nodeAp.kind === 'delegate' ? '跨人委派' : '催办')}</span></span>
+          <span class="bgt-ins-nudge-l"><span class="bgt-dot is-warn" aria-hidden="true"></span><span>有 1 条待确认的${nodeAp.kind === 'verify_delegation' ? '交付验收' : (nodeAp.kind === 'review_rework' ? '复核重跑' : (nodeAp.kind === 'delegate' ? '跨人委派' : '催办'))}</span></span>
           <span class="bgt-ins-nudge-r"><span>${goalUiText('去确认')}</span>${_BGT_CHEVRON_SVG}</span>
         </button>` : ''}
+
+        ${_bgtRenderNodeRunsHtml(g, node)}
 
         ${g.status === 'planning'
           ? `<div class="bgt-ins-actions">
@@ -2101,6 +2197,21 @@ function syncBotGoalsDom(scope) {
     addNodeBodyEl.addEventListener('input', () => {
       botGoalsState.addNodeDraft.body = addNodeBodyEl.value;
     });
+  }
+  const runLabelEl = document.getElementById('bgtRunLabel');
+  if (runLabelEl && !runLabelEl.dataset.bgtRunBound) {
+    runLabelEl.dataset.bgtRunBound = '1';
+    runLabelEl.addEventListener('input', () => { if (botGoalsState.runPrompt) botGoalsState.runPrompt.label = runLabelEl.value; });
+  }
+  const runAmtEl = document.getElementById('bgtRunAmount');
+  if (runAmtEl && !runAmtEl.dataset.bgtRunBound) {
+    runAmtEl.dataset.bgtRunBound = '1';
+    runAmtEl.addEventListener('input', () => { if (botGoalsState.runPrompt) botGoalsState.runPrompt.amount = runAmtEl.value; });
+  }
+  const runReasonEl = document.getElementById('bgtRunReason');
+  if (runReasonEl && !runReasonEl.dataset.bgtRunBound) {
+    runReasonEl.dataset.bgtRunBound = '1';
+    runReasonEl.addEventListener('input', () => { if (botGoalsState.runPrompt) botGoalsState.runPrompt.reason = runReasonEl.value; });
   }
 
   // Bind Ctrl/Cmd + wheel zoom on tree viewport
@@ -2873,6 +2984,78 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
       if (typeof render === 'function') render();
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '验收操作失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalrunprompt') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const nid = String(el?.dataset?.node || '').trim();
+    const op = String(el?.dataset?.op || 'add_batch').trim();
+    const runKey = String(el?.dataset?.run || '').trim();
+    if (!gid || !nid) return true;
+    botGoalsState.runPrompt = { goalId: gid, nodeId: nid, op, runKey };
+    if (typeof render === 'function') render();
+    requestAnimationFrame(() => document.getElementById(op === 'add_batch' ? 'bgtRunLabel' : 'bgtRunReason')?.focus());
+    return true;
+  }
+
+  if (cmd === 'botgoalruncancel') {
+    botGoalsState.runPrompt = null;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalrunsubmit' || cmd === 'botgoalrunop') {
+    const rp = cmd === 'botgoalrunsubmit' ? botGoalsState.runPrompt : null;
+    const gid = String(rp?.goalId || el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const nid = String(rp?.nodeId || el?.dataset?.node || '').trim();
+    const op = String(rp?.op || el?.dataset?.op || '').trim();
+    const runKey = String(rp?.runKey || el?.dataset?.run || '').trim();
+    const g = _bgtGetGoal(gid);
+    if (!g || !nid || !op || botGoalsState.runBusy) return true;
+    const payload = { goal_id: gid, node_id: nid, revision: g.revision };
+    if (op === 'complete_me') {
+      payload.run_key = runKey;
+      payload.status = 'done';
+    } else if (op === 'add_batch') {
+      payload.op = 'add_batch';
+      const lbl = String(document.getElementById('bgtRunLabel')?.value || '').trim();
+      const amtRaw = String(document.getElementById('bgtRunAmount')?.value || '').trim();
+      if (lbl) payload.label = lbl;
+      if (amtRaw !== '') payload.amount = Number(amtRaw);
+    } else if (op === 'redo_run') {
+      const reason = String(document.getElementById('bgtRunReason')?.value || '').trim();
+      if (!reason) {
+        if (typeof toast === 'function') toast('请填写重做原因');
+        document.getElementById('bgtRunReason')?.focus();
+        return true;
+      }
+      payload.op = 'redo_run';
+      payload.run_key = runKey;
+      payload.reason = reason;
+    } else {
+      payload.op = op;
+      if (runKey) payload.run_key = runKey;
+    }
+    botGoalsState.runBusy = true;
+    if (typeof render === 'function') render();
+    try {
+      const res = await api('/api/goal/node/update', payload);
+      if (cmd === 'botgoalrunsubmit') botGoalsState.runPrompt = null;
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+      if (typeof refresh === 'function') await refresh(true);
+      if (typeof toast === 'function') {
+        const msgMap = { add_batch: '已新增批次并启动', close_source: '已关闭新增批次', trigger_window: '已触发汇总窗口', redo_run: '已发起重做并作废下游对应批', complete_me: '已确认完成该批次' };
+        toast(msgMap[op] || '批次已更新');
+      }
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '批次操作失败');
+      if (gid) await loadBotGoalDetail(gid, { silent: true });
+    } finally {
+      botGoalsState.runBusy = false;
+      if (typeof render === 'function') render();
     }
     return true;
   }
