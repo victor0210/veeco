@@ -47,7 +47,7 @@ const GoalJourney=(()=>{
         ${x.sample?props([[tr('模拟输入','Example'),x.sample.input],[tr('模拟输出','Output'),x.sample.output],[tr('检查','Check'),x.sample.check]]):'<p>'+tr('未执行此任务，不能认定为已交付。','No actual work or delivery.')+'</p>'}</details>`).join('')}
       </section>`;
   }
-  function ledger(g){
+  function ledger(g,status){
     const r=g.repeat,runs=g.journey?.runs||[];
     const reports=(g.nodes||[]).filter(n=>n.progress_report||n.execution||n.status==='done');
     const measured=runs.find(v=>v.measure&&v.current);
@@ -56,7 +56,7 @@ const GoalJourney=(()=>{
       [tr('任务实报','Reported'),g.nodes.filter(n=>n.progress_report).length],
       [tr('周期轮次','Runs'),r?.total],[r?.rule?.plan?.label||tr('累计','Cumulative'),r?.rule?.counter&&r.reported?r.amount+(r.rule.limit?' / '+r.rule.limit:''):'—']])}
     ${r?.runs?.length?'<div class="gj-head"><b>'+tr('每轮实报','Per-run reports')+'</b>'+GoalReporting.repeatButton(g)+'</div>'+r.runs.map(x=>info(x.slot==='initial'?tr('首轮','Initial'):x.slot, x.amount==null?tr('尚未上报','No report'):String(x.amount))).join(''):''}
-    ${reports.length?reports.map(n=>info(n.title,GoalReporting.progress(g,n).text,link('task',tr('查看','View'),n.id))).join(''):'<p>'+tr('等待正式执行。演练数字不会计入目标。','Awaiting execution. Trials are excluded.')+'</p>'}
+    ${reports.length?reports.map(n=>info(n.title,attention(g,n,status),link('task',tr('查看','View'),n.id))).join(''):'<p>'+tr('等待正式执行。演练数字不会计入目标。','Awaiting execution. Trials are excluded.')+'</p>'}
     ${measured?'<h3>'+tr('真实样本核对 · 独立于正式计数','Source check · separate from actual totals')+'</h3>'+measurement(measured):''}
     ${samples(g)}</section>`;
   }
@@ -70,6 +70,11 @@ const GoalJourney=(()=>{
     return '<h3>'+tr('试跑记录','Rehearsals')+'</h3>'+(g.journey?.runs||[]).map(r=>
       '<details><summary>'+h(date(r.created)+' · '+scope(g,r)+' · '+label(r.status)+(r.current?'':tr(' · 历史',' · Outdated')))+'</summary>'+trial(g,r)+'</details>').join('')+
       '<h3>'+tr('专项动态','Activity')+'</h3>'+(g.pm_feed||[]).slice().reverse().slice(0,30).map(e=>'<div class="gj-event"><small>'+h((e.time_label||'')+' · '+(e.role==='user'?tr('我','You'):'Vixi'))+'</small>'+_bgtProse(e.body||'')+'</div>').join('');
+  }
+  function attention(g,n,status){
+    if(n.pending_verify||n.delegation_status==='waiting_review')return tr('已交付，待验收','Delivered · review needed');
+    if(status(g,n)==='paused')return tr('已暂停','Paused')+' · '+GoalReporting.progress(g,n).text;
+    return GoalReporting.progress(g,n).text;
   }
   function priority(g,status){
     const nodes=g.nodes||[];
@@ -106,15 +111,17 @@ const GoalJourney=(()=>{
        'gj-phase '+(where===a?' selected ':'')+(state==='need'||state==='paused'?' problem':''));
     }).join('');
     let content='';
-    if(tab==='ledger')content=ledger(g);
+    if(tab==='ledger')content=ledger(g,status);
     else if(tab==='events')content=events(g);
     else if(tab==='detail'&&where)content=details(g,s,where,where.tasks.includes(n)?n:where.tasks[0]);
     else if(s.trialBusy)content=note(tr('Vixi 正在逐项演练','Rehearsing the plan'),tr('只检查交接与样本，不派发正式任务。','No production dispatch.'));
     else if(s.section==='trial'&&r)content=trial(g,r);
     else if(!nodes.length)content=note(busy?tr('Vixi 正在设计业务流程…','Planning…'):tr('从你的目标开始','Start with your goal'),g.brief||g.title);
     else {
-      const current=g.status!=='planning'&&n?GoalReporting.progress(g,n):null;
-      content=(current&&n.status!=='done'?note(n.title,[current.phase,current.text,current.step].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '),['need','paused'].includes(status(g,n))):'')+
+      const live=nodes.find(t=>status(g,t)==='paused'&&t.execution?.status==='paused')||
+        nodes.find(t=>status(g,t)==='running')||n;
+      const current=g.status!=='planning'&&live?GoalReporting.progress(g,live):null;
+      content=(current&&live.status!=='done'?note(live.title,[current.phase,attention(g,live,status),current.step].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '),['need','paused'].includes(status(g,live))):'')+
         '<div class="gj-head"><h3>'+tr('这条流程怎样运转','How it works')+'</h3>'+link('goal',tr('对照原始目标','Original goal'))+'</div>'+
         all.map((a,i)=>{const last=a.tasks.at(-1),first=a.tasks[0];
           return action('phase','<i>'+String(i+1).padStart(2,'0')+'</i><span><b>'+h(a.name)+'</b><small>'+h(book(g,last).output||item(g,last).criteria||first.body||first.title)+'</small></span><em>›</em>',a.id,'gj-overrow')}).join('')+
@@ -172,7 +179,15 @@ const GoalJourney=(()=>{
       title=st==='paused'?tr('已暂停','Paused'):st==='need'?tr('需介入','Action needed'):g.status==='review'?tr('等待验收','Ready for review'):st==='done'?tr('已交付','Delivered'):tr('当前任务','Current task');
       desc=n.title;
       more=note(p.text,[p.phase!==p.text?p.phase:'',p.step,n.execution?.reason||n.wait_text].filter(Boolean).join(' · '),hot.length>0)+p.bar;
-      if(hot.length>1)more+='<small>'+tr('另有待处理任务 ','Other decisions ')+(hot.length-1)+'</small>';
+      if(n.pending_verify||n.delegation_status==='waiting_review'){
+        title=tr('请验收交付','Review delivery');
+        more=note(attention(g,n,status),tr('请核对实际交付和验收标准。验收不会授权外发。','Check evidence against the criteria. Acceptance does not authorize sending.'),true);
+      }
+      for(const other of hot.filter(x=>x.id!==n.id).slice(0,2)){
+        const state=attention(g,other,status);
+        more+=info(other.title,state,link('task',tr('查看','Inspect'),other.id));
+      }
+      if(hot.length>3)more+='<small>'+tr('另有待处理任务 ','More to review ')+(hot.length-3)+'</small>';
       if(g.status==='review')actions=button('finish',tr('核对交付','Review'),'', 'bgt-btn-primary');
       else actions=primary('task',tr('查看任务与交付','Inspect task'),n.id);
       actions+=discuss+action('full',tr('隔离试跑','Rehearse'));
