@@ -217,14 +217,22 @@ the proposed approaches, constraints, prerequisites, earlier answers and failed 
 For each, compare the consequences of plausible answers. Discard answered, inferable,
 researchable or equivalent choices. Only ask when the user alone can decide, the answer
 materially changes the draft NOW, and a safe reversible default cannot cover it.
-Rank outcome definition first, then scope/strategy, irreversible risk and indispensable
+Ask about the business outcome in plain language, not graph configuration. If overlap
+is possible, compare legitimate policies for the same object. Ask separately about
+when work may proceed, whether later distinct actions are appropriate and what counts,
+only when the answers matter now. Use impact=policy for an unresolved operating rule.
+Do not repeat a pending question when explaining a suggestion. When the current message
+explicitly settles one, return answered_policy with its exact question and verbatim
+user quote per entry. A request for explanation does not settle it.
+Never infer a one-time restriction from matching identifiers. Keep exclusions mandatory.
+Rank outcome definition first, then business policy, scope/strategy, irreversible risk and indispensable
 resources. Usually ask one, at most three independent questions. State what would change
 in the reason. Give 2-4 distinct options, recommendation first. Never invent approval,
 ask for credentials, schedule, send, launch, or treat selected preferences as grants.
-Use this shape:
-"decisions":[{"question":"Which outcome counts?","options":["...","..."],
-"reason":"specific consequence","impact":"outcome|scope|risk|resource",
-"owner":"user","resolved":false,"safe_default":false}].
+Each entry in decisions follows this schema:
+{"question":"specific unresolved choice","options":["option 1","option 2"],
+"reason":"specific consequence","impact":"outcome|policy|scope|risk|resource",
+"owner":"user","resolved":false,"safe_default":false}.
 Past attempts, prohibited routes, environmental limits, preferred style or human steps
 are useful optional input. If not known, offer a working assumption or reversible alternative.
 Do not block progress, force a choice or add a generic question just to collect preferences.
@@ -243,9 +251,16 @@ For action clarify_plan, read the previous reply and the current plan, extract u
 decisions only, operation discuss. Never change the plan. For answer_plan, update the draft
 with only the selected preferences, preserve gates and dependencies, operation replace_plan.
 Preserve all existing task ids, human gates, dependencies, risk flags and assignments on
-answer_plan. Return the complete draft with the selected changes. Use the user's language.
+answer_plan. Update only the relevant design steps. A change to formal acceptance
+criteria requires an explicit draft-edit request in conversation. Never claim a change
+to criteria based only on a selection. Return the complete draft with the selected changes. Use the user's language.
 For ordinary conversation answer the question normally.
 """
+
+
+def pending_policy(detail):
+    feed = detail.get("pm_feed") or []
+    return [q for q in (feed[-1].get("decisions") or []) if q.get("explicit")] if feed else []
 
 
 def decisions(raw, *, generated=False):
@@ -257,7 +272,7 @@ def decisions(raw, *, generated=False):
             return ""
         value=" ".join(v.split())
         return value if len(value)<=limit else ""
-    priority = {"outcome": 0, "scope": 1, "risk": 2, "resource": 3}
+    priority = {"outcome": 0, "policy": 1, "scope": 2, "risk": 3, "resource": 4}
     ranked = []
     for item in raw:
         if not isinstance(item,dict) or not isinstance(item.get("options"),list):
@@ -269,7 +284,7 @@ def decisions(raw, *, generated=False):
                     or item.get("resolved") is not False or item.get("safe_default") is not False
                     or not text(item.get("reason"),100)):
                 continue
-        ranked.append((priority.get(level, 4), item))
+        ranked.append((priority.get(level, 5), item))
     for _, item in sorted(ranked, key=lambda pair: pair[0]):
         title=text(item.get("question"),96)
         options=[]
@@ -278,7 +293,10 @@ def decisions(raw, *, generated=False):
             if label and label not in options:
                 options.append(label)
         if title and len(options)>=2 and all(q["question"]!=title for q in result):
-            result.append(dict(question=title,options=options,reason=text(item.get("reason"),100)))
+            choice = dict(question=title,options=options,reason=text(item.get("reason"),100))
+            if item.get("impact") in ("outcome", "policy") or (not generated and item.get("explicit") is True):
+                choice["explicit"] = True
+            result.append(choice)
             if len(result) == 3:
                 break
     return result

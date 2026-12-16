@@ -41,10 +41,10 @@ class DraftTest(unittest.TestCase):
         return dict(goal_id=self.goal["id"], revision=self.goal["revision"], action=action,
                     text=text, request_id=str(self.seq), auto_review=True, **extra)
 
-    def audit(self, keys):
-        return dict(steps=[dict(id=k, input="Sample", output="output-"+k, check="No mismatch",
+    def audit(self, tasks):
+        return dict(steps=[dict(id=n["id"], requires=n["deps"], input="Sample", output="output-"+n["id"], check="No mismatch",
                     result="ok", path="Seed document", action="Compare sections", probe="Check dates",
-                    basis="assumed") for k in keys], counterexample="Bad date",observed="Held")
+                    basis="assumed") for n in tasks], counterexample="Bad date",observed="Held")
 
     def compute(self, req, plan=None):
         with self.store.read() as db:
@@ -55,7 +55,7 @@ class DraftTest(unittest.TestCase):
             data=json.loads(user)
             self.payloads.append(data)
             if "tasks" in data:
-                return json.dumps(self.audit([n["id"] for n in data["tasks"]]))
+                return json.dumps(self.audit(data["tasks"]))
             return json.dumps(plan)
         with patch.object(gp,"_goal_model_text",side_effect=run):
             return gp.compute_goal_pm_chat_turn(ctx)
@@ -168,7 +168,9 @@ class DraftTest(unittest.TestCase):
         self.turn(dict(operation="discuss",reply="Choose",decisions=candidates))
         entry=self.goal["pm_feed"][-1]
         self.assertEqual([d["question"] for d in entry["decisions"]],["Outcome","Audience","Boundary"])
-        self.turn(dict(operation="discuss",reply="No decisions",decisions=candidates[:5]))
+        # Explicit outcome questions remain open during discussion until answered.
+        self.turn(dict(operation="discuss",reply="No decisions",decisions=candidates[:5],
+                       answered_policy=[dict(question="Outcome", quote="B")]), "B")
         self.assertNotIn("decisions",self.goal["pm_feed"][-1])
         self.assertEqual(len(self.payloads),1)
 
@@ -236,3 +238,48 @@ class DraftTest(unittest.TestCase):
             out = gp.apply_goal_pm_chat_turn(db,req,result)
         self.assertTrue(out["no_decisions"])
         self.assertEqual(out["goal"]["revision"],self.goal["revision"])
+
+    def test_policy_followup_keeps_the_decision_open_until_answered(self):
+        q = dict(question="Which unit?", options=["A","B"], reason="Changes allocation",
+                 impact="policy", owner="user", resolved=False, safe_default=False)
+        self.turn(dict(operation="discuss",reply="Choose",decisions=[q]))
+        old = self.goal["pm_feed"][-1]
+        self.turn(dict(operation="discuss",reply="Clarified."),"What does B mean?")
+        self.assertEqual(self.payloads[0]["尚未决定的业务规则（选项不是用户决定）"],old["decisions"])
+        current = self.goal["pm_feed"][-1]
+        self.assertEqual(current["decisions"],old["decisions"])
+        self.assertTrue(current["decisions"][0]["explicit"])
+        with self.assertRaises(Problem):
+            self.compute(self.request("answer_plan","",message_id=old["id"],selections=[1]))
+        req = self.request("answer_plan","",message_id=current["id"],selections=[1])
+        with self.assertRaisesRegex(Problem,"验收标准"):
+            self.compute(req,dict(self.plan, criteria=[dict(self.plan["criteria"][0],text="B")]))
+        self.commit(req,self.compute(req,dict(self.plan,criteria=[])))
+        self.assertNotIn("decisions", self.goal["pm_feed"][-1])
+        self.assertEqual(self.goal["pm_feed"][-2]["body"],"Which unit? · B")
+
+    def test_pending_policy_rejects_unquoted_resolution(self):
+        q = dict(question="Which unit?", options=["A","B"], reason="Changes allocation",
+                 impact="policy", owner="user", resolved=False, safe_default=False)
+        self.turn(dict(operation="discuss",reply="Choose",decisions=[q]))
+        reply=dict(operation="discuss",reply="Noted",answered_policy=[dict(question=q["question"],quote="Keep B")])
+        self.turn(reply,"Can you explain?")
+        self.assertTrue(self.goal["pm_feed"][-1]["decisions"])
+        self.turn(reply,"Keep B")
+        self.assertNotIn("decisions",self.goal["pm_feed"][-1])
+
+    def test_manual_recheck_can_open_a_revision_bound_question(self):
+        with self.store.tx() as db:
+            self.goal=gp.update_goal_node(db,dict(goal_id=self.goal["id"],revision=self.goal["revision"],
+                        node_id="last",body="New instructions"))["goal"]
+        req=self.request("review_changes","")
+        result=self.compute(req)
+        result["_review"].questions=[dict(question="Which unit?",options=["A","B"],reason="Impacts scope",
+                                  impact="policy",owner="user",resolved=False,safe_default=False)]
+        self.commit(req,result)
+        entry = self.goal["pm_feed"][-1]
+        self.assertTrue(entry["decisions"][0]["explicit"])
+        with self.store.read() as db:
+            ctx=gp.read_goal_pm_chat_context(db,self.store.root,
+                self.request("answer_plan","",message_id=entry["id"],selections=[1]))
+            self.assertEqual(ctx["text"],"Which unit? · B")

@@ -69,7 +69,8 @@ def verify():
                     if ctx["action"]=="answer_plan":
                         return dict(operation="replace_plan",phases=phases,reply='已按你的选择调整。',milestones=[dict(n,title='核验 36 个独立官网') if i==2 else n for i,n in enumerate(nodes)])
                     if ctx["action"]=="clarify_plan":
-                        return dict(operation="discuss",decisions=proposals,reply="请确认这几项。")
+                        choices=[dict(proposals[0],explicit=True),*proposals[1:]]
+                        return dict(operation="discuss",decisions=choices,reply="请确认这几项。")
                     return dict(operation='replace_plan',title="Lookalike 创作者外联",phases=phases,milestones=nodes,reply='先验证可联系率，再逐批扩量。\n\n1. 画像准备\n2. 采集清洗\n3. 执行复盘\n4. 持续扩量',decisions=proposals)
                 pm.side_effect=planner
                 p.fill('#agentInput','按付费客户画像找相似创作者，建连 10 万人。')
@@ -97,7 +98,12 @@ def verify():
                 assert '36 个' in pm.call_args.args[0]["text"] and '独立官网' in pm.call_args.args[0]["text"]
                 expect(p.locator('.gchat-decide')).to_have_count(0)
                 act('clarify')
+                expect(p.locator('.gchat-option.picked')).to_have_count(2)
+                expect(p.locator('[data-act=answer]')).to_be_disabled()
+                expect(p.locator('#agentInput')).to_be_enabled()
+                p.locator('.gchat-option').first.click()
                 expect(p.locator('.gchat-option.picked')).to_have_count(3)
+                expect(p.locator('[data-act=answer]')).to_be_enabled()
                 expect(p.locator('.gj-side,.gj-tabs,.gc-rail')).to_have_count(0)
                 click('botgrouptogglerightpanel')
                 expect(p.locator('.gc-context-head')).to_be_visible()

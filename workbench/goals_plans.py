@@ -4771,6 +4771,14 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         result["_line"] = ctx_bundle["goal_detail"]["line"]
         result["_revision"] = ctx_bundle["read_revision"]
     if ctx_bundle.get("goal_detail", {}).get("status") == "planning":
+        if (result.get("operation") == "discuss" and ctx_bundle.get("action") in ("", "chat", None)
+                and not ctx_bundle.get("media")):
+            pending = goal_chat.pending_policy(ctx_bundle["goal_detail"])
+            if pending:
+                answered = result.pop("_answered_policy", set())
+                keep = [q for q in pending if q["question"] not in answered]
+                result["decisions"] = goal_chat.decisions(keep + (result.get("decisions") or []))
+                result["_carry_policy"] = True
         result["_draft_revision"] = ctx_bundle.get("read_revision")
     return result
 
@@ -4887,6 +4895,13 @@ def _local_edits(detail, parsed):
     return list(existing.values())
 
 
+def _check_answer_criteria(detail, turn):
+    """A preference card cannot silently replace the acceptance contract."""
+    if (goal_chat.pending_policy(detail) and turn.get("criteria")
+            and _merge_criteria_safely(detail["criteria"], turn["criteria"]) != detail["criteria"]):
+        raise Problem("所选规则还会改变验收标准。草稿未改，请在对话中明确新的验收口径并要求改稿。", 409)
+
+
 def _review_draft(ctx, turn, initial):
     """Build the same effective plan as the subsequent transaction, with no writes."""
     detail = ctx["goal_detail"]
@@ -4895,6 +4910,7 @@ def _review_draft(ctx, turn, initial):
     criteria = detail["criteria"]
     if ctx.get("action") == "answer_plan":
         goal_chat.check_revision(prior, nodes)
+        _check_answer_criteria(detail, turn)
     elif turn.get("criteria"):
         criteria = _merge_criteria_safely(criteria, turn["criteria"])
     # The first simulation belongs to the model's proposal, not a host-corrected
@@ -5004,6 +5020,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "项目线": detail.get("line_name") or "",
         "项目背景": str(line_ctx.get("instructions") or "")[:450],
         "当前专项": cur_plan,
+        "尚未决定的业务规则（选项不是用户决定）": goal_chat.pending_policy(detail),
         "任务实况": [{"id": n["id"], "status": (n.get("execution") or {}).get("status") or n["status"],
                       "reason": n.get("reason", "")[:150], "delivery": n.get("excerpt", "")[:240]}
                      for n in detail.get("nodes", [])] if detail.get("canvas") else [],
@@ -5057,7 +5074,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
             "\n画布专项：用用户语言回复。按业务分为 1-10 个阶段 phases，"
             "每个阶段包含一项或多项任务 milestones，必须填写对应 phase_id。"
             "每个任务 id 唯一且稳定，最多 8 个 deps，仅填写真正需要的任务 id，所有所列前置完成才可执行。"
-            "无依赖的任务并行。不同来源分别设计采集和下游任务链，下游按来源拆分，归入同一事项；"
+            "独立交付的工作各自推进，只有真实依赖才等待。"
             "同批必须等齐才列多个 deps。长任务拆出可先交付的小批次。不要杜撰百分比、已执行状态、后台监控或额外批次。"
             "外发、支付、发布及人工决策设为 owner_type=me、risk=external，禁止放进 agent 自动任务。"
             "执行期改动须返回完整提议，只改尚未启动的任务，标明尚待用户采用；不修改目标验收标准。"
@@ -5117,6 +5134,11 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
     }
     if detail.get("status")=="planning":
         out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")), generated=True)
+        if op == "discuss" and isinstance(parsed.get("answered_policy"), list):
+            out["_answered_policy"] = [item["question"] for item in parsed["answered_policy"]
+                if isinstance(item,dict) and isinstance(item.get("question"),str)
+                and isinstance(item.get("quote"),str) and item["quote"].strip()
+                and item["quote"] in ctx_bundle.get("user_input","")]
         if detail.get("canvas") and ctx_bundle.get("user_input") and op in ("discuss", "replace_plan"):
             prior = detail.get("milestones", [])
             ids = {m["id"] for m in prior}
@@ -5140,7 +5162,12 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
         out["milestones"] = raw_ms
         out["criteria"] = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
         if ctx_bundle.get("auto_review") and detail.get("canvas") and detail["status"] == "planning":
-            out["_review"] = _review_draft(ctx_bundle, out, parsed.get("design_review"))
+            review = _review_draft(ctx_bundle, out, parsed.get("design_review"))
+            out["_review"] = review
+            if review.questions:
+                proposed = parsed.get("decisions", parsed.get("questions"))
+                out["decisions"] = goal_chat.decisions(
+                    (proposed if isinstance(proposed, list) else []) + review.questions, generated=True)
     elif op == "draft_nudge" and isinstance(parsed.get("nudge"), dict):
         out["nudge"] = parsed["nudge"]
     return out
@@ -5162,6 +5189,20 @@ def _apply_manual_review(db, gid, row, spec, notes, review):
                 task["playbook"] = review.changes[task["id"]]
         db.execute("UPDATE goal_specs SET milestones_json=?,revision=revision+1,updated=? WHERE goal=?",
                    (pack(g["milestones"]), now(), gid))
+    choices = goal_chat.decisions(review.questions, generated=True)
+    if choices:
+        # Reuse the normal version-bound preference card, without granting execution rights.
+        feed = _normalize_pm_feed_list(_safe_json_loads(spec["pm_feed_json"], []))
+        stamp = now()
+        mid = "pm_" + uid()
+        feed.append(dict(id=mid, role="vixi", kind="chat", body=choices[0]["reason"],
+                         created=stamp, time_label=_fmt_time_hm(stamp)))
+        version = goal_chat.diagram(gid, row["line"], g["phases"], g["milestones"])["version"]
+        rev = spec["revision"] + int(bool(review.changes)) + 1
+        goal_chat.save(db, gid, row["line"], feed,
+                       {mid: dict(decisions=choices, decision_revision=rev, version=version)})
+        db.execute("UPDATE goal_specs SET pm_feed_json=?,revision=revision+1,updated=? WHERE goal=?",
+                   (pack(feed[-40:]), stamp, gid))
     latest = dict(fingerprint=signature(notes.get("active")), report=review.report)
     goal_chat.save_context(db, gid, row["line"], notes, {"reuse": review.reuse, "latest": latest})
     return dict(ok=True, mutated=bool(review.changes), operation="review_changes", goal=get_goal_detail(db,gid))
@@ -5192,10 +5233,10 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     action = str(data.get("action") or "").strip().lower()
     raw_user = str(data.get("text") or "").strip()
     notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
-    if "_notes" in turn_result or action == "review_changes":
-        if (spec["status"] != "planning" or not spec.get("canvas")
+    if "_notes" in turn_result or turn_result.get("_carry_policy") or action == "review_changes":
+        if (spec["status"] != "planning" or (not spec.get("canvas") and not turn_result.get("_carry_policy"))
                 or turn_result.get("_draft_revision") != spec["revision"]
-                or data.get("revision") != spec["revision"]):
+                or (spec.get("canvas") and data.get("revision") != spec["revision"])):
             raise Problem("专项已更新，请核对最新方案", 409)
     if "_notes" in turn_result and action in ("", "chat", "draft_plan"):
         notes = turn_result["_notes"]
@@ -5203,6 +5244,8 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         return _apply_manual_review(db, gid, goal_row, spec, notes, turn_result.get("_review"))
     if action in ("clarify_plan","answer_plan"):
         raw_user=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
+        if action == "answer_plan" and turn_result.get("criteria"):
+            _check_answer_criteria(get_goal_detail(db, gid), turn_result)
         turn_result=goal_chat.draft_response(action,turn_result)
         if action=="answer_plan" and not turn_result.get("milestones"):
             raise Problem("Vixi 未返回可应用的草稿，已保留选择，请重试",409)

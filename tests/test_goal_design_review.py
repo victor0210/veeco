@@ -34,7 +34,7 @@ class ReviewTest(unittest.TestCase):
                     ("b","Other source",[],"agent","low")]])
 
     def review(self, patch_book=None, case="Same contact twice", path="Directory", action="Review"):
-        steps = [dict(id=k, input="Sample #1", output="A single record", check="Deduplicated",
+        steps = [dict(id=k, requires=["a"] if k=="gate" else [], input="Sample #1", output="A single record", check="Deduplicated",
                       result="ok", path=path if k=="a" else "Directory", basis="derived",
                       action=action if k=="a" else "Review", probe="Exclude duplicates") for k in ("b","a","gate")]
         if patch_book is not None:
@@ -199,7 +199,7 @@ class ReviewTest(unittest.TestCase):
                     dict(self.plan["milestones"][1],title=title,playbook=dict(
                         input="Input", output="Output", method="Inspect", resource="?", test=probe, stop="No access"))])
                 def audit(result):
-                    step = dict(id="a", input="ID 4", output="Row 4", check="Matched ID", result=result)
+                    step = dict(id="a", requires=[], input="ID 4", output="Row 4", check="Matched ID", result=result)
                     if result == "revise":
                         step.update(repair={"resource":path,"method":action},check="Unspecified input")
                     else:
@@ -244,3 +244,41 @@ class ReviewTest(unittest.TestCase):
         turn, _ = self.compute(dict(self.plan,design_review=first), self.review())
         self.assertFalse(turn["_review"].changes)
         self.assertNotEqual(turn["_review"].report["state"],"simulated")
+
+    def test_structural_disagreement_never_promotes_a_text_repair(self):
+        for deps in ([], ["b"], ["a","b"]):
+            with self.subTest(deps=deps):
+                review = self.review({"resource":"Updated input"})
+                review["steps"][-1]["requires"] = deps
+                turn, calls = self.compute(dict(self.plan, design_review=review))
+                self.assertEqual(len(calls),1)
+                self.assertEqual(turn["_review"].report["state"], "review")
+                self.assertFalse(turn["_review"].changes)
+
+    def test_review_can_surface_a_missing_policy_without_authorizing_an_action(self):
+        policy = dict(question="How are related records handled?", impact="policy", owner="user",
+                      resolved=False, safe_default=False, options=["Combine", "Keep separate"],
+                      reason="This changes the required inputs.")
+        raw = self.review()
+        raw["policy_questions"] = [policy,dict(policy,question="Optional",safe_default=True),
+                                    dict(policy,question="Known",resolved=True)]
+        turn, calls = self.compute(self.plan, raw)
+        self.assertEqual(len(calls),2)
+        goal = self.commit(turn)
+        questions = goal["pm_feed"][-1]["decisions"]
+        self.assertEqual([q["question"] for q in questions], [policy["question"]])
+        self.assertTrue(questions[0]["explicit"])
+        self.assertEqual(goal["milestones"][0]["owner_type"], "me")
+        self.assertEqual(goal["milestones"][0]["deps"], ["a"])
+        self.assertTrue(goal["pm_feed"][-1]["design_review"]["feasibility"])
+
+    def test_only_validated_dependencies_can_be_reused(self):
+        audit = self.review()
+        del audit["steps"][1]["requires"]
+        turn,_ = self.compute(dict(self.plan,design_review=audit),audit)
+        self.assertNotEqual(turn["_review"].report["state"],"simulated")
+        self.assertFalse(turn["_review"].reuse)
+        from workbench import goal_design_review as dr
+        old = dr._checkpoint({"a":"x"}, {"a":{"path":"k"}}, {"a":"o"})
+        old["version"] = 1
+        self.assertFalse(dr._reuse({"a":{}},{"a":"x"},old))

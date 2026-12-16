@@ -69,7 +69,7 @@ def verify():
                         assert ctx["auto_review"]
                         tasks=[dict(n,playbook={"input":"候选","method":"人工抽查","output":"名单",
                              "test":"核对来源","resource":"创作者库","stop":"无授权"}) for n in nodes]
-                        steps=[dict(id=n["id"],input="重复样本",output="去重名单",
+                        steps=[dict(id=n["id"],requires=n["deps"],input="重复样本",output="去重名单",
                                     check="重复账号只保留一次",result="ok",
                                     path="YouTube 公开频道页" if n["id"]=="m2" else "创作者库",action="人工抽查",
                                     basis="assumed" if n["id"]=="m2" else "derived",

@@ -233,3 +233,82 @@ class RehearsalTest(unittest.TestCase):
         self.assertEqual([],sign["fixture_ids"])
         self.assertTrue(sign["manual_gate"])
         self.assertEqual("pending",sign["recorded_status"])
+
+    def test_overlap_policy_and_action_identity_are_independent(self):
+        src=dict(identity="id",contact="ref",eligible="ok",eligible_yes="1",minimum=0)
+        raw=b"id,ref,ok,op\na,x,1,k\na,y,1,l\nb,z,1,u\n"
+        def check(policy,**extra):
+            return journey._table(raw,"data.csv",dict(src,repeat_policy=policy,**extra))[0]
+        undecided=check("undecided")
+        self.assertEqual(undecided["pending"],{"duplicate":2})
+        self.assertEqual(undecided["usable"],1)
+        self.assertEqual(check("once")["usable"],2)
+        actions=check("per_action",action_id="op")
+        self.assertEqual((actions["usable"],actions["subjects"]),(3,2))
+        self.assertIsNone(actions["approved"])
+        with self.assertRaises(Problem):
+            check("per_action")
+        with self.assertRaises(Problem):
+            journey._rule(dict(src,repeat_policy="invalid"))
+        raw+=b"b,z,1,u\n"
+        replay=check("per_action",action_id="op")
+        self.assertEqual((replay["usable"],replay["rejected"]["replay"]),(3,1))
+        self.assertEqual(replay["total"],replay["usable"]+sum(replay["rejected"].values()))
+
+    def test_known_exclusions_and_completed_actions_win_over_repeat_policy(self):
+        src=dict(identity="id",contact="ref",eligible="ok",eligible_yes="1",action_id="op",
+                 minimum=0,repeat_policy="per_action",excluded="omit",excluded_yes="1",
+                 contacted="done",contacted_yes="1",outcome="result",outcome_yes="1")
+        header=b"id,ref,ok,op,omit,done,result\n"
+        prior=header+b"a,x,1,u,0,1,1\n"
+        measured,history=journey._table(prior,"data.csv",src)
+        self.assertEqual((measured["usable"],measured["recorded_outcomes"]),(0,1))
+        raw=header+b"a,x,1,u,0,0,0\na,x,1,v,0,0,0\nb,y,1,k,1,0,0\nb,z,1,l,0,0,0\n"
+        checked,_=journey._table(raw,"data.csv",src,history)
+        self.assertEqual(checked["rejected"],{"replay":1,"excluded":2})
+        self.assertEqual(checked["usable"],1)
+        self.assertEqual(checked["relations"]["prior"],2)
+        unknown=journey._table(prior,"data.csv",dict(src,action_id="",repeat_policy="once"))[1]
+        self.assertEqual(journey._table(raw,"data.csv",src,unknown)[0]["pending"],{"unverified_action":2})
+
+    def test_shared_paths_do_not_prove_identity(self):
+        rule=dict(identity="id",contact="ref",eligible="ok",eligible_yes="1",action_id="op",
+                  repeat_policy="per_action",minimum=0)
+        raw=b"id,ref,ok,op\na,x,1,u\nb,X,1,v\nc,y,1,w\nd,q,1,w\ne,i,1,\n"
+        result,_=journey._table(raw,"data.csv",rule)
+        self.assertEqual(result["pending"],{"shared":2,"conflict":2,"unverified_action":1})
+        self.assertEqual((result["usable"],result["status"]),(0,"review"))
+
+    def test_history_carries_exclusions_and_ambiguous_bindings(self):
+        rule=dict(identity="id",contact="ref",eligible="ok",eligible_yes="1",action_id="op",
+                  excluded="omit",excluded_yes="1",contacted="finished",contacted_yes="1",
+                  repeat_policy="per_action",minimum=0)
+        header=b"id,ref,ok,op,omit,finished\n"
+        previous=header+b"a,x,1,A,1,0\nb,y,1,B,0,1\n"
+        _,tokens=journey._table(previous,"data.csv",rule)
+        raw=header+b"a,z,1,C,0,0\nc,y,1,D,0,0\n"
+        for mode in ("per_action","once"):
+            table,_=journey._table(raw,"data.csv",dict(rule,repeat_policy=mode),tokens)
+            self.assertEqual(table["usable"],0)
+            self.assertEqual(table["rejected"]["excluded"],1)
+            self.assertEqual(table["pending"],{"shared":1})
+
+    def test_exclusion_column_alone_is_valid_history(self):
+        self.sample()
+        prior=self.g["id"]
+        src=dict(self.source,excluded="sent",excluded_yes="1")
+        ctx=self.ctx(source=src)
+        self.save(ctx,journey.exercise(ctx))
+        self.set_second_run(prior)
+        with self.store.tx() as db:
+            db.execute("INSERT INTO goal_runs(root,child,slot,scheduled) VALUES(?,?,?,?)",(prior,self.g["id"],"next",2))
+        result=journey.exercise(self.ctx(source=self.source))["measure"]
+        self.assertEqual((result["prior_batches"],result["usable"],result["rejected"]["excluded"]),(1,0,1))
+
+    def test_unknown_input_holds_only_consumers(self):
+        tasks=[dict(id="a",deps=[]),dict(id="b",deps=[]),dict(id="c",deps=["a"]),dict(id="d",deps=["b"])]
+        checks=[dict(id=t["id"],unsafe=False) for t in tasks]
+        samples={t["id"]:dict(input="I",output="O",check="C",result="ok") for t in tasks}
+        samples["a"]["result"]="unknown"
+        self.assertEqual(journey.check_samples(tasks,checks,samples),"review")
+        self.assertEqual([c["result"] for c in checks],["unknown","ok","held","ok"])

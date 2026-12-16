@@ -115,17 +115,30 @@ def verify():
                 p.set_viewport_size({'width':1440,'height':910})
                 with store.tx() as db:
                     db.execute("UPDATE tasks SET status='done' WHERE id=?",(job["id"],))
-                    (ws/'sample.csv').write_text('ID,email,valid\n1,a@demo.invalid,Y\n2,A@demo.invalid,Y\n3,b@demo.invalid,Y\n')
+                    (ws/'sample.csv').write_text("ID,ref,valid,action_id\n1,a,Y,k\n1,b,Y,l\n3,c,Y,m\n")
                     artifacts.scan_and_sync_artifacts(db,store.root,job["line"],job["id"])
                 p.evaluate('(id)=>loadBotGoalDetail(id)',gid)
                 p.locator('.gj-scroll details').first.locator('summary').click()
                 tap('sample')
-                for col,v in dict(identity='ID',contact='email',eligible='valid',eligible_yes='Y').items():
+                for col,v in dict(identity='ID',contact='ref',eligible='valid',eligible_yes='Y').items():
                     p.fill('[data-col="'+col+'"]',v)
                 tap('verify')
                 expect(p.locator('.gj-trial')).to_contain_text('33.3%')
                 expect(p.locator('.gj-trial')).to_contain_text('重复 2')
                 shot('journey-duplicate')
+                p.locator('.gj-trial [data-j=sample]').click()
+                expect(p.locator('.gj-policy [value=undecided]')).to_be_checked()
+                p.locator('.gj-policy [value=per_action]').check()
+                expect(p.locator('[data-action-id]')).to_be_visible()
+                tap('verify')
+                expect(p.locator('[data-action-id]')).to_be_focused()
+                p.fill('[data-action-id]', 'action_id')
+                shot('trial-rules')
+                tap('verify')
+                expect(p.locator('.gj-trial')).to_contain_text('100%')
+                expect(p.locator('.gj-trial')).to_contain_text('纳入的独立主体 2')
+                expect(p.locator('.gj-trial')).not_to_contain_text('重叠待判')
+                shot('trial-checked')
                 assert not errors,errors
                 print("Journey UI PASS")
             except Exception:

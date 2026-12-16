@@ -22,12 +22,8 @@ Both canvas and tree consume exactly one Goal > phases > tasks graph.
 A phase groups tasks for display, never a scheduling barrier or dependency endpoint.
 Every task needs a stable unique id, phase_id and deps listing IDs of only its direct
 prerequisite tasks (max 8). Include intra-phase links. No dependency means [].
-Separate independently deliverable sources, channels, regions or batches into concrete
-tasks, not a list in one task's body. Carry each branch independently through downstream
-handoffs. For example A.collect -> A.verify -> A.review and B.collect -> B.verify ->
-B.review share only real prerequisites. A.review must not wait for B.verify. Only genuine
-joins such as the final aggregate report wait for all relevant branches. Break slow work
-into finite deliverable batches. Each handoff names its artifact and acceptance check.
+All listed dependencies are required. Only name inputs that must be complete before
+the task starts. A display group, shared object or similar name is not a prerequisite.
 Keep human review and existing safety boundaries. Never automate external sends or payments.
 When the user chooses all branches proposed earlier, materialize each branch in the graph,
 preserve their names and verify your reply against the returned tasks and deps. Do not

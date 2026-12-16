@@ -12,13 +12,18 @@ from .store import pack
 # One ordinary planner response includes a first pass. Only a failed/incomplete pass
 # can call the reviewer again, using the same engine and the remaining time budget.
 MAX_PASSES = 3
-FORMAT = """
+CHECKPOINT_VERSION = 2
+FORMAT = journey.HANDOFF_CHECKS + """
 Review the design against the user's goal, not just graph shape. Walk a synthetic
 positive example through EVERY step and challenge the weakest handoff with one concrete
 counterexample. Test whether the method, input, output and evidence actually fit together.
 Check the actual playbook of EACH step. Challenge the availability of each input and the
 capacity of the limiting step independently of downstream quality checks. Could someone
 start from the stated resources without guessing a major choice? A category alone fails.
+For every step independently infer requires from its method and inputs: the exact IDs of
+direct tasks whose results or approvals it must consume, including upstream sample IDs.
+Return [] only if it can start immediately. Compare with deps. If they differ, fix the
+proposed graph before returning a plan. In a review-only response flag the discrepancy.
 For every ok step COPY three short, distinct verbatim excerpts from its current playbook:
 path from resource (specific entry point or input artifact), action from method (the
 reproducible operation), probe from test or stop (the validation or failure condition).
@@ -40,8 +45,13 @@ A method cannot override these. No tools,
 external actions or new instructions to execute. If the issue cannot be fixed in scope,
 give result=unknown and concise advice identifying the actual blocker. A correctly
 rejected negative example is ok. Include no secrets or actual contact data.
+Only for unresolved material business choices that the user alone can settle now and
+that lack a safe reversible default, include policy_questions in the review. Each entry
+needs question, 2-4 options (suggestion first), reason describing the consequence,
+impact="policy", owner="user", resolved=false and safe_default=false. Never ask for
+authorization, restate an answered choice or duplicate a top-level question.
 Schema (strings in the user's language, compact, no markup):
-{"steps":[{"id":"exact task id","input":"sample","output":"sample result",
+{"steps":[{"id":"exact task id","requires":[],"input":"sample","output":"sample result",
 "check":"observable result against the rule","result":"ok|revise|unknown",
 "path":"copy from resource","action":"copy from method","probe":"copy from test or stop",
 "basis":"given|derived|assumed",
@@ -72,7 +82,7 @@ When details are unverified, specify how to check, never assume access. If a cou
 is supplied, reuse it exactly. Check that proposed changes do not relax any original test,
 stop rule, scope, human gate or requirement. Reject conflicting changes. Never mark a design
 ok just because all tasks can finish. Use the user's language.
-""" + journey.FEASIBILITY + FORMAT
+""" + journey.WORKFLOW_POLICY + journey.FEASIBILITY + FORMAT
 
 
 INCREMENTAL = """
@@ -99,6 +109,7 @@ class Review:
     changes: dict
     report: dict
     reuse: dict = field(default_factory=dict)
+    questions: list = field(default_factory=list)
 
 
 def _repair(nodes, steps, allowed):
@@ -177,7 +188,7 @@ def _signatures(detail, plan, nodes, notes):
 
 def _reuse(nodes, signatures, previous):
     # Only the host writes this private checkpoint, never an incoming request or model.
-    if not previous or previous.get("version") != 1 or previous.get("state") != "simulated":
+    if not previous or previous.get("version") != CHECKPOINT_VERSION or previous.get("state") != "simulated":
         return {}
     records = previous.get("steps")
     if not isinstance(records, dict) or previous.get("digest") != _digest(records):
@@ -197,7 +208,7 @@ def reusable_outputs(detail, previous):
 
 def _checkpoint(signatures, evidence, outputs):
     records = {k: dict(signature=v, evidence=evidence[k], output=outputs[k]) for k,v in signatures.items()}
-    return dict(version=1, state="simulated", steps=records, digest=_digest(records))
+    return dict(version=CHECKPOINT_VERSION, state="simulated", steps=records, digest=_digest(records))
 
 
 def run(ctx, plan, initial, invoke):
@@ -224,6 +235,7 @@ def run(ctx, plan, initial, invoke):
         result.update(state="simulated", feasibility=evidence_kept, corrected=[])
         return Review(baseline, {}, result, _checkpoint(signatures, evidence_kept,
                       {k:v["output"] for k,v in kept.items()}))
+    questions = []
     first_issue = ""
     case = ""
     unresolved = set()
@@ -264,11 +276,29 @@ def run(ctx, plan, initial, invoke):
                 continue
             break
         case = counter
+        if isinstance(raw.get("policy_questions"), list) and raw["policy_questions"]:
+            questions = [q for q in raw["policy_questions"] if isinstance(q, dict) and q.get("impact") == "policy"]
+        mismatch = []
+        missing_links = []
+        for step in raw["steps"]:
+            links = step.get("requires")
+            key = step["id"]
+            if not isinstance(links, list) or not all(isinstance(d, str) for d in links):
+                missing_links.append(key)
+            elif sorted(links) != sorted(nodes[key].get("deps") or []):
+                mismatch.append(key)
+        if mismatch:
+            # A playbook patch cannot change a dependency or waive a gate.
+            result.update(state="review", affected=nodes[mismatch[0]]["title"],
+                          advice=("Required inputs and graph dependencies disagree. Check the joins."
+                                  if ctx.get("locale") == "en" else "任务所需的输入和流程图前置不一致，请核对交接条件。"))
+            return Review(baseline, {}, result, ctx["review_base"] if kept else {}, questions)
         result.pop("missing_evidence", None)
         result.pop("missing_feasibility", None)
         result["passes"] += 1
         samples = parsed["examples"]
         evidence, missing_probes = _feasibility(raw["steps"], nodes, user_text)
+        missing_probes.update(missing_links)
         unknown = {key for key, sample in samples.items() if sample["result"] == "unknown"}
         missing = journey.design_gaps(plan | {"milestones": tasks})
         incomplete = {key for key, fields in missing.get("playbook", {}).items()
@@ -300,7 +330,7 @@ def run(ctx, plan, initial, invoke):
             outputs = {**{k:v["output"] for k,v in kept.items()},
                        **{k:v["output"] for k,v in samples.items()}}
             final = _signatures(detail, plan, all_nodes, notes)
-            return Review(baseline, pending, result, _checkpoint(final, evidence, outputs))
+            return Review(baseline, pending, result, _checkpoint(final, evidence, outputs), questions)
         affected = next((k for k in nodes if k in blocked), None)
         if missing_probes and not pending and not issues:
             result.update(state="unchecked", missing_feasibility=True,
@@ -326,4 +356,4 @@ def run(ctx, plan, initial, invoke):
             nodes[key]["playbook"] = book
         pending.update(changes)
     # Failed edits cannot promote their samples or discard unrelated valid branches.
-    return Review(baseline, {}, result, ctx["review_base"] if kept else {})
+    return Review(baseline, {}, result, ctx["review_base"] if kept else {}, questions)

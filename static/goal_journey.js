@@ -20,8 +20,34 @@ const GoalJourney=(()=>{
   function counts(values){
     return '<div class="gj-stats">'+values.map(([k,v])=>'<div><small>'+h(k)+'</small><b>'+h(v??'—')+'</b></div>').join('')+'</div>';
   }
+  const repeatPolicies=()=>[
+    ['undecided',tr('暂不决定，重叠记录单列','Keep overlaps pending')],
+    ['once',tr('同一主体仅计一次','Once per subject')],
+    ['per_action',tr('同一主体可有多次独立动作','Allow distinct actions for one subject')]
+  ];
+  const pendingRows=m=>Object.values(m?.pending||{}).reduce((a,b)=>a+b,0);
+  function policyMeasurement(run){
+    const m=run.measure,r=m.rejected,p=m.pending,waiting=pendingRows(m);
+    const policy=repeatPolicies().find(([key])=>key===m.repeat_policy)?.[1];
+    const details=[
+      [tr('本次口径','Trial policy'),policy],
+      [tr('来源','Source'),run.filename+' · '+m.sha.slice(0,10)],
+      [tr('主体数','Subjects'),tr('纳入的独立主体 ','Distinct included subjects ')+m.subjects],
+      [tr('重叠待判','Pending overlaps'),(p.duplicate||p.prior)?tr('本批重复 ','Current duplicates ')+(p.duplicate||0)+tr(' · 历史重叠 ',' · Historical matches ')+(p.prior||0):''],
+      [tr('需核实标识','Check identifiers'),(p.shared||p.conflict||p.unverified_action)?tr('共用入口 ','Shared paths ')+(p.shared||0)+tr(' · 字段冲突 ',' · Conflicts ')+(p.conflict||0)+tr(' · 动作不明 ',' · Unverified actions ')+(p.unverified_action||0):''],
+      [tr('未纳入','Not included'),tr('缺失 ','Missing ')+(r.missing||0)+tr(' · 排除 ',' · Excluded ')+(r.excluded||0)+tr(' · 未达标 ',' · Unqualified ')+(r.unqualified||0)+tr(' · 已执行 ',' · Completed ')+(r.completed||0)+tr(' · 已计入或重试 ',' · Already counted or retried ')+((r.once||0)+(r.replay||0))],
+      [tr('历史核对','History'),m.prior_batches?tr('已核对表格数 ','Sources checked ')+m.prior_batches:tr('无历史记录依据','No prior records verified')],
+      [tr('表内标记','Source flags'),tr('已执行 ','Performed ')+(m.recorded_actions??'—')+tr(' · 结果 ',' · Outcomes ')+(m.recorded_outcomes??'—')+tr(' · 纳入行有授权标记 ',' · Included with approval flag ')+(m.approved??'—')],
+      [tr('判定依据','Criteria'),run.source.eligible+' = '+run.source.eligible_yes+(m.minimum?tr(' · 最低占比 ',' · Minimum ')+m.minimum+'%':'')]
+    ];
+    return counts([[tr('样本行','Rows'),m.total],[tr('纳入模拟','Included'),m.usable],
+      [tr('待判断','Pending'),waiting],[tr('纳入占比','Share of rows'),m.rate+'%']])+props(details)+
+      '<small>'+tr('仅模拟本表的处理规则。标记不能证明结果或授权，未写入正式进度。','Local policy simulation only. Flags do not prove outcomes or grant permission. No progress recorded.')+'</small>'+
+      (waiting&&run.current?'<div class="gj-actions">'+action('sample',tr('核对重叠规则','Review overlap policy'),run.source.artifact)+'</div>':'');
+  }
   function measurement(run){
     const m=run?.measure;if(!m)return '';
+    if(m.repeat_policy)return policyMeasurement(run);
     const r=m.rejected||{},map=run.source;
     return counts([[tr('样本行','Rows'),m.total],[tr('联系字段有值','Contact filled'),m.contacts],[tr('合格且唯一','Qualified unique'),m.usable],[tr('合格率','Qualified rate'),m.rate+'%']])+
       props([[tr('来源','Source'),run.filename+' · '+m.sha.slice(0,10)],
@@ -162,14 +188,17 @@ const GoalJourney=(()=>{
     }else if(warn&&(draft||trialMode||!hot.length)){
       title=tr('需要你判断','Decision needed');
       const m=r.measure, dup=(m?.rejected?.duplicate||0)+(m?.rejected?.prior||0);
-      if(dup){
+      if(m?.repeat_policy&&pendingRows(m)){
+        title=m.pending.duplicate||m.pending.prior?tr('同一主体再次出现时如何处理？','How should repeat records be handled?'):tr('需要核对标识','Check identifiers');
+        desc=tr('有 ','There are ')+pendingRows(m)+tr(' 条待判断，其他已纳入的记录可继续核对。',' pending records. Other included rows can still be reviewed.');
+      }else if(dup){
         title=tr('发现重复或历史触达','Potential repeat contacts');
         desc=tr('先隔离 ','Set aside ')+dup+tr(' 条重叠记录，按主体与联系入口核对归属。剩余 ',' overlapping rows. Review identities and contact paths. ')+m.usable+tr(' 条可继续审核。试跑不会改动已在运行的任务。',' rows remain for review. A rehearsal does not pause live tasks.');
       }else if(m?.approved===0){
         title=tr('尚无授权记录','No approval on file');
         desc=tr('合格不代表获准联系。先核对退订记录和本批权限，暂不外发。','Eligibility does not grant consent. Check opt-outs and approval before sending.');
       }else desc=r.advice||r.checks.find(x=>x.result==='revise')?.sample?.check||tr('请核对异常项和下游影响。','Review exceptions and affected tasks.');
-      actions=primary('revise',draft?tr('请 Vixi 修正草稿','Revise with Vixi'):tr('和 Vixi 核对影响','Review impact with Vixi'))+action('local',tr('复测原范围','Retest'),r.phase);
+      actions=m?.repeat_policy&&pendingRows(m)?action('sample',tr('核对重叠规则','Review overlap policy'),r.source.artifact):primary('revise',draft?tr('请 Vixi 修正草稿','Revise with Vixi'):tr('和 Vixi 核对影响','Review impact with Vixi'))+action('local',tr('复测原范围','Retest'),r.phase);
     }else if(draft){
       const alone=fresh&&!!r.phase;
       title=!fresh?tr('建议先做一次隔离试跑','Rehearse before launch'):alone?tr('下一步检查环节间交接','Check the full handoff'):label(r.status);
@@ -200,7 +229,7 @@ const GoalJourney=(()=>{
     if(fresh&&r.measure&&!trialMode){
       const m=r.measure;
       more+=note(tr('上次样本核验 · 不计入正式进度','Last source check · separate from production'),
-        tr('合格且唯一 ','Qualified and unique ')+m.usable+' / '+m.total+
+        (m.repeat_policy?tr('纳入模拟 ','Included '):tr('合格且唯一 ','Qualified and unique '))+m.usable+' / '+m.total+
         (m.approved==null?'':tr(' · 有授权标记 ',' · Approval flag ')+m.approved),m.approved===0||m.status==='review');
     }
     if(fresh&&!trialMode)actions+=link('result',tr('最近试跑 · ','Trial · ')+label(r.status));
@@ -227,7 +256,9 @@ const GoalJourney=(()=>{
     finally{s.trialBusy=false;render()}
   }
   function sampleForm(g,file,suggested){
-    const prev=suggested||(g.journey.runs||[]).find(r=>r.source?.artifact===file.id)?.source||{};
+    const previous=(g.journey.runs||[]).find(r=>r.current&&r.source?.artifact===file.id);
+    const prev=suggested||previous?.source||{};
+    const policy=prev.repeat_policy||'undecided';
     const fields=[['identity',tr('主体唯一标识列','Identity column')],['contact',tr('联系方式列','Contact column')],
       ['eligible',tr('合格标记列','Qualified flag')],['eligible_yes',tr('合格值','Positive value')],
       ['minimum',tr('最低合格率 (%)','Minimum (%)')],['excluded',tr('排除标记列（选填）','Exclusion column (optional)')],
@@ -235,14 +266,21 @@ const GoalJourney=(()=>{
       ['approved_yes',tr('授权值','Consent value')],['contacted',tr('已发标记列（选填）','Sent flag (optional)')],['contacted_yes',tr('已发值','Sent value')],['outcome',tr('结果标记列（选填）','Outcome flag (optional)')],['outcome_yes',tr('达成值','Outcome value')]];
     const fieldsHtml=fields.map(([k,t])=>`<label>${h(t)}<input class="bgt-input" data-col="${k}" maxlength="120" value="${h(prev[k]??(k==='minimum'?0:''))}"></label>`);
     show(tr('本地核对 · ','Verify locally · ')+h(file.name),`<div class="gj-source" data-id="${h(g.id)}" data-rev="${g.revision}">
-      <p>${tr('只读本专项已交付表格。重复主体或共用联系方式全部隔离。不会上传表格、发送消息或计入正式进度。','Local check only. Shared contacts and duplicate subjects are excluded. No sends or production credit.')}</p>
+      <p>${tr('只读本专项已交付表格。重叠处理规则可选，仅用于本次模拟。不会上传表格、发送消息或计入正式进度。','Local check only. Optional overlap rules apply to this simulation only. No sends or production credit.')}</p>
       ${suggested?note(tr('Vixi 已拟好对应关系','Mapping suggested'),tr('请核对判定值，特别是授权与实际已发的区别。','Check the values, especially approval versus actual sending.')):
         action('suggest',tr('预览表头，让 Vixi 建议','Preview headers for suggestions'),file.id)}
       <small>${tr('建议功能仅向所选模型提供列名。本地核验不会调用模型。','Suggestions share only column names. Local checks do not call models.')}</small>
       <div class="gr-grid">${fieldsHtml.slice(0,5).join('')}</div>
       <details ${suggested||prev.contacted?'open':''}><summary>${tr('排除、授权与结果列（可选）','Exclusions, permissions and outcomes (optional)')}</summary>
       <div class="gr-grid">${fieldsHtml.slice(5).join('')}</div></details>
-      <p>${tr('填了已发标记的名单会供同一周期后续 12 轮去重核对。只填真实发送字段。','Sent flags inform duplicate checks in the next 12 runs of this series. Only use actual sending evidence.')}</p>
+      <details ${pendingRows(previous?.measure)||policy!=='undecided'?'open':''}>
+        <summary>${tr('同一主体多次出现时如何核对？','How should repeats be checked?')}</summary>
+        <fieldset class="gj-policy" aria-label="${tr('重叠规则','Overlap policy')}">
+          ${repeatPolicies().map(([k,text])=>`<label><input type="radio" name="repeat_policy" value="${k}" ${policy===k?'checked':''}>${text}</label>`).join('')}
+          <label class="gj-action-key">${tr('动作唯一标识列（重试沿用相同标识）','Action ID column (reuse the ID on retries)')}<input class="bgt-input" data-action-id maxlength="120" value="${h(prev.action_id||'')}"></label>
+        </fieldset>
+      </details>
+      <p>${tr('已执行和排除标记会用于同一周期后续 12 轮核对。仅填写有记录依据的列。','Action and exclusion flags inform the next 12 runs in this series. Only use recorded evidence.')}</p>
       ${primary('verify',tr('核验表格','Verify table'),file.id)}</div>`);
   }
   async function command(g,s,key,el,map){
@@ -300,7 +338,12 @@ const GoalJourney=(()=>{
     if(act==='verify'){
       const form=el.closest('.gj-source');
       if(!form||form.dataset.id!==g.id||Number(form.dataset.rev)!==g.revision)return true;
-      const source={artifact:key};
+      const source={artifact:key,repeat_policy:form.querySelector('[name=repeat_policy]:checked')?.value||'undecided'};
+      if(source.repeat_policy==='per_action'){
+        const field=form.querySelector('[data-action-id]');
+        source.action_id=field.value.trim();
+        if(!source.action_id){field.focus();toast(tr('请指定动作唯一标识列','Choose an action ID column'));return true;}
+      }
       form.querySelectorAll('[data-col]').forEach(input=>source[input.dataset.col]=input.value.trim());
       source.minimum=Number(source.minimum);
       if(!source.identity||!source.contact||!source.eligible||!source.eligible_yes||!Number.isInteger(source.minimum)||source.minimum<0||source.minimum>100){

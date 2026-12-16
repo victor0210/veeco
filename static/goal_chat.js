@@ -294,13 +294,14 @@ const GoalChat=(()=>{
   }
   function optionsFor(s,entry){
     if(s.picks?.mid!==entry.id){
-      s.picks={mid:entry.id,selected:entry.decisions.map(()=>0),custom:[]};
+      s.picks={mid:entry.id,selected:entry.decisions.map(q=>q.explicit?-1:0),custom:[]};
     }
     return s.picks;
   }
   function choices(s,entry){
     const pick=optionsFor(s,entry);
     const disabled=botGoalsState.pmBusy?'disabled':'';
+    const waiting=pick.selected.includes(-1);
     const fields=entry.decisions.map((q,i)=>{
       const value=pick.selected[i];
       const answers=[...q.options,t('自定义','Custom')].map((name,k)=>{
@@ -318,8 +319,8 @@ const GoalChat=(()=>{
     }).join('');
     return `<section class="gchat-decide" data-mid="${h(entry.id)}" data-bot-key="choose:${h(entry.id)}" aria-label="${t('待确认','Your choices')}">
       ${fields}
-      <div class="gchat-send-answers">${control('answer','',t('更新草稿','Update draft'),'bgt-btn-primary',disabled)}
-      <small>${t('仅修改方案，不会启动任务','Edits the draft without launching tasks')}</small></div>
+      <div class="gchat-send-answers">${control('answer','',t('更新草稿','Update draft'),'bgt-btn-primary',waiting?'disabled':disabled)}
+      <small>${waiting?t('请选择业务规则或自定义，也可以继续讨论','Choose a rule, customize or keep discussing'):t('仅修改方案，不会启动任务','Edits the draft without launching tasks')}</small></div>
     </section>`;
   }
   function planText(entry,hasPlan){
@@ -348,6 +349,7 @@ const GoalChat=(()=>{
         field?.querySelector(target)?.focus();
         return;
       }
+      if(p.selected.includes(-1))return;
       selections=p.selected.map((k,i)=>k===entry.decisions[i].options.length?{custom:(p.custom[i]||'').trim()}:k);
       const empty=selections.findIndex(v=>typeof v==='object'&&!v.custom);
       if(empty>=0){document.querySelector(`.gchat-decide [data-custom="${empty}"]`)?.focus();return}
