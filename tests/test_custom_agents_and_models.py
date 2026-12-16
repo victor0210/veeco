@@ -903,6 +903,231 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             self.assertEqual(res_claude["builtin_id"], "claude")
             self.assertEqual(res_claude["matched_source"], "builtin_native")
 
+    def test_opencode_desktop_cli_resolution(self) -> None:
+        custom_agents.clear_runtime_caches()
+        fake_home = self.root / "oc_home"
+        legacy_bin = fake_home / ".opencode" / "bin" / "opencode"
+        legacy_bin.parent.mkdir(parents=True)
+        legacy_bin.write_text("#!/bin/sh\necho 1.1.26\n", encoding="utf-8")
+        legacy_bin.chmod(0o755)
+
+        desk_root = fake_home / "Library" / "Application Support" / "ai.opencode.desktop" / "cli"
+        cli_24 = desk_root / "2.4.0-arm64" / "opencode-cli"
+        cli_25 = desk_root / "2.5.1-arm64" / "opencode-cli"
+        for p in (cli_24, cli_25):
+            p.parent.mkdir(parents=True)
+            p.write_text("#!/bin/sh\necho 2.5.1\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        custom_bin = self.root / "custom_path" / "opencode"
+        custom_bin.parent.mkdir(parents=True)
+        custom_bin.write_text("#!/bin/sh\necho custom\n", encoding="utf-8")
+        custom_bin.chmod(0o755)
+
+        with patch("workbench.custom_agents.Path.home", return_value=fake_home):
+            # 1. Desktop-only (not on PATH)
+            with patch("workbench.custom_agents.shutil.which", return_value=None):
+                self.assertEqual(custom_agents._resolve_command_uncached("opencode"), str(cli_25))
+
+            # 2. Legacy ~/.opencode/bin/opencode on PATH upgrades to Desktop v2
+            with patch("workbench.custom_agents.shutil.which", return_value=str(legacy_bin)):
+                self.assertEqual(custom_agents._resolve_command_uncached("opencode"), str(cli_25))
+
+            # 3. Custom PATH binary outside ~/.opencode/bin is preserved
+            with patch("workbench.custom_agents.shutil.which", return_value=str(custom_bin)):
+                self.assertEqual(custom_agents._resolve_command_uncached("opencode"), str(custom_bin))
+
+    def test_opencode_models_parser_balances_large_catalog(self) -> None:
+        lines: list[str] = []
+        # 170 amazon-bedrock models: regional first alphabetically, then unprefixed/global
+        for i in range(120):
+            lines.append(f"amazon-bedrock/eu.model-{i:03d}")
+        for i in range(50):
+            prefix = "global." if i % 2 == 0 else ""
+            lines.append(f"amazon-bedrock/{prefix}base-model-{i:03d}")
+        expected_ds = ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]
+        expected_gg = ["google/gemini-3-flash-preview", "google/gemini-4-neon"]
+        expected_oc = ["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]
+        lines.extend(expected_ds)
+        lines.extend(expected_gg)
+        lines.extend(expected_oc)
+        for i in range(100):
+            lines.append(f"huggingface/org/model-{i:03d}")
+
+        parsed = custom_agents.parse_opencode_models_output("\n".join(lines))
+        ids = [m["id"] for m in parsed]
+        self.assertLessEqual(len(ids), 80)
+        for mid in (*expected_ds, *expected_gg, *expected_oc):
+            self.assertIn(mid, ids)
+        bedrock_ids = [mid for mid in ids if mid.startswith("amazon-bedrock/")]
+        self.assertTrue(bedrock_ids)
+        self.assertFalse(any(mid.startswith("amazon-bedrock/eu.") for mid in bedrock_ids[:50]))
+
+    def test_opencode_and_pi_error_diagnosis_signals(self) -> None:
+        d_google = custom_agents.diagnose_custom_agent_error(
+            "Error: Google Generative AI API key is missing. Pass it using the 'apiKey' parameter or the GOOGLE_GENERATIVE_AI_API_KEY environment variable.",
+            {"slug": "opencode", "command": "opencode"},
+        )
+        self.assertEqual(d_google["health_status"], "auth_required")
+        self.assertEqual(d_google["fix_kind"], "terminal_login")
+        self.assertEqual(d_google["fix_command"], "opencode auth login")
+        self.assertEqual(d_google["env_key_hint"], "GOOGLE_GENERATIVE_AI_API_KEY")
+
+        d_pi = custom_agents.diagnose_custom_agent_error(
+            "Pi Coding 执行失败 (1): No API key found for the selected model. Use /login to log into a provider",
+            {"slug": "pi", "command": "pi"},
+        )
+        self.assertEqual(d_pi["health_status"], "auth_required")
+        self.assertEqual(d_pi["fix_kind"], "terminal_login")
+        self.assertEqual(d_pi["fix_command"], "pi")
+
+        d_model = custom_agents.diagnose_custom_agent_error(
+            '{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: deepseek/deepseek-chat"}}',
+            {"slug": "opencode", "command": "opencode"},
+        )
+        self.assertEqual(d_model["health_status"], "config_error")
+
+        d_free = custom_agents.diagnose_custom_agent_error(
+            'FreeUsageLimitError: Free usage limit reached.',
+            {"slug": "opencode", "command": "opencode"},
+        )
+        self.assertEqual(d_free["health_status"], "config_error")
+        self.assertEqual(d_free["fix_kind"], "terminal_login")
+        self.assertEqual(d_free["fix_command"], "opencode auth login")
+
+    def test_opencode_v2_runner_probe_json_and_cache_invalidation(self) -> None:
+        from workbench.store import Problem
+
+        custom_agents.clear_runtime_caches()
+        custom_agents._CUSTOM_CLI_MODELS_CACHE.clear()
+        oc_v2 = self.root / "opencode-v2"
+        args_log = self.root / "oc_v2_args.log"
+        oc_v2.write_text(
+            f"#!/usr/bin/env python3\n"
+            f"import json, pathlib, sys\n"
+            f"args = sys.argv[1:]\n"
+            f"if args == ['run', '--help']:\n"
+            f"    print('USAGE\\n  opencode run [flags] [<message...>]\\nFLAGS\\n  --archived\\n  --auto\\n  --agent string\\n  --format choice (choices: default, json)\\n  --model, -m string format provider/model#variant')\n"
+            f"    sys.exit(0)\n"
+            f"if args == ['models']:\n"
+            f"    print('deepseek/deepseek-flash\\ngoogle/gemini-4-neon\\nopencode/big-pickle')\n"
+            f"    sys.exit(0)\n"
+            f"pathlib.Path({str(args_log)!r}).write_text(json.dumps(args), encoding='utf-8')\n"
+            f"if 'fail-json' in args:\n"
+            f"    print(json.dumps({{'type': 'error', 'error': {{'type': 'provider.no-route', 'message': 'Model unavailable: bad/model'}}}}))\n"
+            f"    sys.exit(1)\n"
+            f"print(json.dumps({{'type': 'step_start', 'sessionID': 'ses_1'}}))\n"
+            f"print(json.dumps({{'type': 'text', 'part': {{'type': 'text', 'text': 'OK_V2'}}}}))\n"
+            f"print(json.dumps({{'type': 'step_finish', 'part': {{'reason': 'stop'}}}}))\n",
+            encoding="utf-8",
+        )
+        oc_v2.chmod(0o755)
+
+        manifest = {
+            "id": "cli:opencode",
+            "slug": "opencode",
+            "name": "OpenCode",
+            "command": str(oc_v2),
+            "args": ["run", "{prompt}"],
+            "prompt_mode": "arg",
+            "model": "deepseek/deepseek-flash",
+            "effort": "high",
+        }
+
+        out_full = custom_agents.run_custom_cli_agent(
+            manifest,
+            "hello",
+            self.root,
+            model_params={"model": "deepseek/deepseek-v4-pro", "effort": "high"},
+            trust_workspace=True,
+            readonly=False,
+        )
+        self.assertEqual(out_full, "OK_V2")
+        recorded_full = json.loads(args_log.read_text(encoding="utf-8"))
+        self.assertIn("--auto", recorded_full)
+        self.assertIn("--format", recorded_full)
+        self.assertIn("json", recorded_full)
+        self.assertNotIn("--archived", recorded_full)
+        self.assertIn("-m", recorded_full)
+        self.assertIn("deepseek/deepseek-v4-pro#high", recorded_full)
+
+        # Non-zero exit with stdout JSON error event must raise Problem
+        with self.assertRaises(Problem) as err_ctx:
+            custom_agents.run_custom_cli_agent(
+                manifest, "fail-json", self.root, trust_workspace=True, readonly=False
+            )
+        self.assertIn("Model unavailable", str(err_ctx.exception))
+
+        # Probe propagates manifest model/effort, uses --archived --agent plan --format json, and returns discovered models
+        probe = custom_agents._probe_single_manifest(manifest, timeout=10)
+        self.assertTrue(probe["ok"], probe)
+        self.assertEqual(probe["preview"], "OK_V2")
+        self.assertEqual(probe["resolved_bin"], str(oc_v2))
+        self.assertEqual(
+            [m["id"] for m in probe.get("discovered_models", [])],
+            ["deepseek/deepseek-flash", "google/gemini-4-neon", "opencode/big-pickle"],
+        )
+        recorded_probe = json.loads(args_log.read_text(encoding="utf-8"))
+        self.assertIn("--archived", recorded_probe)
+        self.assertIn("--agent", recorded_probe)
+        self.assertIn("plan", recorded_probe)
+        self.assertIn("deepseek/deepseek-flash#high", recorded_probe)
+
+        # Stale persisted cli_models_cache from old binary path is invalidated when exe changes
+        with self.store.tx() as db:
+            providers._save_persisted_cli_models(
+                db, "cli:opencode", [{"id": "old/stale-model", "label": "stale-model (old)"}], exe="/tmp/old-opencode"
+            )
+            custom_agents._CUSTOM_CLI_MODELS_CACHE.clear()
+            refreshed = custom_agents.discover_custom_cli_models(
+                {"id": "cli:opencode", "slug": "opencode", "command": str(oc_v2), "resolved_bin": str(oc_v2)},
+                force_refresh=False,
+                db=db,
+            )
+            self.assertEqual(
+                [m["id"] for m in refreshed],
+                ["deepseek/deepseek-flash", "google/gemini-4-neon", "opencode/big-pickle"],
+            )
+
+    def test_opencode_v1_flags_and_variant_fallback(self) -> None:
+        custom_agents.clear_runtime_caches()
+        oc_v1 = self.root / "opencode-v1"
+        args_log = self.root / "oc_v1_args.log"
+        oc_v1.write_text(
+            f"#!/usr/bin/env python3\n"
+            f"import json, pathlib, sys\n"
+            f"args = sys.argv[1:]\n"
+            f"if args == ['run', '--help']:\n"
+            f"    print('opencode run [message..]\\nOptions:\\n  -m, --model model to use in the format of provider/model\\n  --variant model variant (e.g., high, max)')\n"
+            f"    sys.exit(0)\n"
+            f"pathlib.Path({str(args_log)!r}).write_text(json.dumps(args), encoding='utf-8')\n"
+            f"print('OK_V1')\n",
+            encoding="utf-8",
+        )
+        oc_v1.chmod(0o755)
+        manifest = {
+            "id": "cli:opencode",
+            "slug": "opencode",
+            "name": "OpenCode",
+            "command": str(oc_v1),
+            "args": ["run", "{prompt}"],
+            "prompt_mode": "arg",
+        }
+        out = custom_agents.run_custom_cli_agent(
+            manifest,
+            "hello",
+            self.root,
+            model_params={"model": "deepseek/deepseek-flash", "effort": "high"},
+            trust_workspace=True,
+            readonly=False,
+            ephemeral=True,
+        )
+        self.assertEqual(out, "OK_V1")
+        recorded = json.loads(args_log.read_text(encoding="utf-8"))
+        self.assertNotIn("--auto", recorded)
+        self.assertNotIn("--archived", recorded)
+        self.assertEqual(recorded, ["run", "-m", "deepseek/deepseek-flash", "--variant", "high", "hello"])
+
 
 if __name__ == "__main__":
     unittest.main()

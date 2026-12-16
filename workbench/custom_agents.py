@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import shlex
@@ -246,7 +247,7 @@ CUSTOM_CLI_MODEL_CAPABILITIES: dict[str, dict] = {
     },
     "opencode": {
         "model": True,
-        "efforts": [],
+        "efforts": ["low", "medium", "high", "max"],
         "speeds": [],
         "context_windows": [],
         "supports_refresh": True,
@@ -273,6 +274,7 @@ CUSTOM_CLI_MODEL_CAPABILITIES: dict[str, dict] = {
 }
 
 _CUSTOM_HELP_CAP_CACHE: dict[str, dict] = {}
+_OPENCODE_RUN_FLAGS_CACHE: dict[tuple[str, int], dict[str, bool]] = {}
 _CUSTOM_CLI_MODELS_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _CUSTOM_CLI_MODELS_TTL = 1800.0
 _CUSTOM_CMD_CACHE: dict[tuple[str, str, str], tuple[float, str]] = {}
@@ -285,6 +287,7 @@ def clear_runtime_caches() -> None:
     """Clear short-lived custom CLI binary & config scan caches."""
     _CUSTOM_CMD_CACHE.clear()
     _LOCAL_CLI_CFG_CACHE.clear()
+    _OPENCODE_RUN_FLAGS_CACHE.clear()
 
 
 def _infer_help_model_capabilities(exe: str) -> dict:
@@ -519,7 +522,7 @@ def parse_pi_models_output(raw_text: str) -> list[dict]:
 def parse_opencode_models_output(raw_text: str) -> list[dict]:
     """Parse `opencode models` line-per-model output (`provider/model`)."""
     txt = strip_ansi_text(raw_text)
-    out: list[dict] = []
+    all_entries: list[dict] = []
     seen: set[str] = set()
     for ln in txt.splitlines():
         s = ln.strip()
@@ -531,9 +534,54 @@ def parse_opencode_models_output(raw_text: str) -> list[dict]:
             continue
         seen.add(s)
         prov, mod = s.split("/", 1)
-        out.append({"id": s, "label": f"{mod} ({prov})"})
-        if len(out) >= 60:
+        all_entries.append({"id": s, "label": f"{mod} ({prov})"})
+    if len(all_entries) <= 80:
+        return all_entries
+
+    by_prov: dict[str, list[dict]] = {}
+    first_order: list[str] = []
+    for entry in all_entries:
+        prov = entry["id"].split("/", 1)[0].lower()
+        if prov not in by_prov:
+            by_prov[prov] = []
+            first_order.append(prov)
+        by_prov[prov].append(entry)
+
+    priority_provs = ("anthropic", "openai", "google", "deepseek", "xai", "openrouter", "github-copilot", "opencode")
+    bulk_provs = ("amazon-bedrock", "huggingface")
+    ordered_provs: list[str] = [p for p in priority_provs if p in by_prov]
+    ordered_provs.extend(p for p in first_order if p not in priority_provs and p not in bulk_provs)
+    ordered_provs.extend(p for p in bulk_provs if p in by_prov)
+
+    if "amazon-bedrock" in by_prov:
+        regional_prefixes = ("apac.", "au.", "ca.", "eu.", "in.", "jp.", "us.")
+
+        def _bedrock_rank(item: dict) -> tuple[int, str]:
+            mod_name = item["id"].split("/", 1)[1].lower()
+            is_regional = 1 if mod_name.startswith(regional_prefixes) else 0
+            return (is_regional, item["id"])
+
+        by_prov["amazon-bedrock"].sort(key=_bedrock_rank)
+
+    out: list[dict] = []
+    consumed: dict[str, int] = {}
+    for prov in ordered_provs:
+        if len(out) >= 80:
             break
+        cap = 15 if prov in bulk_provs else 25
+        take = min(cap, 80 - len(out), len(by_prov[prov]))
+        out.extend(by_prov[prov][:take])
+        consumed[prov] = take
+
+    if len(out) < 80:
+        for prov in ordered_provs:
+            if len(out) >= 80:
+                break
+            start = consumed.get(prov, 0)
+            rem = by_prov[prov][start:]
+            if rem:
+                take = min(80 - len(out), len(rem))
+                out.extend(rem[:take])
     return out
 
 
@@ -642,20 +690,23 @@ def discover_custom_cli_models(manifest: dict, *, force_refresh: bool = False, d
         if (now_mono - ts_c) < _CUSTOM_CLI_MODELS_TTL:
             return [dict(x) for x in cached]
 
-    if not force_refresh and db is not None:
-        from . import providers
-        persisted = providers._load_persisted_cli_models(db).get(aid)
-        if persisted and persisted.get("models"):
-            models_p = [dict(x) for x in persisted["models"]]
-            _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, models_p)
-            return [dict(x) for x in models_p]
-
     if slug == "hermes":
         models, _ = _hermes_local_models_and_default()
         _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, [dict(x) for x in models])
         return models
 
     exe = str(manifest.get("resolved_bin") or "") or _resolve_command(str(manifest.get("command") or ""))
+
+    if not force_refresh and db is not None:
+        from . import providers
+        persisted = providers._load_persisted_cli_models(db).get(aid)
+        if persisted and persisted.get("models"):
+            persisted_exe = str(persisted.get("exe") or "").strip()
+            if not persisted_exe or not exe or persisted_exe == exe:
+                models_p = [dict(x) for x in persisted["models"]]
+                _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, models_p)
+                return [dict(x) for x in models_p]
+
     if not exe:
         return []
 
@@ -730,6 +781,53 @@ def _cli_fallback_dirs() -> list[Path]:
     return dirs
 
 
+def _find_opencode_desktop_cli() -> tuple[str, tuple[int, int, int]]:
+    """Find the newest OpenCode Desktop bundled CLI binary without invoking subprocesses."""
+    home = Path.home()
+    roots = (
+        home / "Library" / "Application Support" / "ai.opencode.desktop" / "cli",
+        home / ".local" / "share" / "ai.opencode.desktop" / "cli",
+        home / ".config" / "ai.opencode.desktop" / "cli",
+    )
+    machine = platform.machine().lower()
+    arm_tokens = ("arm64", "aarch64")
+    x64_tokens = ("x64", "x86_64", "amd64")
+    best_path = ""
+    best_score: tuple[tuple[int, int, int], int] = ((-1, -1, -1), -1)
+    best_ver: tuple[int, int, int] = (0, 0, 0)
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", child.name)
+                ver = (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else (0, 0, 0)
+                low_name = child.name.lower()
+                if machine in arm_tokens:
+                    arch_match = 1 if any(t in low_name for t in arm_tokens) else 0
+                elif machine in x64_tokens:
+                    arch_match = 1 if any(t in low_name for t in x64_tokens) else 0
+                else:
+                    arch_match = 0
+                for exe_name in ("opencode-cli", "opencode"):
+                    cand = child / exe_name
+                    try:
+                        if cand.is_file() and os.access(cand, os.X_OK):
+                            score = (ver, arch_match)
+                            if score > best_score:
+                                best_score = score
+                                best_path = str(cand)
+                                best_ver = ver
+                            break
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return (best_path, best_ver)
+
+
 def _resolve_command_uncached(cmd: str) -> str:
     raw = str(cmd or "").strip()
     if not raw or SHELL_META_RE.search(raw):
@@ -737,6 +835,17 @@ def _resolve_command_uncached(cmd: str) -> str:
     if os.path.isabs(raw):
         return raw if (os.path.isfile(raw) and os.access(raw, os.X_OK)) else ""
     found = shutil.which(raw)
+    if raw == "opencode":
+        desktop_cli, desktop_ver = _find_opencode_desktop_cli()
+        if desktop_cli:
+            if not found:
+                return desktop_cli
+            if desktop_ver >= (2, 0, 0):
+                try:
+                    if Path(found).resolve().parent == (Path.home() / ".opencode" / "bin").resolve():
+                        return desktop_cli
+                except OSError:
+                    pass
     if found:
         return found
     for d in _cli_fallback_dirs():
@@ -856,7 +965,11 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
         "please run '",
         "invalid_api_key",
         "missing api key",
+        "api key is missing",
         "api key required",
+        "no api key found",
+        "api key not found",
+        "missing_api_key",
         "login required",
         "401",
     )
@@ -885,7 +998,7 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
         }
 
     # 3. Model catalog / unsupported model / stale CLI client version
-    if any(k in low for k in ("model_not_in_accessible_catalog", "model_not_found", "model is not supported", "not supported when using codex")):
+    if any(k in low for k in ("model_not_in_accessible_catalog", "model_not_found", "model is not supported", "not supported when using codex", "model unavailable", "provider.no-route")):
         upgrade_cmd = "npm i -g @openai/codex@latest" if slug == "codex" else ""
         return {
             "health_status": "config_error",
@@ -894,6 +1007,18 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
             "fix_kind": "copy_cmd" if upgrade_cmd else "",
             "fix_label": "复制升级命令" if upgrade_cmd else "",
             "fix_command": upgrade_cmd,
+            "env_key_hint": env_key_hint,
+        }
+
+    # 3b. Free usage limit reached
+    if "freeusagelimiterror" in low or "free usage limit reached" in low:
+        return {
+            "health_status": "config_error",
+            "health_summary": "免费模型额度已用尽，请切换模型或登录账号",
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "terminal_login" if rem_meta.get("login_command") else "",
+            "fix_label": "终端登录" if rem_meta.get("login_command") else "",
+            "fix_command": rem_meta.get("login_command", ""),
             "env_key_hint": env_key_hint,
         }
 
@@ -1142,7 +1267,11 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
         cached_entry = _CUSTOM_CLI_MODELS_CACHE.get(aid)
         if cached_entry and cached_entry[1]:
             item_models = [dict(x) for x in cached_entry[1]]
-        elif aid in persisted_models and persisted_models[aid].get("models"):
+        elif aid in persisted_models and persisted_models[aid].get("models") and (
+            not str(persisted_models[aid].get("exe") or "").strip()
+            or not resolved
+            or str(persisted_models[aid].get("exe") or "").strip() == resolved
+        ):
             item_models = [dict(x) for x in persisted_models[aid]["models"]]
         elif item.get("slug") == "hermes" and resolved:
             item_models = _hermes_local_models_and_default()[0]
@@ -1951,6 +2080,93 @@ def _normalize_headless_cli_args(manifest: dict, args: list[str]) -> list[str]:
     return out
 
 
+def _opencode_run_flags(exe: str) -> dict[str, bool]:
+    """Detect supported `opencode run` flags across v1 and v2 CLI binaries."""
+    empty = {
+        "auto": False,
+        "archived": False,
+        "agent": False,
+        "format_json": False,
+        "hash_variant": False,
+        "variant_flag": False,
+    }
+    if not exe:
+        return empty
+    try:
+        st = Path(exe).stat()
+        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    except OSError:
+        mtime_ns = 0
+    cache_key = (exe, mtime_ns)
+    cached = _OPENCODE_RUN_FLAGS_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+    flags = dict(empty)
+    ok = False
+    try:
+        r = subprocess.run(
+            [exe, "run", "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=6.0,
+            check=False,
+            shell=False,
+        )
+        low = strip_ansi_text((r.stdout or "") + "\n" + (r.stderr or "")).lower()
+        flags["auto"] = "--auto" in low
+        flags["archived"] = "--archived" in low
+        flags["agent"] = "--agent" in low
+        flags["format_json"] = "--format" in low and "json" in low
+        flags["hash_variant"] = "#variant" in low
+        flags["variant_flag"] = "--variant" in low
+        ok = r.returncode == 0 and bool(low)
+    except Exception:
+        ok = False
+    if ok:
+        _OPENCODE_RUN_FLAGS_CACHE[cache_key] = dict(flags)
+    return flags
+
+
+def _parse_opencode_json_events(raw_stdout: str) -> tuple[str, str, bool]:
+    """Parse OpenCode `--format json` JSONL output into `(text, error_msg, saw_json)`."""
+    text_parts: list[str] = []
+    error_msg = ""
+    saw_json = False
+    for ln in str(raw_stdout or "").splitlines():
+        s = ln.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "type" not in obj:
+            continue
+        saw_json = True
+        ev_type = obj.get("type")
+        if ev_type == "text":
+            part = obj.get("part")
+            txt = part.get("text") if isinstance(part, dict) else obj.get("text")
+            if isinstance(txt, str) and txt:
+                text_parts.append(txt)
+        elif ev_type == "error":
+            err_obj = obj.get("error")
+            if isinstance(err_obj, dict):
+                data_obj = err_obj.get("data")
+                msg = (
+                    (data_obj.get("message") if isinstance(data_obj, dict) else "")
+                    or err_obj.get("message")
+                    or err_obj.get("name")
+                    or ""
+                )
+            else:
+                msg = str(err_obj or "")
+            if str(msg).strip():
+                error_msg = str(msg).strip()
+    return ("\n".join(text_parts).strip(), error_msg.strip(), saw_json)
+
+
 def _inject_custom_cli_model_args(manifest: dict, args: list[str], model_params: dict | None) -> list[str]:
     base_args = _normalize_headless_cli_args(manifest, args)
     if not isinstance(model_params, dict):
@@ -1989,11 +2205,28 @@ def _inject_custom_cli_model_args(manifest: dict, args: list[str], model_params:
             prefix.extend(["--thinking", effort])
         return [*prefix, *out]
     if slug == "opencode":
+        if not effort:
+            if model and not has_model_flag:
+                if out and out[0] == "run":
+                    return [out[0], "-m", model, *out[1:]]
+                return ["-m", model, *out]
+            return out
+        exe = str(manifest.get("resolved_bin") or "") or _resolve_command(str(manifest.get("command") or ""))
+        oc_flags = _opencode_run_flags(exe) if exe else {}
+        inject: list[str] = []
         if model and not has_model_flag:
-            if out and out[0] == "run":
-                return [out[0], "-m", model, *out[1:]]
-            return ["-m", model, *out]
-        return out
+            if oc_flags.get("variant_flag") and not oc_flags.get("hash_variant"):
+                inject.extend(["-m", model, "--variant", effort])
+            else:
+                m_val = model if "#" in model else f"{model}#{effort}"
+                inject.extend(["-m", m_val])
+        elif not model and not has_think_flag and "--variant" not in out and oc_flags.get("variant_flag"):
+            inject.extend(["--variant", effort])
+        if not inject:
+            return out
+        if out and out[0] == "run":
+            return [out[0], *inject, *out[1:]]
+        return [*inject, *out]
     if slug == "hermes":
         if model and not has_model_flag:
             return ["-m", model, *out]
@@ -2020,6 +2253,7 @@ def run_custom_cli_agent(
     model_params: dict | None = None,
     trust_workspace: bool = False,
     readonly: bool = False,
+    ephemeral: bool = False,
 ) -> str:
     cmd = _resolve_command(str(manifest.get("command") or ""))
     if not cmd:
@@ -2034,6 +2268,24 @@ def run_custom_cli_agent(
             raw_args = ["--mode", "ask", *raw_args]
         if trust_workspace and not any(t in ("--trust", "--yolo", "-f", "--force") for t in raw_args):
             raw_args = ["--trust", *raw_args]
+    use_opencode_json = False
+    if slug == "opencode":
+        oc_flags = _opencode_run_flags(cmd)
+        oc_extra: list[str] = []
+        if ephemeral and oc_flags.get("archived") and "--archived" not in raw_args:
+            oc_extra.append("--archived")
+        if readonly and oc_flags.get("agent") and "--agent" not in raw_args and not any(t.startswith("--agent=") for t in raw_args):
+            oc_extra.extend(["--agent", "plan"])
+        if trust_workspace and not readonly and oc_flags.get("auto") and "--auto" not in raw_args:
+            oc_extra.append("--auto")
+        if oc_flags.get("format_json") and "--format" not in raw_args and not any(t.startswith("--format=") for t in raw_args):
+            oc_extra.extend(["--format", "json"])
+            use_opencode_json = True
+        if oc_extra:
+            if raw_args and raw_args[0] == "run":
+                raw_args = [raw_args[0], *oc_extra, *raw_args[1:]]
+            else:
+                raw_args = [*oc_extra, *raw_args]
     cwd_str = str(cwd or os.getcwd())
 
     tmp_path = ""
@@ -2079,9 +2331,23 @@ def run_custom_cli_agent(
         )
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
+        label = str(manifest.get("name") or manifest.get("id") or "Agent")
+        if slug == "opencode":
+            if use_opencode_json and out:
+                parsed_text, parsed_err, saw_json = _parse_opencode_json_events(out)
+                if parsed_err and (res.returncode != 0 or not parsed_text):
+                    raise Problem(f"{label} 执行失败 ({res.returncode}): {strip_ansi_text(parsed_err)[:360]}", 500)
+                if saw_json:
+                    if res.returncode != 0 and not parsed_text:
+                        raise Problem(f"{label} 执行失败 ({res.returncode}): {strip_ansi_text(err or out or '无输出')[:360]}", 500)
+                    return parsed_text
+            if res.returncode != 0:
+                clean_err = strip_ansi_text(err or out or "无输出")
+                raise Problem(f"{label} 执行失败 ({res.returncode}): {clean_err[:360]}", 500)
+            return out or strip_ansi_text(err)
         if res.returncode != 0 and not out:
             clean_err = strip_ansi_text(err or "无输出")
-            raise Problem(f"{manifest.get('name') or manifest.get('id')} 执行失败 ({res.returncode}): {clean_err[:360]}", 500)
+            raise Problem(f"{label} 执行失败 ({res.returncode}): {clean_err[:360]}", 500)
         return out or strip_ansi_text(err)
     except subprocess.TimeoutExpired as exc:
         raise Problem(f"{manifest.get('name') or manifest.get('id')} 执行超时", 504) from exc
@@ -2145,13 +2411,18 @@ def _probe_single_manifest(manifest: dict, timeout: int = 15) -> dict:
             return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
     with tempfile.TemporaryDirectory(prefix="veeco-cli-test-") as td:
         try:
+            probe_model_params = {
+                k: str(manifest.get(k) or "").strip()
+                for k in ("model", "effort", "speed", "context_window")
+                if str(manifest.get(k) or "").strip()
+            } or None
             out = run_custom_cli_agent(
                 manifest, "Reply with OK in one line.", td,
-                timeout=timeout, trust_workspace=True, readonly=True,
+                timeout=timeout, model_params=probe_model_params, trust_workspace=True, readonly=True, ephemeral=True,
             )
             ms = int((time.monotonic() - t0) * 1000)
             clean_out = strip_ansi_text(out)
-            return {
+            res_payload: dict = {
                 "ok": True,
                 "ms": ms,
                 "preview": clean_out[:200],
@@ -2163,6 +2434,16 @@ def _probe_single_manifest(manifest: dict, timeout: int = 15) -> dict:
                 "fix_command": "",
                 "env_key_hint": "",
             }
+            slug = str(manifest.get("slug") or "").strip().lower()
+            if not slug and str(manifest.get("id") or "").startswith(CUSTOM_AGENT_PREFIX):
+                slug = str(manifest["id"])[len(CUSTOM_AGENT_PREFIX):].strip().lower()
+            if CUSTOM_CLI_MODEL_CAPABILITIES.get(slug, {}).get("supports_refresh"):
+                resolved_bin = str(manifest.get("resolved_bin") or "") or _resolve_command(str(manifest.get("command") or ""))
+                if resolved_bin:
+                    disc_models = discover_custom_cli_models({**manifest, "resolved_bin": resolved_bin}, force_refresh=True)
+                    res_payload["discovered_models"] = disc_models
+                    res_payload["resolved_bin"] = resolved_bin
+            return res_payload
         except Exception as exc:
             ms = int((time.monotonic() - t0) * 1000)
             diag = diagnose_custom_agent_error(str(exc), manifest)
@@ -2378,10 +2659,10 @@ def commit_test_custom_agent_result(db, plan: dict, res: dict) -> dict:
         if res.get("ok"):
             disc_models = res.get("discovered_models")
             if isinstance(disc_models, list) and disc_models:
-                providers._save_persisted_cli_models(db, aid, disc_models)
+                providers._save_persisted_cli_models(db, aid, disc_models, exe=str(res.get("resolved_bin") or ""))
             else:
                 _CUSTOM_CLI_MODELS_CACHE.pop(aid, None)
-    return {"id": aid, "name": plan["name"], **{k: v for k, v in res.items() if k != "discovered_models"}}
+    return {"id": aid, "name": plan["name"], **{k: v for k, v in res.items() if k not in ("discovered_models", "resolved_bin")}}
 
 
 def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
@@ -2443,7 +2724,7 @@ def commit_check_all_custom_agents_results(db, plan: dict, results_by_id: dict[s
             r_item = results_by_id[aid]
             _apply_probe_result_to_raw(raw_map[aid], r_item, ts)
             if r_item.get("ok") and isinstance(r_item.get("discovered_models"), list) and r_item["discovered_models"]:
-                providers._save_persisted_cli_models(db, aid, r_item["discovered_models"])
+                providers._save_persisted_cli_models(db, aid, r_item["discovered_models"], exe=str(r_item.get("resolved_bin") or ""))
             changed = True
     if changed:
         cfg["cli_health"] = h_map
