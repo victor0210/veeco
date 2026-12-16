@@ -153,7 +153,8 @@ def run_verify(out_dir: Path | None = None) -> None:
         try:
             url = f"http://127.0.0.1:{port}"
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+                endpoint = os.getenv("VEECO_TEST_CDP_URL")
+                browser = p.chromium.connect_over_cdp(endpoint) if endpoint else p.chromium.launch(headless=True)
                 ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
                 page = ctx.new_page()
                 console_errs: list[str] = []
@@ -217,6 +218,9 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 # 4. Open Goal Tree for `gid_life` -> test inline circular node checkmark & outer Goal Card `验收`
                 page.locator(f'.bgt-dir-card[data-key="{gid_life}"] .bgt-dc-main').click()
+                if page.locator(".gchat-more:visible").count():
+                    page.locator(".gchat-more:visible").click()
+                    page.locator('#apPopover [data-act="tree"]').click()
                 expect(page.locator("#bgtTreeBoard")).to_be_visible()
                 expect(page.locator(".bgt-node-check-btn")).to_have_count(2)
                 page.wait_for_timeout(250)
@@ -286,9 +290,74 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator(".bgt-dir-completed-head")).to_have_attribute("aria-expanded", "false")
                 expect(page.locator(".bgt-dir-card.is-done-card")).to_have_count(0)
 
+                # Real draft deletions must stay scoped to the selected row.
+                with store.tx() as db:
+                    draft = mutate(db, "/api/goal/launch", dict(line="veeco", scope="personal",
+                        title="Lookalike 建连 10 万外部 Leads", canvas=True, mode="planning",
+                        milestones=[dict(id="find",title="寻找相似客户")]))["goal"]
+                    empty = mutate(db, "/api/goal/launch", dict(line="veeco", scope="org",
+                        title="Outreach · <draft> & demo", canvas=True, mode="planning"))["goal"]
+                page.reload()
+                page.wait_for_function('() => Boolean(data?.goals)')
+                page.evaluate("() => { applyTheme('dark'); command('page','bot') }")
+                page.locator('.bgt-rail-tab[data-key="goals"]').click()
+                def card(goal):
+                    return page.locator(f'.bgt-dir-card[data-key="{goal}"]')
+                row = card(draft["id"])
+                expect(row).to_contain_text("待定稿")
+                expect(row).to_contain_text("1 项任务")
+                expect(row).not_to_contain_text("画布")
+                expect(card(empty["id"])).not_to_contain_text("0/0")
+                expect(page.locator(".bgt-dir-card .bgt-time-bar")).to_have_count(0)
+                remove = row.locator(".bgt-dc-delete")
+                confirm_delete = page.locator('#modal[open] [data-cmd="botgoaldeleteconfirm"]')
+                remove.click()
+                expect(confirm_delete).to_be_visible()
+                expect(page.locator("#modalBody")).to_contain_text(draft["title"])
+                expect(page.locator("#modalBody")).to_contain_text("独立任务")
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "goal-delete.png"))
+                page.locator("#modalBody [data-close-modal]").click()
+                expect(row).to_be_visible()
+                assert page.evaluate("() => botState.rightMode !== 'goal'")
+                remove.click()
+                # A newer revision must never be submitted under a previous confirmation.
+                page.evaluate("id => {data.goals.find(g=>g.id===id).revision++}",draft["id"])
+                confirm_delete.click()
+                expect(confirm_delete).to_have_count(0)
+                with store.read() as db:
+                    assert db.execute("SELECT 1 FROM goals WHERE id=?", (draft["id"],)).fetchone()
+                page.evaluate("async () => {await refresh(true);render()}")
+                remove.click()
+                confirm_delete.click()
+                expect(row).to_have_count(0)
+                expect(card(empty["id"])).to_be_visible()
+                expect(page.locator('.bgt-rail-tab[data-key="goals"] .bgt-rail-tab-cnt')).to_have_text("1")
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.evaluate("() => { botState.mobileRailOpen=true;render() }")
+                card(empty["id"]).locator(".bgt-dc-delete").click()
+                expect(page.locator("#modalBody")).to_contain_text(empty["title"])
+                page.keyboard.press("Escape")
+                expect(confirm_delete).to_have_count(0)
+                card(empty["id"]).locator(".bgt-dc-delete").click()
+                confirm_delete.click()
+                expect(card(empty["id"])).to_have_count(0)
+                page.locator('[data-cmd="botgoalcompletedtoggle"]').click()
+                card(gid_rev).locator(".bgt-dc-delete").click()
+                confirm_delete.click()
+                expect(card(gid_rev)).to_have_count(0)
+                with store.read() as db:
+                    for gid in (draft["id"],empty["id"],gid_rev):
+                        assert not db.execute("SELECT 1 FROM goals WHERE id=?", (gid,)).fetchone()
+                    assert db.execute("SELECT 1 FROM goals WHERE id=?", (gid_life,)).fetchone()
+                    assert db.execute("SELECT goal FROM candidates WHERE id=?", (t_m2,)).fetchone()[0] is None
+                    assert db.execute("SELECT 1 FROM tasks WHERE id=?", (t_m2,)).fetchone()
+
                 assert not page_errs, f"Uncaught page errors: {page_errs}"
                 assert not console_errs, f"Console errors: {console_errs}"
-                browser.close()
+                ctx.close()
+                if not endpoint:
+                    browser.close()
         finally:
             httpd.shutdown()
 

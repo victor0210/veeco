@@ -7,7 +7,7 @@ function goalUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
  * Strictly aligned with Veeco Design System & v4 visual design:
  * - Zero OKR / KR jargon: 2-layer structure (Goal -> Phase / Owner Branches -> Task DAG leaves)
  * - 0% duplication between center tree canvas and right panel (Mode B: `推进` | `节点`)
- * - Mode A right panel: compact 3-row Goal Directory + bidirectional task<->goal links
+ * - Mode A right panel: compact two-line Goal Directory + bidirectional task<->goal links
  * - Vixi Chat Mini-Tree Proposal Card & Task Detail 38px Goal Link Bar
  * - Strict CSP: zero inline `style="..."` attributes; all dynamic geometry & SVG curves via CSSOM
  * - Zero bare `<select>`: uses `richPicker()` or clean popover triggers
@@ -414,27 +414,22 @@ function _bgtGoalTone(g) {
   return 'active';
 }
 
-function _bgtGoalCardFootRight(g) {
-  const blk = Number(g.blocked_count || 0);
-  const pend = Number(g.pending_approvals_count || 0);
-  const pendVerify = Number(g.pending_verify_count || 0);
-  if (g.weekly) return {text: g.status === 'paused' ? goalUiText('已暂停') : (g.weekly.count >= g.weekly.target ? '该周已达标' : '跟踪中'), cls: ''};
-  if (g.status === 'planning') {
-    const nCnt = Array.isArray(g.nodes) ? g.nodes.length : Number(g.total_count || 0);
-    return { text: nCnt > 0 ? '待定稿启动' : '方案共创中', cls: 'is-accent' };
-  }
-  if (blk > 0) return { text: `${blk} 处卡点`, cls: 'is-warn' };
-  if (pend > 0) return { text: `${pend} 项待确认`, cls: 'is-warn' };
-  if (g.status === 'paused') return { text: '已暂停', cls: '' };
-  if (g.status === 'review') return { text: '待终验', cls: 'is-accent' };
-  if (g.status === 'done') return { text: '已达成', cls: 'is-ok' };
-  if (pendVerify > 0) return { text: `${pendVerify} 项待验收`, cls: 'is-accent' };
-  const pct = Number(g.pct || 0);
-  const tPct = g.time_pct;
-  if (typeof tPct === 'number' && pct >= tPct + 5) return { text: '节奏超前', cls: '' };
-  if (typeof tPct === 'number' && pct + 8 < tPct) return { text: '进度偏慢', cls: 'is-warn' };
-  if (pct >= 75) return { text: '收尾推进', cls: '' };
-  return { text: '推进中', cls: '' };
+// Rank within the existing owner / line filters. A draft has no execution progress yet.
+function _bgtDirectoryState(g) {
+  const {lang} = VeecoCanvas;
+  if (g.status === 'done') return [5, goalUiText('已达成'), 'ok'];
+  if (g.status === 'paused') return [4, goalUiText('已暂停'), 'muted'];
+  if (g.blocked_count || g.status === 'blocked') return [0,
+    g.blocked_count ? lang(`${g.blocked_count} 处卡点`, `Blocked · ${g.blocked_count}`) : lang('需介入','Blocked'), 'warn'];
+  if (g.pending_approvals_count) return [0, lang(`${g.pending_approvals_count} 项待确认`, `Approval · ${g.pending_approvals_count}`), 'warn'];
+  if (g.status === 'review') return [1, lang('待终验','Final review'), 'accent'];
+  if (g.pending_verify_count) return [1, lang(`${g.pending_verify_count} 项待验收`, `Review · ${g.pending_verify_count}`), 'accent'];
+  if (g.status === 'planning') return [3, g.nodes?.length || g.total_count
+    ? lang('待定稿','Draft') : lang('讨论中','Planning'), 'muted'];
+  if (g.weekly) return g.weekly.count >= g.weekly.target
+    ? [2, lang('本周已达标','Weekly target met'), 'ok'] : [2, lang('打卡中','Tracking'), 'active'];
+  if (g.days_left < 0) return [0, lang(`逾期 ${-g.days_left} 天`, `${-g.days_left}d overdue`), 'warn'];
+  return [2, lang('进行中','In progress'), 'active'];
 }
 
 function _bgtResolveLineLabel(lineId) {
@@ -446,19 +441,29 @@ function _bgtResolveLineLabel(lineId) {
   return hit ? String(hit.name || lid) : lid;
 }
 
-function _bgtGoalCardMetaParts(g, { lineFilter = '', inScopedGroup = false } = {}) {
-  const scopeShort = g.scope === 'org' ? goalUiText('团队') : goalUiText('个人');
-  const lineLbl = (!lineFilter && g.line && g.line !== 'personal') ? _bgtResolveLineLabel(g.line) : '';
-  const badgeText = inScopedGroup ? lineLbl : scopeShort;
-  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
-  const total = nodes.length || Number(g.total_count || 0);
-  const done = nodes.length ? nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
-  if (g.weekly) return {scopeShort, badgeText, restText: `${g.weekly.last_day < g.weekly.today ? '截止当周' : '本周'} ${g.weekly.count}/${g.weekly.target} 次`};
-  const rest = [`${done}/${total}`];
-  if (typeof g.days_left === 'number' && g.status !== 'done') {
-    rest.push(g.days_left >= 0 ? `剩 ${g.days_left} 天` : `逾期 ${Math.abs(g.days_left)} 天`);
+function _bgtDirectoryMeta(g, lineFilter) {
+  const {lang} = VeecoCanvas;
+  const parts = [];
+  const add = (kind, text) => parts.push(`<span class="bgt-dc-meta is-${kind}">${_bgtEsc(text)}</span>`);
+  if (g.status === 'done') add('scope', goalUiText(g.scope === 'org' ? '团队' : '个人'));
+  if (!lineFilter && g.line && g.line !== 'personal') add('project', _bgtResolveLineLabel(g.line));
+  if (g.weekly) {
+    const week = g.weekly.last_day < g.weekly.today ? lang('截止当周', 'Final week') : lang('本周', 'This week');
+    add('count', `${week} ${g.weekly.count}/${g.weekly.target}`);
+  } else {
+    const total = g.nodes?.length || Number(g.total_count || 0);
+    const done = g.nodes?.length ? g.nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+    if (total) add('count', g.status === 'planning'
+      ? lang(`${total} 项任务`, `${total} tasks`)
+      : lang(`已完成 ${done}/${total}`, `${done}/${total} done`));
+    if (Number.isFinite(g.days_left) && g.status !== 'done') {
+      const d = g.days_left;
+      if (d >= 0) add('due', d ? lang(`剩 ${d} 天`, `${d}d left`) : lang('今天截止','Due today'));
+      else if (g.status !== 'active' || g.blocked_count || g.pending_approvals_count || g.pending_verify_count)
+        add('late', lang(`逾期 ${-d} 天`, `${-d}d overdue`));
+    }
   }
-  return { scopeShort, badgeText, restText: rest.join(' · ') };
+  return parts.join('');
 }
 
 function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
@@ -471,77 +476,47 @@ function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
 // ── Mode A: Collapsible Dimension Goal Directory (Right Panel) ───────────────
 
 function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
-  const createCanvas = `<button class="bgt-btn-primary gc-new" data-cmd="botgoalcanvascreate">${globalThis.ApliotI18n?.getLocale()==='en'?'+ Plan with Vixi':'+ 让 Vixi 拟方案'}</button>`;
+  const {lang} = VeecoCanvas;
+  const createCanvas = `<button type="button" class="bgt-dir-new" data-cmd="botgoalcanvascreate">${ICONS.spark}${lang('让 Vixi 拟方案','Plan with Vixi')}</button>`;
   const all = _bgtActiveGoals(lineFilter, ownerBotId);
+  const states = new Map(all.map(g => [g.id, _bgtDirectoryState(g)]));
+  all.sort((a,b) => states.get(a.id)[0] - states.get(b.id)[0]);
   const completedAll = _bgtCompletedGoals(lineFilter, ownerBotId);
   const chevSvg = typeof _botChevronSvg === 'function' ? _botChevronSvg('bot-chev-ico is-sm') : _BGT_GRP_CHEV_SM_SVG;
   const completedGlyphHtml = typeof _botGroupGlyphHtml === 'function'
     ? _botGroupGlyphHtml('completed')
     : `<span class="bot-grp-glyph is-muted" aria-hidden="true">${_BGT_CHECK_SVG}</span>`;
 
-  const renderCard = (g, { compactDone = false, inScopedGroup = false } = {}) => {
-    const tone = _bgtGoalTone(g);
+  const renderCard = g => {
+    const id = _bgtEsc(g.id), title = _bgtEsc(g.title);
+    const [, label, tone] = states.get(g.id) || _bgtDirectoryState(g);
+    const done = g.status === 'done', review = g.status === 'review';
+    const current = typeof botState !== 'undefined' && botState.rightMode === 'goal' && botGoalsState.activeGoalId === g.id;
     const pct = Math.max(0, Math.min(100, Number(g.pct || 0)));
-    const hasTime = typeof g.time_pct === 'number' && !Number.isNaN(g.time_pct);
-    const timePct = hasTime ? Math.max(2, Math.min(98, Number(g.time_pct))) : 0;
-    const showTick = _bgtShouldShowTimeTick(g, pct, hasTime, timePct);
-    const footRight = _bgtGoalCardFootRight(g);
-    const meta = _bgtGoalCardMetaParts(g, { lineFilter, inScopedGroup: inScopedGroup && !compactDone });
-    const scopeBadgeHtml = meta.badgeText ? `<span class="bgt-dc-scope">${_bgtEsc(meta.badgeText)}</span>` : '';
-    const isReview = g.status === 'review';
-    const isCurrent = typeof botState !== 'undefined' && botState.rightMode === 'goal' && botGoalsState.activeGoalId === g.id;
-
-    if (compactDone) {
-      return `<article class="bgt-dir-card is-done-card${isCurrent ? ' is-active' : ''}" data-bot-key="goal-card:${_bgtEsc(g.id)}" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
-        <button type="button" class="bgt-dc-main" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
-          <div class="bgt-dc-row1">
-            <span class="bgt-dc-title-wrap">
-              <span class="bgt-dc-done-ico" aria-hidden="true">${_BGT_CHECK_SVG}</span>
-              <span class="bgt-dc-title">${_bgtEsc(g.title)}</span>
-            </span>
-            <span class="bgt-dc-pct is-ok">${pct}%</span>
-          </div>
-        </button>
-        <div class="bgt-dc-foot">
-          <span class="bgt-dc-meta">
-            ${scopeBadgeHtml}
-            <span>${_bgtEsc(meta.restText)}</span>
-          </span>
-          <span class="bgt-dc-right">
-            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="reactivate" title="恢复为进行中专项">${goalUiText('恢复')}</button>
-            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="archive" title="归档此专项">${goalUiText('归档')}</button>
-          </span>
-        </div>
-      </article>`;
+    const tick = _bgtShouldShowTimeTick(g, pct, Number.isFinite(g.time_pct), g.time_pct);
+    const progress = !done && !g.weekly && !g.canvas && g.status !== 'planning' &&
+      Number.isFinite(g.pct) && (g.total_count || g.nodes?.length);
+    const remove = lang('删除专项', 'Delete goal');
+    let quick = '';
+    if (done) {
+      quick = ['reactivate','archive'].map((act,i) => `<button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${id}" data-act="${act}">${goalUiText(i?'归档':'恢复')}</button>`).join('');
+    } else if (!g.canvas && !g.weekly && g.status !== 'planning') {
+      quick = `<button type="button" class="bgt-dc-verify-btn${review?' is-review':''}" data-cmd="botgoalact" data-key="${id}" data-act="complete"
+        title="${lang('验收整个专项并标记达成','Accept and complete the entire goal')}">${_BGT_CHECK_SVG}${review?lang('验收达成','Complete'):lang('验收','Accept')}</button>`;
     }
-
-    const verifyBtnHtml = (g.canvas || g.weekly || g.status === 'planning') ? '' : isReview
-      ? `<button type="button" class="bgt-dc-verify-btn is-review" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="确认终验通过，标记专项达成">${_BGT_CHECK_SVG}<span>验收达成</span></button>`
-      : `<button type="button" class="bgt-dc-verify-btn" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="直接验收达成（支持人机协作与跨阶段专项）">${_BGT_CHECK_SVG}<span>验收</span></button>`;
-
-    return `<article class="bgt-dir-card is-tone-${tone}${isReview ? ' is-review' : ''}${isCurrent ? ' is-active' : ''}" data-bot-key="goal-card:${_bgtEsc(g.id)}" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
-      <button type="button" class="bgt-dc-main" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
-        <div class="bgt-dc-row1">
-          <span class="bgt-dc-title-wrap">
-            <span class="bgt-dot is-${tone}" aria-hidden="true"></span>
-            <span class="bgt-dc-title">${_bgtEsc(g.title)}</span>
-          </span>
-          <span class="bgt-dc-pct is-${tone}">${g.canvas ? VeecoCanvas.lang('画布','Canvas') : pct+'%'}</span>
-        </div>
-        <div class="bgt-time-bar" ${g.canvas ? 'hidden' : ''}>
-          <div class="bgt-time-fill is-${tone}" data-bgt-width="${pct}%"></div>
-          ${showTick ? `<div class="bgt-time-tick" data-bgt-left="${timePct}%" title="时间已过 ${timePct}%"></div>` : ''}
-        </div>
+    return `<article class="bgt-dir-card is-tone-${tone}${done?' is-done-card':''}${current?' is-active':''}" data-bot-key="goal-card:${id}" data-key="${id}">
+      <button type="button" class="bgt-dc-main" data-cmd="botgoalopen" data-key="${id}" title="${title}">
+        <span class="bgt-dc-title">${title}</span>
+        <span class="bgt-dc-foot">
+          <span class="bgt-dc-status is-${tone}"><span class="bgt-dot is-${tone}" aria-hidden="true"></span>${_bgtEsc(label)}</span>
+          ${_bgtDirectoryMeta(g, lineFilter)}
+          ${progress?`<span class="bgt-time-bar" aria-hidden="true"><span class="bgt-time-fill is-${tone}" data-bgt-width="${pct}%"></span>
+            ${tick?`<span class="bgt-time-tick" data-bgt-left="${g.time_pct}%"></span>`:''}</span><span class="bgt-dc-pct">${pct}%</span>`:''}
+        </span>
       </button>
-      <div class="bgt-dc-foot">
-        <span class="bgt-dc-meta">
-          ${scopeBadgeHtml}
-          <span>${_bgtEsc(meta.restText)}</span>
-        </span>
-        <span class="bgt-dc-right">
-          ${!isReview ? `<span class="bgt-dc-status ${footRight.cls}">${_bgtEsc(footRight.text)}</span>` : ''}
-          ${verifyBtnHtml}
-        </span>
+      <div class="bgt-dc-right">${quick}
+        <button class="bgt-dc-delete" type="button" data-cmd="botgoalact" data-act="delete" data-key="${id}"
+          title="${remove}" aria-label="${remove} · ${title}">${ICONS.trash}</button>
       </div>
     </article>`;
   };
@@ -583,7 +558,7 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
               <span class="bot-v4-grp-cnt">${grp.items.length}</span>
             </span>
           </div>
-          ${grpCollapsed ? '' : `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${grp.items.map(g => renderCard(g, { inScopedGroup: true })).join('')}</div>`}
+          ${grpCollapsed ? '' : `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${grp.items.map(renderCard).join('')}</div>`}
         </section>`;
       }).join('')
     : `<div class="bgt-dir-all-done-row" data-bot-key="goals-dir-all-done">
@@ -603,7 +578,7 @@ function renderBotGoalDirectoryHtml(lineFilter = '', ownerBotId = '') {
         </span>
         <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt bgt-dir-completed-cnt">${completedAll.length}</span></span>
       </button>
-      ${isOpen ? `<div class="bgt-dir-list is-completed-list" data-bot-key="goals-completed-list">${completedAll.map(g => renderCard(g, { compactDone: true })).join('')}</div>` : ''}
+      ${isOpen ? `<div class="bgt-dir-list is-completed-list" data-bot-key="goals-completed-list">${completedAll.map(renderCard).join('')}</div>` : ''}
     </section>`;
   }
 
@@ -2786,11 +2761,35 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     return true;
   }
 
-  if (cmd === 'botgoalact') {
+  if (cmd === 'botgoalact' || cmd === 'botgoaldeleteconfirm') {
+    const confirming = cmd === 'botgoaldeleteconfirm';
     const gid = String(key || botGoalsState.activeGoalId || '').trim();
-    const act = String(el?.dataset?.act || '').trim();
+    const act = confirming ? 'delete' : String(el?.dataset?.act || '').trim();
     const g = _bgtGetGoal(gid);
     if (!g || !act) return true;
+    if (act === 'delete') {
+      const {lang} = VeecoCanvas;
+      if (!key || !Number.isInteger(g.revision)) return true;
+      if (!confirming) {
+        const kind = g.scope==='org' ? lang('删除团队专项？','Delete team goal?') : lang('删除个人专项？','Delete personal goal?');
+        show(kind,
+          `<strong class="bgt-delete-title">${_bgtEsc(g.title)}</strong>
+          <div class="bgt-delete-note">${g.weekly ? lang('专项和打卡记录将被永久删除。','The goal and check-ins will be permanently deleted.')
+            : lang('方案、专项讨论和试跑记录将被永久删除。','The plan, discussion and trial records will be permanently deleted.')}</div>
+          ${!g.weekly?`<div class="bgt-delete-note">${lang('已创建的任务将保留为独立任务，运行中的任务不会停止。','Created tasks stay independent. Running tasks will continue.')}</div>`:''}
+          <div class="modal-actions">
+            <button type="button" class="btn-ghost" data-close-modal="1" autofocus>${lang('取消','Cancel')}</button>
+            <button type="button" class="btn-danger" data-cmd="botgoaldeleteconfirm" data-key="${_bgtEsc(gid)}" data-revision="${Number(g.revision)}">${lang('确认删除','Delete goal')}</button>
+          </div>`, {compact:true});
+        return true;
+      }
+      if (!el?.closest('#modal[open]') || el.dataset.key !== gid) return true;
+      if (Number(el.dataset.revision) !== g.revision) {
+        close();
+        toast(lang('专项已更新，请重新核对后删除。','Goal updated. Review it before deleting.'));
+        return true;
+      }
+    }
     if (act === 'finalize' && botGoalsState.finalizingGoalId === gid) return true;
     botGoalsState.moreMenuOpen = false;
     if (act === 'finalize') {
@@ -2800,11 +2799,28 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
     try {
       const res = await api('/api/goal/action', { id: gid, action: act, revision: g.revision });
       if (res?.goal) _bgtStoreGoal(res.goal);
+      if (act === 'delete') {
+        if (res?.deleted !== gid) throw Error(VeecoCanvas.lang('未确认删除结果，请刷新核对','Refresh to check deletion'));
+        if (el.isConnected && el.closest('#modal[open]')) close();
+        delete botGoalsState.detailById[gid];
+        botGoalsState.pmRetries.delete(gid);
+        data.goals = data.goals.filter(item => item.id !== gid);
+        const scope = 'bot:goal:' + gid;
+        clearAgentScopeDraft(scope);
+        clearComposerAttachments('agent', scope);
+        clearComposerCtxItems('agent', scope);
+        try { localStorage.removeItem('goal.chains.v1.'+gid); } catch {}
+      }
       if (act === 'archive' || act === 'delete') {
         if (typeof botState !== 'undefined' && botState.rightMode === 'goal' && botGoalsState.activeGoalId === gid) {
           botState.rightMode = 'chat';
           botState.tab = 'goals';
         }
+      }
+      if (act === 'delete' && botGoalsState.activeGoalId === gid) {
+        botGoalsState.activeGoalId = '';
+        botGoalsState.selectedNodeId = '';
+        botGoalsState.pmDraft = '';
       }
       if (act === 'finalize' || act === 'complete' || act === 'reactivate' || act === 'archive' || act === 'delete') {
         if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
@@ -2817,10 +2833,12 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
         complete: '已验收达成，已移入「已达成」并归档关联待验收',
         reactivate: '已恢复为推进中专项',
         archive: '已归档专项',
+        delete: VeecoCanvas.lang('已删除专项','Goal deleted'),
       };
       if (typeof toast === 'function') toast(labels[act] || '已更新');
       if (typeof render === 'function') render();
     } catch (err) {
+      if (confirming && el.isConnected && el.closest('#modal[open]')) close();
       if (typeof toast === 'function') toast(err?.message || '专项操作失败');
     } finally {
       if (act === 'finalize') {
