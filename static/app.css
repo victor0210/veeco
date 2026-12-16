@@ -51171,17 +51171,29 @@ dialog#modal:has(.task-progress) .feedback:empty,
 #bgtRpFeedView .bgt-live-summary .a2ui-metric-val{font-size:16px}
 #bgtRpFeedView .bgt-live-summary .a2ui-card{margin-bottom:0}
 .bgt-dir-empty .gc-new,.gc-new{width:100%;justify-content:center;margin:5px 0 10px}
-.bgt-modal-backdrop.gc-create{background:var(--bg-canvas);padding:18px;overflow:auto;display:flex;align-items:safe center;justify-content:center}
-.gc-create-body{width:min(510px,100%);font-size:13px;color:var(--ink);padding:10px 0 20px;line-height:1.65}
-.gc-create-body h2{font-size:28px;letter-spacing:-.7px;font-weight:650;margin:8px 0 3px}
-.gc-create-body .gc-actions,.gc-create-body p{color:var(--ink-3);font-size:13px;margin:0 0 15px}
-.gc-create-body label{display:block;font-size:13px;font-weight:550;margin:12px 0 6px}
-.gc-create-body .bgt-textarea{font-size:14px;min-height:92px;line-height:1.55;padding:12px}
-.gc-create-body .bgt-btn-text{background:var(--bg-subtle);border:1px solid var(--border);margin:7px 0;border-radius:8px;padding:6px 10px}
-.gc-create-body .gc-plan-note{border:1px solid var(--border-strong);border-radius:10px;padding:10px 13px;margin:18px 0 12px}
-.gc-create-body .gc-plan-note p{font-size:12px;margin:3px 0 0}
-.gc-create-body .gc-submit{width:100%;height:39px;justify-content:center;margin:6px 0}
-.gc-create-body .gc-submit+p{font-size:11.5px;margin:6px 0}
+.gc-start.bot-v4-main{min-width:0;display:flex;align-items:center;justify-content:center;overflow:auto;padding:32px 22px;background:var(--bg-canvas)}
+.gc-chat{width:min(100%,720px);margin:auto;padding-bottom:clamp(0px,8vh,110px);text-align:center}
+.gc-chat-avatar,.gc-chat-avatar img{display:block;width:54px;height:54px;border-radius:15px;margin:0 auto}
+.gc-chat h2{color:var(--ink);font-size:clamp(22px,2.15vw,32px);letter-spacing:-.6px;line-height:1.45;margin:15px 0 26px;font-weight:560}
+.gc-chat .bot-v4-composer-dock{position:relative;inset:auto;padding:0;margin:0 auto;width:100%;border:0;background:none;text-align:left}
+.gc-chat .composer-inner,.gc-chat .composer-shell{width:100%;max-width:none;min-width:0;margin:0;padding:0}
+.gc-chat .bot-pill-box{width:100%;margin:0}
+.gc-chat .bot-pill-box #agentInput{font-size:16px;min-height:66px;max-height:32vh;line-height:1.65}
+.gc-chat .composer-meta{min-width:0;flex-wrap:wrap}
+.gc-chat #agentSend .icon-sm{width:20px;height:20px;transform:rotate(-90deg);fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.gc-chat-project{min-width:0;max-width:min(200px,36vw)}
+.gc-chat-project .ap-picker-trigger{max-width:100%;font-size:13px}
+.gc-chat-project .ap-picker-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc-chat-wait{margin:12px auto;color:var(--ink-3);font-size:13px}
+.gc-start-mobile{display:none}
+@media(max-width:760px){
+  .gc-start.bot-v4-main{padding:14px 16px;align-items:stretch}
+  .gc-chat{padding:18px 0}
+  .gc-start-mobile{display:flex;justify-content:flex-start}
+  .gc-chat h2{margin:12px 0 20px}
+  .gc-chat-project{max-width:43vw}
+  .gc-chat .bot-pill-box #agentInput{max-height:27dvh}
+}
 .gc-shell{position:relative}
 .gc-ico{height:16px;width:16px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.65;fill:none;flex:none}
 .gc-name{display:flex;gap:7px;align-items:center;font-weight:600}
@@ -51201,8 +51213,6 @@ dialog#modal:has(.task-progress) .feedback:empty,
 .gc-foot .bgt-btn-subtle{min-height:22px;border:0;background:none}
 @media(max-width:760px){
  .gc-tools{top:82px;left:6px}
- .gc-create-body h2{font-size:23px}
- .gc-create-body .bgt-textarea{font-size:16px}
  .gc-mobile .bgt-btn-subtle,.gc-mobile .bgt-btn-primary{min-height:30px;padding:4px 8px;font-size:11.5px}
 }
 

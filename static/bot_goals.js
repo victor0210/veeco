@@ -2087,6 +2087,12 @@ function syncBotGoalsDom(scope) {
     createLineEl.addEventListener('change', () => {
       const prevLine = botGoalsState.createDraft.line;
       _bgtSyncCreateModalDraftFromDom();
+      if (botGoalsState.createDraft.canvas) {
+        if(botGoalsState.createLoading){botGoalsState.createDraft.line=prevLine;return;}
+        render({afterInteraction:true});
+        document.getElementById('agentInput')?.focus();
+        return;
+      }
       const prevBound = _bgtTeamContextForLine(prevLine).bound;
       const nextBound = _bgtTeamContextForLine(botGoalsState.createDraft.line).bound;
       if (prevBound !== nextBound && typeof render === 'function') render();
@@ -2190,15 +2196,76 @@ function syncBotGoalsDom(scope) {
 
 // ── Command Router (`botgoal*`) ──────────────────────────────────────────────
 
-async function handleBotGoalCommand(cmd, key, el) {
-  if (!cmd || !cmd.startsWith('botgoal')) return false;
-  if (cmd === 'botgoalexample') {
-    const sample = VeecoCanvas.lang('每周按近期付费客户的内容类型，找相似 YouTube 创作者，获取和清洗线索，建连后跟进。先小批验证，累计 10 万人停止。外发由我核准。','Each week use recent paying customer content to find similar YouTube creators. Verify, deduplicate, contact and follow up. Pilot a small batch first. Stop at 100,000 connections. I must approve outreach.');
-    botGoalsState.createDraft.intent = sample;
-    const input = document.getElementById('bgtCreateIntentInput');
-    if(input){input.value=sample;input.focus();}
-    return true;
+// Keep the unsent first turn separate from ordinary chats and from other projects.
+function _bgtStartScope(lineId) {
+  return 'bot:goal-start:'+_bgtResolveCurrentOwnerBotId()+':'+lineId;
+}
+
+async function startGoalConversation(form) {
+  if (botGoalsState.createLoading || botGoalsState.pmBusy || !botGoalsState.createModalOpen) return;
+  const draft = botGoalsState.createDraft;
+  const input = form.querySelector('#agentInput');
+  const scope = input?.dataset.draftScope;
+  const lineId = form.dataset.goalLine;
+  if (!draft.canvas || !lineId || lineId !== draft.line || scope !== _bgtStartScope(lineId)) return;
+  const bucket = getComposerAttBucket('agent',scope);
+  if (bucket.uploading) return;
+  const images = bucket.items.slice();
+  const text = appendComposerCtxToText(input.value,'agent',scope).trim();
+  if (!text && !images.length) { input.focus(); return; }
+  if (images.length>3 || images.some(a=>!a.id || !isImageAttachment(a))) {
+    toast(VeecoCanvas.lang('每次最多发送 3 张图片','Send up to three images at a time')); return;
   }
+  if (images.length && bucket.line && bucket.line !== lineId) {
+    toast(VeecoCanvas.lang('图片所属项目已变更，请重新添加','Add these images again in the selected project')); return;
+  }
+  if (Array.from(text).length>2000) {
+    toast(VeecoCanvas.lang('首条消息请控制在 2000 字以内','Keep the first message under 2,000 characters')); return;
+  }
+  const owner = _bgtResolveCurrentOwnerBotId();
+  const signature = JSON.stringify([scope,text,images.map(a=>a.id)]);
+  if (draft.launch?.signature !== signature) draft.launch={signature,id:_bgtReqId()};
+  const exec = resolveBotComposerExec(scope).turn;
+  botGoalsState.createLoading=true;
+  form.inert=true;
+  form.setAttribute('aria-busy','true');
+  try {
+    const res=await api('/api/goal/launch',{
+      line:lineId, scope:'personal', mode:'planning', canvas:true, owner_bot_id:owner,
+      brief:text||VeecoCanvas.lang('流程图草稿','Diagram draft'), request_id:draft.launch.id,
+      milestones:[], phases:[], criteria:[],
+    });
+    if (!res?.id || res.goal?.line!==lineId || res.goal.weekly) throw new Error(VeecoCanvas.lang('请重新发送','Please retry'));
+    _bgtStoreGoal(res.goal);
+    if (botGoalsState.createDraft!==draft || owner!==_bgtResolveCurrentOwnerBotId() || !botGoalsState.createModalOpen) return;
+    const target='bot:goal:'+res.id;
+    if (exec) setBotConversationExec('goal:'+res.id,exec);
+    saveAgentScopeDraft(target,text);
+    for (const att of images) addComposerAttachment('agent',att,target,lineId);
+    clearAgentScopeDraft(scope);
+    clearComposerAttachments('agent',scope);
+    clearComposerCtxItems('agent',scope);
+    input.value='';
+    botGoalsState.createModalOpen=false;
+    botGoalsState.createDraft={intent:'',line:lineId,scope:'personal',due:''};
+    botGoalsState.inlineProposal=null;
+    botGoalsState.createLoading=false;
+    openBotGoalTree(res.id);
+    // Use the regular Goal PM send, including its attachment retry and draft recovery.
+    await handleBotGoalCommand('botgoalpmsend',res.id,null,true);
+    if (typeof loadBotWorkspace==='function') await loadBotWorkspace(true,{activeOnly:true});
+  } catch (err) {
+    toast(err?.message||VeecoCanvas.lang('发送失败，请重试','Could not send. Please retry.'));
+  } finally {
+    botGoalsState.createLoading=false;
+    form.inert=false;
+    form.removeAttribute('aria-busy');
+    render();
+  }
+}
+
+async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
+  if (!cmd || !cmd.startsWith('botgoal')) return false;
   if (cmd === 'botgoalrepeat') return GoalReporting.repeat(key,el);
   if (cmd === 'botgoalreport') return GoalReporting.report(key);
   if (cmd === 'botgoalmeasure') {
@@ -2582,6 +2649,7 @@ async function handleBotGoalCommand(cmd, key, el) {
     const signature = JSON.stringify([text,ids]);
     const retry = botGoalsState.pmRetries.get(gid);
     const requestId = retry?.signature === signature ? retry.requestId : _bgtReqId();
+    const first = firstTurn || (retry?.signature === signature && retry.first);
     let delivered = false;
     const context = getComposerCtxItems('agent',scope).slice();
     botGoalsState.pmBusy = true;
@@ -2605,6 +2673,7 @@ async function handleBotGoalCommand(cmd, key, el) {
     try {
       const res = await api('/api/goal/pm-chat', {
         goal_id: gid,
+        ...(first ? {action:'draft_plan'} : {}),
         text, attachment_ids: ids, locale: globalThis.ApliotI18n?.getLocale(),
         ...(VeecoCanvas.viewing(g) ? {focus_id: VeecoCanvas.state(g).task || VeecoCanvas.state(g).focus, focus_kind: VeecoCanvas.state(g).task ? 'task' : 'group'} : botGoalsState.selectedNodeId&&wasNode ? {focus_id:botGoalsState.selectedNodeId,focus_kind:'task'} : {}),
         revision: g?.revision,
@@ -2625,7 +2694,7 @@ async function handleBotGoalCommand(cmd, key, el) {
         toast(VeecoCanvas.lang('已发送，刷新专项失败','Message sent. Could not refresh the goal.'));
         return true;
       }
-      if (ids.length) botGoalsState.pmRetries.set(gid,{signature,requestId});
+      if (ids.length || first) botGoalsState.pmRetries.set(gid,{signature,requestId,first});
       const restored = [draft,loadAgentScopeDraft(scope)].filter(Boolean).join('\n');
       saveAgentScopeDraft(scope,restored);
       for (const att of attachments) addComposerAttachment('agent',att,scope,g.line);
@@ -2821,11 +2890,12 @@ async function handleBotGoalCommand(cmd, key, el) {
     };
     botGoalsState.createModalOpen = true;
     if (typeof render === 'function') render();
-    setTimeout(() => document.getElementById('bgtCreateIntentInput')?.focus(), 20);
+    setTimeout(() => document.getElementById(cmd==='botgoalcanvascreate'?'agentInput':'bgtCreateIntentInput')?.focus(), 20);
     return true;
   }
 
   if (cmd === 'botgoalclosecreate') {
+    if(botGoalsState.createLoading)return true;
     botGoalsState.createModalOpen = false;
     botGoalsState.createLoading = false;
     if (typeof render === 'function') render();
@@ -2850,9 +2920,7 @@ async function handleBotGoalCommand(cmd, key, el) {
     const intentEl = document.getElementById('bgtCreateIntentInput');
     const dueEl = document.getElementById('bgtCreateDueInput');
     const lineEl = document.getElementById('bgtCreateLinePicker');
-    const blank = cmd === 'botgoalnewcanvas' && el?.dataset?.blank === '1';
-    const intent = String(intentEl ? intentEl.value : botGoalsState.createDraft.intent || '').trim() ||
-      (blank ? VeecoCanvas.lang('流程图草稿','Workflow draft') : '');
+    const intent = String(intentEl ? intentEl.value : botGoalsState.createDraft.intent || '').trim();
     const targetLine = String(lineEl ? lineEl.value : botGoalsState.createDraft.line || 'personal').trim() || 'personal';
     const due = String(dueEl ? dueEl.value : botGoalsState.createDraft.due || '').trim();
     const scope = cmd === 'botgoalnewcanvas' ? 'personal' : botGoalsState.createDraft.scope || (targetLine === 'personal' ? 'personal' : 'org');
@@ -2894,8 +2962,7 @@ async function handleBotGoalCommand(cmd, key, el) {
         await openBotGoalTree(res.id, { rpTab: 'feed' });
         if (canvas && res.goal?.canvas) {
           if (botGoalsState.activeGoalId === res.id) {
-            if (blank) document.getElementById('agentInput')?.focus();
-            else await handleBotGoalCommand('botgoaldraftplan', res.id);
+            await handleBotGoalCommand('botgoaldraftplan', res.id);
           }
           return true;
         }

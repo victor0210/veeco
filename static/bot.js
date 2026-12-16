@@ -5000,6 +5000,9 @@ function botReloadView() {
   const route = {activeBotId, rightMode, tab, sub, line, rightScope, rightPanelOpen, mobileRailOpen,
     selectedTaskId, selectedMatterId, selectedNodeId, dagComposerTarget};
   if (rightMode === 'goal') route.goal = goalReloadView();
+  if (botGoalsState.createModalOpen && botGoalsState.createDraft.canvas && !botGoalsState.createLoading) {
+    route.startGoalLine=botGoalsState.createDraft.line;
+  }
   return route;
 }
 
@@ -5014,6 +5017,10 @@ async function restoreBotReloadView(route) {
   if (typeof route.sub === 'string') botState.sub = route.sub;
   if (typeof route.rightPanelOpen === 'boolean') botState.rightPanelOpen = route.rightPanelOpen;
   botState.mobileRailOpen = route.mobileRailOpen === true;
+  if (route.startGoalLine && _botValidLineId(route.startGoalLine)) {
+    botGoalsState.createDraft={canvas:true,intent:'',scope:'personal',line:route.startGoalLine,due:''};
+    botGoalsState.createModalOpen=true;
+  }
   if (route.rightMode === 'goal' && route.goal) {
     await restoreGoalReloadView(route.goal);
   } else if (route.rightMode === 'task') {
@@ -5035,7 +5042,7 @@ async function restoreBotReloadView(route) {
 
 function _botComposerUploadLine() {
   const goal = document.getElementById('agentForm')?.dataset;
-  if (goal?.goalId) return goal.goalLine;
+  if (goal?.goalId || goal?.goalStart) return goal.goalLine;
   const task = botState.rightMode === 'chat' && botState.followupTaskId
     ? _botResolveFollowupTargetTask() : null;
   const isMatterView = botState.rightMode !== 'chat' && botState.rightMode !== 'rules' && botState.rightMode !== 'overview';
@@ -9303,6 +9310,10 @@ function botView() {
   }
   const isMob = typeof isMobileViewport === 'function' && isMobileViewport();
   const groupRailHtml = '';
+  // Creation owns the sole composer; never mount a second chat beneath it.
+  if (typeof botGoalsState !== 'undefined' && botGoalsState.createModalOpen && botGoalsState.createDraft.canvas) {
+    return `<div class="bot-workspace bot-v4-shell is-bot-group-layout" data-bot-v4="1">${renderBotGoalModalsHtml()}</div>`;
+  }
   const isGoalMode = botState.rightMode === 'goal' && typeof renderBotGoalCenterHtml === 'function';
   const rightPanelHtml = (isGoalMode && typeof renderBotGoalRightPanelHtml === 'function')
     ? renderBotGoalRightPanelHtml()

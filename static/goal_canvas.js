@@ -64,23 +64,28 @@ const VeecoCanvas = (() => {
     pin:'M5 10L10 7V3H14V7L19 10V13H5ZM12 13V21'
   };
   function create(d, picker) {
-    const locked=botGoalsState.createLoading?'disabled':'';
-    return `<div class="bgt-modal-backdrop gc-create" data-bgt-backdrop="create">
-      <div class="gc-create-body" role="dialog" aria-modal="true" aria-labelledby="gc-create-title">
-        <div class="gc-actions">${glyph(glyphs.person)} ${lang('个人专项　/　Vixi','Personal goal　/　Canvas')}
-          <span class="gc-flex"></span>${native('botgoalclosecreate','×','','','bgt-icon-close')}</div>
-        <h2 id="gc-create-title">${lang('这次，想让 Vixi 做什么？','What do you want to achieve?')}</h2>
-        <p>${lang('说出目标，Vixi 会建议业务流程、试跑方法、进度口径和停止条件。','Describe outcomes, progress metrics and cadence. Vixi drafts the tasks and handoffs.')}</p>
-        <label for="bgtCreateIntentInput">${lang('专项目标与验收标准','Goal and success criteria')}</label>
-        <textarea id="bgtCreateIntentInput" maxlength="2000" class="bgt-textarea" rows="4" placeholder="${lang('写下目标、判断标准和不允许做的事…','Describe the outcome, evidence and limits…')}">${h(d.intent||'')}</textarea>
-        ${native('botgoalexample',lang('填入 Outreach 示例','Use Outreach example'),'','','bgt-btn-text')}
-        <label>${lang('所属工作线','Project')}</label>${picker}
-        <div class="gc-plan-note"><b>${lang('先讨论，再确认启动','Discuss, then confirm')}</b>
-        <p>${lang('已列入方案的独立分支可以并行，按具体任务交接。本轮完成后由你验收，可继续追加批次。','Independent branches queue together. Review deliveries or propose another batch.')}</p></div>
-        ${native('botgoalnewcanvas',locked?lang('正在立项…','Creating…'):lang('让 Vixi 拟方案','Create draft and discuss'),'',locked,'bgt-btn-primary gc-submit')}
-        ${native('botgoalnewcanvas',lang('创建空白草稿，直接聊天发图','Start blank and send a diagram'),'',locked+' data-blank="1"','bgt-btn-subtle gc-submit')}
-        <p>${lang('会使用当前配置的模型生成草稿。确认启动前不会派工。','Uses the configured model to plan. No work starts before confirmation.')}</p>
-      </div></div>`;
+    const bot=_getActiveBotMember();
+    const key=_bgtStartScope(d.line);
+    const close=lang('返回','Back');
+    const back=native('botgoalclosecreate',close,'',botGoalsState.createLoading?'disabled':'','bgt-head-back');
+    if(typeof _applyBotDesktopTitlebar==='function'){
+      _applyBotDesktopTitlebar({title:lang('新专项','New goal'),customCrumbHtml:back+'<span class="bgt-head-title">'+lang('新专项','New goal')+'</span>',actions:''});
+    }
+    const form=renderStandardAgentComposerHtml({
+      isBot:true, variant:'pill', composerMode:'goal', goalStart:true, targetLine:d.line,
+      draftScope:key, botExecKey:key, sending:botGoalsState.createLoading||botGoalsState.pmBusy,
+      inlineFocusChipHtml:`<div class="gc-chat-project">${picker}</div>`,
+      inputPlaceholder:lang('跟 Vixi 说说目标，或直接粘贴流程图…','Describe your goal or paste a diagram…'),
+    });
+    return `<main class="bot-v4-main gc-start" data-bot-key="goal-start">
+      <div class="gc-start-mobile">${back}</div>
+      <section class="gc-chat" data-bot-key="${h(key)}" aria-labelledby="gc-greeting">
+        ${_renderBotMascot(bot?.shape,bot?.color,'gc-chat-avatar',bot?.is_master)}
+        <h2 id="gc-greeting">${lang('这次，想一起做成什么？','What should we work on?')}</h2>
+        <div class="bot-v4-composer-dock"><div class="composer-inner">${form}</div></div>
+        ${botGoalsState.createLoading?`<div class="gc-chat-wait" role="status">${lang('正在创建专项…','Creating your goal…')}</div>`:''}
+      </section>
+    </main>`;
   }
   function localEditor(g,s,all){
     const group=all.get(s.editGroup);
@@ -107,7 +112,9 @@ const VeecoCanvas = (() => {
       const item=group.tasks.find(t=>t.id===key);
       if(item)s.edit={id:item.id,title:item.title,body:item.body||'',revision:g.revision};
       render();
-      requestAnimationFrame(()=>document.getElementById('gcEditTitle')?.focus());
+      // Do not steal focus from the body if the user has already moved on.
+      const title=document.getElementById('gcEditTitle');
+      if(title)title.focus({preventScroll:true});
       return;
     }
     if(act==='cancelEdit'){s.edit=null;s.editGroup='';render();return;}

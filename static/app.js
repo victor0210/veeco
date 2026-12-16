@@ -8851,7 +8851,7 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
     if(isMobPlus){
       items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="mpickmedia" data-key="camera">${ICONS.camera}<span>拍照与录像</span></button>`);
     }
-    const goalComposer=Boolean(triggerEl?.closest?.('form[data-goal-id]'));
+    const goalComposer=Boolean(triggerEl?.closest?.('form[data-goal-id],form[data-goal-start]'));
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:files">${ICONS.paperclip}<span>${goalComposer?VeecoCanvas.lang('上传图片','Upload images'):isMobPlus?'相册与文件':'上传图片或文件'}</span>${isMobPlus?'':'<em class="ap-ctx-item-badge">⌘U</em>'}</button>`);
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:mentions">${ICONS.atSign}<span>引用知识库</span><em class="ap-ctx-item-badge">@</em></button>`);
     items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="agent:actions">${ICONS.slashBox}<span>快捷指令</span><em class="ap-ctx-item-badge">/</em></button>`);
@@ -14569,6 +14569,10 @@ document.addEventListener('submit',async e=>{
     const agentCtx=typeof getComposerCtxItems==='function'?getComposerCtxItems('agent',agentScopeKey):[];
     const rawMsg=String(f.elements.message?.value||'').trim();
     if(!rawMsg&&!agentAtts.length&&!agentCtx.length){document.getElementById('agentInput')?.focus();return;}
+    if(f.dataset.goalStart){
+      await startGoalConversation(f);
+      return;
+    }
     if(f.dataset.goalId){
       await handleBotGoalCommand('botgoalpmsend',f.dataset.goalId,f);
       return;

@@ -645,7 +645,7 @@ def _normalize_pm_feed_list(raw_items) -> list[dict]:
             "kind": kind,
             "time_label": str(it.get("time_label") or "").strip()[:40],
             **({"surfaces": _pm_surfaces(it["surfaces"])} if role == "vixi" and it.get("surfaces") else {}),
-            "body": body[:1600],
+            "body": body[:2000 if role == "user" else 1600],
             **({"image_only": True} if role == "user" and it.get("image_only") else {}),
             "created": int(it.get("created") or 0),
         })
@@ -1694,7 +1694,10 @@ def launch_goal(db, data: dict) -> dict:
     scope = _normalize_scope(data.get("scope"), target_line)
     stamp = now()
     start_date = str(data.get("start_date") or datetime.fromtimestamp(stamp).strftime("%Y-%m-%d")).strip()[:20]
-    target = weekly_goals.target_for(title, scope, data.get("weekly_target"))
+    # A canvas conversation always begins as a draft, including a goal phrased
+    # like a weekly habit. Explicit check-ins use the existing creation path.
+    canvas_draft = is_planning and data.get("canvas") is True and data.get("weekly_target") in (None, "")
+    target = 0 if canvas_draft else weekly_goals.target_for(title, scope, data.get("weekly_target"))
     if target:
         if not weekly_goals.valid_date(start_date) or (due and (not weekly_goals.valid_date(due) or due < start_date)):
             raise Problem("请选择有效的目标起止日期")
@@ -4544,7 +4547,7 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
     elif action == "draft_plan" and not raw_text:
         text = "请基于当前专项描述与讨论记录，先整理出一版结构清晰的阶段、任务节点与验收标准草稿。"
     else:
-        text = field({"text": raw_text}, "text", 1200)
+        text = field({"text": raw_text}, "text", 2000 if action == "draft_plan" else 1200)
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
     spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (gid,)))
@@ -4872,7 +4875,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     time_lbl = _fmt_time_hm(stamp)
     action = str(data.get("action") or "").strip().lower()
     raw_user = str(data.get("text") or "").strip()
-    user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" else "")
+    user_display = raw_user if raw_user else ("请帮我先出一版方案草稿" if action == "draft_plan" and not data.get("attachment_ids") else "")
 
     pm_feed = _normalize_pm_feed_list(_safe_json_loads(spec.get("pm_feed_json"), []))
     attachments = turn_result.get("_attachments")
@@ -4889,7 +4892,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             "role": "user",
             "kind": "chat",
             "time_label": time_lbl,
-            "body": user_display[:1200],
+            "body": user_display[:2000 if action == "draft_plan" else 1200],
             **({"image_only": True} if attachments and not raw_user else {}),
             "created": stamp,
         })
