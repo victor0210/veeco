@@ -66,6 +66,8 @@ description: >-
 3. **验证与生效**：跑 `bash scripts/verify.sh --ci`（或与改动匹配的最小全覆盖校验并如实说明）；UI 改动核真图；需重启服务按 `VEECO-OPS-004` 自动重启。
 4. **沉淀**：有可复用踩坑/取舍时补独立工程日志；长期规范登记至 `references/project-norms.md`。交付时汇报分支、提交、实测范围；仅授权时合并/推送/发布。
 
+5. **开发手记与选题**（`VEECO-ENG-012`）：出现可复用的踩坑、反直觉结果或技术取舍时，按[开发手记](references/dev-notes.md)在排查中保留线索，收尾时自动合并素材卡并更新个人选题计划。版本收尾复看近期候选。普通改动直接跳过，用户无需逐次提醒。
+
 ## 6. 参考索引（全部位于 `references/`）
 
 - [references/goal-self-iteration.md](references/goal-self-iteration.md) — 智能调度/记忆/Goal 三角色目标自迭代闭环（`VEECO-ENG-011`）
