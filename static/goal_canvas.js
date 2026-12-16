@@ -129,6 +129,155 @@ const VeecoCanvas = (() => {
     finally{s.saving=false;render();}
   }
 
+  function openWire(g,from,to,point,inspect=false){
+    const s=state(g);
+    if(!isPlan(g)||s.saving||s.edit||s.wire)return;
+    if(from&&from===to){toast(lang('请选择另一张事项卡片','Choose another group'));return;}
+    const map=groups(g),src=map.get(from),dst=map.get(to);
+    const pairs=[];
+    if(inspect)for(const n of dst.tasks)for(const d of deps(g,n)){
+      if(d.phase_id===from)pairs.push([d.id,n.id]);
+    }
+    const pair=pairs.length===1?pairs[0]:null;
+    s.wire={from,to,point,inspect,pairs,revision:g.revision,
+      source:pair?.[0]||(!inspect&&src?.tasks.length===1?src.tasks[0].id:''),
+      target:pair?.[1]||(!inspect&&dst?.tasks.length===1?dst.tasks[0].id:''),
+      title:'',body:'',insert:false};
+    render();
+    requestAnimationFrame(()=>document.getElementById('gcNewName')?.focus());
+  }
+
+  function wireEditor(g,s,all){
+    const w=s.wire;
+    if(!w)return '';
+    const left=all.get(w.from),right=all.get(w.to);
+    const find=id=>g.nodes.find(t=>t.id===id);
+    const pick=(group,field,caption)=>{
+      if(!group)return '';
+      return `<strong>${caption} · ${h(group.name)}</strong>`+group.tasks.map(t=>
+        button(field,t.title,t.id,'gc-choose'+(t.id===w[field]?' selected':''))).join('');
+    };
+    const adding=!w.to||w.insert;
+    const ready=(!w.from||w.source)&&(!w.to||w.target);
+    const duplicate=find(w.target)?.deps?.includes(w.source);
+    const warn=duplicate&&find(w.target)?.deps?.length===1;
+    return `<div class="gc-editor gc-wire-editor" data-bot-key="gc-wire:${h(g.id)}" role="dialog" aria-label="${lang('编辑交接','Edit handoff')}">
+      <strong>${adding?(w.insert?lang('在线上插入事项','Insert step'):lang('新建事项','New group')):lang('交接关系','Handoff')}</strong>
+      ${w.inspect?w.pairs.map(([a,b],i)=>button('pair',(find(a)?.title||a)+' → '+(find(b)?.title||b),i,'gc-choose'+(a===w.source&&b===w.target?' selected':''))).join(''):
+        pick(left,'source',lang('前置','From'))+pick(right,'target',lang('下游','To'))}
+      ${adding?`<label for="gcNewName">${lang('事项及首个任务名称','Group and first task')}</label>
+        <input id="gcNewName" class="bgt-input" maxlength="80" value="${h(w.title)}">
+        <label for="gcNewBody">${lang('交付要求','Deliverables')}</label>
+        <textarea id="gcNewBody" rows="3" class="bgt-textarea" maxlength="2000">${h(w.body)}</textarea>`:''}
+      <small>${!ready?lang('请选择具体任务。','Select the tasks.'):w.inspect&&!w.insert?
+        (lang('只修改选中的交接。其余保留 ','Other links kept: ')+(w.pairs.length-1)+(warn?lang('。断开后下游将无前置。',' · Unlinking leaves no prerequisites.'):''))
+        :lang('仅更新草稿，核对启动前不会派工。','Draft only. No work starts before confirmation.')}</small>
+      <div class="gc-actions">${button('cancelWire',lang('取消','Cancel'),'','bgt-btn-text')}<span class="gc-flex"></span>
+      ${!adding&&w.inspect?button('unlink',lang('断开','Unlink'),'','bgt-btn-text is-warn',ready?'':'disabled'):''}
+      ${button(adding?'place':w.inspect?'split':'link',adding?lang('保存事项','Save step'):w.inspect?lang('插入事项','Insert step'):lang('确认连接','Connect'),'','bgt-btn-primary',ready&&!s.saving?'':'disabled')}</div>
+    </div>`;
+  }
+  async function wireAction(g,s,act,key){
+    const w=s.wire;
+    if(s.saving||!w)return;
+    if(act==='cancelWire')s.wire=null;
+    else if(act==='source'||act==='target')w[act]=key;
+    else if(act==='pair'){[w.source,w.target]=w.pairs[Number(key)];}
+    else if(act==='split'){w.insert=true;}
+    else{
+      if(w.revision!==g.revision){toast(lang('草稿已更新，请重新选择连线','Draft changed. Select the link again.'));return;}
+      if(act==='place'&&!w.title.trim()){document.getElementById('gcNewName')?.focus();return;}
+      const operation=act==='place'?(w.insert?'insert':'create'):act==='unlink'?'remove':'add';
+      s.saving=true;
+      try{
+        const res=await api('/api/goal/action',{id:g.id,revision:w.revision,action:'canvas_link',
+          operation,source:w.source,target:w.target,title:w.title.trim(),body:w.body.trim()});
+        _bgtStoreGoal(res.goal);
+        s.wire=null;s.task='';s.focus='';s.from='';s.filter='all';
+        if(res.new_group&&w.point&&!w.insert){
+          const next={x:w.point.x-109,y:w.point.y-47};
+          const prior=graphLayout(g,groups(g));
+          while([...prior.values()].some(p=>Math.abs(p.x-next.x)<236 && Math.abs(p.y-next.y)<112))next.y+=130;
+          s.pos={...s.pos,[res.new_group]:next};
+          s.auto=next.y!==w.point.y-47;savePositions(g,s);
+        }else if(w.insert){
+          const places=graphLayout(res.goal,groups(res.goal));
+          const p=places.get(res.new_group);
+          const occupied=[...places].filter(([id])=>id!==res.new_group).map(([,pt])=>pt);
+          if(p){
+            let y=p.y;
+            while(occupied.some(pt=>Math.abs(pt.x-p.x)<240&&Math.abs(pt.y-y)<110))y+=135;
+            s.pos={...s.pos,[res.new_group]:{x:p.x,y}};savePositions(g,s);
+          }
+          s.auto=true;
+        }
+        toast(lang('已更新草稿','Draft updated'));
+      }catch(err){toast(err.message);}
+      finally{s.saving=false;}
+    }
+    render();
+    if(act==='split')requestAnimationFrame(()=>document.getElementById('gcNewName')?.focus());
+  }
+  function savePositions(g,s){
+    try{localStorage.setItem('goal.layout.'+g.id,JSON.stringify(s.pos));}catch{}
+  }
+  function bindWire(view,world,g,s,pos){
+    const local=(x,y)=>{
+      const rect=view.getBoundingClientRect();
+      return {x:(x-rect.left-s.x)/s.zoom, y:(y-rect.top-s.y)/s.zoom};
+    };
+    const cancel=()=>{
+      view.gcLine?.path.remove();
+      view.gcLine=null;
+      view.classList.remove('wiring');
+      view.querySelectorAll('.drop-target').forEach(el=>el.classList.remove('drop-target'));
+      window.removeEventListener('blur',cancel);
+    };
+    view.gcCancel=cancel;
+    view.ondblclick=e=>{
+      if(e.target.closest('.gc-frame,.gc-hit,.gc-intent'))return;
+      openWire(g,'','',local(e.clientX,e.clientY));
+    };
+    view.gcStart=e=>{
+      const handle=e.target.closest('.gc-port');
+      if(!handle)return false;
+      if(s.wire||s.edit||view.gcLine)return true;
+      const id=handle.parentNode.dataset.phase,pt=pos.get(id);
+      const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+      path.setAttribute('class','gc-edge gc-preview');
+      path.setAttribute('marker-end','url(#gcArrow)');
+      world.querySelector('svg.gc-edges').append(path);
+      view.gcLine={id,path,port:handle.dataset.port,point:pt,pointer:e.pointerId,startX:e.clientX,startY:e.clientY,revision:g.revision};
+      view.setPointerCapture(e.pointerId);
+      view.classList.add('wiring');
+      window.addEventListener('blur',cancel,{once:true});
+      e.preventDefault();return true;
+    };
+    view.gcMove=e=>{
+      const line=view.gcLine;if(!line||line.pointer!==e.pointerId)return false;
+      const end=local(e.clientX,e.clientY);
+      const x=line.point.x+(line.port==='in'?0:218),y=line.point.y+47,m=(x+end.x)/2;
+      line.path.setAttribute('d',`M ${x} ${y} C ${m} ${y} ${m} ${end.y} ${end.x} ${end.y}`);
+      const dest=document.elementFromPoint(e.clientX,e.clientY)?.closest('.gc-frame');
+      world.querySelectorAll('.gc-frame').forEach(el=>el.classList.toggle('drop-target',dest===el&&el.dataset.phase!==line.id));
+      return true;
+    };
+    view.gcEnd=e=>{
+      const line=view.gcLine;if(!line||line.pointer!==e.pointerId)return false;
+      cancel();
+      if(e.type==='pointercancel'||line.revision!==_bgtGetGoal(g.id)?.revision)return true;
+      const to=document.elementFromPoint(e.clientX,e.clientY);
+      if(!view.contains(to))return true;
+      const dest=to?.closest('.gc-frame')?.dataset.phase;
+      if(Math.hypot(e.clientX-line.startX,e.clientY-line.startY)<6){
+        toast(lang('拖到另一张卡片建立依赖，拖到空白处新增下游','Drag to another card or to empty space'));return true;
+      }
+      if(line.port==='in'&&dest)openWire(g,dest,line.id);
+      else if(line.port==='out')openWire(g,line.id,dest||'',local(e.clientX,e.clientY));
+      return true;
+    };
+  }
+
   function center(g) {
     const s = state(g), all = groups(g), planning = isPlan(g);
     const back = native('botgoalback',lang('返回 Vixi','Back to Vixi'),g.id,'','bgt-head-back');
@@ -144,7 +293,8 @@ const VeecoCanvas = (() => {
         <span class="gc-name">${glyph(b.tasks.every(n=>n.owner_type==='me')?glyphs.person:b.upstream.size>1?glyphs.join:b.upstream.size?glyphs.tasks:glyphs.source)}<span>${h(b.name)}</span></span>
         <span class="gc-sub">${h(hint.title)}</span>
         <span class="gc-states">${planning ? h(lang('草稿 · '+b.tasks.length+' 项任务','Draft · '+b.tasks.length+' tasks')) : activity(g,b.tasks)}</span></button>
-        ${planning?button('edit',lang('编辑','Edit'),b.id,'gc-pencil'):''}</div>`;
+        ${planning?button('edit',lang('编辑','Edit'),b.id,'gc-pencil'):''}
+        ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下一事项或空白处','Drag to the next step or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`:''}</div>`;
     }).join('');
     const empty = `<div class="gc-intent"><strong>${h(g.title)}</strong><p>${h(g.brief || '')}</p>
       <p>${h(botGoalsState.draftingGoalId===g.id ? lang('Vixi 正在拟定事项、任务与交接关系…','Vixi is drafting the plan…') : lang('先和 Vixi 讨论，或手动添加任务。确认方案前不会派工。','Discuss the plan or add a task. Work starts only after confirmation.'))}</p>
@@ -154,9 +304,9 @@ const VeecoCanvas = (() => {
       <div class="gc-bar"><span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
       <span>${lang('事项','Groups')} ${all.size}</span>${planning?'<span>'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':activity(g,g.nodes)}
       <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${button('layout',lang('自动排列','Arrange'))}</div>
-      <div class="gc-tools">${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>
+      <div class="gc-tools">${planning?button('newGroup',lang('＋ 事项','＋ Group')):''}${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>
       <div class="gc-view" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
-      ${localEditor(g,s,all)}
+      ${localEditor(g,s,all)}${wireEditor(g,s,all)}
       <div class="gc-foot"><span>${planning ? lang('拖动事项调整布局 · 点击连线查看交接','Drag to arrange · Select a link to review handoffs') : h(g.pm_feed?.at(-1)?.time_label || '')+' · '+lang('最近更新','Last update')}</span>${button('tab',lang('看动态','Activity'),'feed')}</div></div>`;
   }
   function graphLayout(g, map) {
@@ -221,6 +371,12 @@ const VeecoCanvas = (() => {
         }finally{s.loading=false;}
       },5000);
     }
+    if(editBox && s.wire){
+      const title=editBox.querySelector('#gcNewName'),body=editBox.querySelector('#gcNewBody');
+      if(title)title.oninput=()=>{s.wire.title=title.value;};
+      if(body)body.oninput=()=>{s.wire.body=body.value;};
+      editBox.onkeydown=e=>{if(e.key==='Escape'&&!e.isComposing)wireAction(g,s,'cancelWire');};
+    }
     if(!world)return;
     const pos=graphLayout(g,map);
     const transform=()=>{
@@ -228,7 +384,7 @@ const VeecoCanvas = (() => {
       const zoomLabel=view.parentElement.querySelector('.gc-zoom');
       if(zoomLabel)zoomLabel.textContent=Math.round(s.zoom*100)+'%';
       if(editBox){
-        const p=pos.get(s.editGroup);
+        const p=pos.get(s.editGroup||s.wire?.to||s.wire?.from)||{x:0,y:0};
         if(p){
           const left=p.x*s.zoom+s.x,top=p.y*s.zoom+s.y;
           const width=editBox.offsetWidth;
@@ -294,15 +450,18 @@ const VeecoCanvas = (() => {
       const z=Math.max(.32,Math.min(2.4,s.zoom*factor));
       s.x=x-(x-s.x)*z/s.zoom;s.y=y-(y-s.y)*z/s.zoom;s.zoom=z;s.auto=false;transform();
     };
+    if(isPlan(g))bindWire(view,world,g,s,pos);
     view.gcZoom=zoom;
     view.onwheel=e=>{e.preventDefault();const box=view.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-box.left,e.clientY-box.top);};
     view.onpointerdown=e=>{
       if(e.button!==0||e.target.closest('.gc-hit,.gc-pencil'))return;
+      if(isPlan(g)&&view.gcStart(e))return;
       const card=e.target.closest('.gc-card'),id=card?.dataset.key,pt=pos.get(id);
       view.gcDrag={id,x:e.clientX,y:e.clientY,ox:pt?.x??s.x,oy:pt?.y??s.y};
       if(!card)view.setPointerCapture(e.pointerId);
     };
     view.onpointermove=e=>{
+      if(isPlan(g)&&view.gcMove(e))return;
       const d=view.gcDrag;if(!d||!e.buttons)return;
       const dx=e.clientX-d.x,dy=e.clientY-d.y;
       if(!d.moved&&Math.hypot(dx,dy)<5)return;
@@ -310,12 +469,14 @@ const VeecoCanvas = (() => {
       if(d.id){const p={x:d.ox+dx/s.zoom,y:d.oy+dy/s.zoom};pos.set(d.id,p);s.pos={...s.pos,[d.id]:p};draw();}
       else{s.x=d.ox+dx;s.y=d.oy+dy;transform();}
     };
-    view.onpointerup=view.onpointercancel=()=>{
+    view.onpointerup=view.onpointercancel=e=>{
+      if(isPlan(g)&&view.gcEnd(e))return;
       if(view.gcDrag?.moved){try{localStorage.setItem('goal.layout.'+g.id,JSON.stringify(s.pos));}catch{}}
       view.gcDrag=null;
     };
     view.onclick=e=>{
       const hit=e.target.closest('.gc-hit');
+      if(hit&&isPlan(g)){openWire(g,hit.dataset.from,hit.dataset.to,null,true);return;}
       if(hit){s.from=hit.dataset.from;scope(g,hit.dataset.to,true);}
     };
     if(!view.gcObserved){
@@ -446,7 +607,7 @@ const VeecoCanvas = (() => {
   async function command(key,el){
     const g=_bgtGetGoal(botGoalsState.activeGoalId);
     if (!g) return true;
-    if(el.dataset.act==='tree'&&state(g).edit){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
+    if(el.dataset.act==='tree'&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
     if (el.dataset.act === 'view' || el.dataset.act === 'tree') {
       const view = state(g);
       view.view = el.dataset.act === 'view';
@@ -458,6 +619,17 @@ const VeecoCanvas = (() => {
     }
     if(!g.canvas&&!viewing(g))return true;
     const s=state(g), act=el.dataset.act;
+    if(['source','target','pair','split','unlink','link','place','cancelWire'].includes(act)){
+      await wireAction(g,s,act,key);return true;
+    }
+    if(s.wire && ['check','finalize','edit','layout','newGroup'].includes(act)){
+      toast(lang('请先保存或取消当前交接','Save or cancel this link first'));return true;
+    }
+    if(act==='newGroup'){
+      const view=document.querySelector('.gc-view');
+      openWire(g,'','',{x:(view.clientWidth/2-s.x)/s.zoom,y:(view.clientHeight/2-s.y)/s.zoom});
+      return true;
+    }
     if(['edit','pickEdit','advanced','saveEdit','cancelEdit'].includes(act)){await inlineAction(g,s,act,key);return true;}
     if(s.edit&&['check','finalize','tree'].includes(act)){toast(lang('请先保存或取消画布中的编辑','Save or cancel your canvas edits first'));return true;}
     if(act==='tab'){
@@ -505,5 +677,8 @@ const VeecoCanvas = (() => {
     if(act==='discuss')document.getElementById('bgtRpGoalInput')?.focus();
     return true;
   }
+  if(typeof document!=='undefined')document.addEventListener('keydown',e=>{
+    if(e.key==='Escape')document.querySelector('.gc-view')?.gcCancel?.();
+  });
   return {center,panel,sync,state,command,lang,viewing,create};
 })();

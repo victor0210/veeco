@@ -148,3 +148,46 @@ def unverified(items):
     fields = {"id", "text", "title", "kind", "verifier", "anti_proxy"}
     return [{k: v for k, v in item.items() if k in fields} if isinstance(item, dict) else item
             for item in items]
+
+
+def change_link(nodes, phases, data):
+    """A draft-only edit. Insertion atomically replaces one task dependency with two."""
+    from .store import uid, field
+    mode = data.get("operation")
+    if mode not in ("add", "remove", "insert", "create"):
+        raise Problem("未知连线操作")
+    if any(locked(n) or not n.get("enabled", True) for n in nodes) or data.get("task_id"):
+        raise Problem("只能改动尚未启动的草稿", 409)
+    lookup = {m["id"]:m for m in nodes}
+    source, target = str(data.get("source") or ""), str(data.get("target") or "")
+    if mode != "create" or source:
+        if source not in lookup or source == target:
+            raise Problem("请选择不同的有效前置任务")
+    if mode != "create":
+        if target not in lookup:
+            raise Problem("未找到下游任务", 404)
+        deps = lookup[target]["deps"]
+        if mode == "add":
+            if source in deps:
+                raise Problem("这两个任务已有交接")
+            deps.append(source)
+        else:
+            if source not in deps:
+                raise Problem("原连线已变更", 409)
+            deps.remove(source)
+    phase = ""
+    if mode in ("insert","create"):
+        title = field(data, "title", 80)
+        phase = "p_" + uid()[:12]
+        task_id = "m_" + uid()[:12]
+        phases.append({"id":phase, "title":title, "date_range":""})
+        nodes.append({"id":task_id, "phase_id":phase, "phase_title":title, "title":title,
+                      "body":str(data.get("body") or title).strip()[:2000],
+                      "criteria":"完成交付要求并保留可核验依据", "flow":"auto",
+                      "owner_type":"agent", "owner_label":"本地 Agent", "owner_tone":"",
+                      "status":"pending", "enabled":True, "risk":"low", "task_id":"",
+                      "deps":[source] if source else []})
+        if mode == "insert":
+            deps.append(task_id)
+    check_graph(nodes)
+    return phase

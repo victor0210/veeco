@@ -196,3 +196,41 @@ class CanvasTests(unittest.TestCase):
             self.assertEqual("**literal**",items[-2]["body"])
             self.assertNotIn("surfaces",items[-2])
             self.assertEqual(["veeco.callout","veeco.metric_grid"],[c["component"] for c in items[-1]["surfaces"]])
+
+    def test_atomic_draft_links_preserve_other_inputs_and_never_dispatch(self):
+        g = self.plan([task("a"),task("b"),task("c","a","b")])
+        with self.assertRaises(Problem):
+            self.operate("canvas_link",operation="add",source="c",target="a")
+        with self.assertRaises(Problem):
+            self.operate("canvas_link",operation="remove",source="foreign",target="c")
+        self.assertEqual(1,g["revision"])
+        inserted=self.operate("canvas_link",operation="insert",source="a",target="c",title="Check evidence")
+        new=inserted["milestones"][-1]
+        self.assertFalse(inserted["tasks"])
+        self.assertEqual(["a"],new["deps"])
+        self.assertEqual({"b",new["id"]},set(inserted["milestones"][2]["deps"]))
+        with self.store.tx() as db:
+            with self.assertRaises(Problem):
+                gp.goal_action(db,dict(id=self.gid,action="canvas_link",operation="create",
+                                       revision=g["revision"],title="stale"))
+        self.operate("canvas_link",operation="remove",source="b",target="c")
+        self.operate("canvas_link",operation="add",source="b",target="c")
+        self.operate("finalize")
+        with self.assertRaises(Problem):
+            self.operate("canvas_link",operation="remove",source="b",target="c")
+
+    def test_old_tree_draft_in_canvas_preserves_latest_link_and_chat_focus(self):
+        with self.store.tx() as db:
+            detail = gp.launch_goal(db,dict(line="personal", title="Old plan",mode="planning",
+                                           milestones=[task("a"),task("b")]))["goal"]
+            request = dict(goal_id=detail["id"],focus_id="b",focus_kind="task",text="what next?")
+            ctx = gp.read_goal_pm_chat_context(db,self.store.root,request)
+            self.assertEqual(["b"],ctx["focus"])
+            with patch.object(gp,"_compute_goal_pm_chat_turn",return_value={
+                    "operation":"replace_plan","milestones":[task("a"),task("b")]}):
+                reply=gp.compute_goal_pm_chat_turn(ctx)
+            gp.goal_action(db,dict(id=detail["id"],action="canvas_link",operation="add",
+                                   source="a",target="b",revision=detail["revision"]))
+            with self.assertRaises(Problem):
+                gp.apply_goal_pm_chat_turn(db,request,reply)
+            self.assertEqual(["a"],gp.get_goal_detail(db,detail["id"])["nodes"][1]["deps"])

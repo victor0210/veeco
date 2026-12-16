@@ -165,6 +165,54 @@ def verify():
                 act('edit','web')
                 expect(p.locator('#gcEditTitle')).to_have_value('核对官方网站')
                 act('cancelEdit')
+                def drag(start, end):
+                    pc = p.locator(start).bounding_box()
+                    p.mouse.move(pc["x"]+pc["width"]/2,pc["y"]+pc["height"]/2)
+                    p.mouse.down()
+                    p.mouse.move(*end,steps=12)
+                    p.mouse.up()
+                def point(selector):
+                    b=p.locator(selector).bounding_box()
+                    return b["x"]+b["width"]/2,b["y"]+b["height"]/2
+                def old_plan():
+                    with store.read() as db:
+                        return goals_plans.get_goal_detail(db, old['id'])
+                drag('[data-phase=web] .gc-port.out',point('[data-phase=video] .gc-card'))
+                act('target','yt')
+                shot('link-preview')
+                act('link')
+                expect(p.locator('.gc-wire-editor')).to_have_count(0)
+                assert old_plan()['nodes'][1]['deps']==['site']
+                p.locator('.gc-link-label[data-from="web"][data-to="video"]').click()
+                act('unlink')
+                expect(p.locator('.gc-wire-editor')).to_have_count(0)
+                assert old_plan()['nodes'][1]['deps']==[]
+                p.locator('.gc-link-label[data-from="web"][data-to="audit"]').click()
+                act('split')
+                p.fill('#gcNewName','初步核验')
+                act('place')
+                expect(p.locator('.gc-card')).to_have_count(5)
+                assert old_plan()['nodes'][3]['deps']==[old_plan()['nodes'][-1]['id']]
+                shot('after-split')
+                view=p.locator('.gc-view').bounding_box()
+                drag('[data-phase=web] .gc-port.out',(view['x']+view['width']-100,view['y']+view['height']-100))
+                p.fill('#gcNewName','补充证据')
+                act('place')
+                expect(p.locator('.gc-card')).to_have_count(6)
+                assert old_plan()['nodes'][-1]['deps']==['site']
+                p.mouse.dblclick(view['x']+35,view['y']+view['height']-60)
+                p.fill('#gcNewName','独立事项')
+                act('place')
+                expect(p.locator('.gc-card')).to_have_count(7)
+                assert not old_plan()['tasks']
+                p.reload()
+                p.wait_for_function("() => Boolean(data?.tasks)")
+                p.evaluate("() => command('page','bot')")
+                p.wait_for_selector('.bgt-rail-tabs')
+                p.evaluate('(gid) => openBotGoalTree(gid)',old['id'])
+                expect(p.locator('#bgtTreeBoard')).to_be_visible()
+                act('view')
+                expect(p.locator('.gc-card')).to_have_count(7)
                 act('tree')
                 expect(p.locator('#bgtTreeBoard')).to_be_visible()
                 assert not errors,errors

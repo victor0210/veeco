@@ -4500,7 +4500,7 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
     focus = None
     if spec.get("canvas") and data.get("revision") is not None and data["revision"] != spec["revision"]:
         raise Problem("当前方案已更新，请刷新后重试", 409)
-    if spec.get("canvas") and data.get("focus_id"):
+    if data.get("focus_id"):
         focus_id = str(data["focus_id"])
         focus = [m["id"] for m in detail["milestones"]
                  if focus_id == (m.get("id") if data.get("focus_kind") == "task" else m.get("phase_id"))]
@@ -4533,6 +4533,13 @@ def _canvas_offline_turn(ctx_bundle):
 
 
 def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
+    result = _compute_goal_pm_chat_turn(ctx_bundle)
+    if ctx_bundle.get("goal_detail", {}).get("status") == "planning":
+        result["_draft_revision"] = ctx_bundle.get("read_revision")
+    return result
+
+
+def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     """Execute at most 1 out-of-transaction model call for co-planning, plan edits, or risk advice."""
     if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return _canvas_offline_turn(ctx_bundle)
@@ -4793,6 +4800,11 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         op = "discuss"
         reply_body = "个人画布仅支持本人操作，未发起对外催办。"
     if op == "replace_plan" and isinstance(turn_result.get("milestones"), list) and turn_result["milestones"]:
+        base_revision = turn_result.get("_draft_revision")
+        if base_revision is None and spec["status"] == "planning":
+            base_revision = data.get("revision")
+        if base_revision is not None and base_revision != spec["revision"]:
+            raise Problem("讨论期间草稿已经更新，请按最新画布重新提出修改", 409)
         if spec.get("canvas"):
             if data.get("revision") != spec["revision"] or spec["status"] in ("done", "archived"):
                 raise Problem("生成方案期间计划已更新，请刷新并重试", 409)
@@ -4919,7 +4931,7 @@ def goal_pm_chat(db, data: dict) -> dict:
 def goal_action(db, data: dict) -> dict:
     gid = str(data.get("id") or "").strip()
     action = str(data.get("action") or "").strip().lower()
-    if not gid or action not in ("checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan"):
+    if not gid or action not in ("checkin", "undo_checkin", "finalize", "pause", "resume", "complete", "reopen", "reactivate", "archive", "unarchive", "delete", "hold_phase", "resume_phase", "apply_plan", "discard_plan", "canvas_link"):
         raise Problem("未知的目标操作")
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (gid,))
     ensure_default_goal_spec(db, gid, goal_row["title"], goal_row["metric"])
@@ -4929,6 +4941,16 @@ def goal_action(db, data: dict) -> dict:
 
     stamp = now()
     cancel_ids: list[str] = []
+
+    if action == "canvas_link":
+        if spec["status"] != "planning" or spec["weekly_target"] or data.get("revision") != spec["revision"]:
+            raise Problem("请刷新并核对最新草稿后再修改连线", 409)
+        ms = _safe_json_loads(spec["milestones_json"], [])
+        phases = _safe_json_loads(spec["phases_json"], [])
+        added = goal_canvas.change_link(ms, phases, data)
+        db.execute("""UPDATE goal_specs SET milestones_json=?,phases_json=?,revision=revision+1,
+                      updated=? WHERE goal=?""", (pack(ms),pack(phases),stamp,gid))
+        return {"ok": True, "new_group": added, "goal": get_goal_detail(db, gid)}
 
     if spec.get("canvas"):
         if spec["status"] == "planning" and action not in ("finalize", "delete"):
