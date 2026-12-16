@@ -857,20 +857,40 @@ const VeecoCanvas = (() => {
       ${isPlan(g)?native('botgoaladdnodeopen',lang('＋ 添加任务','＋ Add task'),g.id):''}
     </div>`;
   }
+  function topoSort(ms){
+    const map=new Map((ms||[]).map(m=>[m.id,m])), seen=new Set(), out=[];
+    while(out.length<map.size){
+      const layer=[...map.values()].filter(m=>!seen.has(m.id)&&(m.deps||[]).every(d=>!map.has(d)||seen.has(d)));
+      if(!layer.length){out.push(...[...map.values()].filter(m=>!seen.has(m.id)));break;}
+      for(const m of layer){seen.add(m.id);out.push(m);}
+    }
+    return out;
+  }
   function review(g, change) {
     const proposal=change?g.canvas_proposal:g;
-    const ms=proposal?.milestones||[];
+    const ms=topoSort(proposal?.milestones||[]);
     const names=new Map(ms.map(n=>[n.id,n.title]));
     const title=change?lang('待采用的完整方案','Proposed plan'):lang('启动前核对','Review before starting');
     const removed=(g.milestones||[]).filter(n=>!names.has(n.id));
+    const r=!change&&g.readiness;
+    const roots=r?.roots?.length?r.roots.map(x=>x.title).join('、'):'';
+    const scaleWarn=!change&&g.scale_summary?.has_target&&!g.scale_summary.committable;
     return `<div class="bgt-rp-stream gc-review"><strong>${title}</strong>
      <p>${lang('确认后，已列出的本地任务按依赖自动排队。本人事项与委派单独确认。外发与付费不包含在本次授权中。','Confirmed local tasks queue when ready. Manual work and delegation require separate approval. This does not authorize sending or payment.')}</p>
+     ${roots?`<p><small>${lang('启动即开始：','Starts at launch: ')}${h(roots)}</small></p>`:''}
+     ${r?.structure_missing?.length?`<div class="gc-review-warn">${r.structure_missing.map(m=>{
+       const src=m.needs?.[0]||'';
+       return `<p>${h(m.title)} ${lang('怀疑缺少前置：','Missing input: ')}${h((m.need_titles||[]).join('、'))}
+         ${src?button('addDep',lang('加上依赖','Add link'),src+'|'+m.task,'bgt-btn-text'):''}
+         ${m.is_root?button('confirmRoot',lang('确认可立即开始','Start at launch'),m.task,'bgt-btn-text'):''}</p>`;
+     }).join('')}</div>`:''}
+     ${scaleWarn?`<p><small>${lang('规模含假设或未知项，仅可小步推进，不可据此承诺周期。','Scale includes assumptions/unknowns. Pilot only; do not commit to a timeline.')}</small></p>`:''}
      ${!change&&g.deferred?.length?`<div>${g.deferred.map(q=>{
         const phase=g.phases.find(p=>p.id===q.phase_id);
         return `<p>${phase?h(phase.title)+lang(' 将暂停',' will wait'):lang('先确认整体方案','Resolve before launch')} · ${h(q.question)}</p>`;
      }).join('')}</div>`:''}
      ${removed.map(n=>'<del>'+h(n.title)+'</del>').join('')}
-     ${ms.map((n,i)=>`<div><strong>${i+1}. ${h(n.title)}</strong>
+     ${ms.map((n,i)=>`<div><strong>${i+1}. ${h(n.title)}${n.cadence?.mode==='batch'?` <small>${lang('按批','Batch')}</small>`:n.cadence?.mode==='window'?` <small>${lang('每日','Daily')}</small>`:''}</strong>
        <small>${h(n.owner_label)} · ${h((proposal.phases||[]).find(p=>p.id===n.phase_id)?.title||n.phase_id)}</small>
        ${_bgtProse(n.body)}<small>${h(n.criteria)}</small>
        <small class="gr-review">${lang('进度汇报 · ','Reporting · ')}${h(GoalReporting.describe(n.progress_plan))}</small>
@@ -948,6 +968,27 @@ const VeecoCanvas = (() => {
     }
     if(el.dataset.act==='treeClear'){
       botGoalsState.rpTab='feed';render();return true;
+    }
+    if(el.dataset.act==='recheck'){GoalChat.checkEdits(g,true);return true;}
+    if(['addDep','dismissDep','confirmRoot','confirmCriterion','promoteDefault'].includes(el.dataset.act)){
+      const act=el.dataset.act;
+      const body={id:g.id,revision:g.revision};
+      if(act==='confirmCriterion'){body.action='confirm_criterion';body.criterion_id=key;}
+      else if(act==='confirmRoot'){body.action='confirm_root';body.node_id=key;}
+      else if(act==='promoteDefault'){body.action='promote_default';body.question=key;}
+      else{
+        const [src,tgt]=String(key||'').split('|');
+        body.action='resolve_structure';
+        body.operation=act==='addDep'?'add_dep':'dismiss_dep';
+        body.source=src;body.target=tgt;
+      }
+      try{
+        const res=await api('/api/goal/action',body);
+        if(res?.goal)_bgtStoreGoal(res.goal);
+        if(act==='addDep'&&res?.goal)GoalChat.checkEdits(res.goal);
+        render();
+      }catch(err){toast(err.message);await loadBotGoalDetail(g.id,{silent:true});}
+      return true;
     }
     if(el.dataset.act==='overview'){
       if(!_isBotRightPanelOpen())botGoalsState.rpTab='guide';

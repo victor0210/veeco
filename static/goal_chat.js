@@ -41,7 +41,7 @@ const GoalChat=(()=>{
       image:t('正在查看图片','is reviewing your images'),
       reply:t('正在处理你的消息','is preparing a reply'),
       dependencies:t('正在核对任务依赖','is checking task dependencies'),
-      review:t('正在模拟检查','is checking the plan'),
+      review:t('正在方案推演','is rehearsing the plan'),
       retest:t('正在复核修订后的方案','is rechecking the revised plan'),
       save:t('正在保存本轮结果','is saving this turn'),
       sync:t('正在同步最新内容','is refreshing the conversation')
@@ -288,20 +288,32 @@ const GoalChat=(()=>{
     }).join('');
     const toggle=planning?control('graph','',expanded?t('收起任务','Hide tasks'):t('查看任务','Show tasks'),
       'gchat-switch',`aria-expanded="${expanded}" data-version="${h(map.version)}"`):'';
+    const missingSet=new Set((g.readiness?.structure_missing||[]).map(x=>x.task));
+    const cycleSet=new Set((g.readiness?.structure_cycle||[]).map(x=>x.task));
+    const slotOf=new Map();
     const columns=graph.columns.map(column=>{
       const items=column.map(n=>{
         if(n.route)return `<span class="gchat-bypass" data-slot="${n.slot}"></span>`;
+        slotOf.set(n.id,n.slot);
         const node=steps.get(n.id);
         const st=node?.pending_verify?'review':node?.execution?.status||node?.status;
-        const status=st==='done'?'done':st==='running'?'running':['paused','blocked','review'].includes(st)?'attention':'waiting';
+        const hasIssue=planning&&(missingSet.has(n.id)||cycleSet.has(n.id));
+        const status=hasIssue?'attention':st==='done'?'done':st==='running'?'running':['paused','blocked','review'].includes(st)?'attention':'waiting';
         const state={done:t('已交付','Delivered'),running:t('执行中','Running'),attention:t('需关注','Attention'),waiting:t('待启动','Pending')}[status];
+        const cadMode=node?.cadence?.mode||n.task?.cadence?.mode;
+        const cadBadge=cadMode==='batch'?t(' · 按批',' · Batch'):cadMode==='window'?t(' · 每日',' · Daily'):'';
         const label=compactName(g,'tasks',n.task);
-        const body=`<span class="gchat-pin" aria-hidden="true"></span><span class="gchat-name">${h(label)}</span>`;
-        return pick(map.version,'task',n.id,body,'gchat-task is-'+status,selected.has(n.id),n.task.title+' · '+state,n.slot);
+        const body=`<span class="gchat-pin" aria-hidden="true"></span><span class="gchat-name">${h(label)}${cadBadge?`<small class="gchat-cadence">${h(cadBadge)}</small>`:''}</span>`;
+        return pick(map.version,'task',n.id,body,'gchat-task is-'+status,selected.has(n.id),n.task.title+cadBadge+' · '+state,n.slot);
       }).join('');
       return `<div class="gchat-rank">${items}</div>`;
     }).join('');
-    const paths=graph.edges.map(e=>`<path data-from="${h(e.from)}" data-to="${h(e.to)}" data-route="${e.waypoints.map(w=>w.slot).join(',')}" class="${related.has(e)?'lit':''}"/>`).join('');
+    const suggestedPaths=planning?(g.readiness?.structure_missing||[]).flatMap(item=>
+      (item.needs||[]).map(src=>{
+        const a=slotOf.get(src),b=slotOf.get(item.task);
+        return a&&b?`<path data-from="${h(src)}" data-to="${h(item.task)}" data-route="${a},${b}" class="gchat-suggested"/>`:'';
+      })).join(''):'';
+    const paths=graph.edges.map(e=>`<path data-from="${h(e.from)}" data-to="${h(e.to)}" data-route="${e.waypoints.map(w=>w.slot).join(',')}" class="${related.has(e)?'lit':''}"/>`).join('')+suggestedPaths;
     const node=q&&q.kind==='task'?find(map,'task',q.id):null;
     const current=node&&steps.get(node.id);
     const linked=node?node.deps.map(id=>names.get(id)).filter(Boolean):[];
@@ -324,7 +336,7 @@ const GoalChat=(()=>{
   }
   // Rapid direct edits share one review. Never apply a late result over a new revision.
   const checks=new Map();
-  function checkEdits(g){
+  function checkEdits(g,immediate=false){
     if(!g?.canvas||g.status!=='planning'||!g.nodes?.length)return;
     const prior=checks.get(g.id);
     if(prior)clearTimeout(prior.timer);
@@ -346,7 +358,8 @@ const GoalChat=(()=>{
           if(botGoalsState.activeGoalId===g.id&&botState.rightMode==='goal')render();
         }
       }
-    },650);
+    },immediate?0:650);
+    if(immediate)render();
   }
   async function forget(g,key){
     if(busy(g)||!g.design_notes?.some(n=>n.id===key))return;
@@ -379,33 +392,35 @@ const GoalChat=(()=>{
     if(checks.get(g.id)?.revision===g.revision)return `<p class="gchat-review" role="status">${t('正在复核改动…','Checking changes…')}</p>`;
     if(!report)return '';
     const tested=report.state==='simulated', fixed=report.corrected||[];
+    const assumptions=(g.milestones||[]).filter(n=>tested&&report.feasibility?.[n.id]?.basis==='assumed');
     const status=tested&&report.reused?
       t(`本次复核 ${report.count} 项 · 沿用 ${report.reused} 项`,`Rechecked ${report.count} · Reused ${report.reused}`):
       tested?(fixed.length?t('已调整 '+fixed.length+' 项并复检','Rechecked '+fixed.length+' changes'):
-      t('已演练 '+report.count+' 项任务','Rehearsed '+report.count+' tasks')):
+      (assumptions.length?t('流程可走通','Flow walked through'):t('已演练 '+report.count+' 项任务','Rehearsed '+report.count+' tasks'))):
       report.state==='review'?t('演练发现问题','Issue found'):t('草稿待复核','Draft needs review');
     const changed=(report.reviewed||[]).map(id=>g.nodes?.find(task=>task.id===id)?.title).filter(Boolean);
     const lines=[
       [t('本次复核','Rechecked'),changed.join(' · ')],
+      [t('牵动上游','Pulled upstream'),(report.pulled_upstreams||[]).join(' · ')],
+      [t('未复核上游','Unchecked upstream'),(report.upstream_unchecked||[]).join(' · ')],
       [t('发现的问题','Issue'),report.issue],
       ...(report.changes||[]).map(change=>[change.title,change.updated.join(' · ')]),
       [t('模拟情况','Example'),report.example],
       [t('检查结果','Finding'),report.observed],
       [t('建议','Advice'),report.advice]
     ].filter(([,text])=>text).map(([label,text])=>`<p><b>${h(label)}</b>　${h(text)}</p>`).join('');
-    const assumptions=(g.milestones||[]).filter(n=>tested&&report.feasibility?.[n.id]?.basis==='assumed');
     const resources=assumptions.map(n=>{
       const book=n.playbook||{};
       const detail=GoalJourney.action('inspect',t('详情','Details'),n.id,'bgt-btn-text');
       return `<p><b>${h(n.title)}</b>　${h(book.resource)}${detail}<br>
         ${t('验证','Check')} · ${h(book.test)}${book.stop?'　'+t('暂停','Pause')+' · '+h(book.stop):''}</p>`;
     }).join('');
-    const pending=assumptions.length?t(' · '+assumptions.length+' 项资源待验证',' · Unverified resources: '+assumptions.length):'';
+    const pending=assumptions.length?t(' · '+assumptions.length+' 项依据待验证',' · Unverified basis: '+assumptions.length):'';
     const affected=report.missing_feasibility?t(' · 执行依据不足',' · Missing feasibility evidence'):
       report.missing_evidence?t(' · 缺少验收依据',' · Missing acceptance evidence'):
       !tested&&report.affected?' · '+h(report.affected):'';
     return `<details class="gchat-original gchat-review">
-      <summary>${t('模拟检查','Simulation')} · ${h(status)}${affected}${pending}</summary>${resources}
+      <summary>${t('方案推演','Rehearsal')} · ${h(status)}${affected}${pending}</summary>${resources}
       ${lines}<p>${tested?t('仅用虚构样例检查方案，未验证真实账号或业务效果。','Synthetic only. Access and real outcomes remain unverified.'):
       t('本轮未完成全部检查，已保留草稿。未执行真实操作。','Checks are incomplete. Draft kept. No actions taken.')}</p>
     </details>`;
@@ -522,8 +537,10 @@ const GoalChat=(()=>{
     const trial=g.journey?.runs?.[0];
     if(g.status==='planning'){
       const reviewed=latest?.design_review?.state==='simulated';
+      const r=g.readiness;
+      const keepClarify=(!reviewed&&!latest?.diagram?.proposal)||(r&&(r.needs_count||r.unverified_count));
       return `<div class="gchat-next">
-        ${!reviewed&&!latest?.diagram?.proposal?control('clarify','',t('提炼待确认项','Review open decisions'),'bgt-btn-subtle'):''}
+        ${keepClarify?control('clarify','',t('提炼待确认项','Review open decisions'),'bgt-btn-subtle'):''}
         ${GoalJourney.action('full',reviewed?t('再做一次隔离演练','Rehearse again'):t('隔离试跑','Rehearse'),'','bgt-btn-text')}
         ${control('check','',t('核对并启动','Review launch'),'bgt-btn-text')}
       </div>`;
@@ -552,12 +569,63 @@ const GoalChat=(()=>{
     }
     return `<div class="gchat-dock">${_bgtComposer(g,s.quote?chip(g,s):context)}</div>`;
   }
+  function scaleLine(sum){
+    if(!sum?.has_target)return '';
+    const head=`${sum.target}${sum.unit?' '+sum.unit:''}`;
+    if(sum.status==='unit_mismatch')return `${head} · `+t('单位不一致，未核算','Unit mismatch');
+    if(sum.status==='unassessed'||!sum.steps?.length)return `${head} · `+t('规模未核算','Scale unassessed');
+    const b=sum.bottleneck;
+    const cap=b?.per_day_capacity!=null?(b.basis==='given'?`${b.per_day_capacity}/天`:t(`假设 ${b.per_day_capacity}/天`,`assumed ${b.per_day_capacity}/d`)):t('假设 ?/天','assumed ?/d');
+    const days=sum.days!=null?t(`约 ${sum.days} 天`,`~${sum.days}d`):t('周期未知','duration unknown');
+    const tail=sum.committable?'':sum.exceeds_due?t(' · 超出期限（不可承诺）',' · Exceeds due'):t(' · 含假设（不可承诺）',' · Assumed (not committable)');
+    return `${head} ← ${b?.title||''} ${cap} · ${days}${tail}`;
+  }
+  function criteriaBar(g){
+    if(g.status!=='planning')return '';
+    const cr=g.criteria||[], sum=g.scale_summary;
+    if(!cr.length&&!sum?.has_target)return '';
+    const out=cr.length?`<div class="gchat-outcome-line"><b>${t('验收','Criteria')}</b><span>${cr.map(c=>{
+      const warn=c.definition_basis==='assumed'?`<small class="gchat-tag-warn">${t('待确认','Unconfirmed')}</small>${control('confirmCriterion',c.id,t('按此口径','Accept'),'bgt-btn-text')}`:'';
+      return h(c.text)+warn;
+    }).join('；')}</span></div>`:'';
+    const sc=sum?.has_target?`<div class="gchat-outcome-line"><b>${t('规模','Scale')}</b><span>${h(scaleLine(sum))}</span></div>`:'';
+    return `<div class="gchat-criteria-bar">${out}${sc}</div>`;
+  }
+  function readinessBar(g){
+    const r=g.status==='planning'&&g.readiness;
+    if(!r||!(r.needs_count||r.decisions_count||r.unverified_count))return '';
+    const chips=[
+      r.needs_count?t(`需处理 ${r.needs_count}`,`Needs action ${r.needs_count}`):'',
+      r.decisions_count?t(`待你决定 ${r.decisions_count}`,`Decisions ${r.decisions_count}`):'',
+      r.unverified_count?t(`待验证 ${r.unverified_count}`,`Unverified ${r.unverified_count}`):''
+    ].filter(Boolean).join(' · ');
+    const rows=[];
+    if(r.stale_review)rows.push(`<p><b>${t('草稿待复核','Stale check')}</b> ${t('方案已改，需重新核对。','Plan changed.')} ${control('recheck','',t('重新核对','Recheck'),'bgt-btn-text')}</p>`);
+    for(const m of r.structure_missing||[]){
+      const src=m.needs?.[0]||'';
+      rows.push(`<p><b>${h(m.title)}</b> ${t('怀疑缺少前置：','Missing input: ')}${h((m.need_titles||[]).join('、'))}
+        ${src?control('addDep',src+'|'+m.task,t('加上依赖','Add link'),'bgt-btn-text'):''}
+        ${src?control('dismissDep',src+'|'+m.task,t('不需要','Not needed'),'bgt-btn-text'):''}
+        ${m.is_root?control('confirmRoot',m.task,t('确认可立即开始','Start at launch'),'bgt-btn-text'):''}</p>`);
+    }
+    for(const c of r.structure_cycle||[])rows.push(`<p><b>${h(c.title)}</b> ${t('存在循环依赖','Cyclic handoff')}</p>`);
+    for(const c of r.criteria_unconfirmed||[])rows.push(`<p><b>${t('验收口径待确认','Unconfirmed criterion')}</b> ${h(c.text)} ${control('confirmCriterion',c.id,t('按此口径','Accept'),'bgt-btn-text')}</p>`);
+    if(r.roots?.length)rows.push(`<p><b>${t('启动即开始','Starts at launch')}</b> ${h(r.roots.map(x=>x.title).join('、'))}</p>`);
+    if(r.scale_unverified)rows.push(`<p><b>${t('规模待核实','Unverified scale')}</b> ${t('含未实测假设或未知产能，仅可小步试点，不可承诺周期。','Assumed or unknown capacity. Pilot only.')}</p>`);
+    for(const f of r.feasibility_assumed||[]){
+      rows.push(`<p><b>${h(f.title)}</b> ${h(f.resource)} ${GoalJourney.action('inspect',t('详情','Details'),f.id,'bgt-btn-text')}</p>`);
+    }
+    for(const d of r.defaults||[]){
+      rows.push(`<p><b>${t('已按默认处理','Default applied')}</b> ${h(d.question)} · ${h(d.chosen)} ${control('promoteDefault',d.question,t('改','Change'),'bgt-btn-text')}</p>`);
+    }
+    return `<details class="gchat-original gchat-ready"><summary>${h(chips)}</summary>${rows.join('')}</details>`;
+  }
   function extras(g,report){
     const outcome=g.status==='planning'?(g.criteria||[]).map(c=>c.text).filter(Boolean):[];
     const basis=g.status==='planning'&&(g.summary||outcome.length)?`<details class="gchat-original gchat-basis">
       <summary>${t('思路与验收','Approach & criteria')}</summary>
       ${g.summary?`<p>${h(g.summary)}</p>`:''}${outcome.map(text=>`<p>${h(text)}</p>`).join('')}</details>`:'';
-    const content=basis+review(g,report)+notes(g);
+    const content=criteriaBar(g)+readinessBar(g)+basis+review(g,report)+notes(g);
     return content?`<div class="gchat-extras">${content}</div>`:'';
   }
   function feed(g,s){
