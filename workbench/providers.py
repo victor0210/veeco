@@ -4346,6 +4346,26 @@ def _openai_responses_request_from_openai(payload: dict) -> dict:
             if text.strip():
                 system_parts.append(text.strip())
             continue
+        if role == "tool":
+            call_id = str(msg.get("tool_call_id") or "").strip()
+            out_txt = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
+            input_msgs.append({"type": "function_call_output", "call_id": call_id, "output": out_txt})
+            continue
+        if role == "assistant" and isinstance(msg.get("tool_calls"), list) and msg.get("tool_calls"):
+            text = content if isinstance(content, str) else ""
+            if text.strip():
+                input_msgs.append({"role": "assistant", "content": text})
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                input_msgs.append({
+                    "type": "function_call",
+                    "call_id": str(tc.get("id") or ""),
+                    "name": str(fn.get("name") or ""),
+                    "arguments": fn.get("arguments") if isinstance(fn.get("arguments"), str) else json.dumps(fn.get("arguments") or {}, ensure_ascii=False),
+                })
+            continue
         if isinstance(content, list):
             parts_out = []
             for part in content:
@@ -4384,6 +4404,21 @@ def _openai_responses_request_from_openai(payload: dict) -> dict:
         req_obj["temperature"] = float(payload["temperature"])
     if payload.get("top_p") is not None:
         req_obj["top_p"] = float(payload["top_p"])
+    if payload.get("tools"):
+        resp_tools: list[dict] = []
+        for t in payload["tools"]:
+            if isinstance(t, dict) and isinstance(t.get("function"), dict):
+                fn = t["function"]
+                resp_tools.append({
+                    "type": "function",
+                    "name": str(fn.get("name") or ""),
+                    "description": str(fn.get("description") or ""),
+                    "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+                })
+        if resp_tools:
+            req_obj["tools"] = resp_tools
+            if payload.get("tool_choice") is not None:
+                req_obj["tool_choice"] = payload["tool_choice"]
     effort = str(payload.get("effort") or payload.get("_effort") or "").strip().lower()
     if effort and effort != "none":
         req_obj["reasoning"] = {"effort": "high" if effort in ("xhigh", "max") else effort}
@@ -4392,16 +4427,29 @@ def _openai_responses_request_from_openai(payload: dict) -> dict:
 
 def _openai_responses_to_openai(resp: dict) -> dict:
     texts: list[str] = []
-    if isinstance(resp.get("output_text"), str) and resp["output_text"].strip():
+    tool_calls: list[dict] = []
+    for item in resp.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "function_call":
+            raw_args = item.get("arguments")
+            if not isinstance(raw_args, str):
+                raw_args = json.dumps(raw_args or {}, ensure_ascii=False)
+            tool_calls.append({
+                "id": str(item.get("call_id") or item.get("id") or f"call_{len(tool_calls) + 1}"),
+                "type": "function",
+                "function": {"name": str(item.get("name") or ""), "arguments": raw_args},
+            })
+            continue
+        for part in item.get("content") or []:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                texts.append(part["text"])
+    if not texts and not tool_calls and isinstance(resp.get("output_text"), str) and resp["output_text"].strip():
         texts.append(resp["output_text"])
-    else:
-        for item in resp.get("output") or []:
-            if not isinstance(item, dict):
-                continue
-            for part in item.get("content") or []:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    texts.append(part["text"])
-    out_obj: dict = {"choices": [{"message": {"role": "assistant", "content": "\n".join(texts).strip()}}]}
+    msg_out: dict = {"role": "assistant", "content": "\n".join(texts).strip()}
+    if tool_calls:
+        msg_out["tool_calls"] = tool_calls
+    out_obj: dict = {"choices": [{"message": msg_out}]}
     if isinstance(resp.get("usage"), dict):
         u = resp["usage"]
         norm_u: dict = {
@@ -4416,9 +4464,80 @@ def _openai_responses_to_openai(resp: dict) -> dict:
     return out_obj
 
 
+def _sanitize_gemini_schema(schema) -> dict:
+    """Recursively strip OpenAI JSON Schema keywords rejected by Gemini functionDeclarations."""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    out: dict = {}
+    raw_type = schema.get("type")
+    if isinstance(raw_type, list):
+        non_null = [str(t).lower() for t in raw_type if str(t).lower() != "null"]
+        out["type"] = non_null[0] if non_null else "string"
+        if "null" in [str(t).lower() for t in raw_type]:
+            out["nullable"] = True
+    elif isinstance(raw_type, str) and raw_type.strip():
+        out["type"] = raw_type.strip().lower()
+    if isinstance(schema.get("nullable"), bool):
+        out["nullable"] = schema["nullable"]
+    if isinstance(schema.get("description"), str) and schema["description"]:
+        out["description"] = schema["description"]
+    if isinstance(schema.get("enum"), list) and schema["enum"]:
+        out["enum"] = list(schema["enum"])
+    if isinstance(schema.get("properties"), dict):
+        out["properties"] = {
+            str(k): _sanitize_gemini_schema(v)
+            for k, v in schema["properties"].items()
+            if isinstance(k, str)
+        }
+        if "type" not in out:
+            out["type"] = "object"
+    if isinstance(schema.get("required"), list):
+        out["required"] = [str(x) for x in schema["required"] if isinstance(x, str)]
+    if "items" in schema and isinstance(schema["items"], dict):
+        out["items"] = _sanitize_gemini_schema(schema["items"])
+        if "type" not in out:
+            out["type"] = "array"
+    for num_key in ("minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength"):
+        if isinstance(schema.get(num_key), (int, float)):
+            out[num_key] = schema[num_key]
+    if "type" not in out and "properties" not in out and "items" not in out and "enum" not in out:
+        out["type"] = "string"
+    return out
+
+
+def _gemini_tool_declarations(raw_tools) -> list[dict]:
+    decls: list[dict] = []
+    for tool in raw_tools or []:
+        if not isinstance(tool, dict):
+            continue
+        if tool.get("type") == "function" and isinstance(tool.get("function"), dict):
+            fn = tool["function"]
+        elif tool.get("type") == "function" and tool.get("name"):
+            fn = tool
+        elif tool.get("name") and ("parameters" in tool or "description" in tool):
+            fn = tool
+        else:
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        decl: dict = {"name": name}
+        desc = str(fn.get("description") or "").strip()
+        if desc:
+            decl["description"] = desc
+        params = fn.get("parameters")
+        if isinstance(params, dict) and (params.get("properties") or params.get("type") == "object"):
+            sanitized = _sanitize_gemini_schema(params)
+            if sanitized.get("properties") or sanitized.get("required"):
+                decl["parameters"] = sanitized
+        decls.append(decl)
+    return decls
+
+
 def _gemini_request_from_openai(payload: dict) -> dict:
     system_parts: list[dict] = []
     contents: list[dict] = []
+    call_id_to_name: dict[str, str] = {}
     for msg in payload.get("messages") or []:
         if not isinstance(msg, dict):
             continue
@@ -4429,13 +4548,82 @@ def _gemini_request_from_openai(payload: dict) -> dict:
             if text.strip():
                 system_parts.append({"text": text.strip()})
             continue
+        if role == "tool":
+            call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "").strip()
+            fn_name = str(msg.get("name") or call_id_to_name.get(call_id) or "tool").strip() or "tool"
+            if isinstance(content, str):
+                raw_txt = content
+            else:
+                raw_txt = json.dumps(content if content is not None else {}, ensure_ascii=False)
+            resp_obj: dict
+            try:
+                parsed_val = json.loads(raw_txt) if raw_txt.strip() else {}
+                resp_obj = parsed_val if isinstance(parsed_val, dict) else {"result": parsed_val}
+            except (ValueError, TypeError):
+                resp_obj = {"result": raw_txt}
+            fr_inner: dict = {"name": fn_name, "response": resp_obj}
+            if call_id:
+                fr_inner["id"] = call_id
+            fr_part = {"functionResponse": fr_inner}
+            # Gemini requires consecutive tool responses in a single user turn.
+            if contents and contents[-1].get("role") == "user" and any(
+                "functionResponse" in p for p in (contents[-1].get("parts") or [])
+            ):
+                contents[-1]["parts"].append(fr_part)
+            else:
+                contents.append({"role": "user", "parts": [fr_part]})
+            continue
+        if role == "assistant":
+            raw_parts = msg.get("_gemini_raw_parts")
+            tool_calls = msg.get("tool_calls") or []
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                tc_id = str(tc.get("id") or "").strip()
+                fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = str(fn_obj.get("name") or tc.get("name") or "").strip()
+                if tc_id and tc_name:
+                    call_id_to_name[tc_id] = tc_name
+            if isinstance(raw_parts, list) and raw_parts:
+                contents.append({"role": "model", "parts": list(raw_parts)})
+                continue
+            model_parts: list[dict] = []
+            if isinstance(content, str) and content:
+                model_parts.append({"text": content})
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
+                        model_parts.append({"text": part["text"]})
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                tc_id = str(tc.get("id") or "").strip()
+                fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = str(fn_obj.get("name") or tc.get("name") or "").strip()
+                raw_args = fn_obj.get("arguments")
+                if isinstance(raw_args, dict):
+                    args_obj = raw_args
+                elif isinstance(raw_args, str) and raw_args.strip():
+                    try:
+                        parsed_args = json.loads(raw_args)
+                        args_obj = parsed_args if isinstance(parsed_args, dict) else {"value": parsed_args}
+                    except ValueError:
+                        args_obj = {}
+                else:
+                    args_obj = {}
+                fc_inner: dict = {"name": tc_name, "args": args_obj}
+                if tc_id:
+                    fc_inner["id"] = tc_id
+                model_parts.append({"functionCall": fc_inner})
+            contents.append({"role": "model", "parts": model_parts or [{"text": ""}]})
+            continue
         if isinstance(content, list):
             gem_parts: list[dict] = []
             for part in content:
                 if not isinstance(part, dict):
                     continue
                 ptype = str(part.get("type") or "").lower()
-                if ptype == "text" and isinstance(part.get("text"), str):
+                if ptype in ("text", "input_text") and isinstance(part.get("text"), str):
                     gem_parts.append({"text": part["text"]})
                 elif ptype == "image_url":
                     img_obj = part.get("image_url")
@@ -4445,13 +4633,13 @@ def _gemini_request_from_openai(payload: dict) -> dict:
                         mime, b64 = parsed_img
                         gem_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
             contents.append({
-                "role": "model" if role == "assistant" else "user",
+                "role": "user",
                 "parts": gem_parts or [{"text": ""}],
             })
             continue
         text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         contents.append({
-            "role": "model" if role == "assistant" else "user",
+            "role": "user",
             "parts": [{"text": text or ""}],
         })
     if not contents:
@@ -4467,6 +4655,8 @@ def _gemini_request_from_openai(payload: dict) -> dict:
     effort = str(payload.get("effort") or payload.get("_effort") or "").strip().lower()
     if isinstance(raw_tb, (int, float)) and int(raw_tb) >= 256 and effort != "none":
         gen_cfg["thinkingConfig"] = {"thinkingBudget": int(raw_tb)}
+    elif isinstance(raw_tb, int) and raw_tb == 0:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif effort == "none":
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
@@ -4475,6 +4665,20 @@ def _gemini_request_from_openai(payload: dict) -> dict:
     req_obj: dict = {"contents": contents}
     if system_parts:
         req_obj["systemInstruction"] = {"parts": system_parts}
+    decls = _gemini_tool_declarations(payload.get("tools"))
+    if decls:
+        req_obj["tools"] = [{"functionDeclarations": decls}]
+        raw_tc = payload.get("tool_choice")
+        if raw_tc == "none":
+            req_obj["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+        elif raw_tc in ("required", "any"):
+            req_obj["toolConfig"] = {"functionCallingConfig": {"mode": "ANY"}}
+        elif raw_tc == "auto":
+            req_obj["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+        elif isinstance(raw_tc, dict):
+            fn_name = str(((raw_tc.get("function") or {}).get("name") if isinstance(raw_tc.get("function"), dict) else raw_tc.get("name")) or "").strip()
+            if fn_name:
+                req_obj["toolConfig"] = {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [fn_name]}}
     if gen_cfg:
         req_obj["generationConfig"] = gen_cfg
     return req_obj
@@ -4482,22 +4686,50 @@ def _gemini_request_from_openai(payload: dict) -> dict:
 
 def _gemini_response_to_openai(resp: dict) -> dict:
     texts: list[str] = []
+    tool_calls: list[dict] = []
+    raw_parts: list[dict] = []
     cands = resp.get("candidates") or []
     if cands and isinstance(cands[0], dict):
         parts = ((cands[0].get("content") or {}).get("parts") or []) if isinstance(cands[0].get("content"), dict) else []
-        for p in parts:
-            if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought"):
+        raw_parts = [dict(p) for p in parts if isinstance(p, dict)]
+        for p in raw_parts:
+            if isinstance(p.get("text"), str) and not p.get("thought"):
                 texts.append(p["text"])
-        if not texts:
-            for p in parts:
-                if isinstance(p, dict) and isinstance(p.get("text"), str):
+            fc = p.get("functionCall")
+            if isinstance(fc, dict) and fc.get("name"):
+                fc_name = str(fc["name"]).strip()
+                fc_id = str(fc.get("id") or f"call_gem_{len(tool_calls)}_{secrets.token_hex(4)}")
+                fc_args = fc.get("args")
+                args_str = fc_args if isinstance(fc_args, str) else json.dumps(fc_args or {}, ensure_ascii=False)
+                tool_calls.append({
+                    "id": fc_id,
+                    "type": "function",
+                    "function": {"name": fc_name, "arguments": args_str},
+                })
+        if not texts and not tool_calls:
+            for p in raw_parts:
+                if isinstance(p.get("text"), str):
                     texts.append(p["text"])
-    out_obj: dict = {"choices": [{"message": {"role": "assistant", "content": "\n".join(texts).strip()}}]}
+    msg_obj: dict = {"role": "assistant", "content": "\n".join(texts).strip()}
+    if tool_calls:
+        msg_obj["tool_calls"] = tool_calls
+    if raw_parts:
+        msg_obj["_gemini_raw_parts"] = raw_parts
+    out_obj: dict = {
+        "choices": [{
+            "message": msg_obj,
+            "finish_reason": "tool_calls" if tool_calls else "stop",
+        }],
+    }
     um = resp.get("usageMetadata")
     if isinstance(um, dict):
+        pt = int(um.get("promptTokenCount") or 0)
+        ct = int(um.get("candidatesTokenCount") or 0)
+        tt = int(um.get("totalTokenCount") or (pt + ct))
         u_norm: dict = {
-            "prompt_tokens": int(um.get("promptTokenCount") or 0),
-            "completion_tokens": int(um.get("candidatesTokenCount") or 0),
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": tt,
         }
         cached = int(um.get("cachedContentTokenCount") or 0)
         if cached > 0 or "cachedContentTokenCount" in um:
