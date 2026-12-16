@@ -116,10 +116,10 @@ Never omit the full title. For parallel channel tasks use their distinct channel
 For draft planning, return a short reply (one or two sentences, ideally under 80 characters
 in Chinese) focused on the key recommendation and its reason. The host displays the flow.
 Do not repeat stage/task lists, summaries of the goal, or questions in reply. Add an optional
-top-level "decisions" array ONLY when real planning choices remain. Use 1-3 independent,
-concrete questions that actually change the plan. Each must have 2-4 short options, the
+top-level "decisions" array ONLY when real planning choices remain. Usually ask just one concrete question. Group up to three only if independent
+answers are necessary now. Do not ask about equivalent implementation details. Each must have 2-4 short options, the
 recommended one FIRST, and one short reason:
-"decisions":[{"question":"Which sample size?","options":["20","50"],"reason":"20 tests the channel at lower cost."}].
+"decisions":[{"question":"Which audience first?","options":["Existing readers","New readers"],"reason":"Existing readers can give earlier feedback."}].
 Offer useful defaults rather than asking the user to design the plan. Do not bundle unrelated
 choices or repeat already resolved questions. No credentials, authorization, scheduling,
 dispatch, acceptance or sending actions in options. All choices are design preferences.

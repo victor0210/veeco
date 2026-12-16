@@ -647,6 +647,7 @@ def _normalize_pm_feed_list(raw_items) -> list[dict]:
             **({"surfaces": _pm_surfaces(it["surfaces"])} if role == "vixi" and it.get("surfaces") else {}),
             "body": body[:2000 if role == "user" else 1600],
             **({"image_only": True} if role == "user" and it.get("image_only") else {}),
+            **({"design_choice": True} if role == "user" and it.get("design_choice") is True else {}),
             "created": int(it.get("created") or 0),
         })
         if len(out) >= 40:
@@ -1171,6 +1172,7 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
         "已有目录": bool(line_ctx.get("root_path")),
         "近期目标": [g["title"] for g in (ctx_bundle.get("recent_goals") or [])[:5]],
         "用户一句话意图": ctx_bundle.get("intent") or "",
+        "用户指定期限": ctx_bundle.get("due") or "",
     }
     if team_members:
         ctx_summary["团队成员目录"] = [
@@ -1188,7 +1190,7 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
         ]
     prompt = (
         "你是 Vixi（Veeco 目标工程助手）。请把用户的目标拆解为【结果导向（Outcome-First）】的 2 层直白结构（目标 → 阶段分组 → 各自带直接依赖的任务），不要使用 OKR / KR 术语。\n"
-        f"{goal_canvas.PLAN_RULES}\n"
+        f"{goal_canvas.PLAN_RULES}{goal_journey.RULES}\n"
         "关键要求（Goal Engineering）：\n"
         "1. 领域严格匹配用户意图（商务拓展/运营/调研/写作专项绝不能套用软件开发、单测或代码审查步骤，即使上下文显示已有项目目录）。\n"
         "2. criteria 必须描述可验证的真实终态（Outcome）而非空泛过程，每条带 kind：\n"
@@ -1202,12 +1204,10 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
         "{\n"
         '  "title": "精炼目标标题（<=40字）",\n'
         '  "scope": "personal 或 org",\n'
-        '  "summary": "1-2句推进与验收策略说明",\n'
-        '  "phases": [{"id":"p1","title":"阶段 1 · 短标题","date_range":""}],\n'
-        '  "criteria": [{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"可选测试命令或路径线索","anti_proxy":"防假完成约束"}],\n'
+        '  "summary": "策略与可行性，区分已知和待验证假设",\n'
         '  "boundaries": ["不做什么/何时必须停下问用户"],\n'
         '  "questions": [{"id":"q1","question":"仅存在真实分歧时提1-2题，否则[]","options":[{"label":"推荐做法","recommended":true},{"label":"备选做法","recommended":false}]}],\n'
-        '  "milestones": [{"id":"m1","phase_id":"p1","title":"任务短标题","body":"具体交付要求","criteria":"本阶段验收标准","owner_type":"agent|external|me","owner_label":"本地 Agent 或 我 或 同事名","owner_member_id":"","owner_capability":"","deps":[],"flow":"research或build或brief","risk":"low或write或external"}]\n'
+        f"{goal_journey.PLAN_FIELDS}\n"
         "}\n"
         f"上下文：{pack(ctx_summary)}"
     )
@@ -1317,11 +1317,13 @@ def build_goal_proposal(ctx_bundle: dict) -> dict:
     ai_raw = _fast_ai_goal_proposal(ctx_bundle)
     raw = ai_raw or _heuristic_goal_proposal(ctx_bundle["intent"], ctx_bundle.get("line_ctx"))
     title = str(raw.get("title") or "").strip()[:180] or ctx_bundle["intent"].splitlines()[0][:60]
-    criteria = _normalize_criteria_list(raw.get("criteria"), "")
+    criteria = _normalize_criteria_list(goal_canvas.unverified(raw.get("criteria")), "")
     metric_preview = "\n".join(c["text"] for c in criteria if c.get("checked", True))
-    if ai_raw and all(isinstance(m, dict) for m in ai_raw.get("milestones", [])):
-        goal_canvas.check_graph(ai_raw["milestones"])
-    milestones = _normalize_milestones_list(raw.get("milestones"), title, metric_preview)
+    items = raw.get("milestones")
+    if ai_raw:
+        _check_model_plan(items, raw.get("phases"))
+        items = _planning_tasks(items)
+    milestones = _normalize_milestones_list(items, title, metric_preview)
     phases = _normalize_phases_list(raw.get("phases"), milestones)
     scope = _normalize_scope(ctx_bundle.get("scope") or raw.get("scope"), ctx_bundle["line"])
     return {
@@ -4387,25 +4389,143 @@ def _merge_plan_update_safely(
     return merged, existing_norm
 
 
+def _check_model_plan(tasks, phases):
+    """Check raw output before normalization can invent tasks or erase invalid links."""
+    if not isinstance(tasks, list) or not tasks:
+        raise Problem("未收到有效的任务列表，请重新拟稿")
+    goal_canvas.check_graph(tasks)
+    if not phases:
+        return  # Older proposals group nodes using phase_title alone.
+    if not isinstance(phases, list) or any(not isinstance(p, dict) for p in phases):
+        raise Problem("阶段列表格式异常，请重新拟稿")
+    phase_ids = {str(p.get("id") or "").strip() for p in phases}
+    if (not all(phase_ids) or len(phase_ids) != len(phases) or
+            any(str(m.get("phase_id") or "").strip() not in phase_ids for m in tasks)):
+        raise Problem("方案含未归属阶段的任务，请让 Vixi 补齐阶段与任务对应关系")
+
+
+def _planning_tasks(items, existing=()):
+    """Model plans describe work. Execution identifiers and reports come from the host."""
+    prior = {task["id"]: task for task in existing}
+    fields = {
+        "id", "title", "short_title", "phase", "phase_id", "phase_title", "phase_date",
+        "body", "detail", "criteria", "deps", "due", "due_offset_days", "flow", "risk",
+        "owner_type", "ownerGroup", "owner_label", "owner", "owner_member_id", "owner_capability",
+        "owner_tone", "ownerTone", "progress_plan", "playbook",
+    }
+    if any(not isinstance(raw, dict) for raw in items):
+        raise Problem("请为每项任务提供独立的节点说明")
+    result = [{k: v for k, v in raw.items() if k in fields} for raw in items]
+    if not prior:
+        return result
+
+    # Some engines renumber the entire plan. Reconcile only unambiguous exact titles.
+    aliases = {}
+    incoming_ids = {str(t.get("id") or "").strip() for t in result}
+    for task in result:
+        key = str(task.get("id") or "").strip()
+        if not key or key in prior:
+            continue
+        matches = [k for k, m in prior.items() if m["title"] == task.get("title")]
+        if (len(matches) == 1 and matches[0] not in incoming_ids
+                and sum(t.get("title") == task.get("title") for t in result) == 1):
+            aliases[key] = matches[0]
+    for task in result:
+        key = str(task.get("id") or "").strip()
+        if key in aliases:
+            task["id"] = aliases[key]
+        if aliases and isinstance(task.get("deps"), list):
+            task["deps"] = [aliases.get(str(d).strip(), d) for d in task["deps"]]
+        old = prior.get(aliases.get(key, key))
+        if old:
+            if not task.get("owner_type") and not task.get("ownerGroup"):
+                task["owner_type"] = old.get("owner_type", "agent")
+            if task.get("owner_type") == old.get("owner_type"):
+                for field in ("owner_label", "owner_member_id", "owner_capability", "owner_feishu_open_id"):
+                    if not task.get(field) and old.get(field):
+                        task[field] = old[field]
+            if not task.get("risk"):
+                task["risk"] = old.get("risk", "low")
+            if "deps" not in task:
+                task["deps"] = old.get("deps", [])
+            if not task.get("body") and not task.get("detail"):
+                task["body"] = old.get("body", "")
+            if task.get("title") == old.get("title"):
+                if old.get("playbook"):
+                    task["playbook"] = {**old["playbook"], **goal_journey.playbook(task.get("playbook"))}
+                if not task.get("criteria"):
+                    task["criteria"] = old.get("criteria", "")
+    return result
+
+
+def _check_preserved_gates(previous, revised):
+    """A model rewrite cannot silently delete a pending review or bypass it downstream."""
+    by_id = {n["id"]: n for n in revised}
+    gates = set()
+    for old in previous:
+        if not old.get("enabled", True) or goal_canvas.locked(old):
+            continue
+        if old.get("owner_type") not in ("me", "external") and old.get("risk") != "external":
+            continue
+        node = by_id.get(old["id"])
+        if (not node or node["owner_type"] != old["owner_type"]
+                or old.get("risk") == "external" and node["risk"] != "external"):
+            raise Problem("草稿缺少原有人工步骤或变更了执行方，请在任务详情中核对后调整。", 409)
+        if old["owner_type"] == "external" and any(
+            old.get(field, "") != node.get(field, "")
+            for field in ("owner_member_id", "owner_capability", "owner_feishu_open_id", "owner_label")
+        ):
+            raise Problem("原有委派对象发生变化，已保留原方案。请在任务详情中核对接收人。", 409)
+        gates.add(old["id"])
+    if not gates:
+        return
+
+    def upstream(graph, key):
+        seen, queue = set(), [key]
+        while queue:
+            current = queue.pop()
+            if current not in seen:
+                seen.add(current)
+                queue.extend(graph.get(current, {}).get("deps", []))
+        return seen
+
+    before = {n["id"]: n for n in previous}
+    for key in before.keys() & by_id.keys():
+        if (gates & upstream(before, key)) - upstream(by_id, key):
+            raise Problem("新草稿绕过了原有人工审核，已保留原方案。", 409)
+
+
 def _merge_criteria_safely(fresh_criteria: list[dict], incoming_raw) -> list[dict]:
-    """Merge updated criteria while preserving human/verifier evidence on unchanged criteria."""
-    incoming = _normalize_criteria_list(incoming_raw, allow_empty=True)
+    """Reuse a host verdict only for the same criterion and evidence requirements."""
+    by_id = {c["id"]: c for c in fresh_criteria}
+    proposed = goal_canvas.unverified(incoming_raw)
+    if isinstance(proposed, list):
+        for item in proposed:
+            if isinstance(item, dict) and not item.get("kind"):
+                prev = by_id.get(str(item.get("id") or ""))
+                if prev and item.get("text", item.get("title")) == prev["text"]:
+                    item["kind"] = prev["kind"]
+    incoming = _normalize_criteria_list(proposed, allow_empty=True)
     if not incoming:
         return fresh_criteria
-    by_id = {str(c.get("id") or ""): c for c in fresh_criteria if isinstance(c, dict) and c.get("id")}
-    by_text = {" ".join(str(c.get("text") or "").lower().split()): c for c in fresh_criteria if isinstance(c, dict) and c.get("text")}
-    out: list[dict] = []
     for c in incoming:
-        prev = by_id.get(str(c.get("id") or "")) or by_text.get(" ".join(str(c.get("text") or "").lower().split()))
-        if prev and prev.get("status") in ("passed", "failed") and (prev.get("evidence") or prev.get("verified_by")):
-            c["status"] = prev["status"]
-            c["evidence"] = prev.get("evidence", "")
-            c["evidence_refs"] = prev.get("evidence_refs", [])
-            c["verified_by"] = prev.get("verified_by", "")
-            c["verified_at"] = prev.get("verified_at", 0)
-            c["failure_streak"] = prev.get("failure_streak", 0)
-        out.append(c)
-    return out
+        prev = by_id.get(c["id"])
+        if not prev or c["text"] != prev.get("text") or c["kind"] != prev.get("kind"):
+            continue
+        for key in ("verifier", "anti_proxy"):
+            if not c[key]:
+                c[key] = prev.get(key, "")
+        if all(c[k] == prev.get(k, "") for k in ("verifier", "anti_proxy")):
+            c.update(prev)
+    revised = {c["id"]: c for c in incoming}
+    if len(revised) != len(incoming):
+        raise Problem("验收标准标识重复，请重新拟稿")
+    for prev in fresh_criteria:
+        if prev["kind"] == "human" and prev.get("required", True):
+            current = revised.get(prev["id"])
+            if not current or current["kind"] != "human":
+                raise Problem("新草稿缺少必要的人工验收，请保留该条件后再调整。", 409)
+    return incoming
 
 
 def _local_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
@@ -4721,18 +4841,26 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "due": detail.get("due") or "",
         "brief": detail.get("brief") or "",
         "summary": detail.get("summary") or "",
+        "metric": str(detail.get("metric") or "")[:1200],
+        "boundaries": (detail.get("boundaries") or [])[:6],
+        # Legacy answers may be preselected defaults, never authorization.
+        "design_preferences": [
+            {k: q.get(k) for k in ("question", "answer", "custom")}
+            for q in (detail.get("questions") or [])[:3] if isinstance(q, dict)
+        ],
         "phases": [{"id": p.get("id"), "title": p.get("title")} for p in (detail.get("phases") or [])],
         "milestones": [
             {
                 "id": m.get("id"),
                 "phase_id": m.get("phase_id"),
                 "title": m.get("title"),
-                "body": str(m.get("body") or "")[:240],
-                "criteria": str(m.get("criteria") or "")[:160],
+                "body": str(m.get("body") or "")[:2000],
+                "criteria": str(m.get("criteria") or "")[:600],
                 "playbook": goal_journey.playbook(m.get("playbook")),
                 "progress_plan": goal_progress.normalize(m.get("progress_plan")),
                 "owner_type": m.get("owner_type"),
                 "owner_label": m.get("owner_label"),
+                "owner_member_id": m.get("owner_member_id") or "",
                 "owner_capability": m.get("owner_capability") or "",
                 "risk": m.get("risk") or "low",
                 "status": m.get("status"),
@@ -4744,7 +4872,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
             for m in (detail.get("milestones") or [])
         ],
         "criteria": [
-            {"id": c.get("id"), "text": c.get("text"), "kind": c.get("kind"), "status": c.get("status")}
+            {k: c.get(k) for k in ("id", "text", "kind", "status", "verifier", "anti_proxy", "required", "checked")}
             for c in (detail.get("criteria") or [])
         ],
         "risk_alerts": detail.get("risk_alerts") or [],
@@ -4780,8 +4908,14 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     if ctx_bundle.get("media"):
         from . import goal_image
         return goal_image.turn(ctx_bundle, ctx_payload)
+    if detail.get("status") == "planning" and cur_plan["milestones"]:
+        ctx_payload["待检查的缺项（按需补充，不代表未通过）"] = goal_journey.design_gaps(cur_plan)
+        ctx_payload["较早的设计选择（仅供参考，用户后续更正优先）"] = [
+            e["body"][:720] for e in (detail.get("pm_feed") or [])[:-12]
+            if e.get("role") == "user" and e.get("design_choice")
+        ][-4:]
     sys_prompt = (
-        "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项工作区右侧与用户协作，帮助用户：\n"
+        "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项对话中与用户协作，帮助用户：\n"
         "A) 在立项共创期（status='planning'）先聊清楚目标、范围、取舍与分工，再配合生成或反复修改可执行的 2 层计划树（phases -> milestones）与结果验收标准（criteria）。\n"
         "B) 在执行期（status='active'/'blocked'/'review'）随时按用户意见修改后续计划（增删改节点、调依赖/责任人/排期），做好风险分析、催办草拟（绝不自动外发）与进展汇报。\n"
         "严格约束：\n"
@@ -4792,10 +4926,12 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "   - 'draft_nudge'：用户要求催办/提醒某外部协作方，在 nudge 中拟好草稿（绝不直接发送）。\n"
         "   - 'progress_brief'：用户询问当前进度、风险汇总或周报。\n"
         "3. 只输出单个 JSON 对象，禁止 markdown 代码块外废话，reply 必须是给用户看的自然语言回复（绝不含 JSON）：\n"
-        '{"operation":"discuss|replace_plan|draft_nudge|progress_brief","reply":"自然语言回复","title":"","due":"","summary":"","phases":[{"id":"p1","title":"阶段 1 · 短标题","date_range":""}],"milestones":[{"id":"m1","phase_id":"p1","title":"节点标题","body":"具体交付要求","criteria":"本节点验收标准","owner_type":"agent|external|me","owner_label":"本地 Agent 或 我 或 同事名","owner_member_id":"","owner_capability":"","deps":[],"due":"","flow":"research|build|brief|auto","risk":"low|write|external"}],"criteria":[{"id":"c1","text":"可核验终态标准","kind":"diff|command|artifact|rubric|human","verifier":"","anti_proxy":""}],"nudge":{"node_id":"","target":"","title":"","desc":"","preview_text":""}}'
+        '{"operation":"discuss|replace_plan|draft_nudge|progress_brief","reply":"自然语言回复","title":"","due":"","summary":"策略与可行性，区分已知和待验证假设",'
+        f"{goal_journey.PLAN_FIELDS},"
+        '"nudge":{"node_id":"","target":"","title":"","desc":"","preview_text":""}}'
     )
     sys_prompt += (
-        "\nreply 可使用 Markdown。阶段、步骤请用分行编号列表，段落之间留空行。"
+        "\nreply 可使用 Markdown。拟稿时直接说建议和它解决的问题，改稿时说变化及影响。不要堆术语、复述流程图或逐项盘问。"
         "在有依据且有必要时，可额外输出顶层 surfaces 数组，包含最多 3 张纯展示 A2UI 卡。"
         "component 仅允许 veeco.callout（props.title、body、tone）或 veeco.metric_grid"
         "（props.items 为 label、value、delta 的对象数组）。不使用 HTML，禁止编造状态、指标或操作按钮。"
@@ -4853,10 +4989,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     if isinstance(parsed.get("repeat_plan"),dict):
         out["repeat_plan"] = parsed["repeat_plan"]
     if op == "replace_plan":
-        goal_canvas.check_graph(raw_ms)
-        phase_ids = {str(p.get("id")) for p in (parsed.get("phases") or []) if isinstance(p, dict)}
-        if phase_ids and any(str(m.get("phase_id") or "") not in phase_ids for m in raw_ms):
-            raise Problem("方案含未归属阶段的任务，请让 Vixi 补齐阶段与任务对应关系")
+        _check_model_plan(raw_ms, parsed.get("phases"))
         out["phases"] = parsed.get("phases") if isinstance(parsed.get("phases"), list) else []
         out["milestones"] = raw_ms
         out["criteria"] = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
@@ -4920,6 +5053,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             "time_label": time_lbl,
             "body": user_display[:2000 if action == "draft_plan" else 1200],
             **({"image_only": True} if attachments and not raw_user else {}),
+            **({"design_choice": True} if action == "answer_plan" else {}),
             "created": stamp,
         })
 
@@ -4958,21 +5092,12 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         op = "discuss"
         reply_body = "个人画布仅支持本人操作，未发起对外催办。"
     if op == "replace_plan" and isinstance(turn_result.get("milestones"), list) and turn_result["milestones"]:
+        turn_result = dict(turn_result, milestones=_planning_tasks(turn_result["milestones"], fresh_milestones))
         base_revision = turn_result.get("_draft_revision")
         if base_revision is None and spec["status"] == "planning":
             base_revision = data.get("revision")
         if base_revision is not None and base_revision != spec["revision"]:
             raise Problem("讨论期间草稿已经更新，请按最新画布重新提出修改", 409)
-        if action=="answer_plan":
-            # Keep internal routing identifiers on the host when applying a business choice.
-            prior={m["id"]:m for m in fresh_milestones}
-            for proposed_node in turn_result["milestones"]:
-                old=prior.get(proposed_node.get("id"))
-                if not old:
-                    continue
-                for field_name in ("owner_member_id","owner_feishu_open_id","owner_capability","owner_label","risk"):
-                    if not proposed_node.get(field_name) and old.get(field_name):
-                        proposed_node[field_name]=old[field_name]
         if spec.get("canvas"):
             if data.get("revision") != spec["revision"] or spec["status"] in ("done", "archived"):
                 raise Problem("生成方案期间计划已更新，请刷新并重试", 409)
@@ -4982,6 +5107,7 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
                 raise Problem("请把一轮方案控制在 10 个事项以内")
             normalized = _normalize_milestones_list(incoming, allow_empty=True)
             merged_ms = goal_canvas.prepare(normalized, fresh_milestones)
+            _check_preserved_gates(fresh_milestones, merged_ms)
             proposed = _normalize_phases_list(turn_result.get("phases") or fresh_phases, merged_ms)
             if spec["status"] != "planning":
                 proposal = {"milestones": merged_ms, "phases": proposed, "base": fresh_milestones}
@@ -4996,23 +5122,25 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
                 goal_title=turn_result.get("title") or next_title,
                 tasks_by_id=tasks_by_id,
             )
+            _check_preserved_gates(fresh_milestones, merged_ms)
         if op == "replace_plan":
             if action=="answer_plan":
                 goal_chat.check_revision(fresh_milestones,merged_ms)
+            had_plan = bool(fresh_milestones)
             fresh_milestones = merged_ms
             fresh_phases = _normalize_phases_list(turn_result.get("phases") or fresh_phases, fresh_milestones)
             if turn_result.get("criteria"):
-                incoming_criteria = turn_result["criteria"]
-                if spec.get("canvas"):
-                    incoming_criteria = goal_canvas.unverified(incoming_criteria)
-                fresh_criteria = _merge_criteria_safely(fresh_criteria, incoming_criteria)
+                revised = _merge_criteria_safely(fresh_criteria, turn_result["criteria"])
+                if revised != fresh_criteria:
+                    db.execute("UPDATE goal_specs SET outcome_eval_json='{}' WHERE goal=?", (gid,))
+                fresh_criteria = revised
             if turn_result.get("title") and spec["status"] == "planning":
                 next_title = str(turn_result["title"])[:180]
             if turn_result.get("due") and re.match(r"^\d{4}-\d{2}-\d{2}$", str(turn_result["due"])):
                 next_due = str(turn_result["due"])[:20]
             if turn_result.get("summary"):
                 next_summary = str(turn_result["summary"])[:500]
-            elif spec["status"] == "planning":
+            elif spec["status"] == "planning" and not had_plan:
                 next_summary = f"已生成 {len(fresh_phases)} 阶段、{len(fresh_milestones)} 项节点草稿，微调后可确认定稿启动"
             if next_status == "review" and any(m.get("enabled", True) and m.get("status") not in ("done", "skipped") for m in fresh_milestones):
                 next_status = "active"
