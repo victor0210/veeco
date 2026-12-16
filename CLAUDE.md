@@ -1,6 +1,6 @@
 # CLAUDE.md — Veeco Contributor & Agent Guide
 
-Before reading or editing any code in this repository, **load and follow [.agents/skills/veeco-dev-skill/SKILL.md](.agents/skills/veeco-dev-skill/SKILL.md)** and [AGENTS.md](AGENTS.md).
+Before product design, requirements discussions, prototyping, design review (including work without code changes), or reading or editing code, **load and follow [.agents/skills/veeco-dev-skill/SKILL.md](.agents/skills/veeco-dev-skill/SKILL.md)** and [AGENTS.md](AGENTS.md).
 
 ## Mandatory First-Run & Workflow
 

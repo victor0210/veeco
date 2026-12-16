@@ -3,6 +3,8 @@
 > **拉取代码后所有人类开发者与 AI Agent 默认必读并自动执行**：
 > 全仓默认 Skill 已收敛为唯一总控与场景路由入口 **[.agents/skills/veeco-dev-skill/SKILL.md](.agents/skills/veeco-dev-skill/SKILL.md)**（仓内相对软链同步至 `.claude/skills/`、`.codex/skills/`、`.gemini/skills/`），按场景按需加载对应 `references/*.md` 与可选外部 Skill。
 
+> 产品设计、方案讨论与原型也默认先走 `veeco-dev-skill`，无代码改动同样适用。按[产品设计基本原则](docs/设计规范.md#产品设计基本原则)执行独立产品设计评审及用户明确只讨论时的例外。
+
 ## 1. 拉仓首次开机动作（强制）
 
 ```bash

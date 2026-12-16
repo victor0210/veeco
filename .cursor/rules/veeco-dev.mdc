@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Veeco Development Standards (`veeco-dev-skill`)
 
-1. Always read and follow `.agents/skills/veeco-dev-skill/SKILL.md` and `AGENTS.md` before modifying files.
+1. Always read and follow `.agents/skills/veeco-dev-skill/SKILL.md` and `AGENTS.md` before product design, requirements discussions, prototypes, reviews or file changes, even when no code is requested.
 2. Ensure git hooks are active on first checkout (`bash scripts/setup-dev.sh`). Never develop, commit, or push directly on `master`. Use the branch the user explicitly names. Otherwise run `bash scripts/wt.sh default-base` and target the highest numeric `feat/veeco-vX.Y.Z` per `VEECO-COLLAB-005`. Reuse its worktree for solo work and isolate parallel tasks from that base. Merge only with user authorization.
 3. Follow Conventional Commits (`type(scope): summary`) using your own real Git `user.name`/`user.email` (never forge another contributor's identity), record atomic commits for fast rollback, log major tradeoffs as standalone fragments in `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`, and run `bash scripts/verify.sh --ci` before merging or opening a PR.
 4. Preserve core invariants: button-confirmed task creation, org-line isolation, zero bare `<select>` (`richPicker` + `#apPopover`), strict CSP (no inline `style="..."`, no `data:`/`blob:` URLs), additive SQLite schema changes, synchronized static whitelists (`workbench/server.py`, `remote_access.py`, `cf_tunnel.py`), untouched `website/assets/`, and zero secrets/`.runtime/`/personal paths.

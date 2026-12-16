@@ -2,7 +2,7 @@
 name: veeco-dev-skill
 description: >-
   Veeco 唯一默认总控与场景路由 Skill（面向人类开发者与所有 AI Agent）。
-  处理任何涉及 Veeco 产品设计/需求取舍、功能开发、缺陷修复、多人分支/Worktree 协作、
+  处理任何涉及 Veeco 产品设计/需求取舍/方案讨论/原型与设计评审（即使不写代码）、功能开发、缺陷修复、多人分支/Worktree 协作、
   智能调度/秘书上下文记忆/Harness/Goal 编排、UI/后端/桌面端/移动端/浏览器池/官网改动、
   PR 审查、性能排查、版本发布，或新增/修订工程规范时激活，并按场景按需路由至对应子规范与外部 Skill。
 ---
@@ -13,6 +13,10 @@ description: >-
 
 > **懒加载原则**：本文件只保留场景路由、开工前提与不可违背硬不变量；**每次仅按命中的 1–2 个场景读取对应仓内子规范，禁止一次性全量加载所有文档**。
 
+## 产品设计也从这里开始（`VEECO-PROD-004`）
+
+先读[产品设计基本原则](../../../docs/设计规范.md#产品设计基本原则)。从真实业务问题出发，优先考虑易用性和功能必要性。能由 Agent 在授权内完成的直接做，其他情况先给可调整的建议，可选偏好不阻塞。**交付设计或进入实现前，必须由另一位独立的产品设计 Agent 评审**，主设计者处理意见（仅当用户明确表示「跟我讨论就好」时免去）。纯设计不改代码、不跑研发门禁。
+
 ## 1. 场景路由表（Scenario Router）
 
 外部 Skill 均为**可选增强**（仅在本机已安装时按需读取，未安装不阻塞，且**不得覆盖**本仓硬不变量；除非用户显式要求，**不加载任何 `vmeg*` 技能**）。
@@ -22,7 +26,7 @@ description: >-
 | 智能调度 / 秘书上下文与记忆 / Harness / Goal 编排 | [references/goal-self-iteration.md](references/goal-self-iteration.md)、[docs/研发规范.md](../../../docs/研发规范.md) | `search-first` | `VEECO-ENG-007..011` · 三角色物理隔离自迭代（`P0/P1` 清零、`P2/P3` 不扩圈）、多 CLI 对等、零关键词补丁 |
 | 前端 UI / 像素办公室 / 弹窗 / 配色 / 样式 | [docs/设计规范.md](../../../docs/设计规范.md)、[references/color-design-system.md](references/color-design-system.md) | `frontend-patterns`、`browser-qa`、`accessibility` | `VEECO-UI-001` · `richPicker` + `#apPopover`、严格 CSP、对齐 `<= 1.5px`、亮/暗/`390×844` 真图复核 |
 | Python 后端 / API / SQLite / 迁移 | [docs/研发规范.md](../../../docs/研发规范.md)、[references/architecture-map.md](references/architecture-map.md) | `python-patterns`、`python-testing`、`api-design` | `VEECO-COLLAB-003` · 增量兼容迁移、外部调用移出事务、改后自动重启 `local.apliot.server` |
-| 产品设计 / 需求取舍 / 交互原型 / 方案讨论 | [docs/设计规范.md](../../../docs/设计规范.md)、[产品与技术设计.md](../../../产品与技术设计.md) | `product-lens` | 先核业务必要性与易用性；纯讨论不改代码、不跑研发门禁 |
+| 产品设计 / 需求取舍 / 交互原型 / 方案讨论 | [docs/设计规范.md](../../../docs/设计规范.md#产品设计基本原则)、[产品与技术设计.md](../../../产品与技术设计.md) | `product-lens` | `VEECO-PROD-004` · 先核业务必要性与易用性、独立产品设计评审；纯讨论不改代码、不跑研发门禁 |
 | 多人协作 / 分支 / Worktree / PR / 冲突 / 回滚 | [references/collaboration-workflow.md](references/collaboration-workflow.md) | `git-workflow` | `VEECO-COLLAB-005` · 禁直改 `master`、`make wt-new` 隔离、`L0–L3` 风险分级、小步实名提交 |
 | Electron / macOS / Linux 桌面端 | [references/project-norms.md](references/project-norms.md)（`VEECO-DESK-*`） | `swiftui-patterns` | 品牌统一 `Veeco`、`VERSION` 单源、独立后端打包、刘海与 `⌘W` 规范 |
 | 隔离 Chrome 池 / 扩展 / 远控 / 桌面自动化 | [references/project-norms.md](references/project-norms.md)（`VEECO-BROW-001`） | `apliot-local-autonomy`、`local-computer-use` | 默认池 `9301–9304` 隔离、Worktree `APLIOT_BROWSER_PORT_OFFSET`、最小权限单页授权 |

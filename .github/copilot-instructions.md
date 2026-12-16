@@ -1,6 +1,6 @@
 # Veeco Copilot Instructions
 
-Follow [.agents/skills/veeco-dev-skill/SKILL.md](../.agents/skills/veeco-dev-skill/SKILL.md) and [AGENTS.md](../AGENTS.md) for all changes in this repository:
+Follow [.agents/skills/veeco-dev-skill/SKILL.md](../.agents/skills/veeco-dev-skill/SKILL.md) and [AGENTS.md](../AGENTS.md) for product design, requirements discussions, prototypes, design reviews and repository changes, including design work without code changes.
 
 - Run `bash scripts/setup-dev.sh` on fresh clones so `.githooks` enforce master protection, branch naming, hygiene, Conventional Commits, and syntax/test checks automatically.
 - Never develop, commit, or push directly on `master`. Use the branch the user explicitly names. Otherwise run `bash scripts/wt.sh default-base` and target the highest numeric `feat/veeco-vX.Y.Z` per `VEECO-COLLAB-005`. Reuse its worktree for solo work and isolate parallel tasks from that base. Merge only with user authorization. Keep PRs focused (`<= 400` effective code lines) with an explicit `L0`–`L3` Risk Tier, and run `bash scripts/verify.sh --ci` before proposing changes.
