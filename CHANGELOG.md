@@ -4,6 +4,18 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.6.0-dev.1] - Unreleased
+
+### Highlights (English)
+
+- Local development build. Plan a personal goal on a canvas, inspect dependencies, and start approved work from the goal panel. Ready branches queue independently.
+- Goal discussions use rich text and read-only A2UI cards. Existing tree goals keep their workflow.
+
+### 更新摘要（简体中文）
+
+- 本地开发版新增个人专项画布，支持按事项查看任务、讨论依赖、确认后并行排队、暂停单个事项和核对交付。
+- 旧版树图和新画布的推进记录支持富文本和只读 A2UI 卡片。已有专项保留原流程。
+
 ## [v0.5.4] - Unreleased
 
 ### Highlights (English)

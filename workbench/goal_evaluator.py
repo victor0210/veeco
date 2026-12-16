@@ -88,6 +88,12 @@ def _run_verifier_command(argv: list[str], cwd: str, timeout_sec: float = 25.0) 
         return {"ok": False, "returncode": -1, "output_tail": f"命令执行失败：{exc}"}
 
 
+def _check_canvas_review(spec):
+    if spec.get("canvas") and (spec["status"] not in ("review", "blocked")
+             or any(m.get("status") != "done" for m in goals_plans._safe_json_loads(spec["milestones_json"], []))):
+        raise Problem("请等待全部画布任务交付后再验收或返工", 409)
+
+
 def collect_goal_evidence_snapshot(db, store_root: Path | str | None, gid: str) -> dict[str, Any]:
     """Read-only SQLite snapshot of a Goal, its criteria, linked tasks, diffs, artifacts, and deliveries."""
     clean_gid = str(gid or "").strip()
@@ -97,6 +103,7 @@ def collect_goal_evidence_snapshot(db, store_root: Path | str | None, gid: str) 
         goals_plans.ensure_default_goal_spec(db, clean_gid, g_row["title"], g_row["metric"])
         spec_row = one(db, "SELECT * FROM goal_specs WHERE goal=?", (clean_gid,))
     spec = dict(spec_row)
+    _check_canvas_review(spec)
     if str(spec.get("status") or "").strip().lower() == "planning":
         raise Problem("专项尚在方案共创阶段，请先确认定稿启动后再执行验收评估", 400)
     criteria = goals_plans._normalize_criteria_list(
@@ -527,6 +534,7 @@ def dispatch_remediation_milestone(
     clean_gid = str(gid or "").strip()
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (clean_gid,))
     spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (clean_gid,)))
+    _check_canvas_review(spec)
     stamp = now()
     criteria = goals_plans._normalize_criteria_list(
         goals_plans._safe_json_loads(spec.get("criteria_json"), []),
@@ -580,7 +588,7 @@ def dispatch_remediation_milestone(
         "owner_member_id": "",
         "owner_capability": "",
         "deps": [],
-        "flow": "build",
+        "flow": "auto" if spec.get("canvas") else "build",
         "risk": "write",
         "enabled": True,
         "status": "pending",
@@ -643,6 +651,7 @@ def apply_evaluation_and_replan(db, gid: str, eval_result: dict[str, Any]) -> di
     if not spec_row:
         return {"action": "noop", "dispatched_task_id": ""}
     spec = dict(spec_row)
+    _check_canvas_review(spec)
     if str(spec.get("status") or "").strip().lower() == "planning":
         raise Problem("专项尚在方案共创阶段，请先确认定稿启动后再执行验收评估", 400)
     if eval_result.get("source_revision") != spec["revision"]:
@@ -810,6 +819,7 @@ def update_criterion_verdict(
     goal_row = one(db, "SELECT * FROM goals WHERE id=?", (clean_gid,))
     goals_plans.ensure_default_goal_spec(db, clean_gid, goal_row["title"], goal_row["metric"])
     spec = dict(one(db, "SELECT * FROM goal_specs WHERE goal=?", (clean_gid,)))
+    _check_canvas_review(spec)
     if spec.get("weekly_target"):
         raise Problem("此目标按本人打卡记录跟踪，不支持单条标准验收")
     if spec.get("status") == "planning":

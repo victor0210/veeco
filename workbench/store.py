@@ -2624,6 +2624,9 @@ def continue_task(db, tid, data):
     """Continue a follow-up turn inside the SAME task & workstation, preserving full history."""
     t = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
     c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+    if c.get("goal") and db.execute("SELECT 1 FROM goal_specs WHERE goal=? AND canvas=1",
+                                    (c["goal"],)).fetchone() and t["status"] == "done":
+        raise Problem("画布任务已交付。请回到专项与 Vixi 讨论并追加任务，保留已交接的原始结果。", 409)
     if data.get("revision") is not None and data.get("revision") != t["revision"]:
         raise Problem("任务已在其他终端更新，请刷新后重试", 409)
     if t["status"] in ("running", "publishing"):
@@ -3169,6 +3172,16 @@ def claim(db, available, line=None, *, remote=False):
                     WHERE t.status='queued' AND t.wake<=? AND (? IS NULL OR t.line=?)
                     ORDER BY t.priority DESC,t.created""",(stamp,line,line))
     for c in jobs:
+        if c.get("goal"):
+            canvas = db.execute("SELECT status,canvas_holds_json,milestones_json FROM goal_specs WHERE goal=? AND canvas=1", (c["goal"],)).fetchone()
+            if canvas:
+                if canvas["status"] in ("paused","planning","done","archived"):
+                    continue
+                if canvas["canvas_holds_json"] != "{}":
+                    held = json.loads(canvas["canvas_holds_json"])
+                    if any(m.get("task_id") == c["id"] and m.get("phase_id") in held
+                           for m in json.loads(canvas["milestones_json"])):
+                        continue
         from . import uploads
         atts = uploads.resolved_attachments(db, c["id"])
         current_turn_atts, round_materials = _current_round_attachments_and_materials(db, c["id"], atts)

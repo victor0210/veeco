@@ -3050,7 +3050,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/goal_canvas.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
@@ -6252,6 +6252,8 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.session(db)
                     pm_ctx = goals_plans.read_goal_pm_chat_context(db, store.root, data)
                 pm_turn = goals_plans.compute_goal_pm_chat_turn(pm_ctx)
+                if pm_ctx["goal_detail"].get("canvas"):
+                    data = dict(data, revision=pm_ctx["read_revision"])
                 with store.tx() as db:
                     self.session(db)
                     pm_res = goals_plans.apply_goal_pm_chat_turn(db, data, pm_turn)
