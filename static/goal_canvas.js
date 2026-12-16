@@ -844,7 +844,13 @@ const VeecoCanvas = (() => {
       ${lane?`<div class="gc-scope">${button('clear',lang('全部','All'),'','bgt-btn-text')}<strong>${h(lane)} · ${items.length}</strong></div>`:''}
       ${focus?`<div class="gc-scope">${button('clear',lang('全部','All'),'','bgt-btn-text')}
         <strong>${s.from?h(groups(g).get(s.from)?.name)+' › ':''}${h(focus.name)}</strong>
-        ${g.canvas&&mutable(g)?button(held(g,s.focus)?'resume_phase':'hold_phase',held(g,s.focus)?lang('恢复事项','Resume'):lang('暂停事项','Pause'),s.focus):''}</div>`:''}
+        ${g.canvas&&mutable(g)?(g.deferred?.some(q=>q.phase_id===s.focus)?
+          button('reviewHeld',lang('核对待定项','Review pending choices'),s.focus):
+          button(held(g,s.focus)?'resume_phase':'hold_phase',held(g,s.focus)?lang('恢复事项','Resume'):lang('暂停事项','Pause'),s.focus)):''}</div>`:''}
+      ${focus&&mutable(g)&&s.reviewHeld?.phase===s.focus&&s.reviewHeld.revision===g.revision?
+        `<div class="gc-review">${g.deferred.filter(q=>q.phase_id===s.focus).map(q=>`<p>${h(q.question)}</p>`).join('')}
+        <p>${lang('先核对下方任务。需要调整时，请在对话中改稿并采用变更。确认后按当前方案恢复本环节。','Review the tasks below. Apply changes first if needed. Confirm to resume this stage as shown.')}</p>
+        ${button('resume_phase',lang('已核对，按当前方案恢复','Resume as reviewed'),s.focus,'bgt-btn-primary')}</div>`:''}
       ${!isPlan(g)?`<div class="gr-scope-progress">${lane||focus?lang('当前范围','Selection'):lang('专项进度','Goal progress')}${GoalReporting.rollup(items)}</div>`:''}
       ${!isPlan(g)?`<div class="gc-filters">${[['all',lang('全部','All')],...options].filter(([k])=>k==='all'||s.filter===k||items.some(n=>status(g,n)===k)).map(([k,label])=>button('filter',label,k,'gc-filter'+(s.filter===k?' on':''))).join('')}</div>`:''}
       ${blocks||'<p class="gc-sub">'+lang('没有匹配的任务','No matching tasks')+'</p>'}
@@ -859,6 +865,10 @@ const VeecoCanvas = (() => {
     const removed=(g.milestones||[]).filter(n=>!names.has(n.id));
     return `<div class="bgt-rp-stream gc-review"><strong>${title}</strong>
      <p>${lang('确认后，已列出的本地任务按依赖自动排队。本人事项与委派单独确认。外发与付费不包含在本次授权中。','Confirmed local tasks queue when ready. Manual work and delegation require separate approval. This does not authorize sending or payment.')}</p>
+     ${!change&&g.deferred?.length?`<div>${g.deferred.map(q=>{
+        const phase=g.phases.find(p=>p.id===q.phase_id);
+        return `<p>${phase?h(phase.title)+lang(' 将暂停',' will wait'):lang('先确认整体方案','Resolve before launch')} · ${h(q.question)}</p>`;
+     }).join('')}</div>`:''}
      ${removed.map(n=>'<del>'+h(n.title)+'</del>').join('')}
      ${ms.map((n,i)=>`<div><strong>${i+1}. ${h(n.title)}</strong>
        <small>${h(n.owner_label)} · ${h((proposal.phases||[]).find(p=>p.id===n.phase_id)?.title||n.phase_id)}</small>
@@ -929,11 +939,11 @@ const VeecoCanvas = (() => {
     if(el.dataset.act==='forget'){await GoalChat.forget(g,key);return true;}
     if(el.dataset.act==='more'){openGoalTools(g,el);return true;}
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
-    if(['quote','unquote'].includes(el.dataset.act)){
+    if(['quote','unquote','phaseInfo','graph'].includes(el.dataset.act)){
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}
       GoalChat.select(g,state(g),el.dataset.act,key,el);return true;
     }
-    if(['clarify','answer','decision'].includes(el.dataset.act)){
+    if(['clarify','answer','decision','unfold'].includes(el.dataset.act)){
       await GoalChat.decide(g,state(g),el.dataset.act,key,el);return true;
     }
     if(el.dataset.act==='treeClear'){
@@ -1045,12 +1055,20 @@ const VeecoCanvas = (() => {
       s.auto=true;render();return true;
     }else if(act==='check'||act==='finish'){
       botGoalsState.rpTab=act;
+    }else if(act==='reviewHeld'){
+      if(!g.deferred?.some(q=>q.phase_id===key))return true;
+      s.reviewHeld={phase:key,revision:g.revision};
+      s.focus=key;s.filter='all';s.lane='';s.task='';botGoalsState.rpTab='tasks';
+      GoalChat.panel(true);render();return true;
     }else if(['hold_phase','resume_phase','apply_plan','discard_plan','pause','resume','finalize','complete'].includes(act)){
       if(s.saving)return true;
       if(['finalize','apply_plan','complete'].includes(act)&&Number(key)!==g.revision){toast(lang('方案已更新，请重新核对','Review the updated plan'));return true;}
       s.saving=true;
       try{
-        const res=await api('/api/goal/action',{id:g.id,revision:g.revision,action:act,phase_id:key});
+        const reviewed=act==='resume_phase'&&s.reviewHeld?.phase===key&&s.reviewHeld.revision===g.revision?
+          g.deferred?.filter(q=>q.phase_id===key).map(q=>q.question):undefined;
+        const res=await api('/api/goal/action',{id:g.id,revision:g.revision,action:act,phase_id:key,reviewed_questions:reviewed});
+        s.reviewHeld=null;
         if(res.goal)_bgtStoreGoal(res.goal);
         if(botGoalsState.activeGoalId===g.id){
           botGoalsState.rpTab=act==='complete'?'criteria':s.home?'guide':'tasks';if(s.home)s.section='overview';s.filter='all';s.task='';s.focus=act.endsWith('_phase')?key:'';s.from='';

@@ -51488,12 +51488,38 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-next,.gchat-send-answers{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .gchat-next{margin-top:-6px}
 .gchat-decide{margin-top:16px;container-type:inline-size}
-.gchat-field{padding:15px 0;border-top:1px solid var(--border);display:grid;grid-template-columns:24px minmax(0,1fr);row-gap:6px}
-.gchat-question{grid-column:1/-1;display:grid;grid-template-columns:24px minmax(0,1fr);font-size:15px;font-weight:600;line-height:1.55;color:var(--ink)}
-.gchat-question>span{color:var(--ink-3);font-size:13px;line-height:23px;font-variant-numeric:tabular-nums}
-.gchat-field>small,.gchat-field>input,.gchat-picks{grid-column:2}
+.gchat-field{padding:9px 0;border-top:1px solid var(--border);min-width:0}
+.gchat-question{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) 18px;gap:10px;align-items:baseline;text-align:start;font:inherit;font-size:14px;font-weight:550;line-height:1.6;color:var(--ink);background:none;border:0;padding:4px 0;cursor:pointer}
+.gchat-question>span:last-child,.gchat-scope{color:var(--ink-3);font-size:12px;font-weight:450}
+.gchat-scope{color:var(--ink-2);max-width:128px}
+.gchat-question:hover .gchat-scope{color:var(--accent)}
 .gchat-field>small,.gchat-send-answers small{color:var(--ink-3);font-size:12px;line-height:1.55}
-.gchat-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;margin:3px 0 0 -9px}
+.gchat-picks{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin:8px 0 0}
+.gchat-stages.overview{flex-wrap:wrap;gap:7px 20px;margin:8px 0;overflow:visible}
+.gchat-extras details{border-top:0;margin-top:7px}
+.gchat-basis p{color:var(--ink-2);font-size:13px;margin:5px 0;line-height:1.65}
+.overview .gchat-stage+.gchat-stage::before{content:'›';position:absolute;inset-inline-start:-14px;top:50%;transform:translateY(-54%);font-size:16px;color:var(--ink-3);pointer-events:none}
+.overview .gchat-stage{position:relative;overflow:visible;font-size:13px;max-width:100%;white-space:normal;min-height:32px;line-height:1.55;padding:4px 9px;color:var(--ink);background:var(--bg-subtle);border:1px solid var(--border)}
+.overview .gchat-stage.changed,.overview .gchat-stage.chosen,.overview .gchat-stage:hover{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.gchat-switch{font-size:12px;color:var(--ink-2);padding:4px 7px;cursor:pointer;border:none;background:none;border-radius:6px}
+.gchat-switch:hover{background:var(--bg-hover)}
+.gchat-caption .gchat-switch+.gchat-expand{margin-left:2px}
+.gchat-phase,.gchat-step{border-top:1px solid var(--border);padding-top:9px;margin-top:10px}
+.gchat-phase dl{display:grid;grid-template-columns:minmax(44px,auto) 1fr;font-size:13px;line-height:1.65;margin:6px 0;gap:6px 10px}
+.gchat-phase dt{color:var(--ink-3)}
+.gchat-phase dd{margin:0;color:var(--ink-2)}
+.gchat-extras{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 16px}
+.gchat-extras details[open]{flex-basis:100%}
+.gchat-extras summary{max-width:100%;font-weight:450}
+.gchat-prefs .gchat-notes{display:grid;justify-items:start}
+@container(max-width:540px){
+ .gchat-question{grid-template-columns:1fr 18px;gap:3px 7px}
+ .gchat-scope{grid-column:1/-1}
+ .gchat-stages.overview{display:grid;grid-template-columns:minmax(0,1fr);gap:0;counter-reset:phase}
+ .overview .gchat-stage{counter-increment:phase;min-height:36px;text-align:start;background:transparent;border:0;display:flex;align-items:center;gap:9px}
+ .overview .gchat-stage::before,.overview .gchat-stage+.gchat-stage::before{content:counter(phase,decimal-leading-zero);position:static;transform:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+ .overview .gchat-stage:after{content:'›';margin-inline-start:auto;color:var(--ink-3)}
+}
 .gchat-option{display:flex;align-items:center;gap:9px;text-align:left;padding:8px 9px;min-height:38px;background:none;color:var(--ink-2);font-size:13px;font-weight:400;border:0;border-radius:8px;cursor:pointer;white-space:normal;line-height:1.55;overflow-wrap:anywhere}
 .gchat-option > span:last-child{display:flex;align-items:center;gap:6px;min-width:0}
 .gchat-option small{

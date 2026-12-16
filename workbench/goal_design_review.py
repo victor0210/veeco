@@ -23,6 +23,8 @@ capacity of the limiting step independently of downstream quality checks. Could 
 start from the stated resources without guessing a major choice? A category alone fails.
 For every step independently infer requires from its method and inputs: the exact IDs of
 direct tasks whose results or approvals it must consume, including upstream sample IDs.
+Inherited facts already contained in a direct input do not require another edge to
+its producer. If fresh evidence or a separate approval is needed, require that edge.
 Return [] only if it can start immediately. Compare with deps. If they differ, fix the
 proposed graph before returning a plan. In a review-only response flag the discrepancy.
 For every ok step COPY three short, distinct verbatim excerpts from its current playbook:
@@ -49,6 +51,7 @@ rejected negative example is ok. Include no secrets or actual contact data.
 Only for unresolved material business choices that the user alone can settle now and
 that lack a safe reversible default, include policy_questions in the review. Each entry
 needs question, 2-4 options (suggestion first), reason describing the consequence,
+phase_id of the affected business stage (omit for goal-wide decisions), when (latest decision point),
 impact="policy", owner="user", resolved=false and safe_default=false. Never ask for
 authorization, restate an answered choice or duplicate a top-level question.
 Schema (strings in the user's language, compact, no markup):
@@ -259,7 +262,7 @@ def run(ctx, plan, initial, invoke):
                            findings=issues, original_playbooks={k: prior_books[k] for k in issues},
                            boundaries=detail["boundaries"], criteria=criteria,
                            strategy=plan.get("summary"), counterexample=case, original_issue=first_issue,
-                           tasks=[{k: n.get(k) for k in ("id", "title", "deps", "body", "criteria",
+                           tasks=[{k: n.get(k) for k in ("id", "phase_id", "title", "deps", "body", "criteria",
                                                         "owner_type", "risk", "playbook", "progress_plan", "due")} for n in tasks])
             if nodes:
                 live.report(ctx, "retest" if pending else "review", count=len(nodes),

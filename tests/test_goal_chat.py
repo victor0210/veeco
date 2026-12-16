@@ -169,3 +169,84 @@ class ChatPlanTests(unittest.TestCase):
         ctx=self.turn(dict(operation="discuss",reply="OK"),focus_id="a",focus_kind="task",
                       focus_version=self.g["chat_map"]["version"])
         self.assertEqual("Original task",ctx["quote"]["title"])
+
+    def test_partial_choice_keeps_phase_and_does_not_assume_a_default(self):
+        self.plan()
+        options = dict(question="Which format?", options=["A","B"], reason="Different handoff",
+                       when="Before handoff", explicit=True)
+        self.turn(dict(operation="discuss", reply="Which?", decisions=[
+            dict(options, phase_id="p"), dict(options, phase_id="q"), dict(options, phase_id="missing")]))
+        original = self.g["pm_feed"][-1]
+        self.assertEqual([q["phase_id"] for q in original["decisions"]], ["p","q"])
+        req = dict(action="answer_plan", request_id="partial", message_id=original["id"],
+                   selections=[dict(custom="Text · A"),dict(defer=True)])
+        revised = [dict(n,body="Text · A") if n["id"]=="a" else n for n in self.g["milestones"]]
+        ctx = self.turn(dict(operation="replace_plan",reply="Updated",milestones=revised),**req)
+        self.assertEqual(ctx["text"], "Which format? · Text · A")
+        self.assertEqual(ctx["skipped_choices"][0]["phase_id"],"q")
+        self.assertEqual(self.g["pm_feed"][-2]["answers"][0]["answer"], "Text · A")
+        self.assertEqual(self.g["pm_feed"][-1]["changes"],["p"])
+        self.assertEqual(self.g["pm_feed"][-1]["decisions"],[dict(options,phase_id="q")])
+        self.assertTrue(self.turn({},**req)["replay"])
+        with self.assertRaises(Problem):
+            self.turn({},**dict(req,request_id="stale"))
+        self.turn(dict(operation="discuss",reply="A clarification"))
+        self.assertEqual(self.g["pm_feed"][-1]["decisions"], self.g["deferred"])
+        self.assertEqual(self.g["status"],"planning")
+
+    def test_defer_without_model_or_plan_mutation(self):
+        self.plan()
+        self.turn(dict(operation="discuss",reply="Pick",decisions=[
+            dict(question="Owner?",phase_id="p",options=["A","B"])]))
+        old=self.g
+        payload=dict(action="answer_plan",request_id="skip",message_id=old["pm_feed"][-1]["id"],
+                     selections=[dict(defer=True)],revision=old["revision"],goal_id=old["id"])
+        with self.store.read() as db:
+            ctx=gp.read_goal_pm_chat_context(db,self.store.root,payload)
+        with patch.object(gp,"_compute_goal_pm_chat_turn",side_effect=AssertionError):
+            result=gp.compute_goal_pm_chat_turn(ctx)
+        with self.store.tx() as db:
+            out=gp.apply_goal_pm_chat_turn(db,payload,result)
+            self.assertFalse(out["mutated"])
+            fresh=gp.get_goal_detail(db,old["id"])
+            self.assertEqual(fresh["milestones"],old["milestones"])
+            self.assertEqual(fresh["revision"],old["revision"]+1)
+            self.assertEqual(fresh["deferred"][0]["phase_id"],"p")
+            self.assertTrue(fresh["pm_feed"][-1]["decisions"])
+            self.assertFalse(fresh["tasks"])
+        self.g=fresh
+        self.turn(dict(operation="replace_plan",milestones=old["milestones"],reply="Picked"),
+                  action="answer_plan",request_id="resume",message_id=payload["message_id"],selections=[1])
+        self.assertFalse(self.g.get("deferred"))
+
+    def test_phase_deferral_survives_recheck_and_holds_only_that_branch(self):
+        self.plan()
+        self.turn(dict(operation="discuss", reply="Pick", decisions=[
+            dict(question="Which format?",phase_id="q",options=["A","B"])]))
+        self.turn({},action="answer_plan",message_id=self.g["pm_feed"][-1]["id"],
+                  request_id="hold",selections=[dict(defer=True)])
+        with self.assertRaises(Problem):
+            self.turn(dict(operation="replace_plan",reply="Rename",milestones=[
+                dict(n,phase_id="q2") if n["id"]=="c" else n for n in self.g["milestones"]]))
+        with self.store.tx() as db:
+            self.g=gp.update_goal_node(db,dict(goal_id=self.g["id"],node_id="a",
+                                  revision=self.g["revision"],body="Updated"))["goal"]
+        request=dict(action="review_changes",goal_id=self.g["id"],revision=self.g["revision"],request_id="review")
+        with self.store.read() as db:
+            ctx=gp.read_goal_pm_chat_context(db,self.store.root,request)
+        result=gp.compute_goal_pm_chat_turn(ctx)
+        with self.store.tx() as db:
+            fresh=gp.apply_goal_pm_chat_turn(db,request,result)["goal"]
+            self.assertEqual(fresh["pm_feed"][-1]["decisions"],fresh["deferred"])
+            def action(g,act,**kw):
+                return gp.goal_action(db,dict(id=g["id"],revision=g["revision"],action=act,**kw))["goal"]
+            with self.assertRaisesRegex(Problem,"周期"):
+                action(fresh,"repeat",operation="enable")
+            started=action(fresh,"finalize")
+            self.assertIn("q",started["canvas_holds"])
+            self.assertNotIn("p",started["canvas_holds"])
+            with self.assertRaises(Problem):
+                action(started,"resume_phase",phase_id="q")
+            resumed=action(started,"resume_phase",phase_id="q",reviewed_questions=["Which format?"])
+            self.assertFalse(resumed.get("deferred"))
+            self.assertFalse(resumed["canvas_holds"])

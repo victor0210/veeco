@@ -130,7 +130,7 @@ def revise_notes(current, proposed, text, allowed_ids, focus=()):
             key = uid()
             active[key] = dict(id=key, quote=quote, kind=kind, tasks=targets)
             retired = [q for q in retired if q != quote]
-    updated = dict(active=list(active.values()), retired=retired[-40:])
+    updated = dict(current, active=list(active.values()), retired=retired[-40:])
     return updated if active or retired else current
 
 
@@ -145,7 +145,7 @@ def retain_targets(notes, ids):
             retired.append(item["quote"])
         else:
             active.append(dict(item, tasks=kept))
-    return dict(active=active, retired=retired[-40:])
+    return dict(notes, active=active, retired=retired[-40:])
 
 
 def forget_note(db, gid, line, key):
@@ -166,6 +166,8 @@ def attach(db,goal,spec):
         goal["chat_labels"]=json.loads(labels[0])
     notes, checkpoint = context(db, goal["id"], goal["line"])
     goal["design_notes"] = notes.get("active", [])
+    if notes.get("deferred"):
+        goal["deferred"] = scoped(notes["deferred"], goal["chat_map"])
     latest = checkpoint.get("latest")
     if latest and spec["status"] == "planning" and latest["fingerprint"] == goal_design_review.fingerprint(
             goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
@@ -182,7 +184,10 @@ def attach(db,goal,spec):
             entry=by_id[mid]
             data=json.loads(payload)
             if entry["role"]=="user":
-                entry["quote"]=dict(data,current=data.get("version")==goal["chat_map"]["version"])
+                if data.get("answers"):
+                    entry["answers"] = data["answers"]
+                else:
+                    entry["quote"]=dict(data,current=data.get("version")==goal["chat_map"]["version"])
             else:
                 if mid in answers and data.get("decisions"):
                     user = answers[mid]
@@ -198,13 +203,17 @@ def attach(db,goal,spec):
                             goal["brief"], goal["criteria"], goal["boundaries"], goal["milestones"],
                             goal["title"], goal["summary"], goal["due"], goal["design_notes"])):
                     entry["design_review"] = report
+                if data.get("changes"):
+                    entry["changes"] = data.pop("changes")
                 if data.get("groups"):
                     entry["diagram"]={k:v for k,v in data.items() if k not in ("decisions","decision_revision")}
                 if (data.get("decisions") and spec["status"]=="planning"
                         and data.get("decision_revision")==spec["revision"]
                         and data.get("version")==goal["chat_map"]["version"]
                         and goal["pm_feed"][-1]["id"]==mid):
-                    entry["decisions"]=data["decisions"]
+                    current_choices = scoped(data["decisions"], goal["chat_map"])
+                    if current_choices:
+                        entry["decisions"] = current_choices
 
 
 def save(db,gid,line,feed,parts):
@@ -219,14 +228,24 @@ def save(db,gid,line,feed,parts):
 # Suggestions come from the planner. Only host-validated choices can return as a draft edit.
 CHOICE_RULES = """
 Each phase and milestone in a plan needs a short_title (2-7 CJK characters or 1-3 words)
-for a small diagram. Use the action and distinguishing channel, no numbering or filler.
+for the workflow. Use a business result for phases and a specific action for tasks.
+Never put channel or tool names in the phase if they merely implement that result.
+The host already displays phases, verification and choices. Use one concrete sentence
+for the main recommendation or the change. No approval boilerplate, numbering or filler.
 Never omit the full title. For parallel channel tasks use their distinct channel names.
 For draft planning, return a short reply (one or two sentences, ideally under 80 characters
 in Chinese) focused on the key recommendation and its reason. The host displays the flow.
 Do not repeat stage/task lists, summaries of the goal, or questions in reply. Add an optional
 top-level "decisions" array. First identify uncertainties by comparing the outcome,
 the proposed approaches, constraints, prerequisites, earlier answers and failed checks.
-For each, compare the consequences of plausible answers. Discard answered, inferable,
+For EACH phase check whether the next handoff can fail and who could resolve it.
+Compare plausible answers and their consequences. Prefer an upstream choice that
+removes later questions. Do not ask dependent questions in the same round. A later
+decision belongs in the affected playbook with trigger, stop and owner. Keep uncertain
+work conditional, without adding dependencies on unrelated branches. A deferred choice
+is still unresolved. Never assume a selection, silently authorize an action or repeat
+a deferred question. Apply only explicit answers and preserve all other task IDs.
+Discard answered, inferable,
 researchable or equivalent choices. Only ask when the user alone can decide, the answer
 materially changes the draft NOW, and a safe reversible default cannot cover it.
 Ask about the business outcome in plain language, not graph configuration. If overlap
@@ -234,7 +253,7 @@ is possible, compare legitimate policies for the same object. Ask separately abo
 when work may proceed, whether later distinct actions are appropriate and what counts,
 only when the answers matter now. Use impact=policy for an unresolved operating rule.
 Do not repeat a pending question when explaining a suggestion. When the current message
-explicitly settles one, return answered_policy with its exact question and verbatim
+explicitly settles one, return answered_policy with its exact question, phase_id if present, and verbatim
 user quote per entry. A request for explanation does not settle it.
 Never infer a one-time restriction from matching identifiers. Keep exclusions mandatory.
 Rank outcome definition first, then business policy, scope/strategy, irreversible risk and indispensable
@@ -243,6 +262,7 @@ in the reason. Give 2-4 distinct options, recommendation first. Never invent app
 ask for credentials, schedule, send, launch, or treat selected preferences as grants.
 Each entry in decisions follows this schema:
 {"question":"specific unresolved choice","options":["option 1","option 2"],
+"phase_id":"affected phase ID, omit if goal-wide","when":"short deadline or decision trigger",
 "reason":"specific consequence","impact":"outcome|policy|scope|risk|resource",
 "owner":"user","resolved":false,"safe_default":false}.
 Past attempts, prohibited routes, environmental limits, preferred style or human steps
@@ -262,6 +282,9 @@ rewriting the draft. For edits keep unaffected IDs, playbooks and criteria uncha
 For action clarify_plan, read the previous reply and the current plan, extract unresolved
 decisions only, operation discuss. Never change the plan. For answer_plan, update the draft
 with only the selected preferences, preserve gates and dependencies, operation replace_plan.
+Prefer task_edits for local changes. Keep the summary unchanged unless strategy changed.
+Omit criteria in answer_plan. Give a revised proposal immediately, even with partial input.
+Do not ask the same questions again. Keep choices conditional when information is missing.
 Preserve all existing task ids, human gates, dependencies, risk flags and assignments on
 answer_plan. Update only the relevant design steps. A change to formal acceptance
 criteria requires an explicit draft-edit request in conversation. Never claim a change
@@ -270,9 +293,42 @@ For ordinary conversation answer the question normally.
 """
 
 
+def protect_deferred(questions, before, after):
+    """Keep a held cohort attached to exactly the tasks the user saw."""
+    for phase in {q.get("phase_id") for q in questions if q.get("phase_id")}:
+        def members(nodes):
+            return {n["id"] for n in nodes if n.get("enabled", True) and n.get("phase_id")==phase}
+        if not members(before) or members(before)!=members(after):
+            raise Problem("本次调整会改变暂缓环节的任务范围，请先处理对应的待定问题。",409)
+
+
+def decision_key(q):
+    return (q.get("phase_id", ""), q["question"])
+
+
+def scoped(items, chart):
+    phases = {group["id"] for group in chart["groups"]}
+    return [q for q in items if not q.get("phase_id") or q["phase_id"] in phases]
+
+
+def changes(before, after):
+    """Compare actual content, excluding execution bookkeeping and display labels."""
+    def groups(nodes):
+        result = {}
+        for m in nodes:
+            if m.get("enabled", True):
+                result.setdefault(m.get("phase_id"), {})[m["id"]] = {
+                    k:m.get(k) for k in ("title","body","criteria","deps","owner_type","owner_member_id",
+                                         "risk","due","playbook","progress_plan")}
+        return result
+    old, new = groups(before), groups(after)
+    return [pid for pid in new if new[pid] != old.get(pid)] if old else []
+
+
 def pending_policy(detail):
     feed = detail.get("pm_feed") or []
-    return [q for q in (feed[-1].get("decisions") or []) if q.get("explicit")] if feed else []
+    current = [q for q in (feed[-1].get("decisions") or []) if q.get("explicit")] if feed else []
+    return list({decision_key(q): q for q in current + detail.get("deferred", [])}.values())
 
 
 def decisions(raw, *, generated=False):
@@ -304,8 +360,15 @@ def decisions(raw, *, generated=False):
             label=text(option.get("label") if isinstance(option,dict) else option,55)
             if label and label not in options:
                 options.append(label)
-        if title and len(options)>=2 and all(q["question"]!=title for q in result):
+        pid = text(item.get("phase_id"),32)
+        if item.get("phase_id") and not pid:
+            continue
+        if title and len(options)>=2 and all(decision_key(q)!=(pid,title) for q in result):
             choice = dict(question=title,options=options,reason=text(item.get("reason"),100))
+            if pid:
+                choice["phase_id"] = pid
+            if text(item.get("when"), 60):
+                choice["when"] = text(item["when"], 60)
             if item.get("impact") in ("outcome", "policy") or (not generated and item.get("explicit") is True):
                 choice["explicit"] = True
             result.append(choice)
@@ -314,7 +377,7 @@ def decisions(raw, *, generated=False):
     return result
 
 
-def choice_text(db,goal,spec,data):
+def choice_text(db,goal,spec,data, *, skipped=None, answers=None):
     if (spec["status"]!="planning" or data.get("revision")!=spec["revision"]
             or data.get("attachment_ids") or data.get("focus_id") or not data.get("request_id")):
         raise Problem("方案已更新，请重新核对待确认项",409)
@@ -336,6 +399,10 @@ def choice_text(db,goal,spec,data):
         raise Problem("请重新核对当前方案的选择",409)
     lines=[]
     for q,choice in zip(questions,selected):
+        if isinstance(choice,dict) and set(choice)=={"defer"} and choice["defer"] is True:
+            if skipped is not None:
+                skipped.append(dict(q, explicit=True))
+            continue
         if type(choice) is int and 0<=choice<len(q["options"]):
             answer=q["options"][choice]
         elif isinstance(choice,dict) and isinstance(choice.get("custom"),str):
@@ -344,6 +411,11 @@ def choice_text(db,goal,spec,data):
                 raise Problem("请填写自定义选择（最多 120 字）")
         else:
             raise Problem("选项无效")
+        if answers is not None:
+            phase = next((p["title"] for p in json.loads(spec["phases_json"])
+                          if p["id"] == q.get("phase_id")), "")
+            answers.append(dict(question=q["question"], answer=answer,
+                                **({"phase_id":q["phase_id"],"phase_title":phase} if q.get("phase_id") else {})))
         lines.append(q["question"]+" · "+answer)
     return "\n".join(lines)
 

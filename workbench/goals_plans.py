@@ -3946,6 +3946,9 @@ def add_goal_node(db, data: dict) -> dict:
         "wait_text": "",
     }
     if spec.get("canvas"):
+        held_notes, _ = goal_chat.context(db, gid, goal_row["line"])
+        if any(q.get("phase_id") and q["phase_id"] == phase_id for q in held_notes.get("deferred", [])):
+            raise Problem("请先处理该环节的待定问题，再增加任务。",409)
         if new_node["task_id"] or spec["status"] != "planning":
             raise Problem("仅在草稿中直接添加任务，运行时请通过 Vixi 提议并确认变更")
     goal_canvas.check_graph([*milestones, new_node])
@@ -4025,6 +4028,11 @@ def update_goal_node(db, data: dict) -> dict:
     if "phase_id" in data:
         new_pid = str(data.get("phase_id") or "").strip()[:32]
         if new_pid:
+            if new_pid != m.get("phase_id"):
+                held_notes, _ = goal_chat.context(db, gid, goal_row["line"])
+                if any(q.get("phase_id") and q["phase_id"] in (new_pid, m.get("phase_id"))
+                       for q in held_notes.get("deferred", [])):
+                    raise Problem("请先处理暂缓环节的待定问题，再移动任务。",409)
             m["phase_id"] = new_pid
             if "phase_title" in data and str(data.get("phase_title") or "").strip():
                 m["phase_title"] = str(data.get("phase_title") or "").strip()[:80]
@@ -4214,6 +4222,10 @@ def delete_goal_node(db, data: dict) -> dict:
 
     if spec.get("canvas") and spec["status"] != "planning":
         raise Problem("已启动的方案请通过 Vixi 提议修改", 409)
+    held_notes, _ = goal_chat.context(db, gid, goal_row["line"])
+    if any(q.get("phase_id") and q["phase_id"] == milestones[m_idx].get("phase_id")
+           for q in held_notes.get("deferred", [])):
+        raise Problem("请先处理该环节的待定问题，再删除任务。",409)
     removed = milestones.pop(m_idx)
     for m in milestones:
         if isinstance(m.get("deps"), list) and nid in m["deps"]:
@@ -4692,8 +4704,10 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         if (not spec.get("canvas") or spec["status"] != "planning" or data.get("revision") != spec["revision"]
                 or not detail["milestones"] or data.get("attachment_ids") or data.get("focus_id")):
             raise Problem("仅能复核当前专项草稿", 409)
+    skipped, answers = [], []
     if action in ("clarify_plan","answer_plan"):
-        text=raw_text=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
+        text=raw_text=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action),
+                                            skipped=skipped, answers=answers)
     media = None
     if data.get("attachment_ids"):
         from . import goal_image
@@ -4726,6 +4740,8 @@ def read_goal_pm_chat_context(db, store_root: Path | str | None, data: dict) -> 
         "action": action,
         "text": text,
         "draft_notes": notes,
+        "skipped_choices": skipped,
+        "selected_choices": answers,
         "review_base": checkpoint.get("reuse"),
         "user_input": raw_text if (not action or action == "chat" or
                                     (action == "draft_plan" and raw_text == spec["brief"])) else "",
@@ -4757,7 +4773,7 @@ def _canvas_offline_turn(ctx_bundle):
 
 
 def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
-    if ctx_bundle.get("replay"):
+    if ctx_bundle.get("replay") or (ctx_bundle.get("skipped_choices") and not ctx_bundle.get("selected_choices")):
         return {}
     if ctx_bundle.get("auto_review"):
         ctx_bundle = dict(ctx_bundle, _deadline=time.monotonic() + 90)
@@ -4776,8 +4792,8 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
                 and not ctx_bundle.get("media")):
             pending = goal_chat.pending_policy(ctx_bundle["goal_detail"])
             if pending:
-                answered = result.pop("_answered_policy", set())
-                keep = [q for q in pending if q["question"] not in answered]
+                answered = result.get("_answered_policy", ())
+                keep = [q for q in pending if goal_chat.decision_key(q) not in answered]
                 result["decisions"] = goal_chat.decisions(keep + (result.get("decisions") or []))
                 result["_carry_policy"] = True
         result["_draft_revision"] = ctx_bundle.get("read_revision")
@@ -4958,6 +4974,7 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     line_ctx = ctx_bundle.get("line_ctx") or {}
     recent_feed = [
         {"role": e.get("role"), "body": str(e.get("body") or "")[:1600],
+         **({"answers": e["answers"]} if e.get("role")=="user" and e.get("answers") else {}),
          **({"quote": e["quote"]} if e.get("role")=="user" and e.get("quote") else {})}
         for e in (detail.get("pm_feed") or [])[-12:]
     ]
@@ -5021,7 +5038,12 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         "项目线": detail.get("line_name") or "",
         "项目背景": str(line_ctx.get("instructions") or "")[:450],
         "当前专项": cur_plan,
-        "尚未决定的业务规则（选项不是用户决定）": goal_chat.pending_policy(detail),
+        "尚未决定的业务规则（选项不是用户决定）": [
+            q for q in goal_chat.pending_policy(detail)
+            if not any(goal_chat.decision_key(a) == goal_chat.decision_key(q)
+                       for a in ctx_bundle.get("selected_choices", []))],
+        "本轮确认的设计选择": ctx_bundle.get("selected_choices", []),
+        "本轮暂缓（保持条件，不能代选）": ctx_bundle.get("skipped_choices", []),
         "任务实况": [{"id": n["id"], "status": (n.get("execution") or {}).get("status") or n["status"],
                       "reason": n.get("reason", "")[:150], "delivery": n.get("excerpt", "")[:240]}
                      for n in detail.get("nodes", [])] if detail.get("canvas") else [],
@@ -5138,11 +5160,18 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
     }
     if detail.get("status")=="planning":
         out["decisions"]=goal_chat.decisions(parsed.get("decisions",parsed.get("questions")), generated=True)
-        if op == "discuss" and isinstance(parsed.get("answered_policy"), list):
-            out["_answered_policy"] = [item["question"] for item in parsed["answered_policy"]
+        if op in ("discuss", "replace_plan") and isinstance(parsed.get("answered_policy"), list):
+            pending = goal_chat.pending_policy(detail)
+            resolved = [item for item in parsed["answered_policy"]
                 if isinstance(item,dict) and isinstance(item.get("question"),str)
                 and isinstance(item.get("quote"),str) and item["quote"].strip()
                 and item["quote"] in ctx_bundle.get("user_input","")]
+            out["_answered_policy"] = []
+            for item in resolved:
+                matches = [q for q in pending if q["question"] == item["question"] and
+                           (not item.get("phase_id") or item["phase_id"] == q.get("phase_id"))]
+                if len(matches) == 1:
+                    out["_answered_policy"].append(goal_chat.decision_key(matches[0]))
         if detail.get("canvas") and ctx_bundle.get("user_input") and op in ("discuss", "replace_plan"):
             prior = detail.get("milestones", [])
             ids = {m["id"] for m in prior}
@@ -5195,12 +5224,14 @@ def _apply_manual_review(db, gid, row, spec, notes, review):
         db.execute("UPDATE goal_specs SET milestones_json=?,revision=revision+1,updated=? WHERE goal=?",
                    (pack(g["milestones"]), now(), gid))
     choices = goal_chat.decisions(review.questions, generated=True)
+    if notes.get("deferred"):
+        choices = goal_chat.decisions(notes["deferred"] + choices)
     if choices:
         # Reuse the normal version-bound preference card, without granting execution rights.
         feed = _normalize_pm_feed_list(_safe_json_loads(spec["pm_feed_json"], []))
         stamp = now()
         mid = "pm_" + uid()
-        feed.append(dict(id=mid, role="vixi", kind="chat", body=choices[0]["reason"],
+        feed.append(dict(id=mid, role="vixi", kind="chat", body=choices[0]["reason"] or choices[0]["question"],
                          created=stamp, time_label=_fmt_time_hm(stamp)))
         version = goal_chat.diagram(gid, row["line"], g["phases"], g["milestones"])["version"]
         rev = spec["revision"] + int(bool(review.changes)) + 1
@@ -5247,8 +5278,22 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         notes = turn_result["_notes"]
     if action == "review_changes":
         return _apply_manual_review(db, gid, goal_row, spec, notes, turn_result.get("_review"))
+    skipped, answers = [], []
     if action in ("clarify_plan","answer_plan"):
-        raw_user=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action))
+        raw_user=goal_chat.choice_text(db,goal_row,spec,dict(data,action=action),
+                                       skipped=skipped, answers=answers)
+        if skipped and not answers:
+            # This is a UI decision only. Preserve the existing checked draft and its feed.
+            notes["deferred"] = skipped
+            goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
+            db.execute("UPDATE goal_specs SET revision=revision+1,updated=? WHERE goal=?", (stamp, gid))
+            db.execute("""UPDATE goal_chat_parts SET payload=json_set(payload,'$.decision_revision',?)
+                          WHERE goal=? AND line=? AND message=?""",
+                       (spec["revision"]+1, gid, goal_row["line"], data["message_id"]))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (req_key, "deferred"))
+            return dict(ok=True,mutated=False,operation="discuss",goal=get_goal_detail(db,gid))
+        if action == "clarify_plan" and notes.get("deferred"):
+            turn_result = dict(turn_result, decisions=notes["deferred"] + (turn_result.get("decisions") or []))
         if action == "answer_plan" and turn_result.get("criteria"):
             _check_answer_criteria(get_goal_detail(db, gid), turn_result)
         turn_result=goal_chat.draft_response(action,turn_result)
@@ -5263,6 +5308,8 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     attachments = turn_result.get("_attachments")
     parts = {}
     user_id = "pm_u_" + uid()
+    if answers:
+        parts[user_id] = dict(answers=answers)
     if user_display or attachments:
         if data.get("focus_id") or "focus_version" in data:
             source = goal_chat.current(gid,goal_row["line"],spec)
@@ -5423,6 +5470,11 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
     if mutated and op in ("append_workflow","replace_plan"):
         chart=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
         parts[pm_feed[-1]["id"]]=chart
+        if op == "replace_plan" and spec.get("canvas") and spec["status"] == "planning":
+            previous = _safe_json_loads(spec.get("milestones_json"), [])
+            changed = goal_chat.changes(previous, fresh_milestones)
+            if changed:
+                chart["changes"] = changed
         if op == "replace_plan" and isinstance(review, design_review.Review) and spec.get("canvas") and spec["status"] == "planning":
             chart["design_review"] = dict(review.report, fingerprint=design_review.fingerprint(
                 spec["brief"], fresh_criteria, boundaries, fresh_milestones, next_title, next_summary, next_due, notes.get("active")))
@@ -5432,11 +5484,25 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
         goal_chat.save_labels(db,gid,goal_row["line"],chart,labels)
     elif op=="canvas_proposal":
         parts[pm_feed[-1]["id"]]=dict(goal_chat.diagram(gid,goal_row["line"],proposed,merged_ms), proposal=True)
-    choices=goal_chat.decisions(turn_result.get("decisions"))
+    current_chart = goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)
+    deferred = notes.get("deferred", [])
+    settled = {goal_chat.decision_key(a) for a in answers}
+    if action in ("", "chat", "draft_plan"):
+        settled.update(turn_result.get("_answered_policy") or [])
+    unresolved = {goal_chat.decision_key(q):q for q in skipped + deferred
+                  if goal_chat.decision_key(q) not in settled}
+    goal_chat.protect_deferred(unresolved.values(), _safe_json_loads(spec["milestones_json"], []), fresh_milestones)
+    deferred = goal_chat.scoped(unresolved.values(), current_chart)
+    if deferred != notes.get("deferred", []):
+        notes["deferred"] = deferred
+        notes_pruned = True
+    proposed = goal_chat.decisions(turn_result.get("decisions"))
+    choices = goal_chat.decisions(deferred + [q for q in goal_chat.scoped(proposed, current_chart)
+                                               if goal_chat.decision_key(q) not in settled])
     if choices and spec["status"]=="planning" and op in ("replace_plan","discuss","append_workflow"):
         card=parts.setdefault(pm_feed[-1]["id"],{})
         card.update(decisions=choices,decision_revision=spec["revision"]+1,
-                    version=goal_chat.diagram(gid,goal_row["line"],fresh_phases,fresh_milestones)["version"])
+                    version=current_chart["version"])
     goal_chat.save(db,gid,goal_row["line"],pm_feed,parts)
     if op == "replace_plan" and isinstance(review, design_review.Review):
         checkpoint = {"reuse": review.reuse}
@@ -5513,7 +5579,12 @@ def goal_action(db, data: dict) -> dict:
     stamp = now()
     cancel_ids: list[str] = []
 
+    if action in ("repeat","resume_phase","apply_plan","finalize"):
+        notes, checkpoint = goal_chat.context(db, gid, goal_row["line"])
+        pending = notes.get("deferred", [])
     if action == "repeat":
+        if pending and data.get("operation") in ("enable", "resume"):
+            raise Problem("请先解决暂缓的问题，再启用周期运行。",409)
         goal_repeat.configure(db,goal_row,spec,data)
         return {"ok":True, "goal":get_goal_detail(db,gid)}
     if action == "report_progress":
@@ -5549,13 +5620,22 @@ def goal_action(db, data: dict) -> dict:
             raise Problem("画布方案已更新，请重新核对", 409)
         ms = _safe_json_loads(spec["milestones_json"], [])
         if action in ("hold_phase", "resume_phase"):
-            cancel_ids = goal_canvas.hold_phase(db, gid, spec, ms, str(data.get("phase_id") or ""), action == "hold_phase")
+            phase = str(data.get("phase_id") or "")
+            related = [q for q in pending if q.get("phase_id") == phase] if action=="resume_phase" else []
+            if related and (phase not in json.loads(spec["canvas_holds_json"]) or
+                            data.get("reviewed_questions") != [q["question"] for q in related]):
+                raise Problem("请先核对该环节所有待定问题和当前方案，再明确确认恢复。",409)
+            cancel_ids = goal_canvas.hold_phase(db, gid, spec, ms, phase, action == "hold_phase")
+            if related:
+                notes["deferred"] = [q for q in pending if q.get("phase_id") != phase]
+                goal_chat.save_context(db, gid, goal_row["line"], notes, checkpoint)
         else:
             draft = _safe_json_loads(spec["canvas_proposal_json"], {})
             if action == "apply_plan":
                 if not draft or draft.get("base") != ms or spec["status"] not in ("active","paused","blocked","review"):
                     raise Problem("任务进度已变化，请让 Vixi 按当前状态重新生成", 409)
                 goal_canvas.check_graph(draft["milestones"])
+                goal_chat.protect_deferred(pending, ms, draft["milestones"])
                 db.execute("""UPDATE goal_specs SET phases_json=?,milestones_json=?,
                            status=CASE WHEN status='review' THEN 'active' ELSE status END WHERE goal=?""",
                            (pack(draft["phases"]), pack(draft["milestones"]), gid))
@@ -5617,6 +5697,19 @@ def goal_action(db, data: dict) -> dict:
         for task in json.loads(spec["milestones_json"]):
             if task.get("enabled",True) and task.get("risk")=="external" and task.get("owner_type","agent")=="agent":
                 raise Problem(f"「{task['title']}」涉及外部操作，请先指定人工执行方")
+        if pending:
+            if not spec.get("canvas") or any(not q.get("phase_id") for q in pending):
+                raise Problem("整体方案仍有待定问题，请先在专项对话中确认。",409)
+            if db.execute("SELECT 1 FROM goal_repeats WHERE root=? AND status!='stopped'",(gid,)).fetchone():
+                raise Problem("周期仍有待定问题，请先确认，或停止周期后单次启动。",409)
+            current = json.loads(spec["milestones_json"])
+            goal_chat.protect_deferred(pending, current, current)
+            holds = json.loads(spec["canvas_holds_json"])
+            for question in pending:
+                holds.setdefault(question["phase_id"], {})
+            if not any(n.get("enabled",True) and n.get("phase_id") not in holds and not n.get("deps") for n in current):
+                raise Problem("首批任务都依赖待定问题，请先在对话中处理。",409)
+            db.execute("UPDATE goal_specs SET canvas_holds_json=? WHERE goal=?", (pack(holds),gid))
         goal_repeat.activate(db, goal_row, spec)
         milestones = _sanitize_milestone_dag_deps(_safe_json_loads(spec.get("milestones_json"), []))
         if spec.get("canvas"):

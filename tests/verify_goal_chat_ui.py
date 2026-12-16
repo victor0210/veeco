@@ -135,6 +135,12 @@ def verify():
                 settled=len(polls)
                 expect(p.locator('.gchat-reply .gchat-map')).to_have_count(1)
                 expect(p.locator('#botTaskPanel #agentInput')).to_have_count(0)
+                expect(p.locator('.gchat-dag')).to_have_count(0)
+                act('phaseInfo','p2')
+                expect(p.locator('.gchat-phase')).to_contain_text('清洗与分级')
+                expect(p.locator('.gchat-step')).to_have_count(2)
+                act('graph')
+                expect(p.locator('.gchat-phase')).to_have_count(0)
                 expect(p.locator('.gchat-task')).to_have_count(6)
                 expect(p.locator('.gchat .gj-tabs,.gchat-foot,.gj-side,.gc-rail')).to_have_count(0)
                 expect(p.get_by_role("button", name="放大流程图")).to_be_visible()
@@ -192,6 +198,10 @@ def verify():
                 expect(p.locator('#bgtAddNodeTitleInput')).to_be_visible()
                 click('botgoaladdnodeclose')
                 def quote(kind,key):
+                    if kind=='group':
+                        act('phaseInfo',key)
+                    else:
+                        act('graph')
                     p.locator('.gchat [data-act=quote][data-kind="'+kind+'"][data-key="'+key+'"]').click()
                     expect(p.locator('#agentInput')).to_be_focused()
                 quote('group','p2')
@@ -212,6 +222,8 @@ def verify():
                 expect(p.locator('.gchat-focus')).to_have_count(0)
                 expect(p.locator('.bgt-v4-user-msg .gchat-quoted')).to_contain_text('清洗与分级')
                 quote('group','p2')
+                expect(p.locator('.gchat-stage').first).to_be_visible()
+                act('graph')
                 expect(p.locator('.gchat-task[data-key=m3]')).to_contain_text('查重并排除历史联系')
                 p.fill('#agentInput','这一步会外发吗？')
                 p.locator('#agentSend').click()

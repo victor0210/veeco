@@ -75,6 +75,9 @@ Separate supplied evidence, derivations and hypotheses. For unknowns specify the
 check, observable pass/fail signal, and what to do if it fails. For scale or deadlines
 show the relationship between inputs, yield, available capacity and target in summary;
 identify unknown rates and how to measure them, never invent measured values.
+Use relevant scoped history only when comparable. Derive a bounded first test from
+capacity, cost and risk. If too small to estimate yield, test feasibility only.
+State what evidence triggers a change or stop. Do not delegate sizing to the user.
 Keep routine steps proportional. Reuse an upstream output or a local method when sufficient.
 Do not ask users to choose routine details. Escalate only material tradeoffs or access needs.
 """
@@ -100,7 +103,14 @@ desired event is explicit, do not reopen it as an alternative or present it as a
 4. Handoffs.
 """ + WORKFLOW_POLICY + """
 Give each task an accountable owner and observable completion condition.
-Use stable business phases. Include a playbook object INSIDE EACH milestone. Use concise,
+Group tasks by business outcome, not tools, roles, sources, dates or arbitrary batches.
+Use stable phases with short verb-object names that describe meaningful changes in
+the work product. Usually 3-6 for a complex goal, fewer for simple work. Keep the
+whole path through actual delivery and feedback visible. When intermediate quality
+control, real action and evaluation lead to separate decisions, give each a distinct
+phase. Do not bury delivery or feedback in an earlier phase. Split a task only for
+independent delivery, recovery, handoff, or a real responsibility/permission change.
+Parallel routes may share a phase without sharing prerequisites. Include a playbook object INSIDE EACH milestone. Use concise,
 specific input, method, output and test. State resource needs and stop conditions when
 relevant, including when login is needed. Keep operational substeps inside the task.
 Never request secrets or assume access. Use fresh inputs each cycle.
