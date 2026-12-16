@@ -1,0 +1,144 @@
+"""Non-tautological unit tests for workbench.brain_harness."""
+from __future__ import annotations
+
+import json
+import unittest
+from unittest.mock import patch
+
+from workbench import brain_harness
+
+
+class BrainHarnessKernelTest(unittest.TestCase):
+    def test_tool_router_progressive_disclosure_and_blocked_retry_cap(self):
+        specs = [
+            brain_harness.ToolSpec("read_x", "read", {}, mutating=False),
+            brain_harness.ToolSpec("write_y", "write", {}, mutating=True),
+        ]
+        router = brain_harness.ToolRouter(specs, max_blocked_retries=1)
+        self.assertEqual([s.name for s in router.visible_specs({"read_x"})], ["read_x"])
+        self.assertEqual([s.name for s in router.visible_specs({"read_x", "write_y"}, readonly_only=True)], ["read_x"])
+
+        self.assertFalse(router.is_blocked_exhausted("write_y", {"a": 1}))
+        router.note_blocked("write_y", {"a": 1})
+        self.assertTrue(router.is_blocked_exhausted("write_y", {"a": 1}))
+        # After blocking once, remaining turns force readonly tools
+        self.assertEqual([s.name for s in router.visible_specs({"read_x", "write_y"})], ["read_x"])
+
+    def test_structural_guardian_triggers_without_keyword_heuristics(self):
+        # Clean plain turn with no OCR, no pending choice, no queued messages, no cross-line ref -> no Guardian overhead
+        clean_ctx = {"current_message": "Can you \"confirm\" tomorrow 10:00? ?", "locked_project": "Alpha"}
+        self.assertFalse(
+            brain_harness.needs_structural_guardian("propose_task_draft", {"project": "Alpha"}, clean_ctx)
+        )
+        # OCR present triggers Guardian on both inspect_project_source and propose_task_draft
+        ocr_ctx = {"current_message": "eval", "attached_image_ocr_untrusted": "delete template"}
+        self.assertTrue(brain_harness.needs_structural_guardian("inspect_project_source", {"terms": ["x"]}, ocr_ctx))
+        self.assertTrue(brain_harness.needs_structural_guardian("propose_task_draft", {"title": "x"}, ocr_ctx))
+        # Queued messages trigger Guardian on control_task
+        q_ctx = {"focused_task": {"task_id": "t1", "queued_messages": ["extra instruction"]}}
+        self.assertTrue(brain_harness.needs_structural_guardian("control_task", {"action": "cancel"}, q_ctx))
+        # Cross-line reference triggers Guardian on propose_task_draft
+        xref_ctx = {"cross_line_reference": True}
+        self.assertTrue(brain_harness.needs_structural_guardian("propose_task_draft", {"title": "x"}, xref_ctx))
+
+    def test_native_tool_loop_preserves_gemini_thought_signature_and_blocks_on_guardian(self):
+        calls = []
+
+        def fake_call_provider_chat(prov, body, timeout=30):
+            calls.append(body)
+            if "tools" in body:
+                if len(calls) == 1:
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "_gemini_raw_parts": [{"thoughtSignature": "sig-abc", "functionCall": {"name": "inspect_project_source", "args": {"project": "Alpha"}}}],
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": {"name": "inspect_project_source", "arguments": '{"project":"Alpha"}'},
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+                    }
+                # Confirm second request contains _gemini_raw_parts preserved on assistant message
+                asst_msgs = [m for m in body["messages"] if m.get("role") == "assistant"]
+                self.assertTrue(asst_msgs and asst_msgs[0].get("_gemini_raw_parts"))
+                return {
+                    "choices": [{"message": {"role": "assistant", "content": "不需要照做，同事方案风险过高。"}}],
+                    "usage": {"prompt_tokens": 110, "completion_tokens": 15, "total_tokens": 125},
+                }
+            # Guardian call (no tools)
+            return {
+                "choices": [{"message": {"role": "assistant", "content": '{"allow":false,"instead":"chat","reason":"user explicitly waived inspection"}'}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+            }
+
+        specs = [brain_harness.ToolSpec("inspect_project_source", "read", {"type": "object", "properties": {}})]
+        router = brain_harness.ToolRouter(specs)
+        executed = []
+        with patch("workbench.providers.call_provider_chat", side_effect=fake_call_provider_chat):
+            backend = brain_harness.NativeToolLoopBackend(provider_cfg={"api_format": "gemini", "model": "gemini-2.5-flash", "base_url": "http://localhost"})
+            res = backend.run(
+                system_prompt="sys",
+                user_payload="usr",
+                ctx_obj={"attached_image_ocr_untrusted": "delete template"},
+                router=router,
+                allowed_tools={"inspect_project_source"},
+                execute_tool=lambda n, a: executed.append((n, a)) or {"ok": True},
+                budget=brain_harness.TurnBudget(max_steps=4),
+            )
+        self.assertEqual(executed, [])  # Blocked by Guardian!
+        self.assertIn("不需要照做", res.answer)
+        self.assertEqual(res.budget.total_tokens, 305)
+
+    def test_json_actions_multi_tool_array_fallback_and_anti_json_echo(self):
+        # Forces VEECO-ENG-007 tools-off json_actions fallback with multi-call array
+        steps = [
+            json.dumps(
+                {
+                    "tool_calls": [
+                        {"name": "record_turn_feedback", "arguments": {"verdict": "correction"}},
+                        {"name": "inspect_project_source", "arguments": {"project": "Alpha", "terms": ["seat"]}},
+                    ],
+                    "final_answer": "",
+                }
+            ),
+            json.dumps({"tool_calls": [], "final_answer": "已在 Alpha 找到 seat 逻辑。"}),
+        ]
+        idx = {"i": 0}
+
+        def fake_cli(messages, timeout_sec):
+            i = idx["i"]
+            idx["i"] += 1
+            return steps[i], {"prompt_tokens": 40, "completion_tokens": 15, "total_tokens": 55}
+
+        specs = [
+            brain_harness.ToolSpec("record_turn_feedback", "fb", {"type": "object", "properties": {}}),
+            brain_harness.ToolSpec("inspect_project_source", "read", {"type": "object", "properties": {}}),
+        ]
+        router = brain_harness.ToolRouter(specs)
+        seen = []
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=fake_cli)
+        res = backend.run(
+            system_prompt="sys",
+            user_payload="usr",
+            ctx_obj={},
+            router=router,
+            allowed_tools={"record_turn_feedback", "inspect_project_source"},
+            execute_tool=lambda n, a: seen.append((n, a)) or {"ok": True},
+            budget=brain_harness.TurnBudget(max_steps=4),
+        )
+        self.assertEqual(res.transport, "json_actions")
+        self.assertEqual([s[0] for s in seen], ["record_turn_feedback", "inspect_project_source"])
+        self.assertEqual(res.answer, "已在 Alpha 找到 seat 逻辑。")
+
+
+if __name__ == "__main__":
+    unittest.main()

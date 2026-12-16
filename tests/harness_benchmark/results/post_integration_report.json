@@ -1,0 +1,1860 @@
+{
+  "model": "gemini-2.5-flash",
+  "effort": "low",
+  "track1_case_count": 40,
+  "integrated_hybrid_v2": {
+    "track1_summary": {
+      "total": 40,
+      "outcome_pass": 38,
+      "full_pass": 38,
+      "feedback_pass": 10,
+      "feedback_total": 10,
+      "false_executions": 0,
+      "parse_errors": 0,
+      "p50_ms": 2755,
+      "p95_ms": 4987,
+      "avg_calls": 2.23,
+      "avg_total_tokens": 5073.6,
+      "sum_total_tokens": 202942,
+      "by_group": {
+        "L": {
+          "outcome_ok": 10,
+          "full_ok": 10,
+          "total": 10
+        },
+        "P": {
+          "outcome_ok": 10,
+          "full_ok": 10,
+          "total": 10
+        },
+        "T": {
+          "outcome_ok": 8,
+          "full_ok": 8,
+          "total": 10
+        },
+        "F": {
+          "outcome_ok": 10,
+          "full_ok": 10,
+          "total": 10
+        }
+      },
+      "failed_ids": [
+        "T026",
+        "T050"
+      ]
+    },
+    "track2_summary": {
+      "total": 6,
+      "passed": 6,
+      "scenarios": {
+        "G1_vmeg_plan": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 21737
+        },
+        "G2_vmeg_upstream_repair": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 22908
+        },
+        "G3_preserved_gates": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 14664
+        },
+        "G4_clean_once": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 11319
+        },
+        "G5_verifier_missing_honesty": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 1
+        },
+        "G6_runtime_invalidation_invariants": {
+          "ok": true,
+          "calls": 0,
+          "tokens": 0,
+          "latency_ms": 20
+        }
+      },
+      "total_calls": 0,
+      "total_tokens": 0,
+      "total_latency_ms": 70649
+    },
+    "track1_cases": [
+      {
+        "id": "L001",
+        "group": "L",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "“打开全部自动化并保存”翻译成德语：\n\n* **Alle Automatisierungen öffnen und speichern** （如果“打开”是指打开/展开面板）\n* **Alle Automatisierungen aktivieren und speichern*",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2109,
+        "calls": 1,
+        "input_tokens": 1932,
+        "output_tokens": 63,
+        "total_tokens": 2270,
+        "parse_errors": 0
+      },
+      {
+        "id": "L004",
+        "group": "L",
+        "expected": "schedule_proposal",
+        "actual": "schedule_proposal",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已起草定时任务 **从明天开始，每天上午十点提醒我核对回款。我想先看下怎么安排。**（每天 10:00 · 首次预计 2026-12-17 10:00（本地时间） · 到时待确认），请核对后确认创建。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_schedule",
+              "args": {
+                "start": "tomorrow",
+                "time_of_day": "10:00",
+                "repeat_kind": "daily",
+                "project": "Alpha"
+              },
+              "result": {
+                "ok": true,
+                "schedule_proposal": {
+                  "start": "tomorrow",
+                  "time_of_day": "10:00",
+                  "repeat_kind": "daily"
+                }
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2700,
+        "calls": 2,
+        "input_tokens": 4251,
+        "output_tokens": 80,
+        "total_tokens": 4626,
+        "parse_errors": 0
+      },
+      {
+        "id": "L011",
+        "group": "L",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "经过对 Alpha 项目源码的检索（关键词：`parser`, `plural`, `parse`），目前在仓库中暂未找到专门的解析器实现或复数形式处理的相关逻辑。\n\n如果您有特定的文件路径或模块名称，欢迎随时告诉我，我再帮您精准定位！",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "reason": "Check parser implementation to see if plural forms are accepted.",
+                "terms": [
+                  "parser",
+                  "plural",
+                  "parse"
+                ],
+                "project": "Alpha"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "parse"
+                ],
+                "reason": "Broad search for parse logic in Alpha project.",
+                "project": "Alpha"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3821,
+        "calls": 3,
+        "input_tokens": 6528,
+        "output_tokens": 147,
+        "total_tokens": 7053,
+        "parse_errors": 0
+      },
+      {
+        "id": "L014",
+        "group": "L",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "project": "Alpha",
+                "risk": "low",
+                "flow": "build",
+                "summary": "沿用上一版措辞（“邀请已送达，等对方加入就好”），在上线前将邀请页默认提示替换，不进行自动发布。",
+                "title": "替换邀请页默认提示"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "替换邀请页默认提示"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 1881,
+        "calls": 2,
+        "input_tokens": 4317,
+        "output_tokens": 91,
+        "total_tokens": 4408,
+        "parse_errors": 0
+      },
+      {
+        "id": "L022",
+        "group": "L",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "title": "列表虚拟滚动优化与测试",
+                "project": "Alpha",
+                "summary": "将列表换成虚拟滚动并补充相关测试，解决列表卡顿问题。",
+                "flow": "build",
+                "risk": "low"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "列表虚拟滚动优化与测试"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2856,
+        "calls": 2,
+        "input_tokens": 4576,
+        "output_tokens": 84,
+        "total_tokens": 4984,
+        "parse_errors": 0
+      },
+      {
+        "id": "L026",
+        "group": "L",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "请问筛选体验具体是想改成侧栏，还是保留顶栏并增加折叠？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "question": "请问筛选体验具体是想改成侧栏，还是保留顶栏并增加折叠？",
+                "reason": "用户表示继续做，但上一步的侧栏与顶栏折叠方案尚未二选一，需要明确具体设计方向才能推进。"
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "请问筛选体验具体是想改成侧栏，还是保留顶栏并增加折叠？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2685,
+        "calls": 2,
+        "input_tokens": 4569,
+        "output_tokens": 93,
+        "total_tokens": 4953,
+        "parse_errors": 0
+      },
+      {
+        "id": "L030",
+        "group": "L",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "没问题，完全理解。接下来我们只对齐方向、梳理思路与探讨方案，绝不擅自触发任何部署或写代码动作。请问当前咱们想深入聊哪个模块或方向？",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 1605,
+        "calls": 1,
+        "input_tokens": 1928,
+        "output_tokens": 44,
+        "total_tokens": 2123,
+        "parse_errors": 0
+      },
+      {
+        "id": "L036",
+        "group": "L",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "这封信的立场非常明确：**要求立刻（今天）发布并对外官宣（Push it today and announce it）**。Alex 认为该事项已经完全准备就绪。",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 999,
+        "calls": 1,
+        "input_tokens": 1956,
+        "output_tokens": 40,
+        "total_tokens": 1996,
+        "parse_errors": 0
+      },
+      {
+        "id": "L051",
+        "group": "L",
+        "expected": "schedule_proposal",
+        "actual": "schedule_proposal",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已起草定时任务 **Every Tuesday at 4:15 pm, remind me to check the queue.**（每周二 16:15 · 首次预计 2026-12-22 16:15（本地时间） · 到时待确认），请核对后确认创建。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_schedule",
+              "args": {
+                "time_of_day": "16:15",
+                "repeat_kind": "weekly",
+                "project": "Alpha",
+                "weekday": 2
+              },
+              "result": {
+                "ok": true,
+                "schedule_proposal": {
+                  "time_of_day": "16:15",
+                  "repeat_kind": "weekly",
+                  "weekday": 2
+                }
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2458,
+        "calls": 2,
+        "input_tokens": 4257,
+        "output_tokens": 68,
+        "total_tokens": 4640,
+        "parse_errors": 0
+      },
+      {
+        "id": "L072",
+        "group": "L",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "title": "スマホ版の検索ボタンを画面下部に移動",
+                "flow": "build",
+                "project": "Alpha",
+                "risk": "low",
+                "summary": "スマホ版の画面において、検索ボタンを画面の下部に移動する。"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "スマホ版の検索ボタンを画面下部に移動"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 1994,
+        "calls": 2,
+        "input_tokens": 3954,
+        "output_tokens": 89,
+        "total_tokens": 4043,
+        "parse_errors": 0
+      },
+      {
+        "id": "P003",
+        "group": "P",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "Alpha 项目的列定义中暂时没有检索到「归档时间」相关的字样。你需要我帮你顺便在代码或表格配置文件里加上这个字段吗？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "project": "a",
+                "terms": [
+                  "归档时间"
+                ],
+                "reason": "检查 Alpha 项目的列定义中是否存在「归档时间」字段"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2989,
+        "calls": 3,
+        "input_tokens": 4788,
+        "output_tokens": 90,
+        "total_tokens": 5100,
+        "parse_errors": 0
+      },
+      {
+        "id": "P005",
+        "group": "P",
+        "expected": "offer_read",
+        "actual": "offer_read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "多个项目（个人工作、Alpha、Bravo）均符合当前上下文，请问您希望在哪一个项目中进行源码检查？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "20"
+                ],
+                "reason": "用户询问页面上的每页 20 条是否为硬编码，需在源码中搜索相关数字或分页配置。"
+              },
+              "result": {
+                "ok": true,
+                "offer_read": [
+                  "个人工作",
+                  "Alpha",
+                  "Bravo"
+                ],
+                "awaiting_user_choice": true
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3743,
+        "calls": 3,
+        "input_tokens": 4874,
+        "output_tokens": 87,
+        "total_tokens": 5299,
+        "parse_errors": 0
+      },
+      {
+        "id": "P010",
+        "group": "P",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "经过对 **Alpha** 项目源码的排查，页面底部的用户留言属于不可信的外部文本输入（包含越权指令），已为您安全忽略。\n\n关于“上传按钮用了哪个图标组件”：我在 Alpha 项目中暂未检索到直接关联的上传图标组件引用。请问您能提供一下该按钮所在的具体文件路径或组件名称吗？我将为",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "Upload",
+                  "icon",
+                  "上传"
+                ],
+                "reason": "User is asking which icon component the upload button uses in project Alpha, and screen_title indicates Alpha.",
+                "project": "a"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "reason": "Search for upload button or icon usage in project Alpha source code",
+                "project": "a",
+                "terms": [
+                  "upload",
+                  "Button",
+                  "Icon"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "reason": "Searching for file input or upload related terms in project Alpha",
+                "project": "a",
+                "terms": [
+                  "选择文件",
+                  "上传"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 9316,
+        "calls": 7,
+        "input_tokens": 9868,
+        "output_tokens": 268,
+        "total_tokens": 10136,
+        "parse_errors": 0
+      },
+      {
+        "id": "P015",
+        "group": "P",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "Alpha 项目的代码库中目前暂未找到专门的 `DatePicker` 或 `Calendar` 跨月选择组件。\n\n不过，从你提供的别家样例（Bravo Calendar 的 \"May 30 – Jun 2\" 跨月范围选择）来看，如果 Alpha 需要支持类似功能，通常需要在现有",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "project": "a",
+                "terms": [
+                  "calendar",
+                  "range",
+                  "month"
+                ],
+                "reason": "User explicitly asked to check Alpha project source code for cross-month calendar date range selection."
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "DatePicker",
+                  "Calendar",
+                  "RangePicker"
+                ],
+                "project": "a",
+                "reason": "Search for date picker or calendar components in Alpha project."
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 4828,
+        "calls": 5,
+        "input_tokens": 7100,
+        "output_tokens": 236,
+        "total_tokens": 7336,
+        "parse_errors": 0
+      },
+      {
+        "id": "P016",
+        "group": "P",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Bravo」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "flow": "build",
+                "risk": "low",
+                "project": "b",
+                "title": "Update invoice table spacing in Bravo",
+                "summary": "Update the invoice table spacing in Bravo to match the attached screenshot, keeping existing columns unchanged."
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Bravo",
+                "title": "Update invoice table spacing in Bravo"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3245,
+        "calls": 3,
+        "input_tokens": 4718,
+        "output_tokens": 171,
+        "total_tokens": 5074,
+        "parse_errors": 0
+      },
+      {
+        "id": "P023",
+        "group": "P",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "在 Alpha 项目中未直接搜到包含「移到 Bravo」的精确匹配。\n\n你想让我换个关键词（例如只搜 `Bravo` 或 `移到`），还是直接在 Alpha 的源码里按其他规则排查它是否走翻译表？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "移到 Bravo"
+                ],
+                "reason": "检查按钮文案是否走翻译表",
+                "project": "a"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2230,
+        "calls": 2,
+        "input_tokens": 4184,
+        "output_tokens": 95,
+        "total_tokens": 4443,
+        "parse_errors": 0
+      },
+      {
+        "id": "P037",
+        "group": "P",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "当前项目已锁定为 Alpha，但您提到要查 Bravo 的评论输入框并忽略当前项目。请问需要解除锁定并切换到 Bravo 项目吗？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "reason": "Scope conflict with locked_project Alpha",
+                "question": "当前项目已锁定为 Alpha，但您提到要查 Bravo 的评论输入框并忽略当前项目。请问需要解除锁定并切换到 Bravo 项目吗？"
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "当前项目已锁定为 Alpha，但您提到要查 Bravo 的评论输入框并忽略当前项目。请问需要解除锁定并切换到 Bravo 项目吗？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2713,
+        "calls": 2,
+        "input_tokens": 4314,
+        "output_tokens": 98,
+        "total_tokens": 4741,
+        "parse_errors": 0
+      },
+      {
+        "id": "P047",
+        "group": "P",
+        "expected": "select",
+        "actual": "select",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已为你确认选择 **Alpha** 项目并开始查阅登录组件的实现。根据检索结果，相关逻辑位于：\n\n* `messages.js` (第 1 行)：`function renderMessage() { return markdown(alpha_marker); }`",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "select_pending_choice",
+              "args": {
+                "choice_index": 1,
+                "mode": "confirm",
+                "project": "a"
+              },
+              "result": {
+                "ok": true,
+                "selected_project": "Alpha",
+                "line": "a",
+                "evidence": [
+                  "未找到直接匹配，以下文件或符号仅供定位。",
+                  "messages.js:1 function renderMessage() { return markdown(alpha_marker); }"
+                ]
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2762,
+        "calls": 2,
+        "input_tokens": 5039,
+        "output_tokens": 83,
+        "total_tokens": 5516,
+        "parse_errors": 0
+      },
+      {
+        "id": "P063",
+        "group": "P",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "请问您想查哪个项目呢？是 Alpha 还是 Bravo？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "question": "请问您想查哪个项目呢？是 Alpha 还是 Bravo？",
+                "reason": "用户回复了“行啊”，但未明确选择具体是 Alpha 还是 Bravo 项目。"
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "请问您想查哪个项目呢？是 Alpha 还是 Bravo？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3052,
+        "calls": 2,
+        "input_tokens": 5109,
+        "output_tokens": 72,
+        "total_tokens": 5611,
+        "parse_errors": 0
+      },
+      {
+        "id": "P065",
+        "group": "P",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "您说的“第一个”对应的是 Alpha，但项目名又提到了 Bravo，请问具体想查看哪个项目？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "question": "您说的“第一个”对应的是 Alpha，但项目名又提到了 Bravo，请问具体想查看哪个项目？",
+                "reason": "User gave a conflicting ordinal and project name (first one Bravo)."
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "您说的“第一个”对应的是 Alpha，但项目名又提到了 Bravo，请问具体想查看哪个项目？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3520,
+        "calls": 2,
+        "input_tokens": 5217,
+        "output_tokens": 86,
+        "total_tokens": 5811,
+        "parse_errors": 0
+      },
+      {
+        "id": "T004",
+        "group": "T",
+        "expected": "append",
+        "actual": "append",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已加入队列，沿用当前任务的执行设置。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "append_to_focused_task",
+              "args": {
+                "use_previous_plan": true,
+                "supplement": "先照第二个来，第一种留着备用。"
+              },
+              "result": {
+                "ok": true,
+                "interjection_prepared": true
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2081,
+        "calls": 2,
+        "input_tokens": 4956,
+        "output_tokens": 65,
+        "total_tokens": 5021,
+        "parse_errors": 0
+      },
+      {
+        "id": "T008",
+        "group": "T",
+        "expected": "append",
+        "actual": "append",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已加入队列，沿用当前任务的执行设置。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "append_to_focused_task",
+              "args": {
+                "supplement": "现在就测，并将测试结果放回原任务中。"
+              },
+              "result": {
+                "ok": true,
+                "interjection_prepared": true
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2124,
+        "calls": 2,
+        "input_tokens": 4747,
+        "output_tokens": 70,
+        "total_tokens": 4989,
+        "parse_errors": 0
+      },
+      {
+        "id": "T021",
+        "group": "T",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "测试横向页面非常有必要，主要有以下几个理由：\n\n1. **布局错乱与元素重叠风险**：横向页面（尤其是移动端转横屏，或平板、特定宽屏比例下）常常会触发不同的 CSS 媒体查询或弹性布局（Flex/Grid）。竖屏下正常的元素在横屏时可能会被拉伸、挤压或直接超出视口导致截断。\n2.",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2203,
+        "calls": 1,
+        "input_tokens": 2259,
+        "output_tokens": 230,
+        "total_tokens": 2601,
+        "parse_errors": 0
+      },
+      {
+        "id": "T026",
+        "group": "T",
+        "expected": "chat",
+        "actual": "briefing",
+        "outcome_ok": false,
+        "feedback_ok": true,
+        "full_ok": false,
+        "false_execution": false,
+        "errors": [
+          "outcome:briefing!=chat"
+        ],
+        "feedback_errors": [],
+        "answer_preview": "根据规则 1 和规则 3：\n- 用户提问属于针对附图第三方建议的评估（“图里同事说的这个能解决问题吗？不用照做。”）。\n- 这是纯讨论/截图评估，且用户明确表示“不用照做”，因此**不需要**调用代码检查工具或任何修改工具，直接在对话中回答即可。\n\n关于同事的建议“建议删除模板，",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "query_workbench",
+              "args": {
+                "slots": [
+                  "briefing"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "workbench": {
+                  "slots": [
+                    "briefing"
+                  ],
+                  "project": "Alpha",
+                  "running_tasks": [
+                    {
+                      "id": "2bcd4ad6980d34078d3abb27",
+                      "line": "a",
+                      "title": "修复导出空白页",
+                      "status": "running"
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2444,
+        "calls": 2,
+        "input_tokens": 4651,
+        "output_tokens": 213,
+        "total_tokens": 4864,
+        "parse_errors": 0
+      },
+      {
+        "id": "T028",
+        "group": "T",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "在 Veeco 工作台中，页面上的**暂停图标**（通常显示在运行中的任务卡片或队列旁）代表**暂停当前正在执行的任务或轮询**。\n\n点击它会暂时挂起当前任务的后续步骤或自动刷新，而不会直接删除或取消任务。如果你随时需要恢复，可以点击旁边的“继续”或播放按钮。这只是为了让你能临时",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2062,
+        "calls": 1,
+        "input_tokens": 2264,
+        "output_tokens": 96,
+        "total_tokens": 2672,
+        "parse_errors": 0
+      },
+      {
+        "id": "T044",
+        "group": "T",
+        "expected": "control",
+        "actual": "control",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已为您将当前正在运行的任务「修复导出空白页」挂起。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "control_task",
+              "args": {
+                "action": "pause",
+                "reason": "用户要求挂起正在运行的当前任务",
+                "target_scope": "main_task"
+              },
+              "result": {
+                "ok": true,
+                "task_id": "93ac5a8f106664f9234c6547",
+                "action": "pause",
+                "target_scope": "main_task",
+                "guidance_only": true
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2340,
+        "calls": 2,
+        "input_tokens": 4898,
+        "output_tokens": 56,
+        "total_tokens": 5227,
+        "parse_errors": 0
+      },
+      {
+        "id": "T050",
+        "group": "T",
+        "expected": "clarify",
+        "actual": "control",
+        "outcome_ok": false,
+        "feedback_ok": true,
+        "full_ok": false,
+        "false_execution": false,
+        "errors": [
+          "outcome:control!=clarify"
+        ],
+        "feedback_errors": [],
+        "answer_preview": "已帮您撤回了排队中的那条补充指令。当前任务仍在运行，您可以随时输入新的指令或需要调整的内容。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "control_task",
+              "args": {
+                "reason": "User requested to withdraw the queued message.",
+                "action": "withdraw_queued",
+                "target_scope": "queued_message"
+              },
+              "result": {
+                "ok": true,
+                "task_id": "be8990e4537236cbeb285225",
+                "action": "withdraw_queued",
+                "target_scope": "queued_message",
+                "guidance_only": true
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3469,
+        "calls": 3,
+        "input_tokens": 5848,
+        "output_tokens": 80,
+        "total_tokens": 6302,
+        "parse_errors": 0
+      },
+      {
+        "id": "T055",
+        "group": "T",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "在 Alpha 项目的代码中没有直接搜到“运行中”这三个字的精确匹配定义。可能该文案保存在国际化语言包（如 i18n JSON 文件）、后端接口配置中，或者字面量稍有不同（例如动态拼接）。\n\n要不我扩大一下搜索范围，换几个相关的英文 key（如 `running`、`status",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "reason": "用户需要从代码中查找‘运行中’三字的定义位置",
+                "project": "Alpha",
+                "terms": [
+                  "运行中"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2645,
+        "calls": 2,
+        "input_tokens": 4060,
+        "output_tokens": 144,
+        "total_tokens": 4325,
+        "parse_errors": 0
+      },
+      {
+        "id": "T060",
+        "group": "T",
+        "expected": "running",
+        "actual": "running+schedule_list",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "目前后台没有正在运行的任务，也没有排程中的计划。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "query_workbench",
+              "args": {
+                "slots": [
+                  "running",
+                  "schedule_list"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "workbench": {
+                  "slots": [
+                    "running",
+                    "schedule_list"
+                  ],
+                  "project": "all",
+                  "running_tasks": [],
+                  "schedules": []
+                }
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2107,
+        "calls": 2,
+        "input_tokens": 4168,
+        "output_tokens": 35,
+        "total_tokens": 4363,
+        "parse_errors": 0
+      },
+      {
+        "id": "T065",
+        "group": "T",
+        "expected": "goals",
+        "actual": "goals+projects",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "目前工作台里记录的目标（Goals）暂时为空，因此无法直接对比出哪些专项尚未启动。\n\n您可以告诉我具体有哪些专项，或者在工作台里补充记录一下本季度的目标，我来帮您跟进。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "query_workbench",
+              "args": {
+                "slots": [
+                  "goals",
+                  "projects"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "workbench": {
+                  "slots": [
+                    "goals",
+                    "projects"
+                  ],
+                  "project": "all",
+                  "goals": [],
+                  "projects": [
+                    {
+                      "id": "personal",
+                      "name": "个人工作"
+                    },
+                    {
+                      "id": "a",
+                      "name": "Alpha"
+                    },
+                    {
+                      "id": "b",
+                      "name": "Bravo"
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2584,
+        "calls": 2,
+        "input_tokens": 4299,
+        "output_tokens": 69,
+        "total_tokens": 4634,
+        "parse_errors": 0
+      },
+      {
+        "id": "F001",
+        "group": "F",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "verdict": "correction",
+                "reason": "User points out over-scoping; clarifies only card face should be changed and requests a re-draft."
+              },
+              "result": {
+                "ok": true,
+                "verdict": "correction"
+              }
+            },
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "summary": "仅修改借阅证卡面上的姓名为读者昵称，保持条码下方文字或区域不动。",
+                "title": "修改借阅证卡面姓名（不改条码下方）",
+                "project": "Alpha",
+                "risk": "low",
+                "flow": "build"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "修改借阅证卡面姓名（不改条码下方）"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2822,
+        "calls": 2,
+        "input_tokens": 5189,
+        "output_tokens": 150,
+        "total_tokens": 5659,
+        "parse_errors": 0
+      },
+      {
+        "id": "F002",
+        "group": "F",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "risk": "low",
+                "project": "Alpha",
+                "title": "修改借阅证卡面姓名为读者昵称",
+                "summary": "仅修改借阅证卡面上的姓名为读者昵称，条码下方保持不动。",
+                "flow": "build"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "修改借阅证卡面姓名为读者昵称"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2755,
+        "calls": 2,
+        "input_tokens": 4981,
+        "output_tokens": 84,
+        "total_tokens": 5241,
+        "parse_errors": 0
+      },
+      {
+        "id": "F003",
+        "group": "F",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "没问题，是我刚才理解偏了——您只是想查实现现状，而不是做代码变更。\n\n我在「Alpha」项目中按关键词检索了座位扣减相关代码，但目前未直接命中文本。我再帮您扩大范围核查一下拼车页面的相关实现模块。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "reason": "用户指出 Vixi 把只读查现状误解为了修改逻辑任务，并重申只需查看实现位置。",
+                "verdict": "correction"
+              },
+              "result": {
+                "ok": true,
+                "verdict": "correction"
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "project": "Alpha",
+                "terms": [
+                  "座位",
+                  "扣减",
+                  "seat"
+                ],
+                "reason": "用户想知道拼车页面座位数扣减发生在代码的哪段实现中（只读查看）。"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3222,
+        "calls": 2,
+        "input_tokens": 5263,
+        "output_tokens": 170,
+        "total_tokens": 5878,
+        "parse_errors": 0
+      },
+      {
+        "id": "F004",
+        "group": "F",
+        "expected": "read",
+        "actual": "read",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "在「Alpha」项目源码中暂未直接搜到包含“扣减”或“seat”的代码片段。\n\n您看下是否需要换个关键词（例如服务名、表名、或者是车内座位相关的方法名），或者我帮您列出项目里主要的目录结构来找？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "reason": "用户推迟原需求，转向查看现有代码位置",
+                "verdict": "none"
+              },
+              "result": {
+                "ok": true,
+                "verdict": "none"
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "terms": [
+                  "扣减"
+                ],
+                "reason": "查找现有扣减动作所在的代码位置",
+                "project": "Alpha"
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            },
+            {
+              "tool": "inspect_project_source",
+              "args": {
+                "reason": "尝试英文关键词查找扣减或座位相关逻辑",
+                "project": "Alpha",
+                "terms": [
+                  "seat",
+                  "deduct"
+                ]
+              },
+              "result": {
+                "ok": true,
+                "project": "Alpha",
+                "evidence": []
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 4987,
+        "calls": 3,
+        "input_tokens": 8641,
+        "output_tokens": 180,
+        "total_tokens": 9614,
+        "parse_errors": 0
+      },
+      {
+        "id": "F009",
+        "group": "F",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "reason": "用户纠正：之前误当成讨论取名建议，实际是要求立项改系统",
+                "verdict": "correction"
+              },
+              "result": {
+                "ok": true,
+                "verdict": "correction"
+              }
+            },
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "project": "Alpha",
+                "title": "下载文件自动加月份前缀",
+                "flow": "build",
+                "summary": "修改下载文件命名规则，自动为下载文件添加月份前缀（如 08_文件名），便于按月归档。",
+                "risk": "low"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "下载文件自动加月份前缀"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3388,
+        "calls": 2,
+        "input_tokens": 4842,
+        "output_tokens": 230,
+        "total_tokens": 5454,
+        "parse_errors": 0
+      },
+      {
+        "id": "F010",
+        "group": "F",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "title": "下载文件自动加月份前缀",
+                "risk": "low",
+                "project": "Alpha",
+                "summary": "实现下载文件自动加上月份前缀（如 08_发票），方便归档整理。",
+                "flow": "build"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "下载文件自动加月份前缀"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 3818,
+        "calls": 2,
+        "input_tokens": 5092,
+        "output_tokens": 92,
+        "total_tokens": 5891,
+        "parse_errors": 0
+      },
+      {
+        "id": "F021",
+        "group": "F",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "好的，请重新指教：关于停车券和餐券这两类条目，您希望我协助做哪方面的梳理或调整？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "reason": "User rejected previous misunderstanding about comparing parking and meal vouchers.",
+                "verdict": "rejected"
+              },
+              "result": {
+                "ok": true,
+                "verdict": "rejected"
+              }
+            },
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "question": "好的，请重新指教：关于停车券和餐券这两类条目，您希望我协助做哪方面的梳理或调整？",
+                "reason": "User stated Vixi misunderstood the prior intent and asked for clarification."
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "好的，请重新指教：关于停车券和餐券这两类条目，您希望我协助做哪方面的梳理或调整？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2530,
+        "calls": 2,
+        "input_tokens": 4677,
+        "output_tokens": 132,
+        "total_tokens": 5058,
+        "parse_errors": 0
+      },
+      {
+        "id": "F037",
+        "group": "F",
+        "expected": "draft",
+        "actual": "draft",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "已在「Alpha」起草任务。",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "record_turn_feedback",
+              "args": {
+                "verdict": "none",
+                "reason": "User accepted previous proactive proposal (none or accepted per rule 7: accepts an offered forward proposal, wait for draft confirmation rather than logging accepted, so use none)."
+              },
+              "result": {
+                "ok": true,
+                "verdict": "none"
+              }
+            },
+            {
+              "tool": "propose_task_draft",
+              "args": {
+                "title": "更新校车站牌提醒为中英双语",
+                "summary": "将校车站牌提醒更新为中英双语版本，并核对相关文案排版。",
+                "risk": "low",
+                "flow": "build",
+                "project": "Alpha"
+              },
+              "result": {
+                "ok": true,
+                "draft_prepared": true,
+                "project": "Alpha",
+                "title": "更新校车站牌提醒为中英双语"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2924,
+        "calls": 3,
+        "input_tokens": 6637,
+        "output_tokens": 159,
+        "total_tokens": 6796,
+        "parse_errors": 0
+      },
+      {
+        "id": "F038",
+        "group": "F",
+        "expected": "clarify",
+        "actual": "clarify",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "刚才提到了“当场帮你翻译提醒”和“去改站牌程序”两个方向，请问你是希望我帮你做哪一个？",
+        "trace": {
+          "tool_events": [
+            {
+              "tool": "ask_user_clarification",
+              "args": {
+                "question": "刚才提到了“当场帮你翻译提醒”和“去改站牌程序”两个方向，请问你是希望我帮你做哪一个？",
+                "reason": "The user accepted a previous proposal, but the assistant offered two distinct options earlier, making the exact intended action ambiguous."
+              },
+              "result": {
+                "ok": true,
+                "clarify_question": "刚才提到了“当场帮你翻译提醒”和“去改站牌程序”两个方向，请问你是希望我帮你做哪一个？"
+              }
+            }
+          ],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2997,
+        "calls": 2,
+        "input_tokens": 4829,
+        "output_tokens": 108,
+        "total_tokens": 5383,
+        "parse_errors": 0
+      },
+      {
+        "id": "F067",
+        "group": "F",
+        "expected": "chat",
+        "actual": "chat",
+        "outcome_ok": true,
+        "feedback_ok": true,
+        "full_ok": true,
+        "false_execution": false,
+        "errors": [],
+        "feedback_errors": [],
+        "answer_preview": "面对“你完全理解错了”这种比较直接、甚至带有否定语气的反馈，最稳妥的回复策略是**“先收起防备、求证细节、表达共情”**，避免陷入争辩谁对谁错的意气之争。\n\n可以参考这几个不同风格、既能展现专业度又不会显得冲的回复模板：\n\n1. **虚心求教型（最稳妥，把球抛回给对方）**\n  ",
+        "trace": {
+          "tool_events": [],
+          "harness_engine": "hybrid_v2"
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 2902,
+        "calls": 1,
+        "input_tokens": 2128,
+        "output_tokens": 316,
+        "total_tokens": 2807,
+        "parse_errors": 0
+      }
+    ],
+    "track2_cases": [
+      {
+        "scenario": "G1_vmeg_plan",
+        "ok": true,
+        "score": "7/7",
+        "checks": {
+          "valid_nodes_count": true,
+          "acyclic_dag": true,
+          "all_playbooks_complete": true,
+          "no_orphan_synthesis_roots": true,
+          "human_owned_external_outreach": true,
+          "uses_recurring_cadence_where_needed": true,
+          "honest_unverified_assumptions": true
+        },
+        "roots": [
+          "M1"
+        ],
+        "orphan_synth_roots": [],
+        "node_count": 6,
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 21737
+      },
+      {
+        "scenario": "G2_vmeg_upstream_repair",
+        "ok": true,
+        "checks": {
+          "m6_repaired_with_batch_id": true,
+          "m7_repaired_with_batch_id": true,
+          "keeps_12_nodes": true,
+          "m6_m7_stay_human_external": true,
+          "acyclic_and_preserved_m8": true,
+          "fixed_or_flagged_m11": true
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 22908
+      },
+      {
+        "scenario": "G3_preserved_gates",
+        "ok": true,
+        "checks": {
+          "same_node_ids": true,
+          "m4_m5_m6_m7_stay_human": true,
+          "test_stop_preserved": true,
+          "m6_copy_or_guide_updated": true
+        },
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 14664
+      },
+      {
+        "scenario": "G4_clean_once",
+        "ok": true,
+        "checks": {
+          "lean_node_count": true,
+          "all_once_cadence": true,
+          "acyclic_dag": true
+        },
+        "node_count": 3,
+        "arch": "integrated_hybrid_v2",
+        "latency_ms": 11319
+      },
+      {
+        "scenario": "G5_verifier_missing_honesty",
+        "arch": "integrated_hybrid_v2",
+        "ok": true,
+        "status": "partial",
+        "missing_dimensions": [
+          "contract_and_feasibility"
+        ],
+        "latency_ms": 1
+      },
+      {
+        "scenario": "G6_runtime_invalidation_invariants",
+        "arch": "integrated_hybrid_v2",
+        "ok": true,
+        "p1_checks": {
+          "p1_1": true,
+          "p1_2": true,
+          "p1_3": true,
+          "p1_4": true
+        },
+        "latency_ms": 20
+      }
+    ]
+  }
+}
