@@ -398,6 +398,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 # 2. Click Goal 1 -> Center Goal Progress Tree + Right Panel Mode B (Serene `推进` tab)
                 page.locator(f'.bgt-dir-card[data-key="{g1_id}"]').click()
                 if page.locator('.gj-shell').count():
+                    if page.locator('.gchat-more:visible').count():
+                        page.locator('.gchat-more:visible').click()
                     page.locator('[data-act="tree"]:visible').first.click()
                 expect(page.locator("#bgtTreeBoard")).to_be_visible()
                 expect(page.locator(".bgt-node-root")).to_be_visible()

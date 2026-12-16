@@ -104,7 +104,7 @@ const GoalJourney=(()=>{
     const title=g.brief||g.summary||g.title, r=latest(g);
     const tabs=`<div class="gj-tabs">${mainTabs().map(([id,t])=>action('section',t,id,'gj-tab '+(tab===id||tab==='trial'&&id==='overview'?'selected':''))).join('')}</div>`;
     if(GoalChat.isChat(s)){
-      const toolbar=`<div class="gc-mobile">${back}${nodes.length?actions:''}</div>`;
+      const toolbar=`<div class="gc-mobile">${back}${actions}</div>`;
       return GoalChat.center(g,s,toolbar,tabs);
     }
     const flow=all.map((a,i)=>{

@@ -51529,16 +51529,16 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat .bgt-v4-user-msg .gchat-quoted{color:var(--ink-2);border-left:2px solid var(--ink-3);padding-left:8px;margin:1px 0 6px;font-size:12px}
 .gchat-work{width:fit-content;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.6;animation:gchatAppear .2s ease-out}
 .gchat-work time{color:var(--ink-3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.gchat-wave{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 2px}
-.gchat-wave i{width:3px;height:16px;border-radius:4px;background:var(--accent);animation:gchatWave 1.05s ease-in-out infinite}
-.gchat-wave i:nth-child(2){animation-delay:-.86s}.gchat-wave i:nth-child(3){animation-delay:-.72s}.gchat-wave i:nth-child(4){animation-delay:-.58s}
-@keyframes gchatWave{0%,70%,100%{opacity:.55;transform:scaleY(.29)}35%{opacity:1;transform:scaleY(1.02)}}
+.gchat-work .a2ui-think-glyph{width:20px;height:20px;color:var(--ink-2);--a2ui-glyph-accent:var(--ink-3)}
+.gchat-more[aria-expanded=true]{background:var(--bg-hover);color:var(--ink)}
+.ap-popover.gchat-menu{min-width:176px;gap:2px;overflow-y:auto}
+.gchat-menu .ap-org-menu-item{flex-shrink:0;min-height:34px;color:inherit}
+.gchat-menu .ap-org-menu-item:focus-visible{background:var(--bg-hover);outline-offset:-2px}
 @keyframes gchatAppear{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
-@keyframes gchatGlow{from{background-position:100% 0}to{background-position:-100% 0}}
-@supports (background-clip:text){.gchat-glint{background:linear-gradient(100deg,var(--ink-2) 42%,var(--accent) 50%,var(--ink-2) 58%) 0 0/235% 100%;background-clip:text;color:transparent;animation:gchatGlow 2.6s linear infinite}}
 @media(prefers-reduced-motion:reduce),(forced-colors:active){
-  .gchat-work,.gchat-wave i,.gchat-glint,.gchat-focus{animation:none;background-image:none}
-  .gchat-glint{color:var(--ink-2)}.gchat-task{transition:none}
+  .gchat-work,.gchat-work .a2ui-think-glyph *,.gchat-focus,.ap-popover.gchat-menu{animation:none}
+  .gchat-work .tg-ring{opacity:0}
+  .gchat-task{transition:none}
 }
 @media(max-width:760px){
   .gchat{--chat-pad:16px}

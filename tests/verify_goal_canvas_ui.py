@@ -105,7 +105,7 @@ def verify():
                 expect(p.locator('.gchat-stage').first).to_be_visible()
                 assert pm.call_args.args[0]['text']=='先和我讨论多路核验计划，不要外发。'
                 expect(p.locator('.bgt-v4-user-msg').last).to_contain_text('先和我讨论多路核验计划，不要外发。')
-                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
+                p.locator('.gchat-map [data-j=canvas]:visible').first.click()
                 expect(p.locator('.gc-card')).to_have_count(6)
                 expect(p.locator('path.gc-hit')).to_have_count(5)
                 with store.read() as db:
@@ -217,7 +217,7 @@ def verify():
                 shot('mobile')
                 expect(p.locator('#agentInput')).to_be_visible()
                 p.set_viewport_size({'width':1440,'height':900})
-                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
+                p.locator('.gchat-map [data-j=canvas]:visible').first.click()
                 act('check');shot('start')
                 act('finalize')
                 expect(p.locator('.gc-row')).to_have_count(2)
@@ -488,7 +488,7 @@ def verify():
                     expect(p.locator('.composer-att-item')).to_have_count(1)
                     p.locator('#agentSend').click()
                     expect(p.locator('.gchat-stage').first).to_be_visible()
-                    p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
+                    p.locator('.gchat-map [data-j=canvas]:visible').first.click()
                     expect(p.locator('.gc-card')).to_have_count(4)
                     assert call.call_count==1
                 expect(p.locator('path.gc-hit')).to_have_count(4)
@@ -503,7 +503,7 @@ def verify():
                 assert p.evaluate('()=>botGoalsState.activeGoalId')==new_id
                 act('tab','feed')
                 expect(p.locator('.bgt-v4-user-msg img')).to_have_count(1)
-                p.locator('.bgt-head-actions [data-j=canvas]:visible').first.click()
+                p.locator('.gchat-map [data-j=canvas]:visible').first.click()
                 shot('chat-canvas')
                 act('check')
                 p.reload()

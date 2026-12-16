@@ -63,7 +63,7 @@ def verify():
                          owner_type='me' if i==4 else 'agent') for i,(name,k) in enumerate(zip(names,[0,1,2,2,3,4]))]
                 def delayed(ctx):
                     if ctx['action']=='draft_plan':
-                        wait.wait(8)
+                        wait.wait(16)
                         return dict(operation='replace_plan',title='YouTube 创作者外联',reply='我建议先用 **20 个频道**试跑。把「有公开邮箱」和「允许联系」分开统计。首批名单交给你审核，确认后再联系。',phases=[dict(id='p'+str(i),title=x) for i,x in enumerate(titles)],
                             milestones=nodes,criteria=['每批人工核准'])
                     if ctx['focus']==['m3']:
@@ -76,7 +76,13 @@ def verify():
                 p.locator('#agentInput').press('Enter')
                 expect(p.locator('.gchat .gchat-work')).to_be_visible()
                 expect(p.locator('#agentInput')).to_have_count(1)
-                assert p.locator('.gchat-wave i').first.evaluate("el=>el.getAnimations().length>0")
+                expect(p.locator('.bgt-head-actions button:visible')).to_have_count(0)
+                thinking=p.locator('.gchat-work [data-glyph=think]')
+                expect(thinking).to_be_visible()
+                assert thinking.locator('.tg-main').evaluate("el=>el.getAnimations().length>0")
+                p.emulate_media(reduced_motion='reduce')
+                assert thinking.evaluate("el=>el.getAnimations({subtree:true}).length===0")
+                p.emulate_media(reduced_motion='no-preference')
                 clock=p.locator('[data-bgt-elapsed]')
                 start=clock.inner_text()
                 p.wait_for_function("s=>document.querySelector('[data-bgt-elapsed]')?.innerText!==s",arg=start)
@@ -93,7 +99,28 @@ def verify():
                     const pos=id=>el.querySelector('[data-key="'+id+'"]').getBoundingClientRect();
                     return [...el.querySelectorAll('path')].every(p=>pos(p.dataset.from).right < pos(p.dataset.to).left)
                 }''')
+                expect(p.locator('.bgt-head-actions button:visible')).to_have_count(1)
+                more=p.locator('.gchat-more:visible')
+                expect(more.locator('svg')).to_be_visible()
+                expect(more).to_have_text('')
                 shot('reply')
+                more.click()
+                menu=p.locator('#apPopover.gchat-menu')
+                expect(menu.get_by_role('menuitem')).to_have_count(5)
+                expect(menu.locator('[data-act=overview]')).to_be_focused()
+                p.keyboard.press('ArrowDown')
+                expect(menu.locator('[data-j=canvas]')).to_be_focused()
+                shot('goal-menu')
+                p.keyboard.press('Escape')
+                expect(menu).to_have_count(0)
+                expect(more).to_be_focused()
+                more.click()
+                p.keyboard.press('End')
+                expect(menu.locator('[data-cmd=botgoaladdnodeopen]')).to_be_focused()
+                p.keyboard.press('Enter')
+                expect(menu).to_have_count(0)
+                expect(p.locator('#bgtAddNodeTitleInput')).to_be_visible()
+                click('botgoaladdnodeclose')
                 def quote(kind,key):
                     p.locator('.gchat [data-act=quote][data-kind="'+kind+'"][data-key="'+key+'"]').click()
                     expect(p.locator('#agentInput')).to_be_focused()
@@ -133,6 +160,12 @@ def verify():
                 assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 p.locator('.gchat-map').scroll_into_view_if_needed()
                 shot('quoted-mobile')
+                more.click()
+                expect(menu).to_be_visible()
+                assert menu.evaluate('el=>el.getBoundingClientRect().right<=innerWidth')
+                shot('goal-menu-mobile')
+                p.locator('#agentInput').click()
+                expect(menu).to_have_count(0)
                 with store.read() as db:
                     assert db.execute('select count(*) from tasks').fetchone()[0]==0
                 assert not errors,errors

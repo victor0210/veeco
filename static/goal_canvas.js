@@ -336,6 +336,64 @@ const VeecoCanvas = (() => {
   }
 
 
+  // Keep the same commands in the full toolbar and the compact chat menu.
+  function toolsFor(g,s) {
+    return GoalChat.toggle(g)
+      + GoalJourney.action(s.home?'canvas':'open',s.home?lang('画布','Canvas'):lang('业务流程','Workflow'))
+      + GoalReporting.repeatButton(g) + button('tree',lang('阶段树','Tree'))
+      + (isPlan(g)?native('botgoaladdnodeopen',lang('添加任务','Add task'),g.id):'');
+  }
+
+  function chatTools(g) {
+    const direct=_isBotRightPanelOpen()||g.pending_approvals?.some(item=>item.status==='pending');
+    const firstDraft=!g.nodes?.length && (botGoalsState.draftingGoalId===g.id ||
+      (botGoalsState.pmBusy && botGoalsState.pmBusyGoalId===g.id));
+    const title=lang('更多专项操作','More goal actions');
+    const more=`<button type="button" class="tb-btn gchat-more" data-cmd="botgoalcanvas" data-act="more"
+      data-key="${h(g.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${title}" title="${title}">${ICONS.moreDots}</button>`;
+    return (direct?GoalChat.toggle(g):'')+(firstDraft?'':more);
+  }
+
+  function openChatTools(g,trigger) {
+    const closing=trigger.getAttribute('aria-expanded')==='true';
+    closeApPicker();
+    if(closing||trigger.dataset.key!==g.id||!GoalChat.isChat(state(g)))return;
+    const menu=document.createElement('div');
+    menu.id='apPopover';
+    menu.className='ap-popover gchat-menu '+(isPickerDarkContext(trigger)?'is-dark':'is-light');
+    menu.setAttribute('role','menu');
+    menu.setAttribute('aria-label',trigger.getAttribute('aria-label'));
+    menu.innerHTML=toolsFor(g,state(g));
+    if(trigger.parentElement.querySelector('[data-act="overview"]'))menu.querySelector('[data-act="overview"]').remove();
+    const icons={overview:ICONS.list,journey:ICONS.grid,tree:ICONS.branch,botgoalrepeat:ICONS.calendar,botgoaladdnodeopen:ICONS.plus};
+    const items=Array.from(menu.querySelectorAll('button'));
+    for(const item of items){
+      item.className='ap-org-menu-item';
+      item.setAttribute('role','menuitem');
+      item.tabIndex=-1;
+      item.insertAdjacentHTML('afterbegin',icons[item.dataset.act||item.dataset.cmd]||'');
+    }
+    menu.addEventListener('keydown',event=>{
+      const index=items.indexOf(document.activeElement);
+      const target={ArrowDown:(index+1)%items.length,ArrowUp:(index+items.length-1)%items.length,
+                    Home:0,End:items.length-1}[event.key];
+      if(target===undefined)return;
+      event.preventDefault();
+      items[target].focus();
+    });
+    menu.addEventListener('click',event=>{
+      if(!event.target.closest('button'))return;
+      if(botGoalsState.activeGoalId!==g.id||!GoalChat.isChat(state(g)))event.stopPropagation();
+      closeApPicker();
+      trigger.focus({preventScroll:true});
+    });
+    document.body.appendChild(menu);
+    _apOpenTrigger=trigger;
+    trigger.setAttribute('aria-expanded','true');
+    positionApPopover(menu,trigger,'right',false);
+    items[0].focus({preventScroll:true});
+  }
+
   function center(g) {
     const s=state(g), all=groups(g), planning=isPlan(g);
     const summary=s.home?null:overview(g,s), compact=summary&&s.mode!=='full';
@@ -351,7 +409,7 @@ const VeecoCanvas = (() => {
 
     const tools=`<div class="gc-tools">${planning&&!compact?button('newGroup',lang('＋ 阶段','＋ Stage')):''}${button('fit',lang('全图','Fit'))}${button('minus','−')}<small class="gc-zoom"></small>${button('plus','+')}</div>`;
     const back = native('botgoalback',lang('返回 Vixi','Back to Vixi'),g.id,'','bgt-head-back');
-    const actions = `${GoalChat.toggle(g)}${GoalJourney.action(s.home?'canvas':'open',s.home?lang('画布','Canvas'):lang('业务流程','Workflow'))}${GoalReporting.repeatButton(g)}${button('tree',lang('阶段树','Tree'))}${planning ? native('botgoaladdnodeopen',lang('添加任务','Add task'),g.id) : ''}
+    const actions = `${GoalChat.isChat(s)?chatTools(g):toolsFor(g,s)}
       ${planning && !s.home ? button('check',lang('核对并启动','Review and start'),'','bgt-btn-primary',!all.size || botGoalsState.pmBusy ? 'disabled' : '') : ''}
       ${mutable(g) || g.status === 'paused' ? button(g.status === 'paused'?'resume':'pause',g.status === 'paused'?lang('恢复专项','Resume'):lang('暂停专项','Pause')) : ''}
       ${g.status === 'review' ? button('finish',lang('验收专项','Review goal'),'','bgt-btn-primary') : ''}`;
@@ -812,6 +870,7 @@ const VeecoCanvas = (() => {
   async function command(key,el){
     const g=_bgtGetGoal(botGoalsState.activeGoalId);
     if (!g) return true;
+    if(el.dataset.act==='more'){openChatTools(g,el);return true;}
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
     if(['quote','unquote'].includes(el.dataset.act)){
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}

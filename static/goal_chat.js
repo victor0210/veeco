@@ -36,8 +36,8 @@ const GoalChat=(()=>{
       t('Vixi 正在思考','Vixi is thinking');
     const sec=Math.max(0,Math.floor((Date.now()-botGoalsState.pmBusySince)/1000));
     return `<div class="gchat-work" role="status" data-bot-key="working:${botGoalsState.pmBusySince}">
-      <span class="gchat-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span class="gchat-glint">${text}</span><time data-bgt-elapsed aria-hidden="true">${sec}s</time></div>`;
+      ${A2UI_LIVE_THINK_GLYPH}
+      <span>${text}</span><time data-bgt-elapsed aria-hidden="true">${sec}s</time></div>`;
   }
 
   // Topological columns, with empty routing slots for links that skip columns.
