@@ -649,7 +649,6 @@ const GoalChat=(()=>{
           'gchat-sf-sum-row',disabled);
       }).join('');
       const submitLbl=count?t('按选择更新','Update plan'):t('全部先跳过','Skip all');
-      const submitHint=count?t('仅更新方案，不会启动任务','Updates the plan without starting tasks'):t('暂不改动当前方案','Keeps current plan as-is');
       return `<section class="gchat-decide" data-mid="${h(entry.id)}" data-bot-key="choose:${h(entry.id)}" aria-label="${t('待确认','Your choices')}">
         <div class="gchat-sf-head">
           <span class="gchat-sf-counter">${t(`已选 ${count} / ${N} 项`,`${count} / ${N} selected`)}</span>
@@ -657,10 +656,8 @@ const GoalChat=(()=>{
         </div>
         <div class="gchat-sf-summary">${rows}</div>
         ${errHtml}
-        <div class="gchat-send-answers">
-          ${control('answer','',submitLbl,count?'bgt-btn-primary':'bgt-btn-subtle',disabled)}
-          <small>${submitHint}</small>
-          ${control('unfold',N-1,t('返回修改','Back'),'bgt-btn-text gchat-sf-back',disabled)}
+        <div class="gchat-send-answers gchat-sf-submit-row">
+          ${control('answer','',submitLbl,(count?'bgt-btn-primary':'bgt-btn-subtle')+' gchat-sf-submit',disabled)}
         </div>
       </section>`;
     }
@@ -682,7 +679,7 @@ const GoalChat=(()=>{
     const isCustom=value===q.options.length;
     const hasMoreUnanswered=entry.decisions.some((_,i)=>i!==idx&&!isChoiceAnswered(pick,entry,i)&&!pick.skipped?.[i]);
     const foot=N===1
-      ?`<div class="gchat-send-answers">${control('answer','',count?t('按选择更新','Update plan'):t('先跳过','Skip'),count?'bgt-btn-primary':'bgt-btn-subtle',disabled)}<small>${count?t('仅更新方案，不会启动任务','Draft only'):t('暂不改动当前方案','Keep draft as-is')}</small></div>`
+      ?`<div class="gchat-send-answers gchat-sf-submit-row">${control('answer','',count?t('按选择更新','Update plan'):t('先跳过','Skip'),(count?'bgt-btn-primary':'bgt-btn-subtle')+' gchat-sf-submit',disabled)}</div>`
       :`<div class="gchat-sf-foot">
         <div class="gchat-sf-nav">
           ${idx>0?control('unfold',idx-1,'‹ '+t('上一题','Prev'),'bgt-btn-text',disabled):''}
