@@ -1,13 +1,6 @@
----
-name: veeco-dev-goal-skill
-description: >-
-  Veeco 智能调度、秘书上下文语义理解、分层记忆与 Goal Engineering 的三角色目标驱动自迭代研发规范 Skill。
-  凡涉及入口意图判断、多轮上下文/工作记忆/长期记忆、调度选路与分级、任务去重协同或专项闭环编排的架构演进与复杂缺陷治理时激活。
----
+# Veeco 调度与秘书 Harness 三角色目标自迭代规范（`VEECO-ENG-011` · 原 `veeco-dev-goal-skill`）
 
-# Veeco 调度与秘书 Harness 三角色目标自迭代规范（`veeco-dev-goal-skill`）
-
-本 Skill 定义 Veeco 智能调度与秘书上下文/记忆系统的**健康可持续自迭代机制（Harness × Goal Self-Iteration Loop）**，与总控规范 [veeco-dev-skill](../veeco-dev-skill/SKILL.md)（`VEECO-ENG-011`）配套执行。核心目标：**以用户真实业务目标与产品体验为准绳，通过职责物理隔离的三个独立 Agent 形成「系统设计 -> 方案对抗预审 -> 落地实现 -> 目标驱动验收与体验找茬 -> 分级过滤防过度优化 -> 自动闭环迭代」的飞轮，彻底杜绝单点关键词/特例打补丁。**
+本子规范定义 Veeco 智能调度与秘书上下文/记忆系统的**健康可持续自迭代机制（Harness × Goal Self-Iteration Loop）**，由唯一总控入口 [veeco-dev-skill](../SKILL.md)（`VEECO-ENG-011`）按场景路由加载。核心目标：**以用户真实业务目标与产品体验为准绳，通过职责物理隔离的三个独立 Agent 形成「系统设计 -> 方案对抗预审 -> 落地实现 -> 目标驱动验收与体验找茬 -> 分级过滤防过度优化 -> 自动闭环迭代」的飞轮，彻底杜绝单点关键词/特例打补丁。**
 
 ---
 

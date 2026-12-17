@@ -85,15 +85,13 @@ def _create_mini_repo(tmp: Path, *, branch: str = "master") -> Path:
         encoding="utf-8",
     )
 
-    for skill_name in ("veeco-dev-skill", "veeco-dev-goal-skill"):
-        skill_dir = repo / ".agents" / "skills" / skill_name
-        (skill_dir / "references").mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(f"---\nname: {skill_name}\n---\n# Veeco\n", encoding="utf-8")
+    skill_dir = repo / ".agents" / "skills" / "veeco-dev-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: veeco-dev-skill\n---\n# Veeco\n", encoding="utf-8")
     for tool in (".claude", ".codex", ".gemini"):
         td = repo / tool / "skills"
         td.mkdir(parents=True)
-        for skill_name in ("veeco-dev-skill", "veeco-dev-goal-skill"):
-            os.symlink(f"../../.agents/skills/{skill_name}", td / skill_name)
+        os.symlink("../../.agents/skills/veeco-dev-skill", td / "veeco-dev-skill")
 
     _run(["git", "add", "."], cwd=repo)
     res = _run(
@@ -267,6 +265,16 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             (repo / "extensions" / "veeco-tab-bridge" / "bridge.js").write_text("function ( {\n", encoding="utf-8")
             res_js = _run(["bash", "scripts/verify.sh", "--quick"], cwd=repo)
             self.assertNotEqual(res_js.returncode, 0)
+
+    def test_verify_rejects_legacy_top_level_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), branch="master")
+            legacy = repo / ".agents" / "skills" / "veeco-dev-goal-skill"
+            legacy.mkdir(parents=True)
+            (legacy / "SKILL.md").write_text("---\nname: veeco-dev-goal-skill\n---\n", encoding="utf-8")
+            res = _run(["bash", "scripts/verify.sh", "--quick"], cwd=repo)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("[skill] Legacy skill entry must stay removed", res.stderr)
 
     def test_setup_dev_warns_on_missing_git_identity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

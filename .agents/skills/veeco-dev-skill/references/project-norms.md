@@ -185,21 +185,21 @@
 ### `VEECO-ENG-010` · 调度与意图编排算法双阶段独立 Subagent 对抗审查门禁
 - **状态**：`superseded`（2026-12-13 升级并入 `VEECO-ENG-011` 三角色目标自迭代闭环，保留编码前审方案要求并将编码后审查升级为独立 `验收 Agent` 目标驱动体验验收与防过度优化分级机制）
 - **适用范围**：同 `VEECO-ENG-011`
-- **规则**：已由 `VEECO-ENG-011`（[veeco-dev-goal-skill](../../veeco-dev-goal-skill/SKILL.md)）完整承接并扩展。
+- **规则**：已由 `VEECO-ENG-011`（[goal-self-iteration.md](goal-self-iteration.md)）完整承接并扩展。
 - **验证方式**：见 `VEECO-ENG-011`。
 - **权威出处**：`docs/engineering-logs/2026-12/20261213-semantic-dedup-and-subagent-gate.md`
 
-### `VEECO-ENG-011` · 智能调度与秘书上下文/记忆系统三角色目标自迭代闭环（`veeco-dev-goal-skill`）
+### `VEECO-ENG-011` · 智能调度与秘书上下文/记忆系统三角色目标自迭代闭环（`goal-self-iteration.md`）
 - **状态**：`active`
 - **适用范围**：凡涉及智能调度选路/分级、秘书 Harness 入口意图判断、多轮上下文组装/结构化工作记忆/分话题摘要/长期记忆与墓碑治理、任务去重协同或 Goal Engineering 编排评估算法的架构演进与复杂缺陷治理（`workbench/{context_engine,harness,line_routing,smart_routing,collab,secretary_pulse,secretary_review,secretary_scope,secretary_store,intent_memory,intent_feedback,bot_group,agent_core,goals_plans,goal_evaluator,agents}.py`）
 - **规则**：
-  1. **三角色职责物理隔离（消除确认偏见）**：必须加载并执行 [.agents/skills/veeco-dev-goal-skill/SKILL.md](../../veeco-dev-goal-skill/SKILL.md)，划分三个独立角色且 **`方案 Review Agent` 与 `验收 Agent` 必须使用两个彼此独立的 Subagent 实例**：
+  1. **三角色职责物理隔离（消除确认偏见）**：必须由 [veeco-dev-skill](../SKILL.md) 路由加载并执行 [references/goal-self-iteration.md](goal-self-iteration.md)（原 `veeco-dev-goal-skill`），划分三个独立角色且 **`方案 Review Agent` 与 `验收 Agent` 必须使用两个彼此独立的 Subagent 实例**：
      - **`研发 Agent`（主控架构与研发）**：剖析底层结构根因（严禁针对单次对话 case-by-case 打补丁），输出系统方案、正反评测基准集、生产代码与收敛迭代；
      - **`方案 Review Agent`（独立只读 Subagent #1）**：编码前对抗审查方案可行性、多 CLI 单轮时延/协议容错（`VEECO-ENG-006/007`）、跨语种零关键词补丁（`VEECO-ENG-008`）、确认与组织线/目录重绑隔离（`VEECO-PROD-001/002`）及评测集含金量（`VEECO-ENG-009`），收敛至 `PASS` 后方可进入实现；
      - **`验收 Agent`（独立 Subagent #2 · QA + 产品目标验收）**：实现后**不得仅跑现成单测**，必须直接依据用户核心目标制定验收计划，构造多轮拟真交互与真模型探针（`VEECO_LIVE_EVAL=1`）主动挖掘系统设计盲区与用户体验不足，出具分级反馈报告驱动闭环。
   2. **防过度优化四级分流（`P0–P3`）与有界收敛**：`验收 Agent` 将发现项划分为 `P0`（安全/脑裂/崩溃阻断）、`P1`（高频多轮体验与共性设计短板）、`P2`（中低频后续增强）、`P3`（极小概率/偏僻刁钻分支）；**仅 `P0` 与 `P1` 自动回流 `研发 Agent` 推进下一轮系统化优化**（最多 3 轮收敛至 `P0=0, P1=0`，保持已有基准单调不退化且常规轮 `calls=1`）；**对 `P3` 极低频偏僻分支仅在验收报告中透明体现（`REPORT_ONLY`），严禁自动追改堆砌特例或污染 Prompt 信噪比**。
-- **验证方式**：`scripts/verify.sh --ci`（含 `veeco-dev-goal-skill` 完整性检查、`tests/test_routing_replay.py` 460 项、`tests/test_context_memory_540.py` 540+ 项正常/异常基准）、`VEECO_LIVE_EVAL=1` 真模型多轮实测，以及会话/工程记录中留存的 `方案 Review Agent` 与 `验收 Agent` 分级验收报告。
-- **权威出处**：[veeco-dev-goal-skill](../../veeco-dev-goal-skill/SKILL.md)、[AGENTS.md](../../../../AGENTS.md)、[docs/specs/context-and-memory-v0.4.0.md](../../../../docs/specs/context-and-memory-v0.4.0.md)
+- **验证方式**：`scripts/verify.sh --ci`（含 `veeco-dev-skill` 单一入口与 `references/goal-self-iteration.md` 完整性检查、`tests/test_routing_replay.py` 460 项、`tests/test_context_memory_540.py` 540+ 项正常/异常基准）、`VEECO_LIVE_EVAL=1` 真模型多轮实测，以及会话/工程记录中留存的 `方案 Review Agent` 与 `验收 Agent` 分级验收报告。
+- **权威出处**：[goal-self-iteration.md](goal-self-iteration.md)、[AGENTS.md](../../../../AGENTS.md)、[docs/specs/context-and-memory-v0.4.0.md](../../../../docs/specs/context-and-memory-v0.4.0.md)
 
 ---
 

@@ -36,13 +36,13 @@
 
 ## 3. 跨工具自动发现与零副本漂移
 
-- **唯一源码目录**：`<repo_root>/.agents/skills/veeco-dev-skill/`（纳入 Git 版本控制）。
-- **仓内相对软链（随仓库拉取即生效）**：
+- **唯一顶层 Skill 与源码目录**：`<repo_root>/.agents/skills/veeco-dev-skill/`（纳入 Git 版本控制）。所有细分场景规范均作为 `references/*.md`（非 `SKILL.md`）沉淀在其内部，由主入口 `SKILL.md` 场景路由表按需懒加载，避免多顶层 Skill 膨胀上下文。
+- **仓内相对软链（随仓库拉取即生效，仅挂接单一入口）**：
   - `.claude/skills/veeco-dev-skill -> ../../.agents/skills/veeco-dev-skill`
   - `.codex/skills/veeco-dev-skill -> ../../.agents/skills/veeco-dev-skill`
   - `.gemini/skills/veeco-dev-skill -> ../../.agents/skills/veeco-dev-skill`
 - **多工具引导入口**：根目录 `AGENTS.md`、`CLAUDE.md`、`.cursor/rules/veeco-dev.mdc`、`.github/copilot-instructions.md` 均统一路由至 `veeco-dev-skill` 与 `scripts/setup-dev.sh` / `scripts/verify.sh`。
-- **历史兼容**：原 `.agents/skills/veeco-skill/SKILL.md` 保留轻量重定向至 `../veeco-dev-skill/SKILL.md`；任何修改只改 `veeco-dev-skill` 唯一源码目录。
+- **历史收敛（由 `scripts/verify.sh` 强制守护）**：原 `veeco-dev-goal-skill` 已并入 `references/goal-self-iteration.md`，原 `veeco-skill` 及其冗余副本已移除；禁止在 `.agents/skills/` 或 `.claude/.codex/.gemini/skills/` 重新引入上述历史顶层条目。
 
 ---
 

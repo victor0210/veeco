@@ -23,8 +23,8 @@ VEECO_LIVE_EVAL=1 PYTHONPATH=.:tests python3 -m unittest tests/test_pragmatic_di
 bash scripts/verify.sh --ci
 ```
 
-### 1.1 调度与上下文/记忆三角色目标自迭代门禁（`VEECO-ENG-011` · `veeco-dev-goal-skill`）
-凡改动调度选路/分级、秘书上下文语义理解、分层工作/长期记忆、任务协同/判重或 Goal 编排评估算法，执行 [veeco-dev-goal-skill](../../veeco-dev-goal-skill/SKILL.md) 三角色闭环（`方案 Review Agent` 与 `验收 Agent` 须为两个独立 Subagent 实例）：
+### 1.1 调度与上下文/记忆三角色目标自迭代门禁（`VEECO-ENG-011` · `goal-self-iteration.md`）
+凡改动调度选路/分级、秘书上下文语义理解、分层工作/长期记忆、任务协同/判重或 Goal 编排评估算法，经 [veeco-dev-skill](../SKILL.md) 路由执行 [goal-self-iteration.md](goal-self-iteration.md)（原 `veeco-dev-goal-skill`）三角色闭环（`方案 Review Agent` 与 `验收 Agent` 须为两个独立 Subagent 实例）：
 1. **编码前（`方案 Review Agent` 审方案）**：独立对抗评审可行性、多 CLI 单轮时延、确认与组织线/目录重绑隔离、零关键词/特例补丁及评测基准设计，收敛至 `PASS` 后再写代码。
 2. **编码后（`验收 Agent` 目标驱动体验验收 + 防过度优化分流）**：除跑通离线基准（含 `test_routing_replay.py` 460 项 + `test_context_memory_540.py` 540+ 项）与 `VEECO_LIVE_EVAL=1` 真模型实测外，独立制定目标驱动验收计划挖掘系统设计与交互体验不足，按 `P0/P1`（自动回流 `研发 Agent` 闭环迭代至清零）与 `P2/P3`（极小概率/偏僻分支仅记入报告 `REPORT_ONLY`、严禁过度优化堆砌特例）分级输出验收报告。
 
