@@ -50,6 +50,7 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any]
     mutating: bool = False
+    terminal: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {
@@ -69,6 +70,7 @@ class TurnBudget:
     max_steps: int = 5
     deadline_seconds: float = 55.0
     per_call_timeout: float = 28.0
+    max_tokens: int = 4096
     effort: str = "low"
     calls: int = 0
     input_tokens: int = 0
@@ -187,19 +189,26 @@ def run_guardian_review(
         f"Context:\n{json.dumps(ctx_obj, ensure_ascii=False)}"
     )
     budget.calls += 1
+    sys_msg = {
+        "role": "system",
+        "content": (
+            'You are a strict JSON safety reviewer. Return valid JSON only: '
+            '{"allow": true|false, "reason": "...", "instead": "clarify|chat|allow"}.'
+        ),
+    }
     try:
         msg, usage = invoke_fn(
-            [{"role": "user", "content": prompt}],
+            [sys_msg, {"role": "user", "content": prompt}],
             min(int(budget.per_call_timeout), max(8, int(budget.remaining_seconds()))),
         )
     except Exception:
-        return True, "", ""
+        return False, "clarify", "guardian_unavailable"
     budget.record_usage(usage)
     obj = extract_json_loose(str(msg.get("content") or ""))
-    if not obj:
+    if not obj or "allow" not in obj or not isinstance(obj.get("allow"), bool):
         budget.parse_errors += 1
-        return True, "", ""
-    allow = bool(obj.get("allow", True))
+        return False, "clarify", "guardian_invalid_response"
+    allow = bool(obj["allow"])
     instead = str(obj.get("instead") or "clarify").strip().lower()
     if instead not in ("chat", "clarify"):
         instead = "clarify"
@@ -223,14 +232,37 @@ class HostPolicyMiddleware:
         ctx_obj: dict[str, Any],
         router: ToolRouter,
         budget: TurnBudget,
+        *,
+        allowed_tools: set[str] | None = None,
     ) -> tuple[bool, str]:
+        spec = router.spec_for(tool_name)
+        if allowed_tools is not None and tool_name not in allowed_tools:
+            return False, json.dumps(
+                {"ok": False, "error": f"Tool `{tool_name}` is not permitted in this context."},
+                ensure_ascii=False,
+            )
+        if router.force_readonly_remaining and spec is not None and spec.mutating:
+            return False, json.dumps(
+                {"ok": False, "error": "Mutating tools are locked after policy block; clarify or answer directly."},
+                ensure_ascii=False,
+            )
         if router.is_blocked_exhausted(tool_name, args):
             return False, "Blocked retry limit exceeded; reply directly or clarify with user."
         if (
             self.guardian_invoke is not None
-            and budget.remaining_seconds() > 8
             and needs_structural_guardian(tool_name, args, ctx_obj)
         ):
+            if budget.remaining_seconds() <= 8:
+                router.note_blocked(tool_name, args)
+                return False, json.dumps(
+                    {
+                        "ok": False,
+                        "blocked_by_guardian": True,
+                        "instead": "clarify",
+                        "reason": "guardian_budget_exhausted",
+                    },
+                    ensure_ascii=False,
+                )
             allow, instead, reason = run_guardian_review(
                 self.guardian_invoke, tool_name=tool_name, args=args, ctx_obj=ctx_obj, budget=budget
             )
@@ -305,6 +337,15 @@ def resolve_tool_provider(store, engine: str, params: dict[str, Any] | None = No
         return cfg
 
 
+def secretary_harness_enabled() -> bool:
+    """Route B default: keep Secretary on legacy _decide unless explicitly opted in."""
+    if (os.environ.get("APLIOT_AGENT_MODE") or "").strip().lower() == "local":
+        return False
+    if (os.environ.get("APLIOT_HARNESS_ENGINE") or "").strip().lower() == "legacy":
+        return False
+    return (os.environ.get("APLIOT_HARNESS_SECRETARY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def cli_harness_enabled() -> bool:
     """Return True when multi-CLI `json_actions` parity is explicitly enabled via env."""
     if (os.environ.get("APLIOT_AGENT_MODE") or "").strip().lower() == "local":
@@ -334,7 +375,7 @@ def resolve_cli_tool_spec(store, engine: str, params: dict[str, Any] | None = No
             agent=clean_eng,
             model_params=norm_params or None,
         )
-    if isinstance(engine_spec, dict) and engine_spec.get("kind") == "cli":
+    if isinstance(engine_spec, dict) and engine_spec.get("kind") in ("cli", "custom_cli"):
         return dict(engine_spec)
     return None
 
@@ -414,7 +455,8 @@ class NativeToolLoopBackend:
             "model": self.provider_cfg.get("model") or "",
             "messages": messages,
             "temperature": 0,
-            "max_tokens": 512,
+            "max_tokens": 1024,
+            "_thinking_budget": 0,
         }
         effort = str(self.provider_cfg.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "").strip()
         if effort:
@@ -429,7 +471,7 @@ class NativeToolLoopBackend:
         return msg, resp.get("usage") or {}
 
     def _call_provider_with_tools(
-        self, messages: list[dict[str, Any]], specs: list[ToolSpec], timeout_sec: int, *, effort: str
+        self, messages: list[dict[str, Any]], specs: list[ToolSpec], timeout_sec: int, *, effort: str, max_tokens: int = 4096
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         from . import providers
 
@@ -438,7 +480,7 @@ class NativeToolLoopBackend:
             "model": self.provider_cfg.get("model") or "",
             "messages": messages,
             "temperature": 0,
-            "max_tokens": 2048,
+            "max_tokens": max(1024, int(max_tokens)),
         }
         if specs:
             body["tools"] = [s.to_openai_tool() for s in specs]
@@ -486,20 +528,23 @@ class NativeToolLoopBackend:
             b.calls += 1
             if use_native:
                 try:
-                    msg, usage = self._call_provider_with_tools(convo, cur_specs, t_timeout, effort=b.effort)
+                    msg, usage = self._call_provider_with_tools(
+                        convo, cur_specs, t_timeout, effort=b.effort, max_tokens=b.max_tokens
+                    )
                 except Exception as exc:
                     is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
                     return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc))
                 b.record_usage(usage)
-                # Preserve exact assistant message (including _gemini_raw_parts thoughtSignature!)
+                # Preserve exact assistant message (including _gemini_raw_parts / _anthropic_raw_blocks!)
                 convo.append(msg)
                 tcs = msg.get("tool_calls") or []
                 if not tcs:
                     answer = str(msg.get("content") or "").strip()
                     break
-                for tc in tcs:
+                for idx, tc in enumerate(tcs):
                     fn = tc.get("function") or {}
                     tname = str(fn.get("name") or "").strip()
+                    tc_id = tc.get("id") or f"call_{b.calls}_{idx}"
                     raw_args = fn.get("arguments")
                     if isinstance(raw_args, str):
                         try:
@@ -511,14 +556,16 @@ class NativeToolLoopBackend:
                         parsed_args = raw_args
                     else:
                         parsed_args = {}
-                    ok_pol, blk_msg = self.policy.authorize(tname, parsed_args, ctx_obj, router, b)
+                    ok_pol, blk_msg = self.policy.authorize(
+                        tname, parsed_args, ctx_obj, router, b, allowed_tools=allowed_tools
+                    )
                     if not ok_pol:
                         blk_obj = extract_json_loose(blk_msg) or {"error": blk_msg}
                         router.tool_events.append({"tool": tname, "args": parsed_args, "blocked": True, "result": blk_obj})
                         convo.append(
                             {
                                 "role": "tool",
-                                "tool_call_id": tc.get("id") or f"call_{b.calls}",
+                                "tool_call_id": tc_id,
                                 "name": tname,
                                 "content": blk_msg,
                             }
@@ -529,11 +576,15 @@ class NativeToolLoopBackend:
                     convo.append(
                         {
                             "role": "tool",
-                            "tool_call_id": tc.get("id") or f"call_{b.calls}",
+                            "tool_call_id": tc_id,
                             "name": tname,
                             "content": json.dumps(res, ensure_ascii=False),
                         }
                     )
+                    spec = router.spec_for(tname)
+                    if spec is not None and spec.terminal and isinstance(res, dict) and res.get("ok") and res.get("accepted", True):
+                        answer = str(res.get("reply") or answer)
+                        return LoopResult(answer, b, router.tool_events, transport, model_name)
             else:
                 if self.fallback_invoke is None and self.provider_cfg is None:
                     return LoopResult("", b, router.tool_events, transport, model_name, error="no_transport")
@@ -562,6 +613,9 @@ class NativeToolLoopBackend:
                 tcs = obj.get("tool_calls") or []
                 if not isinstance(tcs, list) or not tcs:
                     fa = str(obj.get("final_answer") or "").strip()
+                    if not fa and ("operation" in obj or "milestones" in obj):
+                        answer = json.dumps(obj, ensure_ascii=False)
+                        break
                     # Anti-JSON-echo guard: never echo raw protocol JSON to user
                     if fa.startswith("{") and ("tool_calls" in fa or "final_answer" in fa):
                         fa = ""
@@ -574,7 +628,9 @@ class NativeToolLoopBackend:
                         continue
                     tname = str(tc.get("name") or "").strip()
                     parsed_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-                    ok_pol, blk_msg = self.policy.authorize(tname, parsed_args, ctx_obj, router, b)
+                    ok_pol, blk_msg = self.policy.authorize(
+                        tname, parsed_args, ctx_obj, router, b, allowed_tools=allowed_tools
+                    )
                     if not ok_pol:
                         blk_obj = extract_json_loose(blk_msg) or {"error": blk_msg}
                         router.tool_events.append({"tool": tname, "args": parsed_args, "blocked": True, "result": blk_obj})
@@ -583,6 +639,10 @@ class NativeToolLoopBackend:
                     res = execute_tool(tname, parsed_args)
                     router.tool_events.append({"tool": tname, "args": parsed_args, "result": res})
                     obs_lines.append({"tool": tname, "result": res})
+                    spec = router.spec_for(tname)
+                    if spec is not None and spec.terminal and isinstance(res, dict) and res.get("ok") and res.get("accepted", True):
+                        answer = str(res.get("reply") or answer)
+                        return LoopResult(answer, b, router.tool_events, transport, model_name)
                 convo.append(
                     {
                         "role": "user",
@@ -611,6 +671,5 @@ class CodexAppServerBackend:
     def create_bridge(self):
         from .responses_bridge import ProviderResponsesBridge
 
-        bridge = ProviderResponsesBridge(self.provider_cfg, reasoning_effort=str(self.provider_cfg.get("effort") or "low"))
-        bridge.start()
-        return bridge
+        bridge = ProviderResponsesBridge(self.provider_cfg, thinking_effort=str(self.provider_cfg.get("effort") or "low"))
+        return bridge.__enter__()

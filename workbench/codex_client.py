@@ -36,6 +36,8 @@ _BINARY_CAPS: dict[tuple[str, int], bool] = {}
 
 _POOL_LOCK = threading.Lock()
 _POOL: dict[tuple[str, str, str, bool], "_CodexAppServerClient"] = {}
+_CODEX_HOME_LOCKS_GUARD = threading.Lock()
+_CODEX_HOME_LOCKS: dict[str, threading.Lock] = {}
 _ACTIVE_TURNS_LOCK = threading.Lock()
 _ACTIVE_TURNS: dict[str, tuple["_CodexAppServerClient", str, str, threading.Event]] = {}
 
@@ -808,14 +810,18 @@ def prepare_persistent_codex_home(
 
     new_cfg_text = "\n".join(toml_lines) + "\n"
     cfg_file = iso_home / "config.toml"
-    old_cfg_text = ""
-    if cfg_file.is_file():
-        try:
-            old_cfg_text = cfg_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            old_cfg_text = ""
-    if old_cfg_text != new_cfg_text:
-        cfg_file.write_text(new_cfg_text, encoding="utf-8")
+    lock_key = str(iso_home.resolve())
+    with _CODEX_HOME_LOCKS_GUARD:
+        home_lock = _CODEX_HOME_LOCKS.setdefault(lock_key, threading.Lock())
+    with home_lock:
+        old_cfg_text = ""
+        if cfg_file.is_file():
+            try:
+                old_cfg_text = cfg_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                old_cfg_text = ""
+        if old_cfg_text != new_cfg_text:
+            cfg_file.write_text(new_cfg_text, encoding="utf-8")
     return str(iso_home)
 
 

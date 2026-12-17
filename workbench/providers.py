@@ -4211,7 +4211,11 @@ def _anthropic_request_from_openai(payload: dict) -> dict:
             if isinstance(content, str) and content.strip():
                 system_parts.append(content.strip())
             continue
-        if role == "assistant" and msg.get("tool_calls"):
+        if role == "assistant" and (msg.get("tool_calls") or msg.get("_anthropic_raw_blocks")):
+            raw_blocks = msg.get("_anthropic_raw_blocks")
+            if isinstance(raw_blocks, list) and raw_blocks:
+                out_msgs.append({"role": "assistant", "content": [dict(b) for b in raw_blocks if isinstance(b, dict)]})
+                continue
             blocks = []
             if isinstance(content, str) and content.strip():
                 blocks.append({"type": "text", "text": content})
@@ -4302,6 +4306,15 @@ def _anthropic_request_from_openai(payload: dict) -> dict:
             })
     if tools:
         req_obj["tools"] = tools
+        raw_tc = payload.get("tool_choice")
+        if raw_tc == "auto":
+            req_obj["tool_choice"] = {"type": "auto"}
+        elif raw_tc in ("required", "any"):
+            req_obj["tool_choice"] = {"type": "any"}
+        elif isinstance(raw_tc, dict):
+            fn_name = str(((raw_tc.get("function") or {}).get("name") if isinstance(raw_tc.get("function"), dict) else raw_tc.get("name")) or "").strip()
+            if fn_name:
+                req_obj["tool_choice"] = {"type": "tool", "name": fn_name}
     return req_obj
 
 
@@ -4309,9 +4322,8 @@ def _anthropic_response_to_openai(resp: dict) -> dict:
     blocks = resp.get("content") or []
     texts = []
     tool_calls = []
-    for blk in blocks:
-        if not isinstance(blk, dict):
-            continue
+    raw_blocks = [dict(blk) for blk in blocks if isinstance(blk, dict)]
+    for blk in raw_blocks:
         btype = blk.get("type")
         if btype == "text" and isinstance(blk.get("text"), str):
             texts.append(blk["text"])
@@ -4327,6 +4339,8 @@ def _anthropic_response_to_openai(resp: dict) -> dict:
     message: dict = {"role": "assistant", "content": "\n".join(texts).strip()}
     if tool_calls:
         message["tool_calls"] = tool_calls
+    if any(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking", "tool_use") for b in raw_blocks):
+        message["_anthropic_raw_blocks"] = raw_blocks
     out_obj: dict = {"choices": [{"message": message}]}
     if isinstance(resp.get("usage"), dict):
         out_obj["usage"] = resp["usage"]
@@ -4662,6 +4676,10 @@ def _gemini_request_from_openai(payload: dict) -> dict:
     elif effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
         tb_map = {"minimal": 512, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384, "max": 24576}
         gen_cfg["thinkingConfig"] = {"thinkingBudget": tb_map[effort]}
+    tb_val = int((gen_cfg.get("thinkingConfig") or {}).get("thinkingBudget") or 0)
+    if "maxOutputTokens" in gen_cfg and tb_val > 0:
+        desired_out = int(payload.get("max_tokens") or 2048)
+        gen_cfg["maxOutputTokens"] = min(65536, max(int(gen_cfg["maxOutputTokens"]), tb_val + desired_out))
     req_obj: dict = {"contents": contents}
     if system_parts:
         req_obj["systemInstruction"] = {"parts": system_parts}

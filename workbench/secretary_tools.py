@@ -102,6 +102,8 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "summary": {"type": "string", "description": "Execution plan / acceptance criteria."},
                 "flow": {"type": "string", "enum": ["auto", "build", "fix", "ask", "ops", "research"]},
                 "risk": {"type": "string", "enum": ["low", "high", "external"]},
+                "draft_only": {"type": "boolean", "description": "Set true when user asks to draft only without starting."},
+                "auto_start": {"type": "boolean", "description": "Set true only when user explicitly authorizes immediate start."},
             },
             "required": ["title", "summary"],
         },
@@ -638,7 +640,7 @@ class SecretarySessionRuntime:
             draft_data["risk"] = risk if risk in ("high", "external") else "high"
             auto_el = False
         else:
-            auto_el = True
+            auto_el = bool(args.get("auto_start")) and not bool(args.get("draft_only"))
         src_msg = str(self.inspection.message) if self.inspection and getattr(self.inspection, "message", None) else ""
         prior_mids = [str(x) for x in (getattr(self.burst, "prior_message_ids", None) or ()) if x]
         all_srcs = tuple(dict.fromkeys([*prior_mids, *([src_msg] if src_msg else [])]))

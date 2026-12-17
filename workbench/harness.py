@@ -1172,6 +1172,7 @@ def turn(
         and user_authored
         and not audit.get("force_legacy")
         and not is_pure_light_qa
+        and brain_harness.secretary_harness_enabled()
     ):
         tool_prov = brain_harness.resolve_tool_provider(store, engine, params)
         cli_spec = None if tool_prov is not None else brain_harness.resolve_cli_tool_spec(store, engine, params)
