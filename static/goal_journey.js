@@ -247,12 +247,14 @@ const GoalJourney=(()=>{
     const request_id=_bgtReqId(), watch_id=_bgtReqId();
     const peerId=typeof activePeerId!=='undefined'?activePeerId:'';
     const started=Date.now();
-    s.problem='';s.lastPhase=phase;s.trialBusy=true;s.trialPhase='prepare';s.trialElapsedMs=0;s.trialCount=(g.nodes||[]).length;s.trialBarDismissed='';
+    s.problem='';s.lastPhase=phase;s.trialBusy=true;s.trialPhase='prepare';s.trialElapsedMs=0;
+    s.trialCount=(g.nodes||[]).length;s.trialDone=0;s.trialTotal=s.trialCount;
+    s.trialActivePhase='';s.trialActiveNodes=new Set();s.trialLiveResults={};s.trialBarDismissed='';
     if(fromChatOrCanvas){s.home=false;s.view=true;GoalChat.panel(false);}
     else{s.section='trial';botGoalsState.rpTab='guide';}
     render();
     const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
-    let timer=null, tickTimer=null;
+    let timer=null, tickTimer=null, lastSig='';
     const updateBar=()=>{
       s.trialElapsedMs=Date.now()-started;
       const el=document.querySelector('.gc-tb-time');
@@ -262,16 +264,26 @@ const GoalJourney=(()=>{
       if(!s.trialBusy||ctrl?.signal?.aborted)return;
       try{
         const st=await api('/api/goal/pm-chat/progress',{goal_id:g.id,request_id,watch_id},{peerId,timeoutMs:3000,signal:ctrl?.signal});
-        if(st?.phase&&st.phase!==s.trialPhase){
+        if(!st?.phase)return;
+        const activeList=Array.isArray(st.active_nodes)?st.active_nodes:[];
+        const resObj=(st.node_results&&typeof st.node_results==='object')?st.node_results:{};
+        const sig=JSON.stringify([st.phase,st.done||0,st.total||0,st.active_phase||'',activeList,resObj]);
+        if(sig!==lastSig){
+          lastSig=sig;
           s.trialPhase=st.phase;
           if(st.count)s.trialCount=st.count;
+          if(typeof st.done==='number')s.trialDone=st.done;
+          if(st.total)s.trialTotal=st.total;
+          s.trialActivePhase=st.active_phase||'';
+          s.trialActiveNodes=new Set(activeList);
+          s.trialLiveResults=resObj;
           render();
         }
       }catch{/* Ignore transient progress poll errors; never abort trial. */}
     };
     if(fromChatOrCanvas){
       tickTimer=setInterval(updateBar,1000);
-      timer=setInterval(poll,1200);
+      timer=setInterval(poll,700);
     }
     try{
       const payload={..._bgtResolveActiveExec(),id:g.id,confirmed:true,revision:g.revision,request_id,watch_id,phase,simulate,source};
@@ -298,8 +310,14 @@ const GoalJourney=(()=>{
       if(tickTimer)clearInterval(tickTimer);
       ctrl?.abort();
       s.trialBusy=false;
+      s.trialActivePhase='';
+      s.trialActiveNodes=new Set();
       render();
     }
+  }
+  async function quickSimulate(g,s){
+    const r=(g.journey?.runs||[]).find(x=>x.source&&x.current);
+    return execute(g,s,'',r?.source,true);
   }
   function sampleForm(g,file,suggested){
     const previous=(g.journey.runs||[]).find(r=>r.current&&r.source?.artifact===file.id);
@@ -434,5 +452,5 @@ const GoalJourney=(()=>{
     }
     render();return true;
   }
-  return {action,center,command,advice};
+  return {action,center,command,advice,quickSimulate};
 })();

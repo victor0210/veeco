@@ -4795,6 +4795,11 @@ def call_provider_chat(
         enriched_payload["top_p"] = float(provider_cfg["top_p"])
     if not enriched_payload.get("max_tokens") and isinstance(provider_cfg.get("max_tokens"), int):
         enriched_payload["max_tokens"] = int(provider_cfg["max_tokens"])
+    _mdl_low = str(enriched_payload.get("model") or provider_cfg.get("model") or "").strip().lower()
+    if isinstance(enriched_payload.get("max_tokens"), int) and (
+        "deepseek" in root.lower() or "deepseek" in _mdl_low
+    ) and "reasoner" not in _mdl_low:
+        enriched_payload["max_tokens"] = min(int(enriched_payload["max_tokens"]), 8192)
 
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if protocol == "anthropic":

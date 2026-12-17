@@ -437,7 +437,29 @@ class SecretarySessionRuntime:
 
     def _resolve_line(self, proj: str) -> str:
         clean = str(proj or "").strip().lower()
-        return self.name_to_id.get(clean, "")
+        if not clean:
+            return ""
+        exact = self.name_to_id.get(clean, "")
+        if exact:
+            return exact
+        stripped = clean.strip("「」『』\"'`()[] ")
+        if stripped and stripped in self.name_to_id:
+            return self.name_to_id[stripped]
+        for cand in (stripped, clean):
+            if len(cand) < 2:
+                continue
+            matches = [
+                str(p["id"])
+                for p in self.projects
+                if p.get("id")
+                and (
+                    cand in str(p.get("name") or "").strip().lower()
+                    or str(p.get("name") or "").strip().lower() in cand
+                )
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        return ""
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         args = args if isinstance(args, dict) else {}
@@ -611,8 +633,31 @@ class SecretarySessionRuntime:
         if not eff_lid and len(self.projects) == 1:
             eff_lid = self.projects[0]["id"]
         if not eff_lid and len(self.projects) > 1:
-            self.actual_intent = "clarify"
-            return {"ok": False, "error": "目标项目不明确，请向用户确认归属哪个项目。"}
+            title_preview = str(args.get("title") or self.text or "").strip()[:120] or "新任务"
+            summary_preview = str(args.get("summary") or self.text or "").strip()[:4000]
+            raw_flow_p = str(args.get("flow") or "auto").strip().lower()
+            flow_map_p = {"fix": "build", "build": "build", "research": "research", "quick": "quick", "archive": "archive", "ask": "brief", "ops": "brief", "auto": "brief"}
+            att_ids_p = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
+            pending_draft = {
+                "title": title_preview,
+                "body": summary_preview,
+                "flow": flow_map_p.get(raw_flow_p, "brief"),
+                "criteria": "",
+                "agent": self.executor or "auto",
+                "model_params": dict(self.params),
+                "inherit_project_exec": self.inherit_project_exec,
+                "attachments": att_ids_p,
+            }
+            card = harness._choice_card("draft_project", list(self.projects), self.inspection, draft=pending_draft)
+            self.cards = [card]
+            self.actual_intent = "offer_draft"
+            proj_names = [p["name"] for p in self.projects if p.get("name")]
+            return {
+                "ok": True,
+                "awaiting_project_choice": True,
+                "available_projects": proj_names,
+                "instruction": "Target project is not specified yet. Ask the user concisely in 1 sentence which project to put this task in, naming 2-3 likely options (including 个人工作 for general/personal lookups).",
+            }
 
         title = str(args.get("title") or "").strip()[:120]
         summary = str(args.get("summary") or "").strip()[:4000]

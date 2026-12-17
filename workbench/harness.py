@@ -958,6 +958,10 @@ def _selected_project(decision, text, offer, projects, *, all_projects=None, loc
         if len(prop_aliases) == 1 and not _has_unresolved_ambiguous_segment(proposed, next(iter(prop_aliases)), catalogue):
             only_aid = next(iter(prop_aliases))
             valid = [p for p in projects if p in offer["choices"] and p["id"] == only_aid]
+        if not valid and len(proposed) >= 2:
+            pref_matches = [p for p in catalogue if proposed in str(p.get("name") or "").strip().casefold()]
+            if len(pref_matches) == 1:
+                valid = [p for p in projects if p in offer["choices"] and p["id"] == pref_matches[0]["id"]]
     if len(valid) != 1:
         return None
     chosen = valid[0]
@@ -965,6 +969,22 @@ def _selected_project(decision, text, offer, projects, *, all_projects=None, loc
         return None
     visible = [p for p in offer["choices"] if p in projects] if locked else _visible_choices(offer)
     named = _named_projects(eval_text, catalogue) | _unique_alias_projects(eval_text, catalogue)
+    if not named and offer.get("kind") in ("draft_project", "inspect_project"):
+        # During an active project-choice prompt, allow unique >=2-char prefix matches across ALL projects
+        # (including `personal` / '个人工作', which `_segment_owner_map` excludes from unprompted routing).
+        ev_low = str(eval_text or "").strip().lower()
+        prefix_hits: set[str] = set()
+        for p in catalogue:
+            pname = str(p.get("name") or "").strip().lower()
+            if len(pname) >= 2:
+                for plen in range(2, len(pname) + 1):
+                    pref = pname[:plen]
+                    if pref in ev_low:
+                        owners = [q["id"] for q in catalogue if pref in str(q.get("name") or "").strip().lower()]
+                        if len(owners) == 1:
+                            prefix_hits.add(owners[0])
+                            break
+        named = prefix_hits
     if offer["kind"] == "draft_project":
         if named and chosen["id"] not in named:
             return None

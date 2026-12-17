@@ -334,3 +334,44 @@ class RehearsalTest(unittest.TestCase):
         replay_ctx={**replay,"goal_detail":{"line":replay["line"]},"goal_id":replay["gid"],"request_id":replay.get("request")}
         with lt.track("sess-1",replay_ctx,"w-2"):
             self.assertEqual(journey.exercise(replay_ctx),{})
+
+    def test_stage_batched_simulation_streams_live_node_results_and_preserves_partial(self):
+        import json as _json
+        from unittest.mock import patch
+        from workbench import goal_chat_progress, goals_plans as gp
+
+        tasks = [
+            {"id": f"M{i}", "phase_id": "p1" if i <= 3 else "p2", "title": f"Task {i}", "deps": [] if i == 1 else [f"M{i-1}"]}
+            for i in range(1, 8)
+        ]
+        checks = [{"id": t["id"], "phase": t["phase_id"], "title": t["title"], "upstream": [], "manual": False, "unsafe": False} for t in tasks]
+        snaps = []
+        seen_payloads = []
+
+        def fake_model(_ctx, _sys, usr):
+            obj = _json.loads(usr)
+            seen_payloads.append(obj)
+            steps = [
+                {"id": t["id"], "input": "in", "output": f"out_{t['id']}", "check": "ok_chk", "result": "revise" if t["id"] == "M5" else "ok"}
+                for t in obj["tasks"]
+                if t["id"] != "M7"  # simulate 1 missing ID in stage 2 without wiping stage 1 or M4..M6!
+            ]
+            return _json.dumps({"steps": steps, "advice": "Fix M5"})
+
+        with patch.dict("os.environ", {"APLIOT_AGENT_MODE": "auto"}):
+            with patch.object(gp, "_goal_model_text", side_effect=fake_model):
+                lt = goal_chat_progress.LiveTurns()
+                pctx = {"goal_detail": {"line": "personal"}, "goal_id": "g1", "request_id": "r1"}
+                with lt.track("s1", pctx, "w1"):
+                    orig = pctx["_progress"]
+                    pctx["_progress"] = lambda s: (snaps.append(dict(s)), orig(s))
+                    out = journey._simulation({"_progress": pctx["_progress"]}, tasks, checks, None)
+
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertIn("upstream_simulated_outputs", seen_payloads[1])
+        self.assertEqual(seen_payloads[1]["upstream_simulated_outputs"]["M3"], "out_M3")
+        self.assertIn("M1", out["examples"])
+        self.assertIn("M5", out["examples"])
+        self.assertTrue(any(s.get("active_phase") == "p1" and "M1" in (s.get("active_nodes") or []) for s in snaps))
+        self.assertTrue(any((s.get("node_results") or {}).get("M1") == "ok" for s in snaps))
+        self.assertTrue(any((s.get("node_results") or {}).get("M5") == "revise" for s in snaps))

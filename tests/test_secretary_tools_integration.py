@@ -459,6 +459,79 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
         self.assertGreaterEqual(legacy_calls["n"], 1)
         self.assertTrue(res_off[0])
 
+    def test_multiline_offer_draft_and_unique_prefix_line_resolution(self):
+        projs = [
+            {"id": "personal", "name": "个人工作"},
+            {"id": "p_vmeg_core", "name": "vmeg-core"},
+            {"id": "p_vmeg_tkp", "name": "vmeg-tkp"},
+            {"id": "p_veeco", "name": "veeco"},
+        ]
+        rt = secretary_tools.SecretarySessionRuntime(
+            self.store,
+            text="帮我查查纽约的天气",
+            history=[],
+            line="",
+            executor="auto",
+            projects=projs,
+            all_projects=projs,
+            focus=None,
+            references=[],
+            attachments=[],
+            offer=None,
+            inspection=None,
+            audit={},
+            ctx_obj={},
+        )
+        # Unique substring '个人' -> 'personal'; ambiguous 'vmeg' -> ''
+        self.assertEqual(rt._resolve_line("个人"), "personal")
+        self.assertEqual(rt._resolve_line("「个人」"), "personal")
+        self.assertEqual(rt._resolve_line("vmeg"), "")
+        self.assertEqual(rt._resolve_line("veeco"), "p_veeco")
+
+        # Calling propose_task_draft without project in multi-line inbox emits a draft_project choice card
+        res1 = rt.execute("propose_task_draft", {"title": "查询纽约当前天气", "summary": "获取纽约实时天气", "flow": "research"})
+        self.assertTrue(res1["ok"])
+        self.assertTrue(res1.get("awaiting_project_choice"))
+        self.assertEqual(rt.actual_intent, "offer_draft")
+        self.assertEqual(len(rt.cards), 1)
+        self.assertEqual(rt.cards[0]["kind"], "draft_project")
+
+        # Follow-up turn answering '个人' resolves pending offer cleanly into a ready Draft
+        rt2 = secretary_tools.SecretarySessionRuntime(
+            self.store,
+            text="个人吧",
+            history=[],
+            line="",
+            executor="auto",
+            projects=projs,
+            all_projects=projs,
+            focus=None,
+            references=[],
+            attachments=[],
+            offer=rt.cards[0],
+            inspection=None,
+            audit={},
+            ctx_obj={},
+        )
+        res2 = rt2.execute("select_pending_choice", {"project": "个人"})
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["line"], "personal")
+        self.assertIsInstance(rt2.result_obj, harness.Draft)
+        self.assertEqual(rt2.result_obj.data["line"], "personal")
+        self.assertEqual(rt2.result_obj.data["title"], "查询纽约当前天气")
+
+        # Legacy harness._selected_project also accepts '个人吧' (and short proposed '个人') on an active draft_project offer
+        chosen_legacy = harness._selected_project(
+            {"intent": "select", "request": "个人吧", "project": "个人"},
+            "个人吧",
+            rt.cards[0],
+            projs,
+            locked=False,
+            all_projects=projs,
+        )
+        self.assertIsNotNone(chosen_legacy)
+        self.assertEqual(chosen_legacy["id"], "personal")
+
 
 if __name__ == "__main__":
     unittest.main()

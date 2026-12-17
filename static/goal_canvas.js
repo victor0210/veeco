@@ -438,17 +438,20 @@ const VeecoCanvas = (() => {
       ${button('cfilter',lang('需我','Mine')+' '+meCnt,'me','gc-cf'+(cfilter==='me'?' is-active':''),'aria-pressed="'+(cfilter==='me')+'"')}
       ${riskCnt?button('cfilter',lang('有风险','Risk')+' '+riskCnt,'risk','gc-cf is-warn'+(cfilter==='risk'?' is-active':''),'aria-pressed="'+(cfilter==='risk')+'"'):''}
     </div>`:'';
+    const liveRes=(planning&&s.trialBusy&&s.trialLiveResults)||{};
+    const liveActiveNodes=(planning&&s.trialBusy&&s.trialActiveNodes)||new Set();
     const cards = [...shown.values()].map((b,i) => {
       const folded = collapsed(g,b.id);
       const stageTasks=all.get(b.id).tasks;
       const total = stageTasks.length;
       const done = stageTasks.filter(n=>n.status==='done').length;
+      const stageSim=planning&&s.trialBusy&&(s.trialActivePhase===b.id||stageTasks.some(t=>liveActiveNodes.has(t.id)));
       const head=`<div class="gc-stage${s.focus===b.id?' picked':''}" data-stage="${h(b.id)}" data-bot-key="stage:${h(b.id)}">
-        <div class="gc-stage-head" data-drag="${h(b.id)}">
+        <div class="gc-stage-head${stageSim?' is-simulating':''}" data-drag="${h(b.id)}">
           <button class="gc-fold" data-cmd="botgoalcanvas" data-act="collapse" data-key="${h(b.id)}" aria-expanded="${!folded}" aria-label="${h(b.name)}">${glyph('M6 9L12 15L18 9')}</button>
           ${planning&&!compact?`<span class="gc-stage-no">${String(i+1).padStart(2,'0')}</span>`:''}
           ${button('scope',b.name,b.id,'gc-stage-title','title="'+h(b.name)+'"')}
-          <span class="gc-count">${planning?total:lang('完成 ','Done ')+done+'/'+total}</span>
+          ${stageSim?`<span class="gc-sim-pill">${lang('演练中','Running')}</span>`:`<span class="gc-count">${planning?total:lang('完成 ','Done ')+done+'/'+total}</span>`}
           ${planning&&!compact?native('botgoaladdnodeopen','＋',g.id,'data-phase-id="'+h(b.id)+'" title="'+lang('添加阶段任务','Add task to stage')+'"','gc-fold'):''}
         </div></div>`;
       if(folded)return head;
@@ -460,23 +463,29 @@ const VeecoCanvas = (() => {
         const short=g.chat_labels?.['tasks:'+n.id];
         const display=planning&&short?.[0]===n.title&&short[1]?short[1]:n.title;
         const title=planning?`${n.title} · ${owner}`:n.title;
-        const chk=planning?chkMap.get(n.id):null;
-        const hasRisk=planning&&riskIds.has(n.id);
+        const isSimNode=planning&&s.trialBusy&&liveActiveNodes.has(n.id);
+        const chk=planning?(s.trialBusy?(liveRes[n.id]?{result:liveRes[n.id]}:null):chkMap.get(n.id)):null;
+        const hasRisk=planning&&!s.trialBusy&&riskIds.has(n.id);
         const dimmed=cfilter==='me'?n.owner_type!=='me':cfilter==='risk'?!hasRisk:false;
-        const dotCls=chk?.result==='ok'?'is-ok':(chk?.result==='revise'||hasRisk)?'is-warn':chk?.result==='held'?'is-held':chk?.result==='unknown'?'is-unknown':'';
+        const dotCls=isSimNode?'is-live':chk?.result==='ok'?'is-ok':(chk?.result==='revise'||hasRisk)?'is-warn':chk?.result==='held'?'is-held':chk?.result==='unknown'?'is-unknown':'';
         const m=planning?(g.milestones?.find(x=>x.id===n.id)||n):null;
-        const outSnippet=columnar?(m?.playbook?.output||m?.criteria||''):'';
+        const simOut=chk?.sample?.output||'';
+        const outSnippet=columnar?(isSimNode?lang('正在推演输入与交接…','Simulating handoff…'):(simOut||m?.playbook?.output||m?.criteria||'')):'';
         const ownerShort=n.owner_type==='me'?lang('我','Me'):'Agent';
+        const resTag=isSimNode?`<span class="gc-col-res is-live">${lang('演练中','Testing')}</span>`
+          :chk?.result==='ok'?`<span class="gc-col-res is-ok">${lang('通过','OK')}</span>`
+          :chk?.result==='revise'?`<span class="gc-col-res is-warn">${lang('需修','Fix')}</span>`
+          :chk?.result==='held'?`<span class="gc-col-res">${lang('等上游','Held')}</span>`:'';
         const cardInner=columnar
-          ?`<div class="gc-col-top">${dotCls?`<span class="gc-tdot ${dotCls}" aria-hidden="true"></span>`:'<span class="gchat-pin" aria-hidden="true"></span>'}<span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span></div>
+          ?`<div class="gc-col-top">${dotCls?`<span class="gc-tdot ${dotCls}" aria-hidden="true"></span>`:'<span class="gchat-pin" aria-hidden="true"></span>'}<span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span>${resTag}</div>
             <div class="gc-col-bot"><span class="gc-col-out">${h(outSnippet||owner)}</span><span class="gc-col-own${n.owner_type==='me'?' is-me':''}">${h(ownerShort)}</span></div>`
-          :`${planning?(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>'):''}
+          :`${planning?(isSimNode?'<span class="gc-tdot is-live" aria-hidden="true"></span>':dotCls?`<span class="gc-tdot ${dotCls}" aria-hidden="true"></span>`:(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>')):''}
           <span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span>
           ${planning?'':`<span class="gc-meta"><span class="gc-state is-${st}">${h(statuses()[st])}</span>
           <span class="gr-card-value" title="${h(progress.text)}">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total} ${n.cadence?.mode==='window'?lang('期','runs'):lang('批','runs')}`:(st==='done'&&!n.progress_report?n.due||'':progress.text))}</span></span>
           ${['running','need','paused'].includes(st)?progress.bar:''}`}`;
         return `<div class="gc-frame${dimmed?' is-dimmed':''}" data-bot-key="task:${h(n.id)}" data-phase="${h(b.id)}" data-task="${h(n.id)}">
-          <button type="button" class="gc-card${selected?' picked':''}${chk?.result?' is-chk-'+h(chk.result):''}${hasRisk?' is-risk':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(title)}" aria-label="${h(title)}">
+          <button type="button" class="gc-card${selected?' picked':''}${isSimNode?' is-simulating':''}${chk?.result?' is-chk-'+h(chk.result):''}${hasRisk?' is-risk':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(title)}" aria-label="${h(title)}">
           ${cardInner}</button>
           ${planning?button('edit',lang('编辑','Edit'),n.id,'gc-pencil'):''}
           ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下游任务或空白处','Drag to another task or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`: ''}
@@ -492,7 +501,7 @@ const VeecoCanvas = (() => {
       <div class="gc-bar">${planning?button('tab',lang('返回对话','Chat'),'feed','bgt-btn-text'):''}${tabs}${tools}<span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
       <span class="gc-bar-stat">${lang('阶段','Stages')} ${all.size}</span>${planning?'<span class="gc-bar-stat">'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':GoalReporting.rollup(g.nodes)+activity(g,g.nodes.filter(n=>n.status!=='done'))}
       ${filterBar}
-      <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${compact?'':button('layout',lang('自动排列','Arrange'))}</div>
+      <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${planning&&!compact&&g.nodes.length?button('quickTrial',s.trialBusy?lang('演练中…','Running…'):(trialRun?lang('重新演练','Re-test'):lang('模拟演练','Test run')),'','bgt-btn-subtle',s.trialBusy||botGoalsState.pmBusy?'disabled':''):''}${button('tab',lang('所有任务','All tasks'),'tasks')}${compact?'':button('layout',lang('自动排列','Arrange'))}</div>
       ${lanes}${trialBar}
       <div class="gc-view" data-bot-key="gc-view:${compact?'overview':'full'}" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
       ${localEditor(g,s,all)}${wireEditor(g,s,all)}
@@ -527,10 +536,21 @@ const VeecoCanvas = (() => {
   }
   function renderTrialBar(g,s,run){
     if(s.trialBusy){
-      const labels={prepare:lang('准备结构检查…','Checking structure…'),table:lang('核对本地表格…','Checking local table…'),simulate:lang(`正在推演交接（${s.trialCount||g.nodes.length} 项）…`,`Simulating handoffs (${s.trialCount||g.nodes.length} tasks)…`),verify:lang('汇总演练结果…','Summarizing results…'),save:lang('保存演练记录…','Saving trial…')};
+      const stageName=s.trialActivePhase?(g.phases?.find(p=>p.id===s.trialActivePhase)?.title||''):'';
+      const total=s.trialTotal||s.trialCount||g.nodes.length||0;
+      const done=Math.min(total,s.trialDone||0);
+      const progTxt=total?` (${done}/${total})`:'';
+      const labels={
+        prepare:lang('准备结构检查…','Checking structure…'),
+        table:lang('核对本地表格…','Checking local table…'),
+        simulate:stageName?lang(`正在演练「${stageName}」${progTxt}…`,`Simulating "${stageName}"${progTxt}…`):lang(`正在逐阶段推演交接${progTxt}…`,`Simulating stages${progTxt}…`),
+        verify:lang('汇总演练结果…','Summarizing results…'),
+        save:lang('保存演练记录…','Saving trial…'),
+      };
       const label=labels[s.trialPhase]||lang('正在演练方案…','Rehearsing plan…');
       const sec=Math.max(0,Math.floor((s.trialElapsedMs||0)/1000));
-      return `<div class="gc-trial-bar is-busy" role="status"><span class="gchat-sdot is-live" aria-hidden="true"></span><span class="gc-tb-label">${h(label)}</span><span class="gc-tb-time">${sec}s</span><progress class="gc-trial-meter"></progress></div>`;
+      const meterAttr=total&&done>0?` value="${done}" max="${total}"`:'';
+      return `<div class="gc-trial-bar is-busy" role="status"><span class="gchat-sdot is-live" aria-hidden="true"></span><span class="gc-tb-label">${h(label)}</span><span class="gc-tb-time">${sec}s</span><progress class="gc-trial-meter"${meterAttr}></progress></div>`;
     }
     if(!run)return '';
     const dismissKey=`${g.revision}:${run.created||run.request||run.status}`;
@@ -545,7 +565,8 @@ const VeecoCanvas = (() => {
     const actBtn=counts.revise
       ?button('fixTrial',lang('让 Vixi 修','Ask Vixi to fix'),'','bgt-btn-primary')
       :button('check',lang('核对并启动','Review & start'),'','bgt-btn-primary');
-    return `<div class="gc-trial-bar${counts.revise?' is-warn':''}" role="status">${dotCls?`<span class="gchat-sdot ${dotCls}" aria-hidden="true"></span>`:''}<span class="gc-tb-label">${lang('演练完成：','Trial done: ')}${h(parts.join(' · '))}</span><span class="gc-flex"></span>${actBtn}${GoalJourney.action('result',lang('查看报告','Full report'),'','bgt-btn-text')}${button('dismissTrialBar','×',dismissKey,'bot-icon-btn gc-tb-close','aria-label="'+lang('关闭','Dismiss')+'"')}</div>`;
+    const retryBtn=button('quickTrial',lang('重新演练','Re-test'),'','bgt-btn-subtle');
+    return `<div class="gc-trial-bar${counts.revise?' is-warn':''}" role="status">${dotCls?`<span class="gchat-sdot ${dotCls}" aria-hidden="true"></span>`:''}<span class="gc-tb-label">${lang('演练完成：','Trial done: ')}${h(parts.join(' · '))}</span><span class="gc-flex"></span>${retryBtn}${actBtn}${GoalJourney.action('result',lang('查看报告','Full report'),'','bgt-btn-text')}${button('dismissTrialBar','×',dismissKey,'bot-icon-btn gc-tb-close','aria-label="'+lang('关闭','Dismiss')+'"')}</div>`;
   }
 
   // Only dependencies inside this stage determine its columns. Keep independent
@@ -726,6 +747,8 @@ const VeecoCanvas = (() => {
     const summaries=new Set();
     const marker=isPlan(g)?'':'marker-end="url(#gcArrow)"';
     const riskIds=isPlan(g)?riskNodeIds(g,trialCheckMap(g)):new Set();
+    const liveActive=(isPlan(g)&&s.trialBusy&&s.trialActiveNodes)||new Set();
+    const liveRes=(isPlan(g)&&s.trialBusy&&s.trialLiveResults)||{};
     for(const task of g.nodes)for(const parent of deps(g,task)){
       let a=layout.locate(parent.id),b=layout.locate(task.id);
       if(!a||!b||a===b)continue;
@@ -739,8 +762,10 @@ const VeecoCanvas = (() => {
       }
       const path=layout.via(parent.id,task.id);
       const d=path?GoalChat.curve([a,...path,b].map(p=>({l:p.x,r:p.x+p.width,y:p.y+p.height/2}))):connector(a,b,layout);
+      const flowing=s.trialBusy&&(liveActive.has(task.id)||(liveActive.has(parent.id)&&liveActive.has(task.id)));
+      const doneEdge=s.trialBusy&&liveRes[parent.id]==='ok'&&liveRes[task.id]==='ok';
       const selected=s.task? [task,parent].some(n=>n.members?n.members.some(m=>m.id===s.task):n.id===s.task):([task.phase_id,parent.phase_id].includes(s.focus)||riskIds.has(task.id)||riskIds.has(parent.id));
-      paths+=`<path class="gc-edge${selected?' on':s.task?' muted':''}${folded?' summary':''}" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}" ${marker}/>`;
+      paths+=`<path class="gc-edge${flowing?' is-flowing':doneEdge?' is-passed':selected?' on':s.task?' muted':''}${folded?' summary':''}" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}" ${marker}/>`;
       if(!folded&&!compact)paths+=`<path class="gc-hit" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}"><title>${h(parent.title)} → ${h(task.title)}</title></path>`;
     }
     svg.innerHTML=paths;
@@ -1110,6 +1135,9 @@ const VeecoCanvas = (() => {
     }
     if(el.dataset.act==='cfilter'){
       state(g).cfilter=key||'all';render();return true;
+    }
+    if(el.dataset.act==='quickTrial'){
+      await GoalJourney.quickSimulate(g,state(g));return true;
     }
     if(el.dataset.act==='dismissTrialBar'){
       state(g).trialBarDismissed=key||'1';render();return true;

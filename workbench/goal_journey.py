@@ -522,27 +522,100 @@ def detail(db,gid):
 
 
 def _simulation(ctx, tasks, checks, replay):
-    from . import goals_plans as gp
-    exercise_tasks = [dict(task,fixture_ids=check["upstream"],manual_gate=check["manual"])
-                      for task,check in zip(tasks,checks)]
-    payload = pack(dict(tasks=exercise_tasks,measurements=replay))
-    if os.getenv("APLIOT_AGENT_MODE")=="local":
+    import copy
+    from . import goal_chat_progress, goals_plans as gp
+    if os.getenv("APLIOT_AGENT_MODE")=="local" or not tasks:
         return {}
-    raw = gp._goal_model_text(ctx,EXERCISE,payload)
-    parsed = gp._extract_json_block(gp._strip_model_markup(raw)) if raw else None
-    return simulation_samples(parsed, tasks)
+    progress_ctx = ctx if isinstance(ctx, dict) and ctx.get("_progress") else None
+    # Group tasks into consecutive phase batches (max 6 per batch) so models never truncate
+    # on 15-20+ node plans and the canvas lights up stage-by-stage with real intermediate results.
+    batches: list[list[tuple[dict, dict]]] = []
+    for task, check in zip(tasks, checks):
+        pid = str(task.get("phase_id") or "")
+        if batches and str(batches[-1][0][0].get("phase_id") or "") == pid and len(batches[-1]) < 6:
+            batches[-1].append((task, check))
+        else:
+            batches.append([(task, check)])
+
+    all_examples: dict[str, dict] = {}
+    advices: list[str] = []
+    live_results: dict[str, str] = {}
+    done_cnt = 0
+    total_cnt = len(tasks)
+    completed_tasks: list[dict] = []
+    completed_checks: list[dict] = []
+
+    for batch in batches:
+        b_tasks = [t for t, _ in batch]
+        b_checks = [c for _, c in batch]
+        b_ids = [t["id"] for t in b_tasks]
+        b_phase = str(b_tasks[0].get("phase_id") or "")
+        if progress_ctx is not None:
+            goal_chat_progress.report(
+                progress_ctx,
+                "simulate",
+                count=total_cnt,
+                done=done_cnt,
+                total=total_cnt,
+                active_phase=b_phase,
+                active_nodes=b_ids,
+                node_results=live_results,
+            )
+        exercise_tasks = [
+            dict(task, fixture_ids=check["upstream"], manual_gate=check["manual"])
+            for task, check in batch
+        ]
+        prior_outputs = {
+            tid: ex.get("output", "")
+            for tid, ex in all_examples.items()
+            if ex.get("output")
+        }
+        payload_obj: dict = dict(tasks=exercise_tasks, measurements=replay)
+        if prior_outputs:
+            payload_obj["upstream_simulated_outputs"] = prior_outputs
+        raw = gp._goal_model_text(ctx, EXERCISE, pack(payload_obj))
+        parsed = gp._extract_json_block(gp._strip_model_markup(raw)) if raw else None
+        part = simulation_samples(parsed, b_tasks, allow_partial=len(batches) > 1)
+        if part.get("examples"):
+            all_examples.update(part["examples"])
+        if part.get("advice"):
+            advices.append(part["advice"])
+        completed_tasks.extend(b_tasks)
+        completed_checks.extend(copy.deepcopy(b_checks))
+        check_samples(completed_tasks, completed_checks, all_examples)
+        for c in completed_checks:
+            if c.get("id") and c.get("result"):
+                live_results[c["id"]] = c["result"]
+        done_cnt += len(b_tasks)
+        if progress_ctx is not None:
+            goal_chat_progress.report(
+                progress_ctx,
+                "simulate",
+                count=total_cnt,
+                done=done_cnt,
+                total=total_cnt,
+                active_phase=b_phase,
+                active_nodes=[],
+                node_results=live_results,
+            )
+
+    if not all_examples:
+        return {}
+    return {"examples": all_examples, "advice": clean(" ".join(advices[-2:]), 520)}
 
 
-def simulation_samples(parsed, tasks):
+def simulation_samples(parsed, tasks, *, allow_partial=False):
     if not isinstance(parsed,dict) or not isinstance(parsed.get("steps"),list):
         return {}
+    wanted = {m["id"] for m in tasks}
     by_id = {}
     for x in parsed["steps"]:
-        if not isinstance(x,dict) or not isinstance(x.get("id"),str) or x["id"] in by_id:
-            return {}
+        if not isinstance(x,dict) or not isinstance(x.get("id"),str) or x["id"] in by_id or x["id"] not in wanted:
+            continue
         by_id[x["id"]] = {key:clean(x.get(key)) for key in ("input","output","check","result")}
-    if set(by_id)!={m["id"] for m in tasks}:
-        return {}
+    if not by_id or (not allow_partial and set(by_id) != wanted and len(wanted) <= 6 and len(by_id) < len(wanted)):
+        if not allow_partial and set(by_id) != wanted:
+            return {}
     return {"examples":by_id,"advice":clean(parsed.get("advice"),520)}
 
 def _prior(db,row):
@@ -741,8 +814,9 @@ def exercise(ctx):
         report.update(measure=measured,source=ctx["source"],filename=file["name"],
                       version=[file["sha256"],file["size"]],node=file["node"])
     if ctx["engine"]:
-        goal_chat_progress.report(ctx, "simulate", count=len(ctx.get("tasks") or []))
-        simulation=_simulation(ctx["engine"],ctx["tasks"],checks,report.get("measure"))
+        goal_chat_progress.report(ctx, "simulate", count=len(ctx.get("tasks") or []), done=0, total=len(ctx.get("tasks") or []))
+        eng_ctx = dict(ctx["engine"], _progress=ctx.get("_progress")) if ctx.get("_progress") else ctx["engine"]
+        simulation=_simulation(eng_ctx,ctx["tasks"],checks,report.get("measure"))
     else:
         simulation={}
     samples=simulation.get("examples",{})

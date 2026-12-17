@@ -5,7 +5,20 @@ import time
 from contextlib import contextmanager
 
 
-def report(ctx, phase, *, count=0, reused=0, attempt=0, phases=0, done=0, total=0):
+def report(
+    ctx,
+    phase,
+    *,
+    count=0,
+    reused=0,
+    attempt=0,
+    phases=0,
+    done=0,
+    total=0,
+    active_phase="",
+    active_nodes=None,
+    node_results=None,
+):
     publish = ctx.get("_progress") if isinstance(ctx, dict) else None
     if publish:
         payload = dict(phase=str(phase or ""), count=int(count or 0), reused=int(reused or 0), attempt=int(attempt or 0))
@@ -15,6 +28,17 @@ def report(ctx, phase, *, count=0, reused=0, attempt=0, phases=0, done=0, total=
             payload["done"] = int(done)
         if total:
             payload["total"] = int(total)
+        if active_phase:
+            payload["active_phase"] = str(active_phase)[:80]
+        if isinstance(active_nodes, (list, tuple)):
+            payload["active_nodes"] = [str(x)[:80] for x in active_nodes[:64] if x]
+        if isinstance(node_results, dict):
+            allowed = {"ok", "revise", "held", "unknown"}
+            payload["node_results"] = {
+                str(k)[:80]: str(v)
+                for k, v in list(node_results.items())[:220]
+                if k and str(v) in allowed
+            }
         publish(payload)
 
 
@@ -68,6 +92,12 @@ class LiveTurns:
                 "done": int(snapshot.get("done") or 0),
                 "total": int(snapshot.get("total") or 0),
             }
+            if "active_phase" in snapshot:
+                step_meta["active_phase"] = str(snapshot.get("active_phase") or "")[:80]
+            if isinstance(snapshot.get("active_nodes"), list):
+                step_meta["active_nodes"] = list(snapshot["active_nodes"])[:64]
+            if isinstance(snapshot.get("node_results"), dict):
+                step_meta["node_results"] = dict(snapshot["node_results"])
             with self._lock:
                 steps = state.setdefault("steps", [])
                 if steps and steps[-1].get("phase") == phase:
