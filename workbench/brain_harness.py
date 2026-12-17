@@ -53,6 +53,7 @@ class ToolSpec:
     terminal: bool = False
     concurrency_safe: bool = False
     allow_after_terminal: bool = False
+    allow_batch_same_tool: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {
@@ -155,11 +156,13 @@ def needs_structural_guardian(tool_name: str, args: dict[str, Any], ctx_obj: dic
     if tool_name in ("inspect_project_source", "query_workbench"):
         # Guard OCR turns so evaluating a screenshot quote does not trigger unsolicited workspace/repo reads.
         return has_ocr
-    if tool_name not in ("propose_task_draft", "append_to_focused_task", "propose_schedule", "control_task"):
+    if tool_name not in ("propose_task_draft", "append_to_focused_task", "continue_existing_task", "propose_schedule", "control_task"):
         return False
     if has_ocr:
         return True
     if ctx_obj.get("pending_choice_offer"):
+        return True
+    if ctx_obj.get("cross_line_reference"):
         return True
     focus = ctx_obj.get("focused_task") or {}
     if tool_name in ("control_task", "propose_task_draft") and focus.get("queued_messages"):
@@ -167,8 +170,6 @@ def needs_structural_guardian(tool_name: str, args: dict[str, Any], ctx_obj: dic
     if tool_name == "propose_schedule" and not str(args.get("time_of_day") or args.get("run_at") or "").strip():
         return True
     if tool_name == "propose_task_draft":
-        if ctx_obj.get("cross_line_reference"):
-            return True
         src_lines = [str(x).strip() for x in (ctx_obj.get("context_source_lines") or ()) if str(x).strip()]
         req_proj = str(args.get("project") or "").strip()
         if src_lines and req_proj:
@@ -589,6 +590,7 @@ class NativeToolLoopBackend:
         execute_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
         budget: TurnBudget | None = None,
         dsh_config: Any | None = None,
+        on_batch_rollback: Callable[[str], None] | None = None,
     ) -> LoopResult:
         b = budget or TurnBudget()
         dsh = dsh_config if dsh_config is not None else self.dsh_config
@@ -778,13 +780,22 @@ class NativeToolLoopBackend:
         def _run_batch_slots(authorized_slots: list[dict[str, Any]], batch_deny: Any) -> dict[int, dict[str, Any]]:
             exec_indices = [i for i, sl in enumerate(authorized_slots) if sl["ok_pol"]]
             exec_results: dict[int, dict[str, Any]] = {}
+            batch_same_tool: dict[str, int] = {"name": "", "count": 0}
 
             def _exec_slot(i: int) -> dict[str, Any]:
                 sl = authorized_slots[i]
                 tname = sl["tname"]
                 tc_id = sl["tc_id"]
                 spec = router.spec_for(tname)
-                if batch_deny is not None and not (spec is not None and spec.allow_after_terminal):
+                allow_sibling = bool(
+                    spec is not None
+                    and spec.allow_batch_same_tool
+                    and batch_same_tool["name"] == tname
+                    and batch_same_tool["count"] < 4
+                )
+                if batch_deny is not None and not (
+                    (spec is not None and spec.allow_after_terminal) or allow_sibling
+                ):
                     ok_m, deny_msg = batch_deny.check(tname, tc_id)
                     if not ok_m:
                         sl["denied_monotonic"] = True
@@ -793,6 +804,11 @@ class NativeToolLoopBackend:
                 if spec is not None and spec.terminal and isinstance(res_val, dict):
                     is_err_now = res_val.get("isError") is True or res_val.get("ok") is False or not res_val.get("accepted", True)
                     if not is_err_now:
+                        if spec.allow_batch_same_tool:
+                            if not batch_same_tool["name"]:
+                                batch_same_tool["name"] = tname
+                            if batch_same_tool["name"] == tname:
+                                batch_same_tool["count"] += 1
                         if staged_commit is not None:
                             staged_commit.stage(tc_id, tname, res_val.get("_staged_payload", res_val))
                         if batch_deny is not None:
@@ -823,6 +839,8 @@ class NativeToolLoopBackend:
             return exec_results
 
         for step in range(max(1, b.max_steps)):
+            if step > 0 and on_batch_rollback is not None:
+                on_batch_rollback("*")
             rem = b.remaining_seconds()
             if rem < 1.5:
                 return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=True, dsh_telemetry=_dsh_meta())
@@ -890,6 +908,21 @@ class NativeToolLoopBackend:
                 tcs = msg.get("tool_calls") or []
                 if not tcs:
                     answer = str(msg.get("content") or "").strip()
+                    has_thought_only = bool(
+                        not answer
+                        and any(
+                            isinstance(p, dict) and p.get("thought")
+                            for p in (msg.get("_gemini_raw_parts") or ())
+                        )
+                    )
+                    if has_thought_only and step < b.max_steps - 1:
+                        convo.append(
+                            {
+                                "role": "user",
+                                "content": "[Runtime Notice] Your previous turn emitted only internal reasoning without a visible user reply. Reply concisely to the user now.",
+                            }
+                        )
+                        continue
                     break
 
                 # Phase 1: parse & authorize in model order
@@ -943,6 +976,35 @@ class NativeToolLoopBackend:
                 if batch_deny is not None and batch_deny.rejected_calls:
                     monotonic_denied.extend(batch_deny.rejected_calls)
 
+                # All-or-nothing atomicity for multi-call allow_batch_same_tool steps
+                rolled_back_tools: set[str] = set()
+                by_batch_tool: dict[str, list[int]] = {}
+                for idx_s, sl_s in enumerate(authorized_slots):
+                    sp_s = router.spec_for(sl_s["tname"])
+                    if sp_s is not None and sp_s.allow_batch_same_tool:
+                        by_batch_tool.setdefault(sl_s["tname"], []).append(idx_s)
+                for b_tname, b_idxs in by_batch_tool.items():
+                    if len(b_idxs) > 1:
+                        any_fail = False
+                        for b_i in b_idxs:
+                            b_sl = authorized_slots[b_i]
+                            if not b_sl["ok_pol"] or b_sl.get("denied_monotonic"):
+                                any_fail = True
+                                break
+                            b_res = exec_results.get(b_i)
+                            if not isinstance(b_res, dict) or b_res.get("isError") is True or b_res.get("ok") is False or not b_res.get("accepted", True):
+                                any_fail = True
+                                break
+                        if any_fail:
+                            rolled_back_tools.add(b_tname)
+                            if staged_commit is not None:
+                                for b_i in b_idxs:
+                                    b_tc = authorized_slots[b_i]["tc_id"]
+                                    if staged_commit.is_staged(b_tc):
+                                        staged_commit.commit(b_tc, is_error=True)
+                            if on_batch_rollback is not None:
+                                on_batch_rollback(b_tname)
+
                 # Phase 3: commit tool messages, two-phase terminal commit, & advisory repeat reminders in exact model order
                 repeat_notes: list[str] = []
                 rep_guard = getattr(dsh, "repeat_reminder", None) if dsh is not None else None
@@ -970,6 +1032,9 @@ class NativeToolLoopBackend:
                         continue
                     res = exec_results[i]
                     is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
+                    if tname in rolled_back_tools and not is_err:
+                        res = {**res, "ok": False, "rolled_back_with_batch": True, "note": "Sibling call in multi-task batch failed policy/validation; entire batch rolled back. Resolve conflict or clarify with user."}
+                        is_err = True
                     if not is_err and post_hook is not None and not sl.get("denied_monotonic"):
                         try:
                             hook_ok = bool(post_hook(tname, parsed_args, res))
@@ -993,7 +1058,7 @@ class NativeToolLoopBackend:
                         if n is not None:
                             repeat_notes.append(n.text)
                     spec = router.spec_for(tname)
-                    if spec is not None and spec.terminal and not sl.get("denied_monotonic"):
+                    if spec is not None and spec.terminal and not sl.get("denied_monotonic") and tname not in rolled_back_tools:
                         if staged_commit is not None and staged_commit.is_staged(tc_id):
                             on_c = res.get("_on_commit") if callable(res.get("_on_commit")) else None
                             committed = staged_commit.commit(tc_id, is_error=bool(is_err), on_commit=on_c)
@@ -1098,6 +1163,34 @@ class NativeToolLoopBackend:
                 if batch_deny_cli is not None and batch_deny_cli.rejected_calls:
                     monotonic_denied.extend(batch_deny_cli.rejected_calls)
 
+                rolled_back_cli: set[str] = set()
+                by_batch_cli: dict[str, list[int]] = {}
+                for idx_c, sl_c in enumerate(authorized_slots_cli):
+                    sp_c = router.spec_for(sl_c["tname"])
+                    if sp_c is not None and sp_c.allow_batch_same_tool:
+                        by_batch_cli.setdefault(sl_c["tname"], []).append(idx_c)
+                for b_tname, b_idxs in by_batch_cli.items():
+                    if len(b_idxs) > 1:
+                        any_fail_c = False
+                        for b_i in b_idxs:
+                            b_sl = authorized_slots_cli[b_i]
+                            if not b_sl["ok_pol"] or b_sl.get("denied_monotonic"):
+                                any_fail_c = True
+                                break
+                            b_res = exec_results_cli.get(b_i)
+                            if not isinstance(b_res, dict) or b_res.get("isError") is True or b_res.get("ok") is False or not b_res.get("accepted", True):
+                                any_fail_c = True
+                                break
+                        if any_fail_c:
+                            rolled_back_cli.add(b_tname)
+                            if staged_commit is not None:
+                                for b_i in b_idxs:
+                                    b_tc = authorized_slots_cli[b_i]["tc_id"]
+                                    if staged_commit.is_staged(b_tc):
+                                        staged_commit.commit(b_tc, is_error=True)
+                            if on_batch_rollback is not None:
+                                on_batch_rollback(b_tname)
+
                 obs_lines: list[dict[str, Any]] = []
                 repeat_notes_cli: list[str] = []
                 rep_guard = getattr(dsh, "repeat_reminder", None) if dsh is not None else None
@@ -1118,6 +1211,9 @@ class NativeToolLoopBackend:
                         continue
                     res = exec_results_cli[i]
                     is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
+                    if tname in rolled_back_cli and not is_err:
+                        res = {**res, "ok": False, "rolled_back_with_batch": True, "note": "Sibling call in multi-task batch failed policy/validation; entire batch rolled back. Resolve conflict or clarify with user."}
+                        is_err = True
                     if not is_err and post_hook is not None and not sl.get("denied_monotonic"):
                         try:
                             hook_ok = bool(post_hook(tname, parsed_args, res))
@@ -1139,7 +1235,7 @@ class NativeToolLoopBackend:
                         if n is not None:
                             repeat_notes_cli.append(n.text)
                     spec = router.spec_for(tname)
-                    if spec is not None and spec.terminal and not sl.get("denied_monotonic"):
+                    if spec is not None and spec.terminal and not sl.get("denied_monotonic") and tname not in rolled_back_cli:
                         if staged_commit is not None and staged_commit.is_staged(tc_id):
                             on_c = res.get("_on_commit") if callable(res.get("_on_commit")) else None
                             committed = staged_commit.commit(tc_id, is_error=bool(is_err), on_commit=on_c)

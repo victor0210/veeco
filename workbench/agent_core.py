@@ -1806,7 +1806,7 @@ def chat_turn(
             reply_text = intent_memory.stop(db, thread_id, intent_trace)
         if task_target and live_verified and intent_trace.get("intent") in ("chat", "clarify", "inspect", "workspace", "status"):
             followup["mode"] = "chat"
-        if task_target and isinstance(reply_text, harness.Draft):
+        if task_target and isinstance(reply_text, (harness.Draft, harness.DraftBatch)):
             reply_text, cards = "请确认要继续当前任务还是另开一项任务。", []
         elif isinstance(reply_text, harness.GoalProposal):
             gp_obj = reply_text
@@ -1822,8 +1822,15 @@ def chat_turn(
             where_g = f"在「{gp_obj.line_name}」" if gp_obj.line_name else ""
             reply_text = f"已{where_g}为你准备目标工程立项卡「{gp_obj.title}」，点击下方按钮即可拆解并核对验收标准后启动。"
         elif isinstance(reply_text, harness.DraftRevision):
+            from . import secretary_tools as _st_rev
             revision = reply_text
-            if not scope or not live_verified or task_target or node_target:
+            if (
+                not scope
+                or not live_verified
+                or task_target
+                or node_target
+                or not _st_rev.is_candidate_editable(db, scope, revision.cid, target_line)
+            ):
                 reply_text, cards = "当前会话无法补充这份草案。", []
             else:
                 scope.verify(db, revision.line, latest=True)
@@ -1865,14 +1872,105 @@ def chat_turn(
             reply_text, cards = draft_obj.persist(db, thread_id, user_msg_id, auto_start=allow_auto_start)
             if not cards:
                 intent_trace.update(result="draft_failed", intent="clarify")
-            elif draft_obj.auto_started:
-                intent_trace["auto_started"] = True
-                intent_trace.setdefault("trace_detail", {})["auto_started"] = True
+            else:
+                if scope and draft_line and cards[0].get("id"):
+                    db.execute(
+                        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                        ("draft_binding:" + str(cards[0]["id"]), scope.binding(draft_line)),
+                    )
+                if draft_obj.auto_started:
+                    intent_trace["auto_started"] = True
+                    intent_trace.setdefault("trace_detail", {})["auto_started"] = True
+                    try:
+                        from . import secretary_prep as _sp_as
+                        _sp_as.sync_matters_from_sources(db, store_root=store.root)
+                    except Exception:
+                        pass
+        elif isinstance(reply_text, harness.DraftBatch):
+            batch_cards: list[dict] = []
+            batch_texts: list[str] = []
+            batch_lines: list[str] = []
+            batch_metas: list[dict] = []
+            any_auto_started = False
+            cfg_as_b = None
+            if is_bot_th and allowed_lines is None and live_verified and raw_clean:
                 try:
-                    from . import secretary_prep as _sp_as
-                    _sp_as.sync_matters_from_sources(db, store_root=store.root)
+                    from . import bot_hub as _bh_as_b
+                    cfg_as_b = _bh_as_b.get_config(db)
                 except Exception:
-                    pass
+                    cfg_as_b = None
+            for idx_b, d_obj in enumerate(reply_text.drafts):
+                d_line = str(d_obj.data.get("line") or "").strip()
+                if scope and d_line:
+                    scope.verify(db, d_line, latest=True)
+                has_foreign_b = bool(
+                    intent_trace.get("private")
+                    or intent_trace.get("reference_only")
+                    or any(a.get("source_line") not in ("", "personal", d_line) for a in resolved_atts)
+                    or any(r.get("line") not in ("", d_line) for r in referenced_tasks)
+                    or (model_focus and model_focus.get("line") not in ("", "personal", d_line))
+                )
+                allow_as_b = bool(
+                    cfg_as_b is not None
+                    and not has_foreign_b
+                    and d_obj.auto_start_eligible
+                    and cfg_as_b.get("auto_start_low_risk", True) is True
+                    and (not intent_trace.get("preparing") or cfg_as_b.get("auto_start_feedback") is True)
+                )
+                ext_sfx = "" if idx_b == 0 else f":{idx_b + 1}"
+                txt_b, cards_b = d_obj.persist(db, thread_id, user_msg_id, auto_start=allow_as_b, external_suffix=ext_sfx)
+                if cards_b:
+                    c0 = dict(cards_b[0])
+                    if d_line:
+                        c0["line"] = d_line
+                        c0["line_name"] = str((d_obj.route or {}).get("line_name") or "")
+                        if d_line not in batch_lines:
+                            batch_lines.append(d_line)
+                        if scope and c0.get("id"):
+                            d_bind_val = scope.binding(d_line)
+                            c0["binding"] = d_bind_val
+                            db.execute(
+                                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                                ("draft_binding:" + str(c0["id"]), d_bind_val),
+                            )
+                    batch_cards.append(c0)
+                    batch_texts.append(txt_b)
+                    batch_metas.append({
+                        "line": d_line,
+                        "summary": str(d_obj.data.get("body") or d_obj.data.get("title") or "")[:320],
+                        "draft_only": not bool(d_obj.auto_start_eligible),
+                        "bound_atts": list(d_obj.data.get("attachments") or ()),
+                        "card": c0,
+                    })
+                    if d_obj.auto_started:
+                        any_auto_started = True
+            cards = batch_cards
+            if not cards:
+                reply_text = "草案未保存，请核对项目和执行设置。"
+                intent_trace.update(result="draft_failed", intent="clarify")
+            else:
+                reply_text = "\n".join(batch_texts)
+                intent_trace["_batch_lines"] = batch_lines
+                intent_trace["batch_draft_metas"] = batch_metas
+                if len(batch_lines) == 1:
+                    decision_line = batch_lines[0]
+                    intent_trace["line"] = decision_line
+                else:
+                    decision_line = ""
+                    intent_trace["line"] = ""
+                    non_pers_b = [ln for ln in batch_lines if ln and ln != "personal"]
+                    if non_pers_b:
+                        ph_u = ",".join("?" for _ in non_pers_b)
+                        if db.execute(f"SELECT 1 FROM lines WHERE id IN ({ph_u}) AND COALESCE(share,0)=0 LIMIT 1", tuple(non_pers_b)).fetchone():
+                            intent_trace["hydrated_unshared"] = True
+                if any_auto_started:
+                    intent_trace["auto_started"] = True
+                    intent_trace.setdefault("trace_detail", {})["auto_started"] = True
+                    try:
+                        from . import secretary_prep as _sp_as_b
+                        _sp_as_b.sync_matters_from_sources(db, store_root=store.root)
+                    except Exception:
+                        pass
         elif isinstance(reply_text, task_recall.Continuation):
             from . import bot_hub
             target = reply_text
@@ -1887,7 +1985,12 @@ def chat_turn(
             else:
                 db.execute("SAVEPOINT recalled_followup")
                 try:
-                    _, cards, followup = _continue_locked_task(db, current, {}, clean_text, [], [])
+                    cont_text = (
+                        burst_env.combined_text(clean_text)
+                        if (burst_env and getattr(burst_env, "prior_texts", None) and not getattr(burst_env, "prior_attachments", None))
+                        else clean_text
+                    )
+                    _, cards, followup = _continue_locked_task(db, current, {}, cont_text, [], [])
                     cards[0].update(kind="task", passive=True)
                     project_name = scope.projects[target.line][0]
                     reply_text = f"已将指令加入「{project_name}」原任务「{current['title'][:48]}」的执行队列。"
@@ -1966,13 +2069,23 @@ def chat_turn(
         if scope:
             # Materials and referenced tasks shared for just this turn must not
             # become global history, a learned example or a group memory.
-            foreign = bool(
-                intent_trace.get("private")
-                or intent_trace.get("reference_only")
-                or any(a.get("source_line") not in ("personal", decision_line) for a in resolved_atts)
-                or any(r.get("line") != decision_line for r in referenced_tasks)
-                or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line)
-            )
+            batch_line_set = set(intent_trace.get("_batch_lines") or ())
+            if batch_line_set:
+                foreign = bool(
+                    intent_trace.get("private")
+                    or intent_trace.get("reference_only")
+                    or any(a.get("source_line") not in ("personal", *batch_line_set) for a in resolved_atts)
+                    or any(r.get("line") not in batch_line_set for r in referenced_tasks)
+                    or (model_focus and model_focus.get("title") and model_focus.get("line") not in batch_line_set)
+                )
+            else:
+                foreign = bool(
+                    intent_trace.get("private")
+                    or intent_trace.get("reference_only")
+                    or any(a.get("source_line") not in ("personal", decision_line) for a in resolved_atts)
+                    or any(r.get("line") != decision_line for r in referenced_tasks)
+                    or (model_focus and model_focus.get("title") and model_focus.get("line") != decision_line)
+                )
             record_line = decision_line
             if intent_trace.get("private"):
                 outcome = "private"
@@ -2024,29 +2137,55 @@ def chat_turn(
                         now_ts=done_stamp,
                     )
             elif live_verified and outcome in ("ok", "offer"):
-                draft_meta = intent_trace.get("draft_meta") or {}
-                context_engine.reduce_turn_state(
-                    db,
-                    thread_id=thread_id,
-                    scope=scope,
-                    user_msg_id=user_msg_id,
-                    asst_msg_id=asst_id,
-                    user_text=clean_text,
-                    reply_text=reply_text if isinstance(reply_text, str) else "",
-                    intent=str(intent_trace.get("intent") or ""),
-                    resolved_line=str(decision_line or intent_trace.get("topic_line") or ""),
-                    cards=cards,
-                    current_attachments=resolved_atts,
-                    bound_attachment_ids=draft_meta.get("bound_atts") or (),
-                    topic_delta=intent_trace.get("topic_delta"),
-                    offer_options=intent_trace.get("offer_options"),
-                    reply_lang=intent_trace.get("reply_lang"),
-                    draft_summary=str(draft_meta.get("summary") or ""),
-                    draft_constraints=draft_meta.get("constraints") or (),
-                    draft_only=bool(draft_meta.get("draft_only")),
-                    is_private=bool(intent_trace.get("private")),
-                    now_ts=done_stamp,
-                )
+                batch_metas_rt = intent_trace.get("batch_draft_metas")
+                if isinstance(batch_metas_rt, list) and len(batch_metas_rt) > 1:
+                    for idx_m, bm in enumerate(batch_metas_rt):
+                        context_engine.reduce_turn_state(
+                            db,
+                            thread_id=thread_id,
+                            scope=scope,
+                            user_msg_id=user_msg_id,
+                            asst_msg_id=asst_id,
+                            user_text=clean_text,
+                            reply_text=reply_text if isinstance(reply_text, str) else "",
+                            intent=str(intent_trace.get("intent") or ""),
+                            resolved_line=str(bm.get("line") or ""),
+                            cards=[bm["card"]] if bm.get("card") else [],
+                            current_attachments=resolved_atts if idx_m == 0 else [],
+                            bound_attachment_ids=bm.get("bound_atts") or (),
+                            topic_delta={"op": "switch"} if idx_m > 0 else intent_trace.get("topic_delta"),
+                            offer_options=None,
+                            reply_lang=intent_trace.get("reply_lang") if idx_m == 0 else None,
+                            draft_summary=str(bm.get("summary") or ""),
+                            draft_constraints=(),
+                            draft_only=bool(bm.get("draft_only")),
+                            is_private=bool(intent_trace.get("private")),
+                            now_ts=done_stamp,
+                        )
+                else:
+                    draft_meta = intent_trace.get("draft_meta") or {}
+                    context_engine.reduce_turn_state(
+                        db,
+                        thread_id=thread_id,
+                        scope=scope,
+                        user_msg_id=user_msg_id,
+                        asst_msg_id=asst_id,
+                        user_text=clean_text,
+                        reply_text=reply_text if isinstance(reply_text, str) else "",
+                        intent=str(intent_trace.get("intent") or ""),
+                        resolved_line=str(decision_line or intent_trace.get("topic_line") or ""),
+                        cards=cards,
+                        current_attachments=resolved_atts,
+                        bound_attachment_ids=draft_meta.get("bound_atts") or (),
+                        topic_delta=intent_trace.get("topic_delta"),
+                        offer_options=intent_trace.get("offer_options"),
+                        reply_lang=intent_trace.get("reply_lang"),
+                        draft_summary=str(draft_meta.get("summary") or ""),
+                        draft_constraints=draft_meta.get("constraints") or (),
+                        draft_only=bool(draft_meta.get("draft_only")),
+                        is_private=bool(intent_trace.get("private")),
+                        now_ts=done_stamp,
+                    )
             selected = task_target or node_target
             if selected and outcome == "ok" and intent_trace.get("intent") in ("chat", "clarify"):
                 db.execute("INSERT INTO secretary_turn_targets VALUES(?,?,?,?)",
@@ -2055,8 +2194,10 @@ def chat_turn(
             from . import intent_feedback, intent_memory
             intent_memory.record(db, thread_id, user_msg_id, asst_id, target_line,
                                  clean_text, intent_trace.get("intent"), intent_trace.get("correction"), audit=intent_trace)
-            if intent_trace.get("auto_started") and cards and cards[0].get("kind") == "task" and cards[0].get("id"):
-                intent_feedback.on_candidate_confirmed(db, str(cards[0]["id"]))
+            if intent_trace.get("auto_started") and cards:
+                for c_item in cards:
+                    if isinstance(c_item, dict) and c_item.get("kind") == "task" and c_item.get("id"):
+                        intent_feedback.on_candidate_confirmed(db, str(c_item["id"]))
         if (
             intent_trace
             and live_verified

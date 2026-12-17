@@ -169,9 +169,10 @@ class Draft:
     profile_proof: tuple | None = None
     user_request: str = ""
 
-    def persist(self, db, thread_id, message_id, *, auto_start: bool = False):
+    def persist(self, db, thread_id, message_id, *, auto_start: bool = False, external_suffix: str = ""):
         from . import composer_models, task_receipts, uploads
         self.auto_started = False
+        ext_key = "agent-" + message_id + external_suffix
         latest = db.execute(
             "SELECT id FROM agent_messages WHERE thread=? AND role='user' ORDER BY rowid DESC LIMIT 1",
             (thread_id,),
@@ -180,7 +181,7 @@ class Draft:
             return "已收到更新的消息，本轮草案已取消。", []
         existing = db.execute(
             "SELECT id,line,status FROM candidates WHERE source='Agent 起草' AND external=? LIMIT 1",
-            ("agent-" + message_id,),
+            (ext_key,),
         ).fetchone()
         if existing:
             if existing[1] == self.data.get("line") and existing[2] in ("confirmed", "pending"):
@@ -196,7 +197,7 @@ class Draft:
         db.execute("SAVEPOINT secretary_draft")
         try:
             data = composer_models.resolve_execution(db, self.data)
-            cid = create_candidate(db, data, source="Agent 起草", external="agent-" + message_id)
+            cid = create_candidate(db, data, source="Agent 起草", external=ext_key)
             from . import bot_group as _bg_draft
             _bg_draft.stamp_task_owner_from_thread(db, cid, thread_id)
             src_msgs: list[str] = [m for m in self.source_messages if m]
@@ -282,6 +283,11 @@ class Draft:
         self.auto_started = started
         return task_receipts.receipt(cid, (self.route or {}).get("line_name"), confirmed=started,
                                      inferred=bool(started and self.grant and self.grant.anchor))
+
+
+@dataclass(frozen=True)
+class DraftBatch:
+    drafts: tuple[Draft, ...]
 
 
 _CLAUSE_BOUNDARY = "，,、。｡！？.!?;；\n،؛؟۔।॥‽"
@@ -1196,14 +1202,14 @@ def turn(
         and not audit.get("ocr_text")
         and secretary_pulse.classify_light_qa_intent(str(text or "")).get("is_light_qa")
     )
+    sec_harness_on = brain_harness.secretary_harness_enabled()
     if (
         runner is None
         and not has_non_image_media
         and not workspace_action
         and user_authored
         and not audit.get("force_legacy")
-        and not is_pure_light_qa
-        and brain_harness.secretary_harness_enabled()
+        and sec_harness_on
     ):
         tool_prov = brain_harness.resolve_tool_provider(store, engine, params)
         cli_spec = None if tool_prov is not None else brain_harness.resolve_cli_tool_spec(store, engine, params)
@@ -1503,9 +1509,13 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                         origin = db.execute(
                             """SELECT 1 FROM secretary_turns st JOIN agent_messages u ON st.question=u.id
                                WHERE u.thread=? AND u.id=? AND st.bot=? AND st.owner=? AND st.intent='execute'
-                                 AND st.line=? AND st.binding=? AND st.result='ok'""",
-                            (scope.thread, str(crow["external"] or "").removeprefix("agent-"),
-                             scope.bot, scope.owner, cline, scope.binding(cline)),
+                                 AND ((st.line=? AND st.binding=?)
+                                      OR (st.line='' AND EXISTS(
+                                          SELECT 1 FROM meta m WHERE m.key=? AND m.value=?)))
+                                 AND st.result='ok'""",
+                            (scope.thread, str(crow["external"] or "").removeprefix("agent-").split(":", 1)[0],
+                             scope.bot, scope.owner, cline, scope.binding(cline),
+                             "draft_binding:" + cid_ref, scope.binding(cline)),
                         ).fetchone()
                         if origin:
                             editable[cid_ref] = crow

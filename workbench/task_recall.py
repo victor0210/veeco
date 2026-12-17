@@ -59,13 +59,21 @@ def _eligible(db, scope, row, owners, shown):
     if owner != scope.bot and not (scope.bot == "master" and (tid in shown or row["pinned"])):
         return False
     if row["source"] == "Agent 起草":
-        if not str(row["external"] or "").startswith("agent-"):
+        ext = str(row["external"] or "")
+        if not ext.startswith("agent-"):
             return False
+        q_raw, sep, sfx = ext[6:].partition(":")
+        if not q_raw or (sep and not sfx.isdigit()):
+            return False
+        cur_bind = scope.binding(lid)
         source = db.execute("""SELECT u.thread_id,s.owner FROM secretary_turns s
             JOIN secretary_user_turns u ON u.msg_id=s.question AND u.bot=s.bot
-            WHERE s.question=substr(?,7) AND s.bot=? AND s.line=? AND s.binding=? AND u.owner=s.owner
-              AND s.result='ok' AND u.private=0 AND u.user_authored=1""",
-            (row["external"], owner, lid, scope.binding(lid))).fetchone()
+            WHERE s.question=? AND s.bot=? AND u.owner=s.owner
+              AND s.result='ok' AND u.private=0 AND u.user_authored=1
+              AND ((s.line=? AND s.binding=?)
+                   OR (s.line='' AND EXISTS(
+                       SELECT 1 FROM meta m WHERE m.key=? AND m.value=?)))""",
+            (q_raw, owner, lid, cur_bind, "draft_binding:" + tid, cur_bind)).fetchone()
         if not source:
             return False
         if owner != scope.bot:

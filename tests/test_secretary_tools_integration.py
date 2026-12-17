@@ -371,12 +371,14 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             self.assertEqual((cand["flow"], cand["status"], cand["title"]), ("build", "pending", "修复导出空白页"))
 
         # Fail-closed string booleans & draft_only hold
+        rt.rollback_step_drafts()
         res_str_false = rt.execute(
             "propose_task_draft",
             {"project": "Alpha", "title": "暂缓修复", "summary": "先留草稿", "auto_start": "false"},
         )
         self.assertTrue(res_str_false["ok"])
         self.assertFalse(rt.result_obj.auto_start_eligible)
+        rt.rollback_step_drafts()
         res_draft_only = rt.execute(
             "propose_task_draft",
             {"project": "Alpha", "title": "仅草稿", "summary": "先拟单不启动", "draft_only": True},

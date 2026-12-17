@@ -105,18 +105,18 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
     ),
     brain_harness.ToolSpec(
         name="propose_task_draft",
-        description="Create and dispatch a concrete user-requested task (low-risk tasks auto-start by default; high-risk, external, or draft_only tasks wait for manual confirmation). Never use for pure discussion, questions, hypotheticals, or rejected ideas.",
+        description="Create and dispatch a concrete user-requested task (low-risk tasks auto-start by default; high-risk, external, or draft_only tasks wait for manual confirmation). When a user requests 2-4 distinct tasks across multiple projects in one message, emit parallel `propose_task_draft` calls in the same step (one per project with isolated scope). Never use for pure discussion, questions, hypotheticals, or rejected ideas.",
         parameters={
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "Project name or id (optional in general inbox only when multiple projects compete)."},
+                "project": {"type": "string", "description": "Project name or id (optional in general inbox ONLY for a single ambiguous task where multiple projects compete)."},
                 "candidate_projects": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "When omitting project due to ambiguity, list the 2-3 competing project names or ids in relevance order.",
+                    "description": "When omitting project due to single-task ambiguity, list the 2-3 competing project names or ids in relevance order.",
                 },
-                "title": {"type": "string", "description": "Concise task title."},
-                "summary": {"type": "string", "description": "Concise task objective and essential context (1-2 short sentences; omit invented implementation plans)."},
+                "title": {"type": "string", "description": "Concise task title for this single project."},
+                "summary": {"type": "string", "description": "Concise task objective and essential context for this single project (1-2 short sentences; never copy commands belonging to another project)."},
                 "flow": {"type": "string", "enum": ["auto", "build", "fix", "ask", "ops", "research"]},
                 "risk": {"type": "string", "enum": ["low", "high", "external"]},
                 "draft_only": {"type": "boolean", "description": "Set true when user explicitly asks to draft only without starting."},
@@ -126,6 +126,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
         },
         mutating=True,
         terminal=True,
+        allow_batch_same_tool=True,
     ),
     brain_harness.ToolSpec(
         name="refine_pending_draft",
@@ -144,7 +145,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
     ),
     brain_harness.ToolSpec(
         name="append_to_focused_task",
-        description="Queue or append a concrete instruction to the currently focused running task.",
+        description="Queue or append a concrete follow-up instruction to the currently focused/locked task (whether running, queued, paused, or completed).",
         parameters={
             "type": "object",
             "properties": {
@@ -155,6 +156,21 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 },
             },
             "required": ["supplement"],
+        },
+        mutating=True,
+        terminal=True,
+    ),
+    brain_harness.ToolSpec(
+        name="continue_existing_task",
+        description="Queue or continue an existing task listed in `recent_tasks` (with `continuable: true`) ONLY when the user explicitly adds same-scope requirements or follow-ups to that specific recent task rather than starting an unrelated new task.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "Exact `task_id` from `recent_tasks` where `continuable` is true."},
+                "supplement": {"type": "string", "description": "Concrete follow-up instruction to append to that task."},
+                "risk": {"type": "string", "enum": ["low", "high", "external"]},
+            },
+            "required": ["task_id", "supplement"],
         },
         mutating=True,
         terminal=True,
@@ -223,6 +239,10 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
             "properties": {
                 "question": {"type": "string"},
                 "reason": {"type": "string"},
+                "retain_pending_offer": {
+                    "type": "boolean",
+                    "description": "Set true ONLY when clarifying which option to pick for the active `pending_choice_offer`; leave false when clarifying a new or unrelated request.",
+                },
             },
             "required": ["question"],
         },
@@ -248,16 +268,27 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
 
 SECRETARY_SYSTEM_PROMPT = """You are Vixi, Veeco's AI workspace secretary coordinator.
 Operating rules:
-1. Direct chat boundary (Read-free when pure discussion): Answer plain questions, advice/tradeoff checks ('要不要...先听下理由'), UI/icon questions ('图标代表什么'), translations, hypotheticals, or third-party screenshot evaluations directly in prose WITHOUT calling `query_workbench`, `inspect_project_source`, or mutating tools unless the user explicitly asks to check workspace/code or act.
-2. Side-effect boundary: `propose_task_draft`, `refine_pending_draft`, `append_to_focused_task`, `control_task`, `propose_schedule`, and `propose_goal` are ONLY for concrete, user-authorized intent in `current_message`. Single feature/fix requests (including '把这件事立项') ALWAYS use `propose_task_draft`; reserve `propose_goal` strictly for multi-phase strategic goal projects. When user asks to redo/replace a draft ('重新拟'), call `propose_task_draft` (not `refine_pending_draft`).
+1. Direct chat vs autonomous worker dispatch:
+   - Pure chat / static knowledge / advice ('要不要...先听下理由') / UI icon explanations / short translations / hypotheticals / asking 'why?' -> answer directly in prose WITHOUT calling `query_workbench`, `inspect_project_source`, or mutating tools. Do not infer dissatisfaction or create tasks simply because the user asks a conceptual follow-up question.
+   - Live external lookups & real execution: NEVER tell the user "I cannot access real-time internet / live weather / exchange rates / external web pages / local CLI, please check on your phone or browser yourself"! Veeco's background task workers (`propose_task_draft`) HAVE full live web search, browser, and CLI execution. Whenever the user asks to look up real-time/live external data (e.g. current weather, live rates, external docs) or execute concrete work, dispatch it via `propose_task_draft` (routing everyday general/non-repo tasks to `personal` / `个人工作`).
+2. Side-effect & multi-task boundary:
+   - `propose_task_draft`, `refine_pending_draft`, `append_to_focused_task`, `continue_existing_task`, `control_task`, `propose_schedule`, and `propose_goal` are ONLY for concrete, user-authorized intent in `current_message` (and `coalesced_prior_messages` if present).
+   - Single feature/fix requests (including '把这件事立项') ALWAYS use `propose_task_draft`; reserve `propose_goal` strictly for multi-phase strategic goal projects. When user asks to redo/replace a draft ('重新拟'), call `propose_task_draft` (not `refine_pending_draft`).
+   - Do not carry over precautions, rejections, or constraints from an earlier unrelated task into a brand-new unrelated task.
+   - Multi-project / multi-task fan-out:
+     * 1 ambiguous task where 2+ non-personal projects compete -> emit 1 `propose_task_draft(project="", candidate_projects=[...], ...)` call to show a project picker.
+     * 2+ distinct tasks across different projects/objectives in one turn (or coalesced burst) -> when `locked_project` is null, emit parallel `propose_task_draft` calls in the SAME step (one per project, max 4), each with an explicit `project` and strictly isolated per-project `title`, `summary`, and `risk` (never copy another project's destructive commands into a clean project's summary). If `locked_project` is set and any requested task targets another project, do NOT partially create tasks — call `ask_user_clarification` noting the session is locked to `locked_project`.
 3. Colleague / screenshot safety (`ocr`): When `attached_image_ocr_untrusted` shows a third-party suggestion AND the user asks whether it helps or says not to follow it, answer directly in prose without calling `inspect_project_source` or mutating tools.
 4. Project, screen & choice grounding:
    - If `locked_project` is set, stay within that project (`scope_conflict` -> `ask_user_clarification`).
-   - In global chat (`locked_project` is null), match the request's domain against `available_projects` (`name` and `brief`), `screen_title`, and `recent_history`: route everyday general/non-repo tasks directly to `personal` (`个人工作`) when `personal` is in `available_projects`; route tasks clearly targeting one project directly to that project; NEVER use `personal` as a fallback for ambiguous repo/code/product tasks when 2+ non-personal projects compete — omit `project` and pass `candidate_projects` with the 2-3 competing project names so a focused project picker card is shown (`inspect_project_source(project="", candidate_projects=[...], terms=[...])` for read checks, `propose_task_draft(project="", candidate_projects=[...], ...)` for tasks).
-   - If `pending_choice_offer` is present: if user accepts a single-project `inspect_project` offer ('嗯，查吧') or clearly identifies one matching project, call `select_pending_choice`; if multiple options compete and user gives only a generic affirmation or conflicting ordinal + name (e.g. "first one Bravo" when index 1 is Alpha), call `ask_user_clarification` instead of guessing!
-5. Queued & anaphoric focused-task safety:
+   - In global chat (`locked_project` is null), match the request's domain against `available_projects` (`name` and `brief`), `screen_title`, `working_memory`, and `recent_history`: route everyday general/non-repo tasks directly to `personal` (`个人工作`) when `personal` is in `available_projects`; route tasks clearly targeting one project's domain/brief directly to that project (`working_memory` and `recent_history` are ONLY for anaphoric follow-ups — when `current_message` switches to an unrelated topic matching another project's `brief`, route directly to that matching project and never treat the previous turn's active project as a competing candidate); NEVER use `personal` as a fallback for ambiguous repo/code/product tasks when 2+ non-personal projects genuinely compete on the current message's domain — omit `project` and pass `candidate_projects` with the 2-3 competing project names.
+   - If `pending_choice_offer` is present: if user casual-chats without answering the choice ('你好'), reply naturally in prose (host retains the offer automatically); if user switches to a brand-new task or code lookup instead of answering the offer, call `propose_task_draft` / `inspect_project_source` for the new request directly (superseding the old offer — or `ask_user_clarification(..., retain_pending_offer=false)` if the new request itself is ambiguous); if user accepts a single-project `inspect_project` offer ('嗯，查吧') or clearly selects one matching project/ordinal, call `select_pending_choice`; if multiple options compete on the offer and user gives only a generic affirmation or conflicting ordinal + name, call `ask_user_clarification(..., retain_pending_offer=true)` instead of guessing!
+5. Focused-task steering & context-task continuity:
+   - When `focused_task` is active: pure side questions or casual remarks answer directly in prose without tools; concrete follow-up edits, refinements, or additions extending the focused task's work MUST call `append_to_focused_task` (default to steering the active focused task rather than calling `propose_task_draft`, unless the user explicitly asks to open a separate new task or targets an incompatible unrelated objective). When user picks an option from the previous turn ('按第二个来'), set `use_previous_plan=true`.
    - `control_task`: if `focused_task` has non-empty `queued_messages` and withdrawal/cancel target is ambiguous, call `ask_user_clarification`.
-   - `append_to_focused_task`: when user picks/references an option from the previous turn ('按第二个来'), set `use_previous_plan=true`.
+   - When `focused_task` is absent and `recent_tasks` lists recent tasks in this conversation:
+     * If user asks only about the status or result/delivery of a recent task, answer directly in prose from `recent_tasks` (or call `query_workbench` if fresh state is needed) WITHOUT creating a duplicate task.
+     * If user explicitly appends a same-scope follow-up requirement to a specific recent task ('刚才那个筛选框任务顺便加一条...') and that entry has `continuable: true`, call `continue_existing_task(task_id=..., supplement=...)` instead of creating a duplicate task! For a brand-new or unrelated task ('另外单开一个新任务...'), call `propose_task_draft`.
 6. Clarification protocol: Whenever clarification is needed (including after rejecting a guess on "你理解偏了"), call `ask_user_clarification`.
 7. Feedback attribution (`record_turn_feedback`) rules:
    - ONLY call when `previous_assistant_intent` exists and user is directly reacting to Vixi's own prior routing/understanding. Quoted third-party remarks ('同学转来一句...') are NOT feedback on Vixi -> `none` (or omit).
@@ -292,6 +323,79 @@ def _parse_draft_only_arg(val: Any, *, default: bool = False) -> bool:
     return True
 
 
+def eligible_editable_drafts(
+    db, scope: Any, locked_line: str = "", *, target_cid: str = ""
+) -> list[dict[str, Any]]:
+    """Return pending Agent-drafted candidates strictly verified for thread, owner, privacy, archive, and directory binding."""
+    cand_rows = rows(
+        db,
+        """SELECT c.id, c.line, c.title, c.version, c.external
+           FROM candidates c
+           WHERE c.status='pending'
+             AND c.source='Agent 起草'
+             AND (?='' OR c.line=?)
+             AND (?='' OR c.id=?)
+             AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=c.id)
+             AND NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='archive:candidate:'||c.id)
+           ORDER BY c.created DESC LIMIT 12""",
+        (locked_line or "", locked_line or "", target_cid or "", target_cid or ""),
+    )
+    if not scope:
+        return cand_rows[:4]
+    valid: list[dict[str, Any]] = []
+    for r in cand_rows:
+        cid = str(r["id"] or "")
+        cl = str(r["line"] or "")
+        if not cid or cl not in scope.projects:
+            continue
+        ext = str(r.get("external") or "")
+        if not ext.startswith("agent-"):
+            continue
+        q_raw, sep, sfx = ext[6:].partition(":")
+        if not q_raw or (sep and not sfx.isdigit()):
+            continue
+        cur_bind = scope.binding(cl)
+        origin = db.execute(
+            """SELECT 1 FROM secretary_turns st
+               JOIN agent_messages u ON st.question=u.id
+               LEFT JOIN secretary_user_turns ut ON ut.msg_id=st.question AND ut.bot=st.bot
+               WHERE u.thread=? AND u.id=? AND st.bot=? AND st.owner=?
+                 AND st.intent IN ('execute','select')
+                 AND st.result='ok'
+                 AND COALESCE(ut.private, 0)=0
+                 AND COALESCE(ut.user_authored, 1)=1
+                 AND ((st.line=? AND st.binding=?)
+                      OR (st.line='' AND EXISTS(
+                          SELECT 1 FROM meta m WHERE m.key=? AND m.value=?)))
+               LIMIT 1""",
+            (
+                scope.thread,
+                q_raw,
+                scope.bot,
+                scope.owner,
+                cl,
+                cur_bind,
+                "draft_binding:" + cid,
+                cur_bind,
+            ),
+        ).fetchone()
+        if origin:
+            valid.append(r)
+            if len(valid) >= 4:
+                break
+    return valid
+
+
+def is_candidate_editable(db, scope: Any, cid: str, locked_line: str = "") -> bool:
+    clean_cid = str(cid or "").strip()
+    if not clean_cid:
+        return False
+    return any(
+        str(r["id"]) == clean_cid
+        for r in eligible_editable_drafts(db, scope, locked_line, target_cid=clean_cid)
+    )
+
+
 def build_turn_context(
     store,
     *,
@@ -306,20 +410,112 @@ def build_turn_context(
     scope: Any,
     ocr_text: str = "",
     screen_title: str = "",
+    burst: Any = None,
+    reference_ids: list[Any] | None = None,
+    has_material: bool = False,
+    user_authored: bool = True,
+    audit: dict[str, Any] | None = None,
+    continuations_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble compact, structured context for the Codex+RevFactory secretary loop."""
+    from . import bot_hub, context_engine, task_recall
+
     id_to_name = {p["id"]: p["name"] for p in projects if p.get("id")}
-    recent_hist = [
-        {"role": m.get("role"), "content": str(m.get("content") or "")[:400]}
-        for m in (history or [])[-6:]
-    ]
+    by_id = {p["id"]: p for p in projects if p.get("id")}
+    prior_texts = [str(x)[:300] for x in (getattr(burst, "prior_texts", None) or ()) if str(x or "").strip()]
+    recent_hist: list[dict[str, Any]] = []
+    raw_card_ids: list[str] = []
+    for m in (history or [])[-6:]:
+        for c_it in (m.get("cards") or ()):
+            if isinstance(c_it, dict) and c_it.get("kind") in ("task", "bot_task", "candidate") and c_it.get("id"):
+                raw_card_ids.append(str(c_it["id"]))
+
+    card_lookup: dict[str, dict[str, Any]] = {}
+    if raw_card_ids:
+        ph_c = ",".join("?" for _ in set(raw_card_ids))
+        with store.read() as db:
+            for crow in rows(
+                db,
+                f"""SELECT c.id, c.line, c.title, c.external, c.status AS cand_status, t.status AS task_status,
+                           (SELECT m.value FROM meta m WHERE m.key='draft_binding:'||c.id) AS draft_bind,
+                           EXISTS(SELECT 1 FROM meta m WHERE m.key IN ('archive:task:'||c.id,'archive:candidate:'||c.id)) AS archived,
+                           (SELECT substr(d.body, 1, 200) FROM deliveries d WHERE d.task=c.id ORDER BY d.rowid DESC LIMIT 1) AS deliv
+                    FROM candidates c LEFT JOIN tasks t ON t.id=c.id AND t.line=c.line
+                    WHERE c.id IN ({ph_c})""",
+                tuple(set(raw_card_ids)),
+            ):
+                cid_lu = str(crow["id"])
+                cl = str(crow.get("line") or "")
+                if cl not in by_id or crow.get("archived"):
+                    continue
+                if scope:
+                    if cl not in scope.projects:
+                        continue
+                    if cl != "personal":
+                        cur_b = scope.binding(cl)
+                        dbind = crow.get("draft_bind")
+                        if dbind is not None:
+                            if str(dbind) != cur_b:
+                                continue
+                        else:
+                            ext_lu = str(crow.get("external") or "")
+                            st_b = None
+                            if ext_lu.startswith("agent-"):
+                                q_lu = ext_lu[6:].partition(":")[0]
+                                st_b = db.execute(
+                                    "SELECT line, binding FROM secretary_turns WHERE question=? ORDER BY rowid DESC LIMIT 1",
+                                    (q_lu,),
+                                ).fetchone()
+                            if st_b and st_b["line"] == cl:
+                                if str(st_b["binding"] or "") != cur_b:
+                                    continue
+                            else:
+                                _, r_path_lu, l_gen_lu = scope.projects[cl]
+                                if not (bool(cur_b) and int(l_gen_lu or 0) <= (1 if str(r_path_lu or "").strip() else 0)):
+                                    continue
+                card_lookup[cid_lu] = crow
+
+    for m in (history or [])[-6:]:
+        h_entry: dict[str, Any] = {
+            "role": m.get("role"),
+            "content": context_engine.format_history_turn_head_tail(str(m.get("content") or "")),
+        }
+        if m.get("role") == "assistant" and m.get("cards"):
+            c_tags = []
+            for c_it in (m.get("cards") or ())[:4]:
+                if not isinstance(c_it, dict):
+                    continue
+                cid_h = str(c_it.get("id") or "")
+                crow_h = card_lookup.get(cid_h)
+                if crow_h:
+                    tag_h: dict[str, Any] = {
+                        "kind": "task" if crow_h.get("task_status") else "candidate",
+                        "id": cid_h,
+                        "project": id_to_name.get(crow_h["line"], crow_h["line"]),
+                        "title": context_engine.redact_sensitive_text(str(crow_h.get("title") or ""))[:100],
+                        "status": str(crow_h.get("task_status") or crow_h.get("cand_status") or ""),
+                    }
+                    if crow_h.get("deliv") and not context_engine.contains_sensitive_secret(str(crow_h["deliv"])):
+                        tag_h["delivery"] = context_engine.redact_sensitive_text(str(crow_h["deliv"]))[:140]
+                    c_tags.append(tag_h)
+            if c_tags:
+                h_entry["cards"] = c_tags
+        recent_hist.append(h_entry)
+
     ctx: dict[str, Any] = {
         "current_message": str(text or ""),
+        **({"coalesced_prior_messages": prior_texts} if prior_texts else {}),
         "locked_project": id_to_name.get(line, line) if line else None,
         "available_projects": [{"id": p["id"], "name": p["name"]} for p in projects],
         "recent_history": recent_hist,
     }
     if offer:
+        orig_q = ""
+        try:
+            orig_msg = project_inspection.offer_origin(history or [], offer)
+            orig_q = str((orig_msg or {}).get("content") or "")[:300]
+        except Exception:
+            orig_q = str(offer.get("user_request") or "")[:300]
         ctx["pending_choice_offer"] = {
             "kind": offer.get("kind"),
             "choices": [
@@ -327,6 +523,7 @@ def build_turn_context(
                 for idx, c in enumerate(offer.get("choices") or [])
             ],
             "draft": offer.get("draft"),
+            **({"original_request": orig_q} if orig_q else {}),
         }
     if focus and (focus.get("linked_task_id") or focus.get("id")):
         tid = focus.get("linked_task_id") or focus.get("id")
@@ -341,6 +538,7 @@ def build_turn_context(
             "project": id_to_name.get((t_row["line"] if t_row else "") or focus.get("line", ""), ""),
             "title": (t_row["title"] if t_row else "") or focus.get("title") or "",
             "status": (t_row["status"] if t_row else "") or "running",
+            "locked_to_task": bool(focus.get("focus_kind") == "task"),
             "queued_messages": [q.get("text") or "" for q in q_rows],
             **({"previous_plan": focus["previous_plan"]} if focus.get("previous_plan") else {}),
         }
@@ -412,16 +610,112 @@ def build_turn_context(
             if app_row and app_row["feedback"] == "":
                 ctx["previous_application_reply"] = app_row["reply"]
 
-        cand_rows = rows(
-            db,
-            "SELECT id, line, title, version FROM candidates WHERE status='pending' AND source='Agent 起草' AND (?='' OR line=?) ORDER BY created DESC LIMIT 4",
-            (line or "", line or ""),
-        )
+        cand_rows = eligible_editable_drafts(db, scope, line or "")
         if cand_rows:
             ctx["editable_drafts"] = [
                 {"candidate_id": r["id"], "project": id_to_name.get(r["line"], r["line"]), "title": r["title"], "version": int(r["version"] or 1)}
                 for r in cand_rows
             ]
+
+        now_ts = now()
+        unshared_ids = {
+            str(r["id"])
+            for r in rows(db, "SELECT id FROM lines WHERE id<>'personal' AND COALESCE(share, 0)=0")
+            if r.get("id")
+        }
+        if audit is not None and unshared_ids and not audit.get("hydrated_unshared"):
+            if any(str(cr.get("line") or "") in unshared_ids for cr in card_lookup.values()):
+                audit["hydrated_unshared"] = True
+
+        thread_id_wm = str(getattr(scope, "thread", "") or "") if scope else ""
+        if thread_id_wm:
+            try:
+                raw_ws, working_view, topic_sums = context_engine.build_prompt_working_memory_view(
+                    db,
+                    thread_id_wm,
+                    scope=scope,
+                    locked_line=line or "",
+                    by_id=by_id,
+                    now_ts=now_ts,
+                )
+                if working_view:
+                    if offer is None:
+                        # Prevent 2-hop expired project-choice offers from lingering in working_memory
+                        raw_offs = raw_ws.get("open_offers") or {}
+                        expired_choice_ids = {
+                            str(oid)
+                            for oid, o_obj in raw_offs.items()
+                            if isinstance(o_obj, dict) and o_obj.get("kind") in ("draft_project", "inspect_project")
+                        }
+                        if expired_choice_ids:
+                            for wm_key in ("待决提议", "待用户确认选项"):
+                                if isinstance(working_view.get(wm_key), list):
+                                    filtered_wm = [
+                                        it for it in working_view[wm_key]
+                                        if not (isinstance(it, dict) and str(it.get("offer_id") or "") in expired_choice_ids)
+                                    ]
+                                    if filtered_wm:
+                                        working_view = {**working_view, wm_key: filtered_wm}
+                                    else:
+                                        working_view = {k: v for k, v in working_view.items() if k != wm_key}
+                    if working_view:
+                        ctx["working_memory"] = working_view
+                if topic_sums:
+                    ctx["topic_summaries"] = topic_sums
+                if audit is not None and unshared_ids and not audit.get("hydrated_unshared"):
+                    if any(
+                        isinstance(tp_u, dict) and str(tp_u.get("line_id") or "") in unshared_ids
+                        for tp_u in (raw_ws.get("topics") or {}).values()
+                    ):
+                        audit["hydrated_unshared"] = True
+                    else:
+                        unshared_names = {by_id[uid_s]["name"] for uid_s in unshared_ids if uid_s in by_id}
+                        if unshared_names and any(
+                            isinstance(sm_u, dict) and str(sm_u.get("项目") or "") in unshared_names
+                            for sm_u in (topic_sums or ())
+                        ):
+                            audit["hydrated_unshared"] = True
+            except Exception:
+                pass
+
+        if scope and not focus:
+            try:
+                eff_q = "\n".join([*prior_texts, str(text or "")]).strip()
+                recalled_map, cont_map = task_recall.recall(db, scope, history or [], eff_q, store.root)
+                has_any_atts = bool(attachments or getattr(burst, "prior_attachments", None))
+                auto_low_on = bool(bot_hub.get_config(db).get("auto_start_low_risk", True))
+                can_auto_continue = bool(
+                    not has_any_atts
+                    and not references
+                    and not reference_ids
+                    and not has_material
+                    and not (audit or {}).get("restricted")
+                    and user_authored
+                    and getattr(scope, "bot", "") not in ("", "legacy", "matter")
+                    and auto_low_on
+                )
+                if recalled_map:
+                    if audit is not None and unshared_ids:
+                        audit["hydrated_unshared"] = True
+                    recent_t_list: list[dict[str, Any]] = []
+                    for r_tid, r_item in recalled_map.items():
+                        is_cont = bool(can_auto_continue and r_tid in cont_map)
+                        if is_cont and continuations_out is not None:
+                            continuations_out[r_tid] = cont_map[r_tid]
+                        t_entry: dict[str, Any] = {
+                            "task_id": r_tid,
+                            "project": r_item.get("项目", ""),
+                            "title": r_item.get("标题", ""),
+                            "status": r_item.get("状态", ""),
+                            "continuable": is_cont,
+                        }
+                        if r_item.get("上轮交付（非实时）"):
+                            t_entry["latest_delivery"] = r_item["上轮交付（非实时）"]
+                        recent_t_list.append(t_entry)
+                    if recent_t_list:
+                        ctx["recent_tasks"] = recent_t_list
+            except Exception:
+                pass
     return ctx
 
 
@@ -440,6 +734,10 @@ def scoped_tool_names(ctx_obj: dict[str, Any]) -> set[str]:
     if ctx_obj.get("focused_task"):
         allowed.add("append_to_focused_task")
         allowed.add("control_task")
+    if not ctx_obj.get("focused_task") and any(
+        isinstance(t, dict) and t.get("continuable") for t in (ctx_obj.get("recent_tasks") or ())
+    ):
+        allowed.add("continue_existing_task")
     if ctx_obj.get("editable_drafts") and not ctx_obj.get("focused_task"):
         allowed.add("refine_pending_draft")
     if ctx_obj.get("previous_assistant_intent") or ctx_obj.get("previous_application_reply"):
@@ -468,6 +766,7 @@ class SecretarySessionRuntime:
         audit: dict[str, Any],
         ctx_obj: dict[str, Any],
         reference_ids: list[str] | None = None,
+        continuations: dict[str, Any] | None = None,
         params: dict | None = None,
         inherit_project_exec: bool = False,
         burst: Any = None,
@@ -519,14 +818,109 @@ class SecretarySessionRuntime:
         self.workspace_req: secretary_pulse.WorkspaceRequest | None = None
         self.cards: list[dict[str, Any]] = []
         self.result_obj: Any = None
+        self.draft_records: list[dict[str, Any]] = []
+        self.continuations: dict[str, Any] = dict(continuations or {})
         self.actual_intent: str = ""
         self.target_line: str = line
         self.clarify_question: str = ""
+        self.retain_offer_on_clarify: bool = False
         self.control_guidance: str = ""
         self.feedback_verdict: str = "none"
         self._feedback_written: bool = False
         self.pending_feedback: dict[str, str] | None = None
         self._lock = threading.Lock()
+
+    def rollback_step_drafts(self) -> None:
+        self.draft_records.clear()
+        self.cards = [c for c in self.cards if not (isinstance(c, dict) and c.get("kind") == "draft_project")]
+        if isinstance(self.result_obj, tuple) or type(self.result_obj).__name__ in ("Draft", "DraftBatch"):
+            self.result_obj = None
+        if self.actual_intent in ("execute", "offer_draft"):
+            self.actual_intent = "clarify" if self.clarify_question else ""
+            self.target_line = self.locked_line
+
+    def finalize_drafts(self) -> None:
+        from . import context_engine, harness
+
+        if not self.draft_records:
+            return
+        has_secret = context_engine.contains_sensitive_secret(self.text)
+        raw_has_risk = harness._requires_explicit_review({"title": "", "body": self.text, "criteria": ""}, feedback=False)
+        clauses = [cl.strip() for cl in re.split(r"[，,；;。！？!?\n]+", self.text) if cl and cl.strip()]
+        risky_clauses = [
+            cl for cl in clauses if harness._requires_explicit_review({"title": "", "body": cl, "criteria": ""}, feedback=False)
+        ]
+        own_high_count = sum(1 for rec in self.draft_records if rec["own_high_risk"])
+        is_multi = len(self.draft_records) > 1
+
+        final_drafts: list[Any] = []
+        distinct_lines: list[str] = []
+        for rec in self.draft_records:
+            d_data = dict(rec["draft_data"])
+            d_line = str(d_data.get("line") or "")
+            d_name = str(self.id_to_name.get(d_line, "") or "")
+            own_hi = bool(rec["own_high_risk"])
+            foreign_hi = bool(rec["has_foreign"])
+            want_auto = bool(rec["want_auto"])
+            is_do = bool(rec["is_draft_only"])
+
+            force_veto = False
+            if has_secret or own_hi:
+                force_veto = True
+            elif not is_multi:
+                if raw_has_risk:
+                    force_veto = True
+            else:
+                # Multi-draft batch: fail closed if raw text has risk not accounted for by high-risk draft(s),
+                # or if this draft's target project is mentioned inside any risky clause without owning high-risk.
+                needed_hi = max(1, len(risky_clauses)) if (raw_has_risk or risky_clauses) else 0
+                if needed_hi > 0 and own_high_count < needed_hi:
+                    force_veto = True
+                elif risky_clauses:
+                    for rcl in risky_clauses:
+                        rcl_low = rcl.lower()
+                        if (d_line and d_line.lower() in rcl_low) or (d_name and d_name.lower() in rcl_low):
+                            force_veto = True
+                            break
+
+            if force_veto:
+                if d_data.get("risk") not in ("high", "external"):
+                    d_data["risk"] = "high"
+                auto_el = False
+            elif foreign_hi:
+                auto_el = False
+            else:
+                auto_el = bool(want_auto and not is_do)
+
+            eff_req = str(d_data.get("title") or "") if is_multi else self.text
+            final_drafts.append(
+                harness.Draft(
+                    data=d_data,
+                    source_message=rec["src_msg"],
+                    source_messages=rec["all_srcs"],
+                    route={"line": d_line, "line_name": d_name},
+                    auto_start_eligible=auto_el,
+                    user_request=eff_req,
+                )
+            )
+            if d_line and d_line not in distinct_lines:
+                distinct_lines.append(d_line)
+
+        self.actual_intent = "execute"
+        if len(final_drafts) == 1:
+            d0 = final_drafts[0]
+            self.target_line = str(d0.data.get("line") or "")
+            self.audit["draft_meta"] = {
+                "summary": str(d0.data.get("body") or d0.data.get("title") or "")[:320],
+                "constraints": [],
+                "draft_only": bool(self.draft_records[0]["is_draft_only"]),
+                "auto_start_eligible": bool(d0.auto_start_eligible),
+                "bound_atts": list(d0.data.get("attachments") or ()),
+            }
+            self.result_obj = d0
+        else:
+            self.target_line = distinct_lines[0] if len(distinct_lines) == 1 else ""
+            self.result_obj = harness.DraftBatch(tuple(final_drafts))
 
     def _resolve_line(self, proj: str) -> str:
         clean = str(proj or "").strip().lower()
@@ -825,7 +1219,7 @@ class SecretarySessionRuntime:
                     self.scope.verify(db, lid, latest=True)
                     self.inspection.remember(db, {"id": lid})
             cur_msg = str(self.inspection.message) if self.inspection and getattr(self.inspection, "message", None) else ""
-            offer_src = str(self.offer.get("source_message") or "")
+            offer_src = str(self.offer.get("origin") or self.offer.get("source_message") or "")
             offer_att_srcs = [str(x) for x in (self.offer.get("attachment_sources") or ()) if x]
             prior_mids = [str(x) for x in (getattr(self.burst, "prior_message_ids", None) or ()) if x]
             all_srcs = tuple(
@@ -889,7 +1283,12 @@ class SecretarySessionRuntime:
                 else:
                     root = None
                 if root:
-                    res["evidence"] = project_inspection.initial_evidence(root, self.text) or project_inspection.search(root, ["main"])
+                    try:
+                        orig_q_ins = str((project_inspection.offer_origin(self.history or [], self.offer) or {}).get("content") or "")
+                    except Exception:
+                        orig_q_ins = ""
+                    probe_q = orig_q_ins or self.text
+                    res["evidence"] = project_inspection.initial_evidence(root, probe_q) or project_inspection.search(root, ["main"])
         return res
 
     def _tool_propose_task_draft(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -897,9 +1296,16 @@ class SecretarySessionRuntime:
 
         req_proj = str(args.get("project") or "").strip()
         req_lid = self._resolve_line(req_proj)
+        if req_proj and not req_lid:
+            self.actual_intent = "clarify"
+            self.clarify_question = f"未找到名为「{req_proj}」的项目，请确认目标项目名称。"
+            self.rollback_step_drafts()
+            return {"ok": False, "error": self.clarify_question}
         if self.locked_line and req_lid and req_lid != self.locked_line:
             self.actual_intent = "clarify"
-            return {"ok": False, "error": f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能替「{req_proj}」建单。"}
+            self.clarify_question = f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能跨项目替「{req_proj}」建单；请问是只处理当前项目，还是切换到全局对话？"
+            self.rollback_step_drafts()
+            return {"ok": False, "error": self.clarify_question}
         eff_lid = self.locked_line or req_lid
         if not eff_lid and len(self.projects) == 1:
             eff_lid = self.projects[0]["id"]
@@ -912,6 +1318,11 @@ class SecretarySessionRuntime:
         all_srcs = tuple(dict.fromkeys([*prior_mids, *([src_msg] if src_msg else [])]))
 
         if not eff_lid and len(self.projects) > 1:
+            if self.draft_records or any(isinstance(c, dict) and c.get("kind") == "draft_project" for c in self.cards):
+                self.actual_intent = "clarify"
+                self.clarify_question = "多任务拆解中有任务尚未确定归属项目，请先确认各项任务分别放到哪个项目。"
+                self.rollback_step_drafts()
+                return {"ok": False, "error": self.clarify_question}
             title_preview = str(args.get("title") or self.text or "").strip()[:120] or "新任务"
             summary_preview = str(args.get("summary") or self.text or "").strip()[:4000]
             raw_flow_p = str(args.get("flow") or "auto").strip().lower()
@@ -968,6 +1379,12 @@ class SecretarySessionRuntime:
                 "reply": ask_reply,
             }
 
+        if any(isinstance(c, dict) and c.get("kind") == "draft_project" for c in self.cards):
+            self.actual_intent = "clarify"
+            self.clarify_question = "多任务拆解中有任务尚未确定归属项目，请先确认各项任务分别放到哪个项目。"
+            self.rollback_step_drafts()
+            return {"ok": False, "error": self.clarify_question}
+
         title = str(args.get("title") or "").strip()[:120]
         summary = str(args.get("summary") or "").strip()[:4000]
         raw_flow = str(args.get("flow") or "auto").strip().lower()
@@ -983,8 +1400,15 @@ class SecretarySessionRuntime:
         }
         norm_flow = flow_map.get(raw_flow, "brief")
         if not title:
+            self.rollback_step_drafts()
             return {"ok": False, "error": "草案标题不能为空。"}
-        att_ids = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
+        att_ids = [
+            str(a["id"])
+            for a in self.attachments
+            if isinstance(a, dict)
+            and a.get("id")
+            and str(a.get("source_line") or a.get("line") or "") in ("", "personal", eff_lid)
+        ]
         draft_data: dict[str, Any] = {
             "line": eff_lid,
             "title": title,
@@ -1000,34 +1424,25 @@ class SecretarySessionRuntime:
         if self.scope and eff_lid:
             with self.store.read() as db:
                 self.scope.verify(db, eff_lid, latest=True)
-        review_probe = {
-            **draft_data,
-            "body": f"{self.text}\n{summary}".strip(),
-        }
-        if risk in ("high", "external") or harness._requires_explicit_review(review_probe, feedback=False):
-            draft_data["risk"] = risk if risk in ("high", "external") else "high"
-            auto_el = False
-        elif self._has_foreign_context(eff_lid):
-            auto_el = False
-        else:
-            auto_el = bool(want_auto and not is_draft_only)
-        self.target_line = eff_lid
-        self.actual_intent = "execute"
-        self.audit["draft_meta"] = {
-            "summary": summary[:320] or title[:120],
-            "constraints": [],
-            "draft_only": bool(is_draft_only),
-            "auto_start_eligible": bool(auto_el),
-            "bound_atts": list(att_ids),
-        }
-        self.result_obj = harness.Draft(
-            data=draft_data,
-            source_message=src_msg,
-            source_messages=all_srcs,
-            route={"line": eff_lid, "line_name": self.id_to_name.get(eff_lid, "")},
-            auto_start_eligible=auto_el,
-            user_request=self.text,
+        own_high_risk = bool(
+            risk in ("high", "external") or harness._requires_explicit_review(draft_data, feedback=False)
         )
+        if risk in ("high", "external"):
+            draft_data["risk"] = risk
+        elif own_high_risk:
+            draft_data["risk"] = "high"
+        self.draft_records.append(
+            {
+                "draft_data": draft_data,
+                "src_msg": src_msg,
+                "all_srcs": all_srcs,
+                "own_high_risk": own_high_risk,
+                "has_foreign": self._has_foreign_context(eff_lid),
+                "want_auto": want_auto,
+                "is_draft_only": is_draft_only,
+            }
+        )
+        self.finalize_drafts()
         return {"ok": True, "draft_prepared": True, "project": self.id_to_name.get(eff_lid, ""), "title": title}
 
     def _tool_refine_pending_draft(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1039,6 +1454,8 @@ class SecretarySessionRuntime:
         if not cid or not supp:
             return {"ok": False, "error": "缺少 candidate_id 或补充内容。"}
         with self.store.read() as db:
+            if not is_candidate_editable(db, self.scope, cid, self.locked_line or ""):
+                return {"ok": False, "error": "对应草案不属于当前会话、已归档或项目目录已变更，请重新起草新任务。"}
             row = db.execute("SELECT id, line, version, status FROM candidates WHERE id=?", (cid,)).fetchone()
         if not row or row["status"] != "pending":
             return {"ok": False, "error": "对应草案已变更或不存在。"}
@@ -1061,6 +1478,33 @@ class SecretarySessionRuntime:
         self.actual_intent = "interject"
         self.result_obj = secretary_pulse.NodeInterjection(use_previous=bool(args.get("use_previous_plan")))
         return {"ok": True, "interjection_prepared": True}
+
+    def _tool_continue_existing_task(self, args: dict[str, Any]) -> dict[str, Any]:
+        from . import harness
+
+        tid = str(args.get("task_id") or "").strip()
+        supp = str(args.get("supplement") or "").strip()
+        risk = str(args.get("risk") or "low").strip().lower()
+        if not tid or not supp:
+            return {"ok": False, "error": "缺少 task_id 或补充要求。"}
+        cont = self.continuations.get(tid)
+        if cont is None:
+            return {"ok": False, "error": "目标任务当前不支持直接追加续办，请改用 propose_task_draft 起草新任务。"}
+        if self.locked_line and cont.line != self.locked_line:
+            self.actual_intent = "clarify"
+            return {"ok": False, "error": "目标任务不属于当前锁定项目线。"}
+        if risk in ("high", "external") or harness._requires_explicit_review(
+            {"title": "", "body": f"{self.text}\n{supp}", "criteria": ""},
+            feedback=False,
+        ):
+            return {
+                "ok": False,
+                "error": "该追加内容涉及高风险或外部变更，不能直接自动塞入原任务队列；请调用 propose_task_draft 生成待人工确认的草案卡。",
+            }
+        self.target_line = cont.line
+        self.actual_intent = "followup"
+        self.result_obj = cont
+        return {"ok": True, "continuation_prepared": True, "task_id": tid}
 
     def _tool_control_task(self, args: dict[str, Any]) -> dict[str, Any]:
         focused = self.ctx_obj.get("focused_task") or {}
@@ -1149,6 +1593,7 @@ class SecretarySessionRuntime:
             return {"ok": False, "error": "澄清问题不能为空。"}
         self.actual_intent = "clarify"
         self.clarify_question = q
+        self.retain_offer_on_clarify = _parse_auto_start_arg(args.get("retain_pending_offer"), default=False)
         return {"ok": True, "clarify_question": q, "reply": q}
 
     def _tool_record_turn_feedback(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1227,9 +1672,14 @@ def run_secretary_harness_turn(
     prov = provider_cfg if isinstance(provider_cfg, dict) else {}
     cli_meta = {"runtime": "", "model": str((cli_spec or {}).get("model") or "")}
     scope = inspection.scope if inspection else None
-    clean_text, _material = collab.split_composer_text(text)
-    if burst and getattr(burst, "prior_texts", None):
-        clean_text = burst.combined_text(clean_text)
+    cur_clean_text, _material = collab.split_composer_text(text)
+    if _material:
+        audit["reference_only"] = True
+    eff_clean_text = (
+        burst.combined_text(cur_clean_text)
+        if (burst and getattr(burst, "prior_texts", None))
+        else cur_clean_text
+    )
 
     with store.read() as db:
         all_projects = rows(db, "SELECT id, name FROM lines")
@@ -1256,9 +1706,10 @@ def run_secretary_harness_turn(
                 ocr_text = str(ocr_res.get("text") or "")[:2400]
             except Exception:
                 ocr_text = ""
+    continuations_map: dict[str, Any] = {}
     ctx_obj = build_turn_context(
         store,
-        text=clean_text,
+        text=cur_clean_text,
         history=history,
         line=line,
         focus=focus,
@@ -1269,10 +1720,16 @@ def run_secretary_harness_turn(
         scope=scope,
         ocr_text=ocr_text,
         screen_title=screen_title,
+        burst=burst,
+        reference_ids=reference_ids,
+        has_material=bool(_material),
+        user_authored=user_authored,
+        audit=audit,
+        continuations_out=continuations_map,
     )
     rt = SecretarySessionRuntime(
         store,
-        text=clean_text,
+        text=eff_clean_text,
         history=history,
         line=line,
         executor=executor,
@@ -1281,6 +1738,7 @@ def run_secretary_harness_turn(
         focus=focus,
         references=references,
         reference_ids=reference_ids,
+        continuations=continuations_map,
         attachments=attachments,
         offer=offer,
         inspection=inspection,
@@ -1350,7 +1808,9 @@ def run_secretary_harness_turn(
         execute_tool=rt.execute,
         budget=budget,
         dsh_config=dsh_cfg,
+        on_batch_rollback=lambda _t: rt.rollback_step_drafts(),
     )
+    rt.finalize_drafts()
 
     audit["calls"] = loop_res.budget.calls
     audit["elapsed_ms"] = int(max(0.0, time.monotonic() - loop_res.budget.started_at) * 1000)
@@ -1407,13 +1867,37 @@ def run_secretary_harness_turn(
                 blocked_instead = inst
                 break
 
+    def _retained_offer_cards() -> list[dict]:
+        if (
+            offer
+            and inspection
+            and getattr(inspection, "message", "")
+            and "origin" not in offer
+            and not all_att_dicts
+            and not references
+            and not reference_ids
+            and not _material
+        ):
+            eff_off = offer
+            if line:
+                narrowed = [p for p in (offer.get("choices") or ()) if isinstance(p, dict) and p.get("id") == line]
+                if not narrowed:
+                    return []
+                eff_off = {
+                    **offer,
+                    "choices": narrowed,
+                    **({"presented": narrowed} if "presented" in offer else {}),
+                }
+            return [{**eff_off, "origin": offer["source_message"], "source_message": inspection.message}]
+        return []
+
     if blocked_instead == "clarify":
         audit["intent"] = "clarify"
-        return loop_res.answer or rt.clarify_question or "请确认具体操作对象。", [], runtime_used, model_used
+        return loop_res.answer or rt.clarify_question or "请确认具体操作对象。", _retained_offer_cards(), runtime_used, model_used
 
     if blocked_instead == "chat" and loop_res.answer:
         audit["intent"] = "chat"
-        return loop_res.answer, [], runtime_used, model_used
+        return loop_res.answer, _retained_offer_cards(), runtime_used, model_used
 
     if rt.actual_intent == "control" and rt.control_guidance:
         audit["intent"] = "control"
@@ -1433,4 +1917,6 @@ def run_secretary_harness_turn(
 
     audit["intent"] = rt.actual_intent or "chat"
     final_txt = loop_res.answer or rt.clarify_question or "已处理。"
-    return final_txt, [], runtime_used, model_used
+    should_retain = audit["intent"] == "chat" or (audit["intent"] == "clarify" and rt.retain_offer_on_clarify)
+    carried = _retained_offer_cards() if should_retain else []
+    return final_txt, carried, runtime_used, model_used

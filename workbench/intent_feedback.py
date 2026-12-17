@@ -264,7 +264,7 @@ def _turn_for_candidate(db, candidate_id):
     ).fetchone()
     if not row or row["source"] != "Agent 起草" or not str(row["external"] or "").startswith("agent-"):
         return None
-    qid = str(row["external"]).removeprefix("agent-")
+    qid = str(row["external"]).removeprefix("agent-").split(":", 1)[0]
     turn = db.execute(
         "SELECT question, reply, bot, line FROM secretary_turns WHERE question=? ORDER BY rowid DESC LIMIT 1",
         (qid,),

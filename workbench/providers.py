@@ -4724,10 +4724,6 @@ def _gemini_response_to_openai(resp: dict) -> dict:
                     "type": "function",
                     "function": {"name": fc_name, "arguments": args_str},
                 })
-        if not texts and not tool_calls:
-            for p in raw_parts:
-                if isinstance(p.get("text"), str):
-                    texts.append(p["text"])
     msg_obj: dict = {"role": "assistant", "content": "\n".join(texts).strip()}
     if tool_calls:
         msg_obj["tool_calls"] = tool_calls

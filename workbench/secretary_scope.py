@@ -227,7 +227,7 @@ class TurnScope:
         unrec_cids = sorted({
             str(c.get("id") or "")
             for m in history
-            if m.get("role") == "assistant" and m.get("id") not in receipt
+            if m.get("role") == "assistant" and (m.get("id") not in receipt or not receipt[m.get("id")][3])
             for c in (m.get("cards") or ())
             if isinstance(c, dict) and c.get("kind") in ("task", "bot_task", "candidate") and c.get("id")
         })
@@ -365,14 +365,50 @@ class TurnScope:
                         continue
                 elif rec_bot != self.bot:
                     continue
+                def _receipted_unscoped_cards_ok(ans_msg: dict, *, locked_target: str) -> bool:
+                    t_cards = [
+                        c for c in (ans_msg.get("cards") or ())
+                        if isinstance(c, dict) and c.get("kind") in ("task", "bot_task", "candidate")
+                    ]
+                    if not t_cards:
+                        return True
+                    for c in t_cards:
+                        cid_c = str(c.get("id") or "")
+                        if not cid_c:
+                            return False
+                        cline_c = cand_lines.get(cid_c) or str(c.get("line") or "")
+                        if c.get("line") and cline_c and str(c.get("line")) != cline_c:
+                            return False
+                        if locked_target:
+                            if cline_c != locked_target:
+                                return False
+                        elif not cline_c or cline_c not in self.projects:
+                            return False
+                        if cline_c and cline_c != "personal":
+                            cur_b = self.binding(cline_c)
+                            db_row = db.execute("SELECT value FROM meta WHERE key=?", ("draft_binding:" + cid_c,)).fetchone() if cid_c else None
+                            saved_b = str(c.get("binding") or (db_row[0] if db_row else "") or "")
+                            if saved_b:
+                                if saved_b != cur_b:
+                                    return False
+                            elif not _epoch_unrebound(cline_c):
+                                return False
+                    return True
+
                 if self.locked:
                     if rec_line:
                         if rec_line != self.locked or rec_binding != self.binding(self.locked):
                             continue
-                    elif rec_owner != self.owner and not _locked_choice_card_ok(user, answer, rec_result):
-                        continue
+                    else:
+                        if rec_owner != self.owner and not _locked_choice_card_ok(user, answer, rec_result):
+                            continue
+                        if not _receipted_unscoped_cards_ok(answer, locked_target=self.locked):
+                            continue
                 else:
-                    if rec_line and (rec_line not in self.projects or rec_binding != self.binding(rec_line)):
+                    if rec_line:
+                        if rec_line not in self.projects or rec_binding != self.binding(rec_line):
+                            continue
+                    elif not _receipted_unscoped_cards_ok(answer, locked_target=""):
                         continue
                 if rec_result == "offer" or idx < len(history) - 2:
                     authored, _ = split_composer_text(user.get("content") or "")

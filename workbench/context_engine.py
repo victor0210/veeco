@@ -1269,47 +1269,60 @@ def reduce_turn_state(
         (c for c in (cards or ()) if isinstance(c, dict) and c.get("kind") in ("draft_project", "inspect_project")),
         None,
     )
-    if not choice_card and (intent == "select" or (eff_line and intent in ("execute", "goal", "inspect"))):
+    if not choice_card:
         for off in offers.values():
             if (
                 isinstance(off, dict)
                 and off.get("kind") in ("draft_project", "inspect_project")
                 and off.get("status") == "pending"
-                and str(off.get("line_id") or "") in ("", eff_line)
             ):
-                off["status"] = "accepted"
+                if (
+                    intent == "select"
+                    or (eff_line and intent in ("execute", "goal", "inspect") and str(off.get("line_id") or "") in ("", eff_line))
+                ):
+                    off["status"] = "accepted"
+                else:
+                    off["status"] = "expired"
     if choice_card:
-        all_choices = [p for p in (choice_card.get("choices") or ()) if isinstance(p, dict) and p.get("id")]
-        raw_vis = choice_card.get("presented", all_choices)
-        vis = [p for p in (raw_vis if isinstance(raw_vis, list) else []) if isinstance(p, dict) and p.get("id")]
-        vis_ids = {str(p["id"]) for p in vis}
-        ordered_opts = [*vis, *[p for p in all_choices if str(p["id"]) not in vis_ids]]
-        if ordered_opts:
-            oid = f"off_{uid()[:10]}"
-            offers[oid] = {
-                "offer_id": oid,
-                "topic_id": target_tid,
-                "kind": str(choice_card["kind"]),
-                "line_id": eff_line,
-                "line_binding": eff_binding,
-                "scope_owner": cur_scope_owner,
-                "scope_locked": cur_scope_locked,
-                "presented_in_msg": asst_msg_id,
-                "presented_count": len(vis),
-                "choice_ids": [str(p["id"]) for p in all_choices[:32]],
-                "bindings": {
-                    str(k): str(v)
-                    for k, v in (choice_card.get("bindings") or {}).items()
-                    if k and isinstance(v, str)
-                },
-                "question": redact_sensitive_text(reply_text)[:160],
-                "options": [
-                    {"idx": i + 1, "option_id": str(p.get("id") or f"p_{i+1}"), "label": str(p.get("name") or ""), "destructive": False}
-                    for i, p in enumerate(ordered_opts[:24])
-                ],
-                "status": "pending",
-                "created_at": stamp,
-            }
+        is_carried_offer = "origin" in choice_card and any(
+            isinstance(o, dict) and o.get("kind") == choice_card.get("kind") and o.get("status") == "pending"
+            for o in offers.values()
+        )
+        if not is_carried_offer:
+            for off in offers.values():
+                if isinstance(off, dict) and off.get("kind") in ("draft_project", "inspect_project") and off.get("status") == "pending":
+                    off["status"] = "superseded"
+            all_choices = [p for p in (choice_card.get("choices") or ()) if isinstance(p, dict) and p.get("id")]
+            raw_vis = choice_card.get("presented", all_choices)
+            vis = [p for p in (raw_vis if isinstance(raw_vis, list) else []) if isinstance(p, dict) and p.get("id")]
+            vis_ids = {str(p["id"]) for p in vis}
+            ordered_opts = [*vis, *[p for p in all_choices if str(p["id"]) not in vis_ids]]
+            if ordered_opts:
+                oid = f"off_{uid()[:10]}"
+                offers[oid] = {
+                    "offer_id": oid,
+                    "topic_id": target_tid,
+                    "kind": str(choice_card["kind"]),
+                    "line_id": eff_line,
+                    "line_binding": eff_binding,
+                    "scope_owner": cur_scope_owner,
+                    "scope_locked": cur_scope_locked,
+                    "presented_in_msg": asst_msg_id,
+                    "presented_count": len(vis),
+                    "choice_ids": [str(p["id"]) for p in all_choices[:32]],
+                    "bindings": {
+                        str(k): str(v)
+                        for k, v in (choice_card.get("bindings") or {}).items()
+                        if k and isinstance(v, str)
+                    },
+                    "question": redact_sensitive_text(reply_text)[:160],
+                    "options": [
+                        {"idx": i + 1, "option_id": str(p.get("id") or f"p_{i+1}"), "label": str(p.get("name") or ""), "destructive": False}
+                        for i, p in enumerate(ordered_opts[:24])
+                    ],
+                    "status": "pending",
+                    "created_at": stamp,
+                }
     elif intent in ("chat", "clarify"):
         parsed_opts: list[dict[str, Any]] = []
         raw_opts = offer_options if isinstance(offer_options, list) else (td.get("offer_options") if isinstance(td.get("offer_options"), list) else None)

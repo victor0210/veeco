@@ -25,6 +25,7 @@ def project(db, messages):
     Never rewrite an assistant's free-form answer or a passive task reference.
     """
     by_reply = {}
+    multi_by_reply = {}
     for msg in messages:
         if msg.get("role") != "assistant" or not msg.get("cards") or msg["cards"] == "[]":
             continue
@@ -32,12 +33,54 @@ def project(db, messages):
             cards = json.loads(msg["cards"])
         except (TypeError, ValueError):
             continue
-        if not isinstance(cards, list) or len(cards) != 1 or not isinstance(cards[0], dict):
+        if not isinstance(cards, list) or not cards:
             continue
-        card = cards[0]
-        if (card.get("kind") in ("candidate", "task") and isinstance(card.get("id"), str)
-                and not card.get("passive") and not card.get("attention")):
-            by_reply[msg["id"]] = (msg, card)
+        if len(cards) == 1 and isinstance(cards[0], dict):
+            card = cards[0]
+            if (card.get("kind") in ("candidate", "task") and isinstance(card.get("id"), str)
+                    and not card.get("passive") and not card.get("attention")):
+                by_reply[msg["id"]] = (msg, card)
+        elif len(cards) > 1 and all(
+            isinstance(c, dict)
+            and c.get("kind") in ("candidate", "task")
+            and isinstance(c.get("id"), str)
+            and not c.get("passive")
+            and not c.get("attention")
+            for c in cards
+        ):
+            multi_by_reply[msg["id"]] = (msg, cards)
+    for reply_m, (msg_m, cards_m) in multi_by_reply.items():
+        cids_m = [str(c["id"]) for c in cards_m]
+        ph_m = ",".join("?" for _ in cids_m)
+        live_m = {
+            str(r[0]): (str(r[1]), bool(r[2]))
+            for r in db.execute(
+                f"""SELECT c.id, c.status, t.id IS NOT NULL
+                    FROM candidates c LEFT JOIN tasks t ON t.id=c.id AND t.line=c.line
+                    WHERE c.id IN ({ph_m})""",
+                tuple(cids_m),
+            )
+        }
+        kept_m = []
+        changed_m = False
+        for c_obj in cards_m:
+            st_pair = live_m.get(str(c_obj["id"]))
+            if not st_pair:
+                changed_m = True
+                continue
+            cand_st, has_task = st_pair
+            if has_task or cand_st == "pending":
+                want_kind = "task" if has_task else "candidate"
+                if c_obj.get("kind") != want_kind:
+                    c_obj = {**c_obj, "kind": want_kind}
+                    changed_m = True
+                kept_m.append(c_obj)
+            else:
+                changed_m = True
+        if changed_m:
+            msg_m["cards"] = json.dumps(kept_m, ensure_ascii=False)
+            if not kept_m:
+                msg_m["content"] = "这些任务草案已关闭。"
     # Bound parameters for large conversations. Both keys have primary-key indexes.
     replies = list(by_reply)
     for offset in range(0, len(replies), 300):

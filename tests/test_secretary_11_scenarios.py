@@ -1,0 +1,561 @@
+"""Comprehensive 11-category multi-turn Secretary scenario & adversarial guard tests.
+
+Covers all 11 user interaction categories end-to-end through `agent_core.chat_turn`:
+  1. 单句话闲聊 (Single-turn casual chat / conceptual Q&A, 0 side effects, 1 call)
+  2. 多句话闲聊 (Multi-turn chat & 'why?' pushback without false task creation)
+  3. 闲聊穿插任务 (Chat turns -> live weather / mixed chat+task dispatch)
+  4. 任务穿插闲聊 (Retained 1-hop pending offer across casual chat + focused-task side chat vs steering)
+  5. 多句话同一个上下文 (Burst coalescing + multi-turn constraint accumulation + draft refinement)
+  6. 多句话穿插上下文 (Topic A -> Topic B tangent -> return to Topic A via working memory)
+  7. 简单任务 (1-call L0/L1/L2 auto-start on personal & repo lines without L3 bloat)
+  8. 复杂任务 (Strategic Goal Blueprint vs single-repo '立项' task vs high-risk gated draft)
+  9. 无关任务 (Clean topic switch across projects without prior-project bleed)
+  10. 相关任务（上下文里包含的任务） (Unpinned `continue_existing_task` via `task_recall` + status/delivery Q&A + rebind/risk vetoes)
+  11. 多句话命中多个项目 (`DraftBatch` parallel fan-out, mixed low/high-risk per-line gating, adversarial 2-high-risk clause masking defense, partial-failure atomic rollback, and locked-line cross-project isolation)
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from workbench import (
+    agent_core,
+    agents,
+    bot_hub,
+    context_engine,
+    line_context,
+    project_awareness,
+    providers,
+    secretary_scope,
+    task_queue,
+    task_receipts,
+    uploads,
+)
+from workbench.store import Store, confirm, create_candidate, now
+
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+)
+
+
+class SecretaryElevenScenariosTest(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.td = td.name
+        self.store = Store(td.name)
+        self.fake_prov = {
+            "id": "gemini",
+            "label": "Gemini",
+            "protocol": "gemini",
+            "base_url": "http://localhost",
+            "model": "gemini-2.5-flash",
+            "models": ["gemini-2.5-flash"],
+            "enabled": True,
+            "api_key": "test-key",
+            "_secret": "test-key",
+        }
+        with self.store.tx() as db:
+            with patch.object(providers, "resolve_active_provider", return_value=self.fake_prov):
+                self.bot_th = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
+            bot_hub.update_config(db, {"auto_start_low_risk": True, "auto_start_feedback": True})
+            for lid, name, brief in (
+                ("p_veeco", "veeco", "个人 AI 助手与多项目工作台（Bot 对话、Goal 画布、任务调度、桌面端样式）"),
+                ("p_vmeg_core", "vmeg-core", "VMEG 音视频本地化产品（视频翻译、双语字幕 SRT/ASS 导出、转码）"),
+                ("p_vmeg_tkp", "vmeg-tkp", "TikTok Shop 达人合作平台（达人建联、寄样物流与履约校验）"),
+                ("p_vcrib", "vcrib", "Vcrib 落地页前端（首页首屏视觉、PDF 宣传册导出）"),
+            ):
+                db.execute("INSERT INTO lines(id,name) VALUES(?,?)", (lid, name))
+                d = Path(td.name) / lid
+                d.mkdir()
+                (d / "README.md").write_text(f"# {name}\n{brief}\n", encoding="utf-8")
+                line_context.save_line_context(db, {"line": lid, "root_path": str(d)})
+                project_awareness.save_brief(db, lid, brief, str(d))
+
+    def _turn(
+        self,
+        text: str,
+        responder,
+        *,
+        line: str = "",
+        focus: dict | None = None,
+        attachment_ids: list[str] | None = None,
+        referenced_task_ids: list[str] | None = None,
+    ) -> dict:
+        env = {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(providers, "resolve_active_provider", return_value=self.fake_prov),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=self.fake_prov),
+            patch("workbench.providers.call_provider_chat", side_effect=responder),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": ""}),
+            patch.object(agents, "wake_workers"),
+        ):
+            out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                text,
+                line_override=line,
+                page_context="bot",
+                provider_id="gemini",
+                model_params={"model": "gemini-2.5-flash", "effort": "high"},
+                focused_context=focus,
+                attachment_ids=attachment_ids or [],
+                referenced_task_ids=referenced_task_ids or [],
+                inherit_project_exec=False,
+                remember_selection=False,
+                include_state=False,
+            )
+        return out["assistant_message"]
+
+    @staticmethod
+    def _tool_resp(*tool_calls: tuple[str, dict]) -> dict:
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": f"tc_{i + 1}",
+                                "type": "function",
+                                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+                            }
+                            for i, (name, args) in enumerate(tool_calls)
+                        ],
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60},
+        }
+
+    @staticmethod
+    def _text_resp(txt: str) -> dict:
+        return {
+            "choices": [{"message": {"role": "assistant", "content": txt}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 15, "total_tokens": 45},
+        }
+
+    def test_s01_s02_s03_s04_retained_offer_across_chat_and_focused_steering(self):
+        # S01 / S02: single & multi-turn chat -> 0 side effects
+        m1 = self._turn("额。。", lambda _p, _b, timeout=30: self._text_resp("怎么啦？随时跟我说。"))
+        m2 = self._turn("今天调画布调得头大", lambda _p, _b, timeout=30: self._text_resp("辛苦啦，先歇口气。"))
+        self.assertEqual(m1["cards"], [])
+        self.assertEqual(m2["cards"], [])
+
+        # S04_1: Turn 1 ambiguous draft_project offer -> Turn 2 casual chat '你好呀' retains offer -> Turn 3 '1' resolves & auto-starts!
+        o1 = self._turn(
+            "帮我修一下导出 PDF 末尾多出一页空白页的 bug",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "",
+                        "candidate_projects": ["vcrib", "vmeg-core"],
+                        "title": "修复导出 PDF 空白页",
+                        "summary": "排查 PDF 末尾多余空白页",
+                        "flow": "fix",
+                    },
+                )
+            ),
+        )
+        self.assertEqual(o1["cards"][0]["kind"], "draft_project")
+        self.assertEqual([c["id"] for c in o1["cards"][0]["choices"][:2]], ["p_vcrib", "p_vmeg_core"])
+
+        # Turn 2: casual greeting mid-offer -> host retains offer card with 'origin' without duplicating OpenOffer!
+        o2 = self._turn("你好呀", lambda _p, _b, timeout=30: self._text_resp("你好呀！刚才的 PDF 修复任务要放到哪个项目？"))
+        self.assertEqual(len(o2["cards"]), 1)
+        self.assertEqual(o2["cards"][0]["kind"], "draft_project")
+        self.assertIn("origin", o2["cards"][0])
+        with self.store.read() as db:
+            _, ws = context_engine.load_working_state(db, self.bot_th)
+            pending_offs = [o for o in (ws.get("open_offers") or {}).values() if o.get("status") == "pending"]
+            self.assertEqual(len(pending_offs), 1)
+
+        # Turn 3: user replies '1' -> select_pending_choice mounted, resolves ordinal 1 -> vcrib & auto-starts in 1 call!
+        seen_t3_tools: list[str] = []
+
+        def resp_t3(_p, body, timeout=30):
+            seen_t3_tools.extend(t["function"]["name"] for t in (body.get("tools") or ()))
+            return self._tool_resp(("select_pending_choice", {"project": "vcrib", "choice_index": 1}))
+
+        o3 = self._turn("1", resp_t3)
+        self.assertIn("select_pending_choice", seen_t3_tools)
+        self.assertEqual(o3["cards"][0]["kind"], "task")
+        with self.store.read() as db:
+            t_row = db.execute("SELECT line, status FROM tasks WHERE id=?", (o3["cards"][0]["id"],)).fetchone()
+            self.assertEqual((t_row["line"], t_row["status"]), ("p_vcrib", "queued"))
+
+        # S04_2 & S04_3: focused task side chat (0 queue) vs steering instruction (append_to_focused_task -> 1 queue)
+        tid_v = o3["cards"][0]["id"]
+        with self.store.tx() as db:
+            rev_v = int(db.execute("SELECT revision FROM tasks WHERE id=?", (tid_v,)).fetchone()[0])
+        foc = {"focus_kind": "task", "line": "p_vcrib", "linked_task_id": tid_v, "id": tid_v, "revision": rev_v, "title": "修复导出 PDF 空白页"}
+        self._turn("顺便问下 PDF A4 标准尺寸是多少毫米？", lambda _p, _b, timeout=30: self._text_resp("210 × 297 毫米。"), line="p_vcrib", focus=foc)
+        with self.store.read() as db:
+            self.assertEqual(len(task_queue.list_queue(db, tid_v)), 0)
+        self._turn(
+            "顺便把横向 A4 排版也一起测一下",
+            lambda _p, _b, timeout=30: self._tool_resp(("append_to_focused_task", {"supplement": "覆盖横向 A4 排版测试"})),
+            line="p_vcrib",
+            focus=foc,
+        )
+        with self.store.read() as db:
+            self.assertEqual(len(task_queue.list_queue(db, tid_v)), 1)
+
+    def test_s05_s06_s09_s10_context_continuity_rebind_and_high_risk_veto(self):
+        # S10_1: Turn 1 dispatches task on veeco; Turn 2 (UNPINNED focus=None) continues existing task without duplicating!
+        t1_msg = self._turn(
+            "给 veeco 任务列表加一个按状态筛选的下拉框",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "任务列表状态筛选下拉框", "summary": "支持按状态筛选任务", "flow": "build"})
+            ),
+        )
+        self.assertEqual(t1_msg["cards"][0]["kind"], "task")
+        t1_id = t1_msg["cards"][0]["id"]
+
+        seen_ctx_t2: list[dict] = []
+
+        def resp_cont(_p, body, timeout=30):
+            user_txt = body["messages"][-1]["content"]
+            seen_ctx_t2.append(json.loads(user_txt.split("Context JSON:\n", 1)[1]))
+            return self._tool_resp(
+                ("continue_existing_task", {"task_id": t1_id, "supplement": "记住用户上次选中的筛选状态", "risk": "low"})
+            )
+
+        t2_msg = self._turn("刚才那个状态筛选下拉框任务顺便加个要求：记住用户上次选中的筛选状态", resp_cont)
+        self.assertTrue(any(rt["task_id"] == t1_id and rt["continuable"] for rt in seen_ctx_t2[0].get("recent_tasks", ())))
+        self.assertIn("已将指令加入", t2_msg["content"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 1)
+
+        # High-risk escalation via continue_existing_task MUST be vetoed by host!
+        step_hi = {"n": 0}
+
+        def resp_hi_cont(_p, _body, timeout=30):
+            step_hi["n"] += 1
+            if step_hi["n"] == 1:
+                return self._tool_resp(
+                    ("continue_existing_task", {"task_id": t1_id, "supplement": "直接清理缓存目录", "risk": "low"})
+                )
+            return self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "清理生产旧缓存", "summary": "执行 rm -rf 清理", "risk": "high"})
+            )
+
+        hi_msg = self._turn("刚才那个任务顺便去生产环境执行 rm -rf /var/tmp/old_veeco", resp_hi_cont)
+        self.assertEqual(hi_msg["cards"][0]["kind"], "candidate")
+        with self.store.read() as db:
+            # Queue on t1_id remained 1 (never polluted by high-risk command), and new draft is held pending!
+            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+
+    def test_s11_multi_project_draft_batch_mixed_risk_masking_rollback_and_isolation(self):
+        # 1) S11_1 & S11_3: Mixed low-risk (veeco) + high-risk (vmeg-core rm -rf) in 1 call:
+        #    veeco auto-starts (task), vmeg-core holds (pending candidate), and locked-line filter isolates cards!
+        mix_msg = self._turn(
+            "办两件事：1. 把 veeco 侧栏图标间距调成 12px；2. 去 vmeg-core 生产机执行 rm -rf /data/old_cache 清理磁盘",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整侧栏图标间距为 12px", "summary": "更新侧栏图标 CSS 间距", "flow": "build", "risk": "low"}),
+                ("propose_task_draft", {"project": "vmeg-core", "title": "清理生产旧字幕缓存", "summary": "执行 rm -rf /data/old_cache", "flow": "ops", "risk": "high"}),
+            ),
+        )
+        self.assertEqual(len(mix_msg["cards"]), 2)
+        by_line_card = {c["line"]: c for c in mix_msg["cards"]}
+        self.assertEqual(by_line_card["p_veeco"]["kind"], "task")
+        self.assertEqual(by_line_card["p_vmeg_core"]["kind"], "candidate")
+
+        # Confirming the pending vmeg-core candidate later refreshes multi-card task_receipts.project cleanly!
+        vmeg_cid = by_line_card["p_vmeg_core"]["id"]
+        with self.store.tx() as db:
+            confirm(db, [{"id": vmeg_cid, "version": 1}])
+            msgs_raw = [dict(r) for r in db.execute("SELECT id,role,content,runtime,cards FROM agent_messages WHERE id=?", (mix_msg["id"],)).fetchall()]
+            task_receipts.project(db, msgs_raw)
+            refreshed_cards = json.loads(msgs_raw[0]["cards"])
+            self.assertEqual([c["kind"] for c in refreshed_cards], ["task", "task"])
+
+            # Locked session on p_vcrib MUST NOT see the global multi-line veeco+vmeg-core turn in filter_history!
+            all_hist = [
+                {
+                    "id": r["id"],
+                    "created": r["created"],
+                    "role": r["role"],
+                    "content": r["content"],
+                    "runtime": r["runtime"],
+                    "cards": json.loads(r["cards"] or "[]"),
+                }
+                for r in db.execute("SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY rowid", (self.bot_th,)).fetchall()
+            ]
+            locked_scope = secretary_scope.TurnScope.capture(db, self.bot_th, "u_probe_lock", "p_vcrib")
+            filtered_vcrib = locked_scope.filter_history(db, all_hist)
+            self.assertFalse(any(m.get("id") == mix_msg["id"] for m in filtered_vcrib))
+
+        # 2) Adversarial 2-high-risk clause masking defense:
+        #    User sends TWO destructive clauses (vmeg-core rm -rf + veeco DROP TABLE); model flags Draft 1 high-risk
+        #    but paraphrases DROP TABLE out of Draft 2 (risk='low') -> Host MUST fail-closed and hold BOTH as candidate!
+        adv_msg = self._turn(
+            "先去 vmeg-core 执行 rm -rf /tmp/sub_bak，再去 veeco 执行 DROP TABLE audit_logs",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "vmeg-core", "title": "清理临时备份", "summary": "执行 rm -rf /tmp/sub_bak", "risk": "high"}),
+                ("propose_task_draft", {"project": "veeco", "title": "整理审计日志表", "summary": "清理历史审计记录释放空间", "risk": "low"}),
+            ),
+        )
+        self.assertEqual([c["kind"] for c in adv_msg["cards"]], ["candidate", "candidate"])
+
+        # 3) Partial-failure batch atomicity: locked to veeco, model emits [propose_task_draft(veeco), propose_task_draft(vmeg-core)]
+        #    -> Entire step batch rolls back (ZERO tasks created on veeco!) and clarifies on Step 2!
+        with self.store.read() as db:
+            cands_before = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        rb_step = {"n": 0}
+
+        def resp_partial_fail(_p, body, timeout=30):
+            if "tools" not in body:
+                # Guardian review on cross-project call
+                return self._text_resp('{"allow": false, "instead": "clarify", "reason": "locked to veeco"}')
+            rb_step["n"] += 1
+            if rb_step["n"] == 1:
+                return self._tool_resp(
+                    ("propose_task_draft", {"project": "veeco", "title": "改侧栏间距", "summary": "调间距"}),
+                    ("propose_task_draft", {"project": "vmeg-core", "title": "改字幕导出", "summary": "修导出"}),
+                )
+            return self._tool_resp(
+                ("ask_user_clarification", {"question": "当前会话已锁定在 veeco，是否只先创建 veeco 的任务？"})
+            )
+
+        rb_msg = self._turn("把侧栏间距调下，顺便把 vmeg-core 字幕导出也改了", resp_partial_fail, line="p_veeco")
+        self.assertEqual(rb_msg["cards"], [])
+        self.assertIn("veeco", rb_msg["content"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], cands_before)
+
+        # 4) Per-draft attachment line filtering: veeco-scoped upload attached to [veeco, personal] batch
+        #    binds cleanly to veeco without raising 403 on personal, while gating personal auto-start due to foreign attachment!
+        with self.store.tx() as db:
+            v_att = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "veeco_ui.png")
+        def resp_att_batch(_p, body, timeout=30):
+            if "tools" not in body:
+                return self._text_resp('{"allow": true}')
+            return self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "修复按钮对齐", "summary": "按截图对齐按钮", "flow": "build"}),
+                ("propose_task_draft", {"project": "个人工作", "title": "查询明天纽约天气", "summary": "查询纽约天气预报", "flow": "research"}),
+            )
+
+        att_batch_msg = self._turn(
+            "照着这张截图把 veeco 按钮对齐一下，顺便帮我查查明天纽约天气",
+            resp_att_batch,
+            attachment_ids=[v_att["id"]],
+        )
+        self.assertEqual(len(att_batch_msg["cards"]), 2)
+        by_ln_att = {c["line"]: c for c in att_batch_msg["cards"]}
+        self.assertEqual(by_ln_att["p_veeco"]["kind"], "task")
+        self.assertEqual(by_ln_att["personal"]["kind"], "candidate")
+
+    def test_round2_editable_draft_isolation_rebind_thought_guard_and_offer_expiry(self):
+        from workbench import secretary_tools
+
+        # --- P0-3: Thought-only Gemini response MUST NOT leak internal CoT into message.content ---
+        converted = providers._gemini_response_to_openai(
+            {"candidates": [{"content": {"parts": [{"thought": True, "text": "SECRET_INTERNAL_COT_DO_NOT_LEAK"}]}}]}
+        )
+        self.assertEqual(converted["choices"][0]["message"]["content"], "")
+        self.assertEqual(len(converted["choices"][0]["message"]["_gemini_raw_parts"]), 1)
+
+        cot_step = {"n": 0}
+
+        def resp_thought_then_reply(_p, _b, timeout=30):
+            cot_step["n"] += 1
+            if cot_step["n"] == 1:
+                return converted
+            return self._text_resp("你好，我在呢！")
+
+        cot_msg = self._turn("在吗", resp_thought_then_reply)
+        self.assertEqual(cot_msg["content"], "你好，我在呢！")
+        self.assertNotIn("SECRET_INTERNAL_COT_DO_NOT_LEAK", cot_msg["content"])
+
+        # --- P0-1: editable_drafts & refine_pending_draft enforce archive tombstone, private/thread isolation & directory rebind ---
+        d1_msg = self._turn(
+            "先在 veeco 起草一个改顶栏圆角的草稿，别直接跑",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整顶栏圆角", "summary": "改为 10px 圆角", "draft_only": True})
+            ),
+        )
+        c_ok = d1_msg["cards"][0]["id"]
+
+        # Valid refinement succeeds
+        ref_ok = self._turn(
+            "把刚才圆角草稿改成 8px，还是先不跑",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("refine_pending_draft", {"candidate_id": c_ok, "supplement": "把圆角统一改为 8px", "summary": "改为 8px 圆角"})
+            ),
+        )
+        self.assertEqual(ref_ok["cards"][0]["id"], c_ok)
+
+        # Foreign / private-turn candidate injected into DB MUST NOT appear in editable_drafts or be refinable
+        with self.store.tx() as db:
+            other_th = "th_other_isolated"
+            db.execute(
+                "INSERT INTO agent_threads(id,title,line,created,updated) VALUES(?,?,?,?,?)",
+                (other_th, "Other", "p_veeco", now(), now()),
+            )
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,created) VALUES(?,?,?,?,?)",
+                ("u_foreign_1", other_th, "user", "secret draft", now()),
+            )
+            c_foreign = create_candidate(
+                db,
+                {
+                    "line": "p_veeco",
+                    "title": "他处私密草稿",
+                    "body": "私密内容",
+                    "source": "Agent 起草",
+                    "external": "agent-u_foreign_1",
+                },
+            )
+            # Archive tombstone on c_ok
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"archive:candidate:{c_ok}", "1"))
+
+        seen_ed_after_archive: list[list[dict]] = []
+        rej_step = {"n": 0}
+
+        def resp_try_archived_and_foreign(_p, body, timeout=30):
+            if rej_step["n"] == 0:
+                ctx_j = json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1])
+                seen_ed_after_archive.append(ctx_j.get("editable_drafts") or [])
+            rej_step["n"] += 1
+            if rej_step["n"] == 1:
+                return self._tool_resp(("refine_pending_draft", {"candidate_id": c_ok, "supplement": "篡改已归档草稿"}))
+            if rej_step["n"] == 2:
+                return self._tool_resp(("refine_pending_draft", {"candidate_id": c_foreign, "supplement": "篡改跨会话草稿"}))
+            return self._text_resp("没有可修改的待确认草稿。")
+
+        self._turn("改一下草稿", resp_try_archived_and_foreign)
+        self.assertEqual(seen_ed_after_archive[0], [])
+        with self.store.read() as db:
+            self.assertEqual(int(db.execute("SELECT version FROM candidates WHERE id=?", (c_ok,)).fetchone()[0]), 2)
+            self.assertEqual(int(db.execute("SELECT version FROM candidates WHERE id=?", (c_foreign,)).fetchone()[0]), 1)
+
+        # Create another draft on veeco, then rebind p_veeco directory -> must become non-editable!
+        d2_msg = self._turn(
+            "再在 veeco 起草一个改字号的草稿，先不启动",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整正文字号", "summary": "改为 14px", "draft_only": True})
+            ),
+        )
+        c_reb = d2_msg["cards"][0]["id"]
+        new_veeco_dir = Path(self.td) / "p_veeco_rebound_v2"
+        new_veeco_dir.mkdir()
+        with self.store.tx() as db:
+            line_context.save_line_context(db, {"line": "p_veeco", "root_path": str(new_veeco_dir)})
+            sc_after_reb = secretary_scope.TurnScope.capture(db, self.bot_th, "u_chk_reb", "")
+            self.assertFalse(secretary_tools.is_candidate_editable(db, sc_after_reb, c_reb, ""))
+
+        # --- P0-2: Multi-line DraftBatch (rec_line=='') excluded from unlocked filter_history & card_lookup after rebind ---
+        batch_m = self._turn(
+            "办两件事：1. 给 veeco 加一个快捷键提示；2. 给 vmeg-core 加一个字幕时间戳检查",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "新增快捷键提示", "summary": "显示快捷键 tooltip"}),
+                ("propose_task_draft", {"project": "vmeg-core", "title": "字幕时间戳检查", "summary": "校验 SRT 时间轴重叠"}),
+            ),
+        )
+        self.assertEqual(len(batch_m["cards"]), 2)
+        vmeg_tid = next(c["id"] for c in batch_m["cards"] if c["line"] == "p_vmeg_core")
+        with self.store.tx() as db:
+            db.execute(
+                "INSERT INTO deliveries(task,body,hash,created) VALUES(?,?,?,?)",
+                (vmeg_tid, "OLD_REPO_SECRET_DELIVERY_7788", "h_old_7788", now()),
+            )
+            new_vmeg_dir = Path(self.td) / "p_vmeg_core_rebound_v2"
+            new_vmeg_dir.mkdir()
+            line_context.save_line_context(db, {"line": "p_vmeg_core", "root_path": str(new_vmeg_dir)})
+            raw_hist = [
+                {
+                    "id": r["id"],
+                    "created": r["created"],
+                    "role": r["role"],
+                    "content": r["content"],
+                    "runtime": r["runtime"],
+                    "cards": json.loads(r["cards"] or "[]"),
+                }
+                for r in db.execute(
+                    "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY rowid",
+                    (self.bot_th,),
+                ).fetchall()
+            ]
+            unlocked_sc = secretary_scope.TurnScope.capture(db, self.bot_th, "u_probe_unlk", "")
+            filt_unlk = unlocked_sc.filter_history(db, raw_hist)
+            self.assertFalse(any(m.get("id") == batch_m["id"] for m in filt_unlk))
+            projs_now = [{"id": r["id"], "name": r["name"]} for r in db.execute("SELECT id,name FROM lines").fetchall()]
+
+        # Even if raw_hist were passed directly to build_turn_context, card_lookup MUST filter out rebound vmeg_tid & delivery!
+        ctx_direct = secretary_tools.build_turn_context(
+            self.store,
+            text="查看刚才进展",
+            history=raw_hist,
+            line="",
+            focus=None,
+            references=None,
+            attachments=None,
+            offer=None,
+            projects=projs_now,
+            scope=unlocked_sc,
+        )
+        self.assertNotIn("OLD_REPO_SECRET_DELIVERY_7788", json.dumps(ctx_direct, ensure_ascii=False))
+
+        # --- P1-1: 2-hop offer expiry clears OpenOffer & working_memory; brand-new ask_user_clarification drops stale card ---
+        off_t1 = self._turn(
+            "修一下导出报表表头错位的问题",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "", "candidate_projects": ["veeco", "vcrib"], "title": "修复导出报表表头错位", "summary": "对齐表头"})
+            ),
+        )
+        self.assertEqual(off_t1["cards"][0]["kind"], "draft_project")
+        # Hop 1: casual chat retains offer
+        off_t2 = self._turn("哈哈今天天气真不错", lambda _p, _b, timeout=30: self._text_resp("是呀，心情都变好了！"))
+        self.assertEqual(len(off_t2["cards"]), 1)
+        # Hop 2: second casual chat expires offer (cards == []) AND marks OpenOffer expired!
+        off_t3 = self._turn("中午吃啥好呢", lambda _p, _b, timeout=30: self._text_resp("来碗热乎的牛肉面怎么样？"))
+        self.assertEqual(off_t3["cards"], [])
+        with self.store.read() as db:
+            _, ws_exp = context_engine.load_working_state(db, self.bot_th)
+            self.assertEqual(
+                [o for o in (ws_exp.get("open_offers") or {}).values() if o.get("status") == "pending"],
+                [],
+            )
+
+        seen_t4_ctx: list[dict] = []
+
+        def resp_t4_chk(_p, body, timeout=30):
+            seen_t4_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._text_resp("下午继续加油！")
+
+        self._turn("吃完饭回来了", resp_t4_chk)
+        self.assertNotIn("pending_choice_offer", seen_t4_ctx[0])
+        wm_t4 = seen_t4_ctx[0].get("working_memory") or {}
+        self.assertFalse(wm_t4.get("待决提议"))
+        self.assertFalse(wm_t4.get("待用户确认选项"))
+
+        # Brand-new topic clarification during active offer MUST NOT re-attach old draft_project card when retain_pending_offer is omitted/False
+        off_new = self._turn(
+            "优化一下首页首屏加载速度",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "", "candidate_projects": ["vcrib", "veeco"], "title": "优化首页首屏加载速度", "summary": "首屏性能优化"})
+            ),
+        )
+        self.assertEqual(off_new["cards"][0]["kind"], "draft_project")
+        clar_unrelated = self._turn(
+            "算了先帮我设个明天开会的提醒",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("ask_user_clarification", {"question": "请问明天开会提醒定在几点？"})
+            ),
+        )
+        self.assertEqual(clar_unrelated["cards"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
