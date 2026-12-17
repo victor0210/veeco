@@ -114,7 +114,7 @@ class ReviewTest(unittest.TestCase):
     def test_boundaries_stale_plan_and_deadline(self):
         plan = dict(self.plan, design_review=self.review({"resource":"New"}))
         with patch("workbench.goal_design_review.time") as timer:
-            timer.monotonic.return_value = time.monotonic() + 89
+            timer.monotonic.return_value = time.monotonic() + 299
             turn, calls = self.compute(plan)
         self.assertEqual(len(calls),1)
         self.assertFalse(turn["_review"].changes)
@@ -227,7 +227,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(turn["_review"].report["state"], "simulated")
         with patch("workbench.goal_design_review.time") as timer:
-            timer.monotonic.return_value = time.monotonic() + 100
+            timer.monotonic.return_value = time.monotonic() + 310
             turn, _ = self.compute(dict(self.plan,design_review=self.review()))
         self.assertEqual(turn["_review"].report["state"], "unchecked")
 

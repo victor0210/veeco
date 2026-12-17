@@ -335,6 +335,62 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
         self.assertEqual(dres.get("operation"), "discuss")
         self.assertEqual(len(dres.get("decisions") or []), 1)
 
+    def test_tight_budget_after_draft_sets_partial_verifier_and_skips_extra_llm_sim(self):
+        from workbench import goals_plans
+
+        clock = [1000.0]
+        calls = {"n": 0}
+
+        def fake_tight_draft(ctx_bundle, sys_prompt, user_ctx_str):
+            calls["n"] += 1
+            # Simulate 285s elapsed on the real wall clock during draft CLI generation (only 15s left of 300s!)
+            clock[0] += 285.0
+            return (
+                '{"tool_calls": [{"name": "submit_goal_plan", "arguments": {"operation": "replace_plan", "reply": "已起草完成。", '
+                '"phases": [{"id": "p1", "title": "执行", "short_title": "执行"}], '
+                '"milestones": [{"id": "M1", "phase_id": "p1", "title": "准备数据", "short_title": "准备", "owner_type": "me", "risk": "low", "deps": [], "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}}], '
+                '"criteria": [{"id": "c1", "text": "完成", "kind": "human", "definition_basis": "given", "verifier": "human", "anti_proxy": "ok"}]}}], "final_answer": ""}'
+            )
+
+        ctx_bundle = {
+            "goal_id": "g_tight",
+            "action": "draft_plan",
+            "text": "出一版方案",
+            "user_input": "出一版方案",
+            "draft_notes": {},
+            "skipped_choices": [],
+            "selected_choices": [],
+            "auto_review": True,
+            "goal_detail": {
+                "id": "g_tight",
+                "title": "Tight Budget",
+                "brief": "Tight Budget",
+                "line": "personal",
+                "status": "planning",
+                "canvas": True,
+                "phases": [],
+                "milestones": [],
+                "nodes": [],
+                "boundaries": [],
+                "criteria": [],
+                "due": "",
+                "summary": "",
+            },
+            "fast_provider_cfg": None,
+            "has_deepseek_key": False,
+            "cli_routing_spec": {"kind": "cli", "cli_id": "antigravity"},
+            "store_root": "/tmp",
+            "model_params": {},
+        }
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
+            with patch("time.monotonic", side_effect=lambda: clock[0]):
+                with patch.object(goals_plans, "_goal_model_text", side_effect=fake_tight_draft):
+                    res = goals_plans.compute_goal_pm_chat_turn(ctx_bundle)
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(res.get("operation"), "replace_plan")
+        self.assertEqual(len(res.get("milestones") or []), 1)
+        self.assertEqual((res.get("_review") or {}).report.get("state"), "unchecked")
+
 
 if __name__ == "__main__":
     unittest.main()

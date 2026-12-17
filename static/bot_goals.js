@@ -2752,7 +2752,7 @@ async function handleBotGoalCommand(cmd, key, el, firstTurn=false) {
         revision: g?.revision,
         request_id: requestId,
         ...exec,
-      }, {timeoutMs: 105000});
+      }, {timeoutMs: 360000});
       if(!res)return true;
       delivered = true;
       botGoalsState.pmRetries.delete(gid);

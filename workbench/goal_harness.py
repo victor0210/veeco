@@ -68,7 +68,7 @@ _PLAN_MILESTONES_SCHEMA: dict[str, Any] = {
                     "test": {"type": "string"},
                     "stop": {"type": "string"},
                 },
-                "required": ["input", "method", "output", "test", "stop"],
+                "required": ["input", "method", "output", "resource", "test", "stop"],
             },
         },
         "required": ["id", "phase_id", "title", "short_title", "owner_type", "risk", "deps", "playbook"],
@@ -471,9 +471,10 @@ def run_parallel_goal_verifier(
     if not isinstance(prov, dict) and text_invoke is None:
         return goal_verifier.verify_goal_plan(ctx_bundle, plan, invoke_angle=None, invoke_verifier=None, timeout_budget_sec=5.0)
     effort = str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low")
-    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 55.0))
+    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 180.0))
+    ver_budget = min(150.0, max(20.0, outer_dl - time.monotonic() - 5.0))
 
-    def _call_json(prompt_txt: str, *, cap_sec: float = 18.0) -> dict[str, Any] | None:
+    def _call_json(prompt_txt: str, *, cap_sec: float = 90.0) -> dict[str, Any] | None:
         rem = min(cap_sec, max(4.0, outer_dl - time.monotonic()))
         if isinstance(prov, dict):
             cfg_req = {**prov, "timeout_sec": max(5, int(rem)), "_request_deadline": time.monotonic() + rem}
@@ -502,17 +503,17 @@ def run_parallel_goal_verifier(
         return goal_verifier.verify_goal_plan(
             ctx_bundle,
             plan,
-            invoke_angle=lambda _dim, prompt_txt, _plan: _call_json(prompt_txt, cap_sec=18.0),
-            invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=16.0),
-            timeout_budget_sec=22.0,
+            invoke_angle=lambda _dim, prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
+            invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
+            timeout_budget_sec=ver_budget,
         )
 
     return goal_verifier.verify_goal_plan_single_pass(
         ctx_bundle,
         plan,
-        invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=20.0),
-        invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=16.0),
-        timeout_budget_sec=24.0,
+        invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
+        invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(75.0, ver_budget)),
+        timeout_budget_sec=ver_budget,
     )
 
 
@@ -535,14 +536,16 @@ def plan_with_harness(
     rt = GoalHarnessRuntime(ctx_bundle, ctx_payload)
     router = brain_harness.ToolRouter(GOAL_TOOL_SPECS, max_blocked_retries=1)
     is_cli = not has_native
-    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 90.0))
-    outer_rem = max(5.0, outer_dl - time.monotonic())
+    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 300.0))
+    outer_rem = max(10.0, outer_dl - time.monotonic())
+    existing_ms = ((ctx_payload.get("当前专项") or {}).get("milestones")) or []
+    is_draft_op = str(ctx_bundle.get("action") or "").strip().lower() in ("draft_plan", "answer_plan") or not existing_ms
     if has_native:
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=prov)
         budget = brain_harness.TurnBudget(
             max_steps=4,
-            deadline_seconds=min(55.0, outer_rem),
-            per_call_timeout=30.0,
+            deadline_seconds=min(240.0, outer_rem),
+            per_call_timeout=(150.0 if is_draft_op else 120.0),
             max_tokens=12000,
             effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
         )
@@ -564,14 +567,13 @@ def plan_with_harness(
 
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=_cli_fallback)
         budget = brain_harness.TurnBudget(
-            max_steps=3,
-            deadline_seconds=min(65.0, outer_rem),
-            per_call_timeout=35.0,
+            max_steps=(2 if is_draft_op else 3),
+            deadline_seconds=min(240.0, outer_rem),
+            per_call_timeout=(180.0 if is_draft_op else 120.0),
             max_tokens=12000,
             effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
         )
 
-    existing_ms = ((ctx_payload.get("当前专项") or {}).get("milestones")) or []
     allowed = {"submit_goal_plan", "patch_plan_nodes"} if existing_ms else {"submit_goal_plan"}
     user_payload = "Goal Context JSON:\n" + json.dumps(ctx_payload, ensure_ascii=False)
     loop_res = backend.run(
@@ -609,14 +611,23 @@ def plan_with_harness(
         and ctx_bundle.get("auto_review")
         and (ctx_bundle.get("goal_detail") or {}).get("canvas")
         and (ctx_bundle.get("goal_detail") or {}).get("status") == "planning"
-        and min(budget.remaining_seconds(), outer_dl - time.monotonic()) > (16 if is_cli else 14)
     ):
         cand_plan = {
             "title": parsed.get("title") or (ctx_bundle.get("goal_detail") or {}).get("title") or "",
             "milestones": parsed.get("milestones") or [],
             "criteria": parsed.get("criteria") or (ctx_bundle.get("goal_detail") or {}).get("criteria") or [],
         }
-        ctx_bundle["verifier_result"] = run_parallel_goal_verifier(
-            prov, ctx_bundle, cand_plan, text_invoke=text_invoke
-        )
+        ver_rem = outer_dl - time.monotonic()
+        if ver_rem > 25.0:
+            ctx_bundle["verifier_result"] = run_parallel_goal_verifier(
+                prov, ctx_bundle, cand_plan, text_invoke=text_invoke
+            )
+        else:
+            ctx_bundle["verifier_result"] = {
+                "status": "partial",
+                "missing_dimensions": list(goal_verifier.DEFAULT_DIMENSIONS),
+                "findings": [],
+                "confirmed_count": 0,
+                "deterministic": goal_verifier.deterministic_structure_issues(cand_plan["milestones"]),
+            }
     return parsed

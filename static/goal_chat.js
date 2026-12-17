@@ -100,7 +100,7 @@ const GoalChat=(()=>{
     }
     timer=setTimeout(poll,350);
     try{
-      const result=await api('/api/goal/pm-chat',{...payload,watch_id},{timeoutMs:105000,...opts,peerId});
+      const result=await api('/api/goal/pm-chat',{...payload,watch_id},{timeoutMs:360000,...opts,peerId});
       if(stale())return null;
       show({phase:'sync'});
       return result;
@@ -401,7 +401,7 @@ const GoalChat=(()=>{
       try{
         if(activePeerId!==job.peer||_bgtGetGoal(g.id)?.revision!==job.revision)return;
         const result=await api('/api/goal/pm-chat',{...exec,goal_id:g.id,revision:job.revision,
-          action:'review_changes',request_id:_bgtReqId(),locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
+          action:'review_changes',request_id:_bgtReqId(),locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:360000});
         if(activePeerId===job.peer&&checks.get(g.id)===job&&result?.goal)_bgtStoreGoal(result.goal);
       }catch(err){
         if(activePeerId===job.peer&&checks.get(g.id)===job&&_bgtGetGoal(g.id)?.revision===job.revision&&botGoalsState.activeGoalId===g.id)
@@ -568,7 +568,7 @@ const GoalChat=(()=>{
     render();
     try{
       const res=await send({...exec,goal_id:g.id,revision:g.revision,request_id:request,
-        auto_review:!!selections,action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:105000});
+        auto_review:!!selections,action:selections?'answer_plan':'clarify_plan',message_id:entry?.id,selections,locale:globalThis.ApliotI18n?.getLocale()},{timeoutMs:360000});
       if(!res)return;
       if(res.goal)_bgtStoreGoal(res.goal);
       if(res?.no_decisions)toast(t('暂无需要你决定的问题，可直接补充偏好。','No open decisions. You can still add preferences.'));

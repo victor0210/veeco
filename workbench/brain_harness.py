@@ -68,8 +68,8 @@ class TurnBudget:
     """Per-turn execution budget and telemetry accumulator."""
 
     max_steps: int = 5
-    deadline_seconds: float = 55.0
-    per_call_timeout: float = 28.0
+    deadline_seconds: float = 240.0
+    per_call_timeout: float = 120.0
     max_tokens: int = 4096
     effort: str = "low"
     calls: int = 0

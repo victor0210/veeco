@@ -1243,7 +1243,7 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
                 cli_res = secretary_pulse._light_transport(
                     Path(store_root),
                     cli_spec,
-                    time.monotonic() + 30.0,
+                    time.monotonic() + 180.0,
                     pack(ctx_summary),
                     prompt,
                     "",
@@ -1264,10 +1264,10 @@ def _fast_ai_goal_proposal(ctx_bundle: dict) -> dict | None:
     try:
         if prov:
             payload["model"] = prov["model"]
-            resp = providers.call_provider_chat(prov, payload, timeout=25)
+            resp = providers.call_provider_chat(prov, payload, timeout=120)
         else:
             payload["model"] = os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
-            resp = call_deepseek_chat(payload, timeout=25)
+            resp = call_deepseek_chat(payload, timeout=120)
         choices = resp.get("choices") or []
         msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
         content = msg.get("content") if isinstance(msg, dict) else ""
@@ -4557,6 +4557,7 @@ def handle_goal_approval(db, data: dict) -> dict:
                 return {
                     "ok": True,
                     "goal": get_goal_detail(db, gid),
+                    "cancel_ids": inv_rw["cancel_ids"],
                     "dispatched_task_id": str(adv.get("dispatched_task_id") or ""),
                     "delegation_id": "",
                     "delivery_channel": "local",
@@ -5800,8 +5801,8 @@ def _canvas_offline_turn(ctx_bundle):
 def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
     if ctx_bundle.get("replay") or (ctx_bundle.get("skipped_choices") and not ctx_bundle.get("selected_choices")):
         return {}
-    if ctx_bundle.get("auto_review"):
-        ctx_bundle = dict(ctx_bundle, _deadline=time.monotonic() + 90)
+    if ctx_bundle.get("auto_review") and not ctx_bundle.get("_deadline"):
+        ctx_bundle = dict(ctx_bundle, _deadline=time.monotonic() + 300.0)
     if ctx_bundle.get("action") == "review_changes":
         goal = ctx_bundle["goal_detail"]
         plan = {k: goal[k] for k in ("title","milestones","summary","due","criteria")}
@@ -5858,7 +5859,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
     store_root = ctx_bundle.get("store_root")
     full_prompt = f"{sys_prompt}\n\n上下文：{user_ctx_str}"
 
-    deadline = ctx_bundle.get("_deadline") or time.monotonic() + 90.0
+    deadline = ctx_bundle.get("_deadline") or time.monotonic() + 240.0
     raw_txt = ""
     try:
         if prov:
@@ -5905,7 +5906,7 @@ def _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str):
                     "temperature": 0.2,
                     "max_tokens": 12000,
                 },
-                timeout=min(35, max(1, deadline-time.monotonic())),
+                timeout=min(180, max(5, deadline-time.monotonic())),
             )
             choices = resp.get("choices") or []
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
@@ -6200,8 +6201,8 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
             ),
         )
     if parsed is None:
-        outer_rem = float(ctx_bundle.get("_deadline") or (time.monotonic() + 90.0)) - time.monotonic()
-        if harness_attempted and outer_rem <= 12.0:
+        outer_rem = float(ctx_bundle.get("_deadline") or (time.monotonic() + 240.0)) - time.monotonic()
+        if harness_attempted and ((ctx_bundle.get("_harness_telemetry") or {}).get("timed_out") or outer_rem <= 60.0):
             return _canvas_offline_turn(ctx_bundle)
         sys_prompt = _build_legacy_sys_prompt()
         user_ctx_str = pack(ctx_payload)

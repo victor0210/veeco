@@ -134,7 +134,7 @@ def verify_goal_plan(
     *,
     invoke_angle: Callable[[str, str, dict[str, Any]], dict[str, Any] | None] | None = None,
     invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
-    timeout_budget_sec: float = 25.0,
+    timeout_budget_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Execute parallel angle finders + dedup + independent adversarial verifier with honest missing tracking."""
     milestones = list(plan.get("milestones") or [])
@@ -249,7 +249,7 @@ def verify_goal_plan_single_pass(
     *,
     invoke_merged: Callable[[str, dict[str, Any]], dict[str, Any] | None],
     invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
-    timeout_budget_sec: float = 22.0,
+    timeout_budget_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Serial single-call 3-angle finder + optional adversarial verifier for single-worker CLI transports."""
     milestones = list(plan.get("milestones") or [])

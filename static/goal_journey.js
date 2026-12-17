@@ -246,7 +246,7 @@ const GoalJourney=(()=>{
     s.problem='';s.lastPhase=phase;s.trialBusy=true;s.section='trial';botGoalsState.rpTab='guide';render();
     try{
       const payload={..._bgtResolveActiveExec(),id:g.id,confirmed:true,revision:g.revision,request_id:_bgtReqId(),phase,simulate,source};
-      const res=await api('/api/goal/trial',payload,{timeoutMs:105000});
+      const res=await api('/api/goal/trial',payload,{timeoutMs:360000});
       if(botGoalsState.activeGoalId===g.id){
         const current=_bgtGetGoal(g.id);
         if(current.line===g.line&&current.revision===g.revision)current.journey=res;
@@ -321,7 +321,7 @@ const GoalJourney=(()=>{
       el.disabled=true;el.textContent=tr('正在核对表头…','Reading headers…');
       try{
         const result=await api('/api/goal/trial',{..._bgtResolveActiveExec(),id:g.id,revision:g.revision,
-          confirmed:true,simulate:act==='mapColumns',suggest_columns:true,approved_columns:act==='mapColumns'?form.columnPreview:undefined,source:{artifact:key},request_id:_bgtReqId()},{timeoutMs:105000});
+          confirmed:true,simulate:act==='mapColumns',suggest_columns:true,approved_columns:act==='mapColumns'?form.columnPreview:undefined,source:{artifact:key},request_id:_bgtReqId()},{timeoutMs:360000});
         if(form.isConnected&&botGoalsState.activeGoalId===g.id&&document.querySelector('.gj-source')===form){
           if(result.preview){
             form.columnPreview=result.preview;
