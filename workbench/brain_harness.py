@@ -52,6 +52,7 @@ class ToolSpec:
     mutating: bool = False
     terminal: bool = False
     concurrency_safe: bool = False
+    allow_after_terminal: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {
@@ -168,8 +169,28 @@ def needs_structural_guardian(tool_name: str, args: dict[str, Any], ctx_obj: dic
     if tool_name == "propose_task_draft":
         if ctx_obj.get("cross_line_reference"):
             return True
-        line_name = str(ctx_obj.get("locked_project") or "").strip()
+        src_lines = [str(x).strip() for x in (ctx_obj.get("context_source_lines") or ()) if str(x).strip()]
         req_proj = str(args.get("project") or "").strip()
+        if src_lines and req_proj:
+            avail = [p for p in (ctx_obj.get("available_projects") or ()) if isinstance(p, dict) and p.get("id")]
+            low_p = req_proj.lower().strip("「」『』\"'`()[] ")
+            matched_id = ""
+            for p in avail:
+                if low_p in (str(p.get("id") or "").lower(), str(p.get("name") or "").strip().lower()):
+                    matched_id = str(p["id"])
+                    break
+            if not matched_id and len(low_p) >= 2:
+                subs = [
+                    str(p["id"])
+                    for p in avail
+                    if low_p in str(p.get("name") or "").strip().lower()
+                    or str(p.get("name") or "").strip().lower() in low_p
+                ]
+                if len(subs) == 1:
+                    matched_id = subs[0]
+            if not matched_id or any(sl != matched_id for sl in src_lines):
+                return True
+        line_name = str(ctx_obj.get("locked_project") or "").strip()
         if line_name and req_proj and req_proj.lower() != line_name.lower():
             return True
     return False
@@ -183,7 +204,7 @@ _GUARDIAN_SYSTEM_PROMPT = (
 _GUARDIAN_REVIEW_POLICY = (
     "You are an independent Guardian Policy Reviewer checking one proposed tool call BEFORE execution.\n"
     "Notes:\n"
-    "- `propose_task_draft` and `propose_schedule` only prepare an unconfirmed confirmation card.\n"
+    "- `propose_task_draft` records a user-authorized task (host safety gates enforce manual confirmation whenever high-risk, external, cross-line, or draft-only); `propose_schedule` only prepares an unconfirmed schedule card.\n"
     "- `inspect_project_source` and `query_workbench` on OCR turns must NOT run if the user is only evaluating a screenshot colleague suggestion without asking to check code or workbench status.\n"
     "- `control_task` on a focused task with queued_messages must NOT guess whether the user meant withdrawing queued instructions or canceling the task.\n"
     "- Reject (`{\"allow\":false,\"instead\":\"chat|clarify\",\"reason\":\"...\"}`) if:\n"
@@ -762,13 +783,13 @@ class NativeToolLoopBackend:
                 sl = authorized_slots[i]
                 tname = sl["tname"]
                 tc_id = sl["tc_id"]
-                if batch_deny is not None:
+                spec = router.spec_for(tname)
+                if batch_deny is not None and not (spec is not None and spec.allow_after_terminal):
                     ok_m, deny_msg = batch_deny.check(tname, tc_id)
                     if not ok_m:
                         sl["denied_monotonic"] = True
                         return extract_json_loose(deny_msg) or {"ok": False, "isError": True, "error": deny_msg}
                 res_val = _exec_one(tname, sl["args"])
-                spec = router.spec_for(tname)
                 if spec is not None and spec.terminal and isinstance(res_val, dict):
                     is_err_now = res_val.get("isError") is True or res_val.get("ok") is False or not res_val.get("accepted", True)
                     if not is_err_now:

@@ -167,6 +167,7 @@ class Draft:
     grant: turn_grant.Grant | None = None
     read_check: bool = False
     profile_proof: tuple | None = None
+    user_request: str = ""
 
     def persist(self, db, thread_id, message_id, *, auto_start: bool = False):
         from . import composer_models, task_receipts, uploads
@@ -226,7 +227,6 @@ class Draft:
                 auto_start
                 and self.auto_start_eligible
                 and data.get("line")
-                and str(data.get("line")) != "personal"
                 and exec_agent not in ("", "local", "none", "chat")
                 and task_mode != "computer_use"
                 and not cand_target
@@ -239,6 +239,19 @@ class Draft:
                 clean_body = _cl_as.strip_context_footer(str(data.get("body") or ""))
                 lctx = _lc_as.get_line_context(db, str(data.get("line") or ""))
                 has_repo = bool(lctx and lctx.get("root_path") and lctx.get("path_exists"))
+                req_for_tier = (
+                    self.user_request
+                    if self.user_request and not ids and cand_flow == "research"
+                    else (
+                        self.profile_proof[0]
+                        if self.profile_proof
+                        and not ids
+                        and task_mode == "sandbox"
+                        and self.feedback_scope == "read_only"
+                        and cand_flow == "research"
+                        else None
+                    )
+                )
                 disp = _sr_as.classify_dispatch_tier(
                     f"{data.get('title', '')}\n{clean_body}".strip(),
                     flow=cand_flow,
@@ -247,9 +260,7 @@ class Draft:
                     has_target=bool(cand_target),
                     has_repo_context=has_repo,
                     explicit_flow=False,
-                    research_request=(self.profile_proof[0] if self.profile_proof and not ids
-                                      and task_mode == "sandbox" and self.feedback_scope == "read_only"
-                                      and cand_flow == "research" else None),
+                    research_request=req_for_tier,
                 )
                 if self.grant is not None or disp.get("tier") in ("L0", "L1", "L2"):
                     db.execute("SAVEPOINT secretary_auto_confirm")
