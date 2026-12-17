@@ -172,13 +172,10 @@ def _feasibility(steps, nodes, user_text):
 
 def _ordered(tasks):
     # The caller has already checked the DAG. A phase is never a scheduling barrier.
-    todo = {m["id"]: m for m in tasks}
-    while todo:
-        current = [m for m in todo.values() if not todo.keys() & set(m.get("deps", []))]
-        if not current:
-            raise ValueError("Invalid draft dependencies")
-        for m in current:
-            yield todo.pop(m["id"])
+    task_list = list(tasks)
+    if goal_reuse.detect_cycles(task_list):
+        raise ValueError("Invalid draft dependencies")
+    yield from goal_reuse.topo_order_nodes(task_list)
 
 
 def _digest(data):
@@ -246,12 +243,7 @@ def _checkpoint(signatures, evidence, outputs, nodes=None):
 
 def _closure(all_nodes):
     """Return (ancestors, descendants) maps over topological all_nodes."""
-    ancestors = {}
-    for k, task in all_nodes.items():
-        anc = set(task.get("deps") or [])
-        for d in (task.get("deps") or []):
-            anc.update(ancestors.get(d, ()))
-        ancestors[k] = anc
+    ancestors = goal_reuse.compute_ancestors(list(all_nodes.values()))
     descendants = {k: set() for k in all_nodes}
     for k, anc in ancestors.items():
         for a in anc:
@@ -383,6 +375,15 @@ def run(ctx, plan, initial, invoke):
             key for key, m in nodes.items()
             if str(m.get("risk") or "") == "external" and str(m.get("owner_type") or "agent") == "agent"
         ]
+        if result.get("verifier_status") == "pending":
+            advice = (
+                "Draft ready. Background checks and playbook details are being finalized."
+                if ctx.get("locale") == "en"
+                else "方案草稿已生成，后台正在补充执行细节并复核。"
+            )
+            result.update(state="pending", advice=advice)
+            _layered_report(result, all_nodes, evidence=evidence_kept, rehearsal_status="pending")
+            return Review(baseline, {}, result, _safe_checkpoint(kept, review_base), questions)
         if result.get("missing_dimensions") or result.get("verifier_status") != "complete":
             miss_txt = ", ".join(str(x) for x in (result.get("missing_dimensions") or ["verifier"]))
             advice = (

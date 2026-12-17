@@ -570,7 +570,7 @@ def draft_response(action,turn):
     allowed={"reply","decisions","_draft_revision"}
     replace=action=="answer_plan" and turn.get("operation")=="replace_plan"
     if replace:
-        allowed.update(("phases","milestones","summary","_review","scale"))
+        allowed.update(("phases","milestones","summary","_review","scale","_bg_enrichment"))
     return dict({k:v for k,v in turn.items() if k in allowed},operation="replace_plan" if replace else "discuss")
 
 

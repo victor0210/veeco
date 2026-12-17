@@ -391,6 +391,176 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
         self.assertEqual(len(res.get("milestones") or []), 1)
         self.assertEqual((res.get("_review") or {}).report.get("state"), "unchecked")
 
+    def test_async_skeleton_draft_returns_without_blocking_and_enriches_without_revision_bump(self):
+        from workbench import goal_jobs, goals_plans, task_plans
+        from workbench.store import Store
+
+        # Verify task_plans extraction & re-export intact
+        self.assertIs(goals_plans.confirm_task_plan, task_plans.confirm_task_plan)
+        self.assertIs(goals_plans.init_task_plan, task_plans.init_task_plan)
+
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root)
+            with store.tx() as db:
+                goals_plans.ensure_schema_columns(db)
+                g_res = goals_plans.launch_goal(
+                    db,
+                    {"line": "personal", "mode": "planning", "canvas": True, "title": "Async Skeleton", "brief": "B"},
+                )
+                gid = g_res["goal"]["id"]
+
+            req = {"goal_id": gid, "revision": g_res["goal"]["revision"], "action": "draft_plan", "auto_review": True, "text": "出方案", "request_id": "skel1"}
+            with store.read() as db:
+                ctx = dict(goals_plans.read_goal_pm_chat_context(db, store.root, req), async_post_jobs=True)
+            ctx["cli_routing_spec"] = {"kind": "cli", "cli_id": "antigravity"}
+
+            calls = {"n": 0}
+
+            def fake_skeleton_draft(_ctx_bundle, _sys, _usr):
+                calls["n"] += 1
+                return (
+                    '{"tool_calls": [{"name": "submit_goal_plan", "arguments": {"operation": "replace_plan", '
+                    '"reply": "已按阶段拆解出 2 节点骨架。", '
+                    '"phases": [{"id": "p1", "title": "执行阶段", "short_title": "执行"}], '
+                    '"milestones": ['
+                    '{"id": "M1", "phase_id": "p1", "title": "采集样本", "short_title": "采集", "owner_type": "agent", "risk": "low", "deps": [], "cadence": {"mode": "window", "at": "18:00"}}, '
+                    '{"id": "M2", "phase_id": "p1", "title": "批量清洗", "short_title": "清洗", "owner_type": "agent", "risk": "low", "deps": ["M1"], "cadence": {"mode": "batch"}}'
+                    '], '
+                    '"criteria": [{"id": "c1", "text": "净新增 10 万条", "kind": "human", "definition_basis": "given", "verifier": "CRM", "anti_proxy": "去重"}], '
+                    '"decisions": [{"question": "口径", "options": ["A", "B"], "reason": "影响范围", "impact": "scope", "owner": "user", "resolved": false, "safe_default": false}]'
+                    '}}], "final_answer": ""}'
+                )
+
+            with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
+                with patch.object(goals_plans, "_goal_model_text", side_effect=fake_skeleton_draft):
+                    turn = goals_plans.compute_goal_pm_chat_turn(ctx)
+
+            # Skeleton draft finishes in ONE call, auto-heals M1(window)->M2(batch), and skips blocking sync verifier
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(turn.get("operation"), "replace_plan")
+            self.assertEqual((turn.get("_review") or {}).report.get("state"), "pending")
+            self.assertEqual(len(turn.get("_bg_enrichment", {}).get("skeleton_node_ids") or []), 2)
+
+            with store.tx() as db:
+                applied = goals_plans.apply_goal_pm_chat_turn(db, req, turn)
+            rev_before = applied["goal"]["revision"]
+            self.assertEqual(applied["goal"]["bg_enrichment"]["status"], "pending")
+            self.assertTrue(applied["goal"]["bg_enrichment"]["hydrating"])
+            self.assertEqual(applied["goal"]["bg_enrichment"]["total_phases"], 1)
+            self.assertEqual(len(applied["goal"]["pm_feed"][-1].get("decisions") or []), 1)
+
+            # Simulate Stage 2 hydration + Stage 3 verification WITHOUT bumping revision
+            job = applied["_bg_enrichment_job"]
+            merged_ms = list(applied["goal"]["milestones"])
+            for m in merged_ms:
+                m["playbook"] = {**m["playbook"], "method": "使用 Playwright 公开采集"}
+            with store.tx() as db:
+                ok, nh = goal_jobs._sync_plan_artifacts_in_tx(
+                    db,
+                    gid,
+                    "personal",
+                    rev_before,
+                    updated_ms=merged_ms,
+                    review_report={"state": "simulated", "verifier_status": "complete", "count": 2, "confirmed_count": 0},
+                )
+                self.assertTrue(ok)
+                db.execute(
+                    "UPDATE goal_verifications SET plan_hash=?, status='done', stage='done', hydrating=0, verifying=0, hydrated_phases=1, report_json=? WHERE goal=? AND plan_hash=?",
+                    (nh, json.dumps({"state": "simulated", "verifier_status": "complete"}), gid, job["plan_hash"]),
+                )
+            with store.read() as db:
+                after = goals_plans.get_goal_detail(db, gid, store_root=store.root)
+            self.assertEqual(after["revision"], rev_before)
+            self.assertEqual(after["draft_review"]["state"], "simulated")
+            self.assertEqual(len(after["pm_feed"][-1].get("decisions") or []), 1)
+
+    def test_answer_plan_preserves_bg_enrichment_in_draft_response(self) -> None:
+        from workbench import goal_chat
+
+        turn = {
+            "operation": "replace_plan",
+            "reply": "ok",
+            "phases": [],
+            "milestones": [],
+            "_bg_enrichment": {"verifying": True, "hydrating": False, "skeleton_node_ids": []},
+        }
+        kept = goal_chat.draft_response("answer_plan", turn)
+        self.assertIn("_bg_enrichment", kept)
+        self.assertEqual(kept["operation"], "replace_plan")
+        self.assertEqual(kept["_bg_enrichment"]["verifying"], True)
+
+        clarified = goal_chat.draft_response(
+            "clarify_plan",
+            {"operation": "replace_plan", "reply": "ok", "_bg_enrichment": {"verifying": True}},
+        )
+        self.assertNotIn("_bg_enrichment", clarified)
+        self.assertEqual(clarified["operation"], "discuss")
+
+    def test_get_goal_detail_reads_done_and_failed_bg_enrichment(self) -> None:
+        from workbench import goals_plans
+        from workbench.store import Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            with store.tx() as db:
+                goals_plans.ensure_schema_columns(db)
+                g_res = goals_plans.launch_goal(
+                    db,
+                    {"line": "personal", "mode": "planning", "canvas": True, "title": "测试异步复核状态读取", "brief": "B"},
+                )
+                gid = g_res["goal"]["id"]
+                rev = g_res["goal"]["revision"]
+
+            turn = {
+                "operation": "replace_plan",
+                "reply": "已生成方案。",
+                "phases": [{"id": "p1", "title": "第一阶段", "short_title": "阶段1", "date_range": "W1"}],
+                "milestones": [
+                    {
+                        "id": "M1",
+                        "phase_id": "p1",
+                        "title": "收集名单",
+                        "short_title": "收集",
+                        "owner_type": "agent",
+                        "risk": "low",
+                        "deps": [],
+                        "cadence": {"mode": "batch"},
+                        "playbook": {"output": "名单", "method": "筛选", "resource": "公开库", "test": "抽检", "stop": "报错"},
+                    }
+                ],
+                "criteria": [{"id": "c1", "text": "交付有效样本", "kind": "human", "definition_basis": "given"}],
+                "_bg_enrichment": {"hydrating": False, "verifying": True, "skeleton_node_ids": []},
+            }
+            req = {"goal_id": gid, "revision": rev, "action": "draft_plan", "text": "出方案", "request_id": "req-bg-1"}
+            with store.tx() as db:
+                applied = goals_plans.apply_goal_pm_chat_turn(db, req, turn)
+            plan_hash = applied["_bg_enrichment_job"]["plan_hash"]
+
+            # Done status should remain visible even when tree_view enriches phases with pct/done/total
+            with store.tx() as db:
+                db.execute(
+                    """UPDATE goal_verifications
+                       SET status='done', stage='done', hydrating=0, verifying=0, report_json=?
+                       WHERE goal=? AND plan_hash=?""",
+                    (json.dumps({"state": "simulated", "advice": "ok"}), gid, plan_hash),
+                )
+            with store.read() as db:
+                done_detail = goals_plans.get_goal_detail(db, gid, store_root=store.root)
+            self.assertEqual((done_detail.get("bg_enrichment") or {}).get("status"), "done")
+            self.assertEqual((done_detail.get("draft_review") or {}).get("state"), "simulated")
+
+            # Failed status should remain visible so UI exits pending verification cleanly
+            with store.tx() as db:
+                db.execute(
+                    """UPDATE goal_verifications
+                       SET status='failed', stage='verify_angles', hydrating=0, verifying=0, report_json='{}'
+                       WHERE goal=? AND plan_hash=?""",
+                    (gid, plan_hash),
+                )
+            with store.read() as db:
+                fail_detail = goals_plans.get_goal_detail(db, gid, store_root=store.root)
+            self.assertEqual((fail_detail.get("bg_enrichment") or {}).get("status"), "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

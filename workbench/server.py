@@ -6276,6 +6276,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 with store.read() as db:
                     session = self.session(db)
                     pm_ctx = goals_plans.read_goal_pm_chat_context(db, store.root, data)
+                if pm_ctx.get("goal_detail", {}).get("canvas") and pm_ctx.get("goal_detail", {}).get("status") == "planning":
+                    pm_ctx = dict(pm_ctx, async_post_jobs=True)
                 with live_turns.track(session, pm_ctx, data.get("watch_id")):
                     pm_turn = goals_plans.compute_goal_pm_chat_turn(pm_ctx)
                     if pm_ctx["goal_detail"].get("canvas"):
@@ -6284,6 +6286,10 @@ def handler(store, secure=False, *, local_desktop=False):
                     with store.tx() as db:
                         self.session(db)
                         pm_res = goals_plans.apply_goal_pm_chat_turn(db, data, pm_turn)
+                bg_job = pm_res.pop("_bg_enrichment_job", None)
+                if isinstance(bg_job, dict):
+                    from . import goal_jobs
+                    goal_jobs.schedule_enrichment(store, bg_job["goal_id"], bg_job["plan_hash"], pm_ctx, bg_job)
                 if pm_res.get("mutated"):
                     line_routing.invalidate_cache()
                 if pm_res.get("dispatched_task_id"):

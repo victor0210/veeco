@@ -8,6 +8,7 @@ and the outbound delegation completion race).
 from __future__ import annotations
 
 from collections import deque
+import copy
 import hashlib
 import json
 from typing import Any
@@ -314,3 +315,141 @@ def invalidate_downstream(
         "reset_once": reset_once,
         "staled_windows": staled_windows,
     }
+
+
+def topo_order_nodes(milestones: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stable Kahn topological sort preserving original order on ties; appends cyclic nodes safely."""
+    items = [m for m in (milestones or ()) if isinstance(m, dict) and str(m.get("id") or "").strip()]
+    idx_by_id = {str(m["id"]).strip(): i for i, m in enumerate(items)}
+    indeg: dict[str, int] = {}
+    children: dict[str, list[str]] = {nid: [] for nid in idx_by_id}
+    for m in items:
+        nid = str(m["id"]).strip()
+        seen_d: set[str] = set()
+        deg = 0
+        for dep in m.get("deps") or ():
+            dep_id = str(dep or "").strip()
+            if dep_id and dep_id != nid and dep_id in idx_by_id and dep_id not in seen_d:
+                seen_d.add(dep_id)
+                children[dep_id].append(nid)
+                deg += 1
+        indeg[nid] = deg
+
+    ready = sorted([nid for nid, deg in indeg.items() if deg == 0], key=lambda x: idx_by_id[x])
+    ordered: list[dict[str, Any]] = []
+    visited: set[str] = set()
+    while ready:
+        nid = ready.pop(0)
+        if nid in visited:
+            continue
+        visited.add(nid)
+        ordered.append(items[idx_by_id[nid]])
+        nxt_added = False
+        for ch in children.get(nid) or ():
+            indeg[ch] -= 1
+            if indeg[ch] <= 0 and ch not in visited:
+                ready.append(ch)
+                nxt_added = True
+        if nxt_added:
+            ready.sort(key=lambda x: idx_by_id[x])
+    for m in items:
+        nid = str(m["id"]).strip()
+        if nid not in visited:
+            ordered.append(m)
+    return ordered
+
+
+def heal_plan_graph(
+    phases: list[dict[str, Any]],
+    milestones: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Deterministically normalize labels and heal fixable DAG/cadence edge issues without LLM retries."""
+    from . import goal_canvas
+
+    healed_phases = [copy.deepcopy(p) for p in (phases or ()) if isinstance(p, dict) and str(p.get("id") or "").strip()]
+    for p in healed_phases:
+        pid = str(p["id"]).strip()
+        p["id"] = pid
+        title = str(p.get("title") or pid).strip()
+        p["title"] = title
+        if not str(p.get("short_title") or "").strip():
+            p["short_title"] = title[:12]
+
+    phase_ids = [p["id"] for p in healed_phases]
+    phase_set = set(phase_ids)
+    first_phase = phase_ids[0] if phase_ids else "p1"
+
+    healed_ms = [copy.deepcopy(m) for m in (milestones or ()) if isinstance(m, dict)]
+    by_id: dict[str, dict[str, Any]] = {}
+    for m in healed_ms:
+        nid = str(m.get("id") or "").strip()
+        if nid:
+            m["id"] = nid
+            by_id[nid] = m
+        title = str(m.get("title") or nid).strip()
+        if title:
+            m["title"] = title
+        if not str(m.get("short_title") or "").strip() and title:
+            m["short_title"] = title[:12]
+        mpid = str(m.get("phase_id") or "").strip()
+        if phase_ids and (not mpid or mpid not in phase_set):
+            m["phase_id"] = first_phase
+
+    heal_notes: list[str] = []
+    # 1. Strip self-loops and unknown dependency IDs cleanly.
+    for m in healed_ms:
+        nid = str(m.get("id") or "").strip()
+        raw_deps = m.get("deps") if isinstance(m.get("deps"), list) else []
+        cleaned_deps: list[str] = []
+        seen_d: set[str] = set()
+        for dep in raw_deps:
+            dep_id = str(dep or "").strip()
+            if not dep_id or dep_id == nid or dep_id not in by_id:
+                if dep_id == nid and nid:
+                    heal_notes.append(f"{nid}: stripped self dependency")
+                elif dep_id and dep_id not in by_id:
+                    heal_notes.append(f"{nid}: stripped unknown dep {dep_id}")
+                continue
+            if dep_id not in seen_d:
+                seen_d.add(dep_id)
+                cleaned_deps.append(dep_id)
+        m["deps"] = cleaned_deps
+
+    # 2. Heal `window -> batch` edges deterministically (bypass window with its non-window upstream deps, or downgrade batch->once).
+    cadence_of = {nid: goal_canvas.node_cadence_mode(node) for nid, node in by_id.items()}
+    for m in healed_ms:
+        nid = str(m.get("id") or "").strip()
+        if not nid or cadence_of.get(nid) != "batch":
+            continue
+        deps = list(m.get("deps") or ())
+        win_deps = [d for d in deps if cadence_of.get(d) == "window"]
+        if not win_deps:
+            continue
+        non_win = [d for d in deps if cadence_of.get(d) != "window"]
+        rewired: list[str] = list(non_win)
+        seen_rw = set(rewired)
+        for wd in win_deps:
+            # BFS backwards across window predecessors to find nearest non-window producers.
+            queue = deque(by_id[wd].get("deps") or ())
+            visited_w = {wd, nid}
+            while queue:
+                cand = str(queue.popleft() or "").strip()
+                if not cand or cand in visited_w or cand not in by_id:
+                    continue
+                visited_w.add(cand)
+                if cadence_of.get(cand) == "window":
+                    for up in by_id[cand].get("deps") or ():
+                        if up not in visited_w:
+                            queue.append(up)
+                elif cand not in seen_rw:
+                    seen_rw.add(cand)
+                    rewired.append(cand)
+        if rewired or not win_deps:
+            m["deps"] = rewired
+            heal_notes.append(f"{nid}: rewired window->{','.join(win_deps)} batch dep")
+        else:
+            m["cadence"] = {"mode": "once"}
+            cadence_of[nid] = "once"
+            heal_notes.append(f"{nid}: batch->once (depended only on root window)")
+
+    return healed_phases, healed_ms, heal_notes

@@ -279,6 +279,30 @@ class GoalReuseAndInvalidationTest(unittest.TestCase):
         with self.assertRaises(Exception):
             goal_canvas.check_graph(nodes_200 + [{"id": "N200", "title": "Overflow", "deps": []}])
 
+    def test_heal_plan_graph_rewires_window_to_batch_and_preserves_cycles(self):
+        phases = [{"id": "p1", "title": "Execution"}]
+        ms = [
+            {"id": "M1", "phase_id": "p1", "title": "Batch Produce", "deps": [], "cadence": {"mode": "batch"}},
+            {"id": "M2", "phase_id": "p1", "title": "Daily Summary", "deps": ["M1"], "cadence": {"mode": "window", "at": "18:00"}},
+            {"id": "M3", "phase_id": "p_missing", "title": "Biweekly Review", "deps": ["M2", "M3", "MISSING"], "cadence": {"mode": "batch"}},
+        ]
+        hp, hm, notes = goal_reuse.heal_plan_graph(phases, ms)
+        self.assertEqual(hp[0]["short_title"], "Execution")
+        by_id = {m["id"]: m for m in hm}
+        self.assertEqual(by_id["M3"]["phase_id"], "p1")
+        # Window M2 bypassed onto M1, self-loop M3 and MISSING stripped cleanly!
+        self.assertEqual(by_id["M3"]["deps"], ["M1"])
+        self.assertEqual(by_id["M3"]["cadence"]["mode"], "batch")
+        self.assertTrue(any("rewired" in n for n in notes))
+
+        # Genuine multi-node cycle MUST still be caught, never silently dropped
+        cyclic = [
+            {"id": "A", "phase_id": "p1", "title": "A", "deps": ["B"]},
+            {"id": "B", "phase_id": "p1", "title": "B", "deps": ["A"]},
+        ]
+        _, h_cyc, _ = goal_reuse.heal_plan_graph(phases, cyclic)
+        self.assertEqual(goal_reuse.detect_cycles(h_cyc), ["A", "B"])
+
 
 if __name__ == "__main__":
     unittest.main()

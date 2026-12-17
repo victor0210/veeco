@@ -135,6 +135,7 @@ def verify_goal_plan(
     invoke_angle: Callable[[str, str, dict[str, Any]], dict[str, Any] | None] | None = None,
     invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
     timeout_budget_sec: float = 120.0,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Execute parallel angle finders + dedup + independent adversarial verifier with honest missing tracking."""
     milestones = list(plan.get("milestones") or [])
@@ -151,6 +152,12 @@ def verify_goal_plan(
 
     missing_dimensions: list[str] = []
     raw_findings: list[dict[str, Any]] = []
+    if on_progress is not None:
+        try:
+            on_progress("verify_angles", 0, len(DEFAULT_DIMENSIONS))
+        except Exception:
+            pass
+    done_angles = 0
 
     pool = ThreadPoolExecutor(max_workers=len(DEFAULT_DIMENSIONS))
     try:
@@ -161,6 +168,12 @@ def verify_goal_plan(
         try:
             for fut in as_completed(futs, timeout=max(2.0, float(timeout_budget_sec))):
                 dim = futs[fut]
+                done_angles += 1
+                if on_progress is not None:
+                    try:
+                        on_progress("verify_angles", done_angles, len(DEFAULT_DIMENSIONS))
+                    except Exception:
+                        pass
                 try:
                     res = fut.result()
                 except Exception:
@@ -181,7 +194,7 @@ def verify_goal_plan(
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
-    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier)
+    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier, on_progress=on_progress)
 
 
 def _finalize_verified_findings(
@@ -190,6 +203,8 @@ def _finalize_verified_findings(
     raw_findings: list[dict[str, Any]],
     missing_dimensions: list[str],
     invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None,
+    *,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict[str, Any]:
     dedup: dict[tuple[str, str], dict[str, Any]] = {}
     for item in raw_findings:
@@ -203,6 +218,11 @@ def _finalize_verified_findings(
         ver_map: dict[tuple[str, str], dict[str, Any]] = {}
         verifier_ok = False
         if invoke_verifier is not None:
+            if on_progress is not None:
+                try:
+                    on_progress("verify_adversarial", len(unique_findings), len(unique_findings))
+                except Exception:
+                    pass
             try:
                 vres = invoke_verifier(_default_verifier_prompt(plan, unique_findings), plan, unique_findings)
                 if isinstance(vres, str):
@@ -250,6 +270,7 @@ def verify_goal_plan_single_pass(
     invoke_merged: Callable[[str, dict[str, Any]], dict[str, Any] | None],
     invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
     timeout_budget_sec: float = 120.0,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Serial single-call 3-angle finder + optional adversarial verifier for single-worker CLI transports."""
     milestones = list(plan.get("milestones") or [])
@@ -258,12 +279,22 @@ def verify_goal_plan_single_pass(
     raw_findings: list[dict[str, Any]] = []
     started = time.monotonic()
 
+    if on_progress is not None:
+        try:
+            on_progress("verify_angles", 0, len(DEFAULT_DIMENSIONS))
+        except Exception:
+            pass
     try:
         res = invoke_merged(_merged_angles_prompt(plan, ctx), plan)
         if isinstance(res, str):
             res = brain_harness.extract_json_loose(res)
     except Exception:
         res = None
+    if on_progress is not None:
+        try:
+            on_progress("verify_angles", len(DEFAULT_DIMENSIONS), len(DEFAULT_DIMENSIONS))
+        except Exception:
+            pass
 
     dims_obj = res.get("dimensions") if isinstance(res, dict) and isinstance(res.get("dimensions"), dict) else None
     if dims_obj is None:
@@ -282,4 +313,4 @@ def verify_goal_plan_single_pass(
         missing_dimensions.append("adversarial_verifier")
         invoke_verifier = None
 
-    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier)
+    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier, on_progress=on_progress)

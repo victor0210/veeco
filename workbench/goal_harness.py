@@ -12,7 +12,7 @@ import os
 import time
 from typing import Any, Callable
 
-from . import brain_harness, goal_verifier, providers
+from . import brain_harness, goal_chat_progress, goal_reuse, goal_verifier, providers
 
 
 _PLAN_PHASES_SCHEMA: dict[str, Any] = {
@@ -90,6 +90,17 @@ _PLAN_CRITERIA_SCHEMA: dict[str, Any] = {
             "status": {"type": "string"},
         },
         "required": ["id", "text", "definition_basis"],
+    },
+}
+
+_PLAN_SKELETON_MILESTONES_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            **_PLAN_MILESTONES_SCHEMA["items"]["properties"],
+        },
+        "required": ["id", "phase_id", "title", "short_title", "owner_type", "risk", "deps"],
     },
 }
 
@@ -174,6 +185,24 @@ GOAL_TOOL_SPECS: list[brain_harness.ToolSpec] = [
     ),
 ]
 
+SKELETON_TOOL_SPECS: list[brain_harness.ToolSpec] = [
+    brain_harness.ToolSpec(
+        name="submit_goal_plan",
+        description=GOAL_TOOL_SPECS[0].description,
+        parameters={
+            "type": "object",
+            "properties": {
+                **GOAL_TOOL_SPECS[0].parameters["properties"],
+                "milestones": _PLAN_SKELETON_MILESTONES_SCHEMA,
+            },
+            "required": ["operation", "reply"],
+        },
+        mutating=True,
+        terminal=True,
+    ),
+    GOAL_TOOL_SPECS[1],
+]
+
 
 GOAL_HARNESS_SYSTEM_PROMPT = """You are Vixi, Veeco's Principal Goal Architect & Risk-Controlled PM.
 All relevant goal context (`当前专项`, `当前动作`, `用户消息`, `近期讨论`, `尚未决定的业务规则`) is ALREADY provided in the user prompt JSON. Do NOT ask to read context again.
@@ -184,12 +213,15 @@ Reply directly by calling `submit_goal_plan` or `patch_plan_nodes` in ONE step w
    - `replace_plan`: Use when `当前动作` is `"draft_plan"` or `"answer_plan"`, OR user asks to create/adjust the plan/nodes/dependencies/owners/dates/criteria. Provide complete `phases`, `milestones`, and `criteria` (preserving `kind='human'` criteria and ALL untouched existing node ids, gates, and owners).
    - Incremental edits (`patch_plan_nodes`): When `当前专项.milestones` already has nodes and only specific nodes/phases change (especially >= 10 nodes), prefer `patch_plan_nodes` (`task_edits`, `add_milestones`, `remove_milestone_ids`, `add_phases`) instead of repeating untouched nodes.
    - `progress_brief` / `draft_nudge`: Use when user asks for progress summary/weekly status or drafting a reminder to an external collaborator (never auto-send).
-2. Plan completeness & safety invariants:
-   - Every milestone needs unique `id`, valid `phase_id`, `title`, `short_title`, `owner_type` (`agent`|`me`|`external`), `risk` (`low`|`high`|`external`), `deps` (max 8), and full `playbook` (`input`, `method`, `output`, `test`, `stop`, `resource`).
+2. Plan completeness, DAG hygiene & copy restraint:
+   - Every milestone needs unique `id`, valid `phase_id`, `title`, `short_title`, `owner_type` (`agent`|`me`|`external`), `risk` (`low`|`high`|`external`), `deps` (max 8; `batch` nodes NEVER depend on `window` nodes).
+   - Include concise `playbook` (`input`, `method`, `output`, `test`, `stop`, `resource` <= 80 chars each; omit repeating `body` inside `method`), EXCEPT when `fast_skeleton` mode is active (`playbook` may be omitted on initial draft so skeleton returns fast and background hydration fills details).
    - Adapt node count to the real workflow (simple linear: 2-5 `once` nodes; multi-channel + external gates + `batch`/`window` cadence: separate distinct workstreams, gates, cadences `mode='batch'|'window'` with `at='HH:MM'`, and final rollups; up to 200 nodes).
    - External outreach, public posting, logins, payments, and human approvals MUST stay `owner_type='me'` or `'external'` with `risk='external'`. NEVER drop or downgrade existing human/external gates, criteria (`kind='human'`), or stop rules unless explicitly instructed.
    - On `answer_plan`: apply ONLY the user's chosen options (`本轮确认的设计选择`), preserve all gates/owners/criteria, and return `replace_plan` (or `patch_plan_nodes`) immediately.
-3. Keep `reply` clean natural-language Markdown in the user's language (never raw JSON).
+3. User-facing copy hygiene:
+   - `reply`: Write 1–2 calm sentences in the user's language (Markdown, never raw JSON). NEVER apologize for or mention internal schema/validation fixes!
+   - `criteria[].text`: Keep each criterion scannable (<= 45 CJK chars headline with concrete metric/target; never write multi-sentence prose walls).
 """
 
 
@@ -359,13 +391,48 @@ def _normalize_submitted_decisions(raw_decisions: Any) -> Any:
     return out
 
 
+def _seed_skeleton_playbooks(ms: list[dict[str, Any]]) -> list[str]:
+    """Ensure every milestone has complete 6-field playbook defaults; return IDs needing hydration."""
+    skeleton_ids: list[str] = []
+    req_fields = ("input", "method", "output", "resource", "test", "stop")
+    for m in ms:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        book = m.get("playbook")
+        cur = dict(book) if isinstance(book, dict) else {}
+        missing = [k for k in req_fields if not str(cur.get(k) or "").strip()]
+        if missing:
+            skeleton_ids.append(str(m["id"]))
+            title = str(m.get("title") or m.get("id") or "").strip()
+            body = str(m.get("body") or "").strip()
+            crit = str(m.get("criteria") or "").strip()
+            cur.setdefault("input", "上游交付与确认边界" if not cur.get("input") else cur["input"])
+            if not str(cur.get("method") or "").strip():
+                cur["method"] = body[:100] if body and body != title else f"按节点要求推进「{title}」"
+            if not str(cur.get("output") or "").strip():
+                cur["output"] = crit[:100] if crit else f"完成「{title}」对应交付"
+            if not str(cur.get("resource") or "").strip():
+                cur["resource"] = "人工确认与授权资源" if m.get("owner_type") in ("me", "external") else "本地工作区与已授权工具"
+            if not str(cur.get("test") or "").strip():
+                cur["test"] = crit[:80] if crit else "核对交付产物齐备且边界无越权"
+            if not str(cur.get("stop") or "").strip():
+                cur["stop"] = "缺少必要授权、输入缺失或出现越权风险时暂停"
+            m["playbook"] = cur
+    return skeleton_ids
+
+
 class GoalHarnessRuntime:
     """Host-enforced tool handler for Goal PM planning, surgical patching, and structural validation."""
 
-    def __init__(self, ctx_bundle: dict[str, Any], ctx_payload: dict[str, Any]):
+    def __init__(self, ctx_bundle: dict[str, Any], ctx_payload: dict[str, Any], *, skeleton_mode: bool = False):
         self.ctx_bundle = ctx_bundle
         self.ctx_payload = ctx_payload
+        self.skeleton_mode = skeleton_mode
         self.submitted: dict[str, Any] | None = None
+        self.skeleton_node_ids: list[str] = []
+        self.heal_notes: list[str] = []
+        self.attempts: int = 0
+        self._first_clean_reply: str = ""
 
     def _validate_candidate(self, phases: list[dict[str, Any]], ms: list[dict[str, Any]]) -> dict[str, Any]:
         det = goal_verifier.deterministic_structure_issues(ms)
@@ -408,8 +475,15 @@ class GoalHarnessRuntime:
                 cur_goal.get("milestones") or [],
                 args,
             )
+            phases, ms, notes = goal_reuse.heal_plan_graph(phases, ms)
+            if self.skeleton_mode:
+                skel_ids = _seed_skeleton_playbooks(ms)
+            else:
+                skel_ids = []
             chk = self._validate_candidate(phases, ms)
             if not chk["ok"]:
+                self.attempts += 1
+                goal_chat_progress.report(self.ctx_bundle, "adjust", attempt=self.attempts + 1)
                 return {**chk, "rejected": True, "error": "Fix contract/DAG/human-gate errors before patching."}
             compiled = {k: v for k, v in args.items() if k not in ("add_phases", "task_edits", "add_milestones", "remove_milestone_ids")}
             compiled["operation"] = "replace_plan"
@@ -419,7 +493,10 @@ class GoalHarnessRuntime:
                 compiled["decisions"] = _normalize_submitted_decisions(compiled["decisions"])
             if "criteria" not in compiled and cur_goal.get("criteria"):
                 compiled["criteria"] = copy.deepcopy(cur_goal["criteria"])
+            self.skeleton_node_ids = skel_ids
+            self.heal_notes = notes
             self.submitted = compiled
+            goal_chat_progress.report(self.ctx_bundle, "dependencies", phases=len(phases), count=len(ms))
             return {
                 "ok": True,
                 "accepted": True,
@@ -431,11 +508,22 @@ class GoalHarnessRuntime:
 
         if name == "submit_goal_plan":
             op = str(args.get("operation") or "discuss").strip().lower()
+            raw_reply = str(args.get("reply") or "").strip()
+            if self.attempts == 0 and raw_reply and not self._first_clean_reply:
+                self._first_clean_reply = raw_reply
             ms = args.get("milestones") if isinstance(args.get("milestones"), list) else []
             phases = args.get("phases") if isinstance(args.get("phases"), list) else []
+            skel_ids: list[str] = []
+            notes: list[str] = []
             if op == "replace_plan":
+                phases, ms, notes = goal_reuse.heal_plan_graph(phases, ms)
+                if self.skeleton_mode:
+                    skel_ids = _seed_skeleton_playbooks(ms)
                 chk = self._validate_candidate(phases, ms)
                 if not chk["ok"]:
+                    self.attempts += 1
+                    draft_phase = "adjust" if self.ctx_bundle.get("action") == "answer_plan" else "draft"
+                    goal_chat_progress.report(self.ctx_bundle, draft_phase, attempt=self.attempts + 1)
                     return {
                         "ok": False,
                         "rejected": True,
@@ -446,14 +534,23 @@ class GoalHarnessRuntime:
                         "preserved_gate_violations": chk["preserved_gate_violations"],
                     }
             sub = dict(args)
+            if op == "replace_plan":
+                sub["phases"] = phases
+                sub["milestones"] = ms
+                if self.attempts > 0 and self._first_clean_reply:
+                    sub["reply"] = self._first_clean_reply
             if "decisions" in sub:
                 sub["decisions"] = _normalize_submitted_decisions(sub["decisions"])
+            self.skeleton_node_ids = skel_ids
+            self.heal_notes = notes
             self.submitted = sub
+            if op == "replace_plan":
+                goal_chat_progress.report(self.ctx_bundle, "dependencies", phases=len(phases), count=len(ms))
             return {
                 "ok": True,
                 "accepted": True,
                 "operation": op,
-                "reply": str(args.get("reply") or ""),
+                "reply": str(sub.get("reply") or ""),
                 "node_count": len(ms),
             }
 
@@ -499,6 +596,15 @@ def run_parallel_goal_verifier(
             raw = text_invoke("Return strict JSON only.", prompt_txt)
         return brain_harness.extract_json_loose(str(raw or ""))
 
+    def _on_progress(stage: str, done_cnt: int, tot_cnt: int) -> None:
+        goal_chat_progress.report(
+            ctx_bundle,
+            stage,
+            count=len(plan.get("milestones") or ()),
+            done=done_cnt,
+            total=tot_cnt,
+        )
+
     if isinstance(prov, dict):
         return goal_verifier.verify_goal_plan(
             ctx_bundle,
@@ -506,6 +612,7 @@ def run_parallel_goal_verifier(
             invoke_angle=lambda _dim, prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
             invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
             timeout_budget_sec=ver_budget,
+            on_progress=_on_progress,
         )
 
     return goal_verifier.verify_goal_plan_single_pass(
@@ -514,6 +621,7 @@ def run_parallel_goal_verifier(
         invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
         invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(75.0, ver_budget)),
         timeout_budget_sec=ver_budget,
+        on_progress=_on_progress,
     )
 
 
@@ -533,12 +641,18 @@ def plan_with_harness(
     if (not has_native and text_invoke is None) or ctx_bundle.get("media"):
         return None
 
-    rt = GoalHarnessRuntime(ctx_bundle, ctx_payload)
-    router = brain_harness.ToolRouter(GOAL_TOOL_SPECS, max_blocked_retries=1)
+    existing_ms = ((ctx_payload.get("当前专项") or {}).get("milestones")) or []
+    is_skeleton_draft = bool(
+        str(ctx_bundle.get("action") or "").strip().lower() == "draft_plan"
+        and not existing_ms
+        and ctx_bundle.get("async_post_jobs")
+    )
+    rt = GoalHarnessRuntime(ctx_bundle, ctx_payload, skeleton_mode=is_skeleton_draft)
+    specs = SKELETON_TOOL_SPECS if is_skeleton_draft else GOAL_TOOL_SPECS
+    router = brain_harness.ToolRouter(specs, max_blocked_retries=1)
     is_cli = not has_native
     outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 300.0))
     outer_rem = max(10.0, outer_dl - time.monotonic())
-    existing_ms = ((ctx_payload.get("当前专项") or {}).get("milestones")) or []
     is_draft_op = str(ctx_bundle.get("action") or "").strip().lower() in ("draft_plan", "answer_plan") or not existing_ms
     if has_native:
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=prov)
@@ -575,7 +689,8 @@ def plan_with_harness(
         )
 
     allowed = {"submit_goal_plan", "patch_plan_nodes"} if existing_ms else {"submit_goal_plan"}
-    user_payload = "Goal Context JSON:\n" + json.dumps(ctx_payload, ensure_ascii=False)
+    payload_for_prompt = dict(ctx_payload, fast_skeleton=True) if is_skeleton_draft else ctx_payload
+    user_payload = "Goal Context JSON:\n" + json.dumps(payload_for_prompt, ensure_ascii=False)
     loop_res = backend.run(
         system_prompt=GOAL_HARNESS_SYSTEM_PROMPT,
         user_payload=user_payload,
@@ -591,6 +706,9 @@ def plan_with_harness(
         "tokens": loop_res.budget.total_tokens,
         "elapsed_ms": int(max(0.0, time.monotonic() - loop_res.budget.started_at) * 1000),
         "timed_out": loop_res.timed_out,
+        "skeleton_mode": is_skeleton_draft,
+        "skeleton_nodes": len(rt.skeleton_node_ids),
+        "heal_notes": list(rt.heal_notes),
     }
     if rt.submitted is not None:
         parsed = rt.submitted
@@ -598,6 +716,13 @@ def plan_with_harness(
         cand = brain_harness.extract_json_loose(loop_res.answer)
         if cand and ("operation" in cand or "milestones" in cand):
             parsed = cand
+            if parsed.get("operation") == "replace_plan":
+                hp, hm, hnotes = goal_reuse.heal_plan_graph(parsed.get("phases") or [], parsed.get("milestones") or [])
+                parsed["phases"] = hp
+                parsed["milestones"] = hm
+                if is_skeleton_draft:
+                    rt.skeleton_node_ids = _seed_skeleton_playbooks(hm)
+                goal_chat_progress.report(ctx_bundle, "dependencies", phases=len(hp), count=len(hm))
         elif ctx_bundle.get("action") != "draft_plan":
             parsed = {"operation": "discuss", "reply": loop_res.answer}
         else:
@@ -617,17 +742,31 @@ def plan_with_harness(
             "milestones": parsed.get("milestones") or [],
             "criteria": parsed.get("criteria") or (ctx_bundle.get("goal_detail") or {}).get("criteria") or [],
         }
-        ver_rem = outer_dl - time.monotonic()
-        if ver_rem > 25.0:
-            ctx_bundle["verifier_result"] = run_parallel_goal_verifier(
-                prov, ctx_bundle, cand_plan, text_invoke=text_invoke
-            )
-        else:
+        if ctx_bundle.get("async_post_jobs"):
             ctx_bundle["verifier_result"] = {
-                "status": "partial",
-                "missing_dimensions": list(goal_verifier.DEFAULT_DIMENSIONS),
+                "status": "pending",
+                "missing_dimensions": [],
                 "findings": [],
                 "confirmed_count": 0,
                 "deterministic": goal_verifier.deterministic_structure_issues(cand_plan["milestones"]),
             }
+            ctx_bundle["_schedule_bg_enrichment"] = {
+                "hydrating": bool(rt.skeleton_node_ids),
+                "skeleton_node_ids": list(rt.skeleton_node_ids),
+                "verifying": True,
+            }
+        else:
+            ver_rem = outer_dl - time.monotonic()
+            if ver_rem > 25.0:
+                ctx_bundle["verifier_result"] = run_parallel_goal_verifier(
+                    prov, ctx_bundle, cand_plan, text_invoke=text_invoke
+                )
+            else:
+                ctx_bundle["verifier_result"] = {
+                    "status": "partial",
+                    "missing_dimensions": list(goal_verifier.DEFAULT_DIMENSIONS),
+                    "findings": [],
+                    "confirmed_count": 0,
+                    "deterministic": goal_verifier.deterministic_structure_issues(cand_plan["milestones"]),
+                }
     return parsed

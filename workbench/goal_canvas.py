@@ -279,12 +279,13 @@ def check_graph(nodes):
         graph[key] = {str(d).strip() for d in deps}
         if len(graph[key]) != len(deps):
             raise Problem("同一前置不能重复")
-    ready = set()
-    while len(ready) < len(graph):
-        layer = {key for key, deps in graph.items() if key not in ready and deps <= ready}
-        if not layer:
+    from . import goal_reuse
+
+    for key, deps in graph.items():
+        if not deps <= graph.keys():
             raise Problem("前置任务缺失或形成循环，请检查交接关系")
-        ready.update(layer)
+    if goal_reuse.detect_cycles(list(nodes)):
+        raise Problem("前置任务缺失或形成循环，请检查交接关系")
     for key, deps in graph.items():
         if modes[key] == "batch" and any(modes.get(d) == "window" for d in deps):
             raise Problem("按日汇总节点不能作为按批节点的前置，请调整依赖或改用单次结算节点")
