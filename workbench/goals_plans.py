@@ -6005,7 +6005,7 @@ def _check_answer_criteria(detail, turn):
     """A preference card cannot silently replace the acceptance contract."""
     if (goal_chat.pending_policy(detail) and turn.get("criteria")
             and _merge_criteria_safely(detail["criteria"], turn["criteria"]) != detail["criteria"]):
-        raise Problem("所选规则还会改变验收标准。草稿未改，请在对话中明确新的验收口径并要求改稿。", 409)
+        raise Problem("这个选择涉及修改验收标准，暂时不能在这里直接改，请在下方对话里告诉我怎么调整。", 409)
 
 
 def _review_draft(ctx, turn, initial):

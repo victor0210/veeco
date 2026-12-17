@@ -636,6 +636,7 @@ const GoalChat=(()=>{
       </section>`;
     }
 
+    const errHtml=pick.error?`<div class="gchat-sf-error" role="alert">${h(pick.error)}</div>`:'';
     if(pick.open>=N&&N>1){
       const rows=entry.decisions.map((q,i)=>{
         const v=pick.selected[i];
@@ -655,6 +656,7 @@ const GoalChat=(()=>{
           ${stepPills}
         </div>
         <div class="gchat-sf-summary">${rows}</div>
+        ${errHtml}
         <div class="gchat-send-answers">
           ${control('answer','',submitLbl,count?'bgt-btn-primary':'bgt-btn-subtle',disabled)}
           <small>${submitHint}</small>
@@ -704,6 +706,7 @@ const GoalChat=(()=>{
         <div class="gchat-picks">${answers}</div>
         ${isCustom?`<input class="bgt-input" data-custom="${idx}" aria-label="${h(q.question)}" value="${h(pick.custom[idx]||'')}" placeholder="${t('输入你的选择，按回车继续','Type your choice, press Enter')}" maxlength="120" ${disabled}>`:''}
       </div>
+      ${errHtml}
       ${foot}
     </section>`;
   }
@@ -724,6 +727,7 @@ const GoalChat=(()=>{
     if(act!=='clarify'){
       if(!entry?.decisions||entry.id!==el.closest('[data-mid]')?.dataset.mid)return;
       const p=optionsFor(g,s,entry);
+      p.error='';
       const N=entry.decisions.length;
       if(act==='unfold'){
         p.open=Math.max(0,Math.min(N,+key));
@@ -788,7 +792,9 @@ const GoalChat=(()=>{
       if(res?.no_decisions)toast(t('暂无需要你决定的问题，可直接补充偏好。','No open decisions. You can still add preferences.'));
       s.picks=null;s.decisionRetry=null;
     }catch(err){
-      toast(err.message);
+      const msg=err?.message||t('更新失败，请重试','Update failed. Please try again.');
+      if(s.picks)s.picks.error=msg;
+      toast(msg);
       await loadBotGoalDetail(g.id,{silent:true});
     }finally{
       Object.assign(botGoalsState,{pmBusy:false,pmBusyGoalId:'',pmBusySince:0,pmPendingAnswers:null,pmPendingUserText:''});
@@ -806,11 +812,16 @@ const GoalChat=(()=>{
     if(g.status==='planning'){
       const reviewed=latest?.design_review?.state==='simulated';
       const r=g.readiness;
+      const needs=Number(r?.needs_count||0);
       const keepClarify=(!reviewed&&!latest?.diagram?.proposal)||(r&&(r.needs_count||r.unverified_count));
+      const nextHint=needs>0
+        ?t(`还有 ${needs} 项可先确认，点此可一并核对后启动`,`${needs} item${needs===1?'':'s'} to review before starting`)
+        :t('方案已更新，点击后会先让你核对范围，不会立刻外发','Click to review scope before starting');
       return `<div class="gchat-next">
-        ${keepClarify?control('clarify','',t('整理待确认问题','List open questions'),'bgt-btn-subtle'):''}
-        ${GoalJourney.action('full',reviewed?t('再演练一次','Test again'):t('模拟演练','Test run'),'','bgt-btn-text')}
-        ${control('check','',t('确认并启动','Review & start'),'bgt-btn-text')}
+        ${control('check','',t('确认并启动','Review & start'),'bgt-btn-primary')}
+        ${GoalJourney.action('full',reviewed?t('再演练一次','Test again'):t('模拟演练','Test run'),'','bgt-btn-subtle')}
+        ${keepClarify?control('clarify','',t('整理待确认问题','List open questions'),'bgt-btn-text'):''}
+        <small class="gchat-next-hint">${h(nextHint)}</small>
       </div>`;
     }
     if(g.canvas_proposal?.milestones?.length)return control('tab','changes',t('查看方案改动','Review changes'),'bgt-btn-subtle');

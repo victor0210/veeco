@@ -168,7 +168,11 @@ GOAL_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "summary": {"type": "string"},
                 "due": {"type": "string"},
                 "add_phases": _PLAN_PHASES_SCHEMA,
-                "task_edits": {"type": "array", "items": {"type": "object"}},
+                "task_edits": {
+                    "type": "array",
+                    "description": "Partial node updates, e.g. [{'id':'M1','title':'...','body':'...','playbook':{'method':'...'}}]. Only include changed fields.",
+                    "items": {"type": "object"},
+                },
                 "add_milestones": _PLAN_MILESTONES_SCHEMA,
                 "remove_milestone_ids": {"type": "array", "items": {"type": "string"}},
                 "criteria": _PLAN_CRITERIA_SCHEMA,
@@ -210,15 +214,15 @@ Reply directly by calling `submit_goal_plan` or `patch_plan_nodes` in ONE step w
 
 1. Operation selection (`当前动作` + `当前专项.milestones`):
    - `discuss`: Use when `当前动作` is `"chat"` (or empty) AND `当前专项.milestones` is empty AND the user is exploring strategy, hasn't explicitly requested a plan draft yet, OR major scope choices need alignment first. Put concise strategy advice in `reply` (Markdown) and 1-3 concrete choice cards in `decisions` (each MUST set `question`, `options` 2-4 items, `reason` <=100 chars, `impact` in `outcome|policy|scope|risk|resource`, `owner='user'`, `resolved=false`, `safe_default=false`, plus optional `when`). Leave `milestones` omitted or `[]`.
-   - `replace_plan`: Use when `当前动作` is `"draft_plan"` or `"answer_plan"`, OR user asks to create/adjust the plan/nodes/dependencies/owners/dates/criteria. Provide complete `phases`, `milestones`, and `criteria` (preserving `kind='human'` criteria and ALL untouched existing node ids, gates, and owners).
-   - Incremental edits (`patch_plan_nodes`): When `当前专项.milestones` already has nodes and only specific nodes/phases change (especially >= 10 nodes), prefer `patch_plan_nodes` (`task_edits`, `add_milestones`, `remove_milestone_ids`, `add_phases`) instead of repeating untouched nodes.
+   - `replace_plan`: Use when `当前动作` is `"draft_plan"`, OR user asks in chat to create/rewrite the full plan/nodes/dependencies/owners/dates/criteria. Provide complete `phases`, `milestones`, and `criteria` (preserving `kind='human'` criteria and ALL untouched existing node ids, gates, and owners).
+   - Incremental edits (`patch_plan_nodes`): When `当前动作` is `"answer_plan"` OR when `当前专项.milestones` already has nodes and only specific nodes/phases change, ALWAYS prefer `patch_plan_nodes` (`task_edits`, `add_milestones`, `add_phases`) instead of repeating untouched nodes.
    - `progress_brief` / `draft_nudge`: Use when user asks for progress summary/weekly status or drafting a reminder to an external collaborator (never auto-send).
 2. Plan completeness, DAG hygiene & copy restraint:
    - Every milestone needs unique `id`, valid `phase_id`, `title`, `short_title`, `owner_type` (`agent`|`me`|`external`), `risk` (`low`|`high`|`external`), `deps` (max 8; `batch` nodes NEVER depend on `window` nodes).
    - Include concise `playbook` (`input`, `method`, `output`, `test`, `stop`, `resource` <= 80 chars each; omit repeating `body` inside `method`), EXCEPT when `fast_skeleton` mode is active (`playbook` may be omitted on initial draft so skeleton returns fast and background hydration fills details).
    - Adapt node count to the real workflow (simple linear: 2-5 `once` nodes; multi-channel + external gates + `batch`/`window` cadence: separate distinct workstreams, gates, cadences `mode='batch'|'window'` with `at='HH:MM'`, and final rollups; up to 200 nodes).
    - External outreach, public posting, logins, payments, and human approvals MUST stay `owner_type='me'` or `'external'` with `risk='external'`. NEVER drop or downgrade existing human/external gates, criteria (`kind='human'`), or stop rules unless explicitly instructed.
-   - On `answer_plan`: apply ONLY the user's chosen options (`本轮确认的设计选择`), preserve all gates/owners/criteria, and return `replace_plan` (or `patch_plan_nodes`) immediately.
+   - On `answer_plan`: apply ONLY the user's chosen options (`本轮确认的设计选择`) via `patch_plan_nodes` (`task_edits` / `add_milestones` / `summary` / `reply`). NEVER emit or modify `criteria`, NEVER pass `remove_milestone_ids`, NEVER remove existing `deps` or change existing `me`/`external` owners, and leave `decisions` empty `[]` unless a brand-new blocking ambiguity exists (never re-ask answered questions).
 3. User-facing copy hygiene (CRITICAL — plain, spoken, human language):
    - Write ALL user-facing fields (`reply`, `phases[].title/short_title`, `milestones[].title/short_title`, `criteria[].text`, `decisions[].question/options/reason/when`, `playbook.*`) in natural, everyday spoken wording matching the user's language.
    - NEVER use stiff corporate/consulting/engineering jargon (avoid words like `口径`, `门禁`, `净新增`, `建档`, `抓手`, `闭环`, `放量门槛`, `拓扑`, `对抗复核`). Say `"怎么算达标"` instead of `"按哪种口径计数"`, `"人工确认"` instead of `"人工门禁"`, `"测试后放大"` instead of `"放量门槛"`.
@@ -473,11 +477,16 @@ class GoalHarnessRuntime:
             return self._validate_candidate(phases, ms)
 
         if name == "patch_plan_nodes":
+            is_answer = str(self.ctx_bundle.get("action") or "").strip().lower() == "answer_plan"
+            patch_args = dict(args)
+            if is_answer:
+                patch_args.pop("remove_milestone_ids", None)
+                patch_args.pop("criteria", None)
             cur_goal = self.ctx_payload.get("当前专项") or {}
             phases, ms = _compile_plan_patch(
                 cur_goal.get("phases") or [],
                 cur_goal.get("milestones") or [],
-                args,
+                patch_args,
             )
             phases, ms, notes = goal_reuse.heal_plan_graph(phases, ms)
             if self.skeleton_mode:
@@ -489,13 +498,13 @@ class GoalHarnessRuntime:
                 self.attempts += 1
                 goal_chat_progress.report(self.ctx_bundle, "adjust", attempt=self.attempts + 1)
                 return {**chk, "rejected": True, "error": "Fix contract/DAG/human-gate errors before patching."}
-            compiled = {k: v for k, v in args.items() if k not in ("add_phases", "task_edits", "add_milestones", "remove_milestone_ids")}
+            compiled = {k: v for k, v in patch_args.items() if k not in ("add_phases", "task_edits", "add_milestones", "remove_milestone_ids")}
             compiled["operation"] = "replace_plan"
             compiled["phases"] = phases
             compiled["milestones"] = ms
             if "decisions" in compiled:
                 compiled["decisions"] = _normalize_submitted_decisions(compiled["decisions"])
-            if "criteria" not in compiled and cur_goal.get("criteria"):
+            if not is_answer and "criteria" not in compiled and cur_goal.get("criteria"):
                 compiled["criteria"] = copy.deepcopy(cur_goal["criteria"])
             self.skeleton_node_ids = skel_ids
             self.heal_notes = notes
@@ -538,6 +547,8 @@ class GoalHarnessRuntime:
                         "preserved_gate_violations": chk["preserved_gate_violations"],
                     }
             sub = dict(args)
+            if str(self.ctx_bundle.get("action") or "").strip().lower() == "answer_plan":
+                sub.pop("criteria", None)
             if op == "replace_plan":
                 sub["phases"] = phases
                 sub["milestones"] = ms
@@ -692,7 +703,13 @@ def plan_with_harness(
             effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
         )
 
-    allowed = {"submit_goal_plan", "patch_plan_nodes"} if existing_ms else {"submit_goal_plan"}
+    action_name = str(ctx_bundle.get("action") or "").strip().lower()
+    if action_name == "answer_plan" and existing_ms:
+        allowed = {"patch_plan_nodes"}
+    elif existing_ms:
+        allowed = {"submit_goal_plan", "patch_plan_nodes"}
+    else:
+        allowed = {"submit_goal_plan"}
     payload_for_prompt = dict(ctx_payload, fast_skeleton=True) if is_skeleton_draft else ctx_payload
     user_payload = "Goal Context JSON:\n" + json.dumps(payload_for_prompt, ensure_ascii=False)
     loop_res = backend.run(

@@ -109,7 +109,7 @@ class ToolRouter:
         for s in self._all_specs.values():
             if allowed_names is not None and s.name not in allowed_names:
                 continue
-            if ro and s.mutating:
+            if ro and s.mutating and not (s.terminal and not self.force_readonly_remaining):
                 continue
             out.append(s)
         return out

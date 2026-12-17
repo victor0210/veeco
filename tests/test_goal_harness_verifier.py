@@ -561,6 +561,66 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
                 fail_detail = goals_plans.get_goal_detail(db, gid, store_root=store.root)
             self.assertEqual((fail_detail.get("bg_enrichment") or {}).get("status"), "failed")
 
+    def test_answer_plan_forces_patch_and_strips_criteria_and_removals(self) -> None:
+        from workbench import brain_harness, goal_harness
+
+        # 1. Terminal tools stay visible on is_last_step when not policy-blocked
+        router = brain_harness.ToolRouter(goal_harness.GOAL_TOOL_SPECS)
+        vis_last = [s.name for s in router.visible_specs(readonly_only=True)]
+        self.assertIn("patch_plan_nodes", vis_last)
+        self.assertIn("submit_goal_plan", vis_last)
+        router.force_readonly_remaining = True
+        self.assertEqual(router.visible_specs(readonly_only=True), [])
+
+        # 2. answer_plan strips criteria & remove_milestone_ids and routes exclusively to patch_plan_nodes
+        existing = {
+            "phases": [{"id": "p1", "title": "阶段一", "short_title": "阶段1"}],
+            "milestones": [
+                {
+                    "id": "M1",
+                    "phase_id": "p1",
+                    "title": "定标准",
+                    "short_title": "定标准",
+                    "owner_type": "me",
+                    "risk": "low",
+                    "deps": [],
+                    "playbook": {"input": "i", "method": "m", "output": "o", "test": "t", "stop": "s", "resource": "r"},
+                }
+            ],
+            "criteria": [{"id": "c1", "text": "旧标准", "definition_basis": "assumed"}],
+        }
+        seen_sys: list[str] = []
+
+        def fake_cli(sys_txt: str, _usr_txt: str, _dl=None) -> str:
+            seen_sys.append(sys_txt)
+            return json.dumps({
+                "tool_calls": [{
+                    "name": "patch_plan_nodes",
+                    "arguments": {
+                        "reply": "已按选择更新。",
+                        "task_edits": [{"id": "M1", "title": "定标准（实际发出 10 万次）"}],
+                        "remove_milestone_ids": ["M1"],
+                        "criteria": [{"id": "c1", "text": "试图改写标准", "definition_basis": "given"}],
+                        "decisions": [],
+                    },
+                }],
+                "final_answer": "",
+            })
+
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+            out = goal_harness.plan_with_harness(
+                {"action": "answer_plan", "goal_detail": {"id": "g1", "canvas": True, "status": "planning"}},
+                {"当前专项": existing},
+                prov=None,
+                text_invoke=fake_cli,
+            )
+        self.assertIsNotNone(out)
+        self.assertNotIn("submit_goal_plan", seen_sys[0].split("=== TOOL TRANSPORT MODE")[1])
+        self.assertIn("patch_plan_nodes", seen_sys[0].split("=== TOOL TRANSPORT MODE")[1])
+        self.assertNotIn("criteria", out)
+        self.assertEqual(len(out["milestones"]), 1)
+        self.assertEqual(out["milestones"][0]["title"], "定标准（实际发出 10 万次）")
+
 
 if __name__ == "__main__":
     unittest.main()
