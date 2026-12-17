@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS goal_identity_index(
 """
 
 MAX_CONCURRENT_RUNS = 5
-MAX_RUNS_PER_GOAL = 2000
+MAX_RUNS_PER_GOAL = 5000
 MAX_IDENTITY_ROWS = 1_000_000
 
 
@@ -345,11 +345,11 @@ def aggregate_node_status(node: dict, latest_runs_list: list[dict], *, closed: b
     return "running"
 
 
-def _check_caps(db, gid: str, node_id: str) -> None:
+def _check_caps(db, gid: str, node_id: str, *, cached_latest: tuple[dict, dict] | None = None) -> None:
     total = db.execute("SELECT COUNT(*) FROM goal_node_runs WHERE goal=?", (gid,)).fetchone()[0]
     if int(total or 0) >= MAX_RUNS_PER_GOAL:
         raise Problem(f"单专项运行批次已达 {MAX_RUNS_PER_GOAL} 条上限，请先归档后再拆分新专项", 409)
-    latest_by_node, _ = latest_runs(db, gid)
+    latest_by_node, _ = cached_latest if cached_latest is not None else latest_runs(db, gid)
     active = sum(1 for r in latest_by_node.get(node_id, []) if r["status"] in ("pending", "running"))
     if active >= MAX_CONCURRENT_RUNS:
         raise Problem(f"同一节点最多并发 {MAX_CONCURRENT_RUNS} 个活跃批次，请等待前序批次完成", 409)
@@ -375,9 +375,11 @@ def create_batch_run(
     amount: int | None = None,
     status: str = "pending",
     reason: str = "",
+    cached_latest: tuple[dict, dict] | None = None,
 ) -> dict:
-    _check_caps(db, gid, node_id)
-    _, by_key = latest_runs(db, gid)
+    cur_latest = cached_latest if cached_latest is not None else latest_runs(db, gid)
+    _check_caps(db, gid, node_id, cached_latest=cur_latest)
+    _, by_key = cur_latest
     if not run_key:
         existing_b = [
             int(rk[1:]) for (nid, rk) in by_key
@@ -405,11 +407,20 @@ def create_batch_run(
     )
 
 
-def create_window_run(db, gid: str, line: str, node_id: str, run_key: str, *, label: str = "") -> dict | None:
+def create_window_run(
+    db,
+    gid: str,
+    line: str,
+    node_id: str,
+    run_key: str,
+    *,
+    label: str = "",
+    cached_latest: tuple[dict, dict] | None = None,
+) -> dict | None:
     total = db.execute("SELECT COUNT(*) FROM goal_node_runs WHERE goal=?", (gid,)).fetchone()[0]
     if int(total or 0) >= MAX_RUNS_PER_GOAL:
         return None
-    _, by_key = latest_runs(db, gid)
+    _, by_key = cached_latest if cached_latest is not None else latest_runs(db, gid)
     prev = by_key.get((node_id, run_key))
     if prev and prev["status"] != "stale":
         return None
@@ -527,6 +538,7 @@ def tick_windows(db, stamp: int | None = None) -> int:
         nodes_by_id = {m["id"]: m for m in milestones if isinstance(m, dict) and m.get("id")}
         act_row = db.execute("SELECT value FROM meta WHERE key=?", (f"goal_activated:{gid}",)).fetchone()
         activated_ts = int(act_row[0]) if act_row and str(act_row[0]).isdigit() else int(row["created"] or 0)
+        cached_latest = latest_runs(db, gid)
         for m in milestones:
             if not m.get("enabled", True) or goal_canvas.node_cadence_mode(m) != "window" or m.get("status") == "done":
                 continue
@@ -548,22 +560,28 @@ def tick_windows(db, stamp: int | None = None) -> int:
             sp_name = "sp_win_" + re.sub(r"[^a-zA-Z0-9_]", "_", f"{gid[:8]}_{nid[:8]}")
             db.execute(f"SAVEPOINT {sp_name}")
             try:
-                latest_by_node, _ = latest_runs(db, gid)
+                latest_by_node, _ = cached_latest
                 node_runs = latest_by_node.get(nid, [])
                 has_active = any(r["status"] in ("pending", "running", "blocked") for r in node_runs)
                 if not has_active:
                     if all_deps_closed:
                         final_key = f"{day_key}#final"
                         if not any(r["run_key"].endswith("#final") and r["status"] != "stale" for r in node_runs):
-                            created = create_window_run(db, gid, row["line"], nid, final_key)
+                            created = create_window_run(
+                                db, gid, row["line"], nid, final_key, cached_latest=cached_latest
+                            )
                             if created:
                                 triggered += 1
                                 gp._activate_created_run(db, gid, m, created)
+                                cached_latest = latest_runs(db, gid)
                     elif ts >= today_at_ts and today_at_ts >= activated_ts:
-                        created = create_window_run(db, gid, row["line"], nid, day_key)
+                        created = create_window_run(
+                            db, gid, row["line"], nid, day_key, cached_latest=cached_latest
+                        )
                         if created:
                             triggered += 1
                             gp._activate_created_run(db, gid, m, created)
+                            cached_latest = latest_runs(db, gid)
                 db.execute(f"RELEASE SAVEPOINT {sp_name}")
             except Exception:
                 db.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")

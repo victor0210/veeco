@@ -7,36 +7,72 @@ and the outbound delegation completion race).
 """
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 from typing import Any
 
 
-def compute_ancestors(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Compute cycle-safe transitive upstream ancestor sets keyed by node id."""
+def detect_cycles(milestones: list[dict[str, Any]]) -> list[str]:
+    """Return sorted node IDs that participate in any dependency cycle (including self-loops)."""
     by_id = {m["id"]: m for m in milestones if isinstance(m, dict) and m.get("id")}
-    ancestors: dict[str, set[str]] = {}
+    state: dict[str, int] = {}
+    cycle_nodes: set[str] = set()
+    stack: list[str] = []
 
-    def _visit(nid: str, trail: set[str]) -> set[str]:
-        if nid in ancestors:
-            return ancestors[nid]
-        if nid in trail:
-            return set()
-        node = by_id.get(nid)
-        if not node:
-            ancestors[nid] = set()
-            return ancestors[nid]
-        next_trail = trail | {nid}
-        acc: set[str] = set()
-        for dep in node.get("deps") or []:
-            if dep in by_id and dep not in next_trail:
-                acc.add(dep)
-                acc.update(_visit(dep, next_trail))
-        ancestors[nid] = acc
-        return acc
+    def _dfs(nid: str) -> None:
+        st = state.get(nid, 0)
+        if st == 2:
+            return
+        if st == 1:
+            if nid in stack:
+                cycle_nodes.update(stack[stack.index(nid) :])
+            else:
+                cycle_nodes.add(nid)
+            return
+        state[nid] = 1
+        stack.append(nid)
+        for dep in by_id.get(nid, {}).get("deps") or []:
+            if dep in by_id:
+                _dfs(dep)
+        stack.pop()
+        state[nid] = 2
 
     for nid in by_id:
-        _visit(nid, set())
+        if state.get(nid, 0) == 0:
+            _dfs(nid)
+    return sorted(cycle_nodes)
+
+
+def collect_superseded_task_ids(milestones: list[dict[str, Any]]) -> set[str]:
+    """Return all task IDs superseded across milestone epochs."""
+    out: set[str] = set()
+    for m in milestones or ():
+        if not isinstance(m, dict):
+            continue
+        for tid in m.get("superseded_task_ids") or ():
+            clean = str(tid or "").strip()
+            if clean:
+                out.add(clean)
+    return out
+
+
+def compute_ancestors(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Compute exact transitive upstream dependency sets keyed by node id (includes self on cycles)."""
+    by_id = {m["id"]: m for m in milestones if isinstance(m, dict) and m.get("id")}
+    ancestors: dict[str, set[str]] = {}
+    for nid in by_id:
+        acc: set[str] = set()
+        q = deque(d for d in (by_id[nid].get("deps") or []) if d in by_id)
+        while q:
+            dep = q.popleft()
+            if dep in acc:
+                continue
+            acc.add(dep)
+            for up in by_id[dep].get("deps") or []:
+                if up in by_id and up not in acc:
+                    q.append(up)
+        ancestors[nid] = acc
     return ancestors
 
 
@@ -173,6 +209,7 @@ def invalidate_downstream(
     reason: str = "",
     approvals: list[dict[str, Any]] | None = None,
     stamp: int = 0,
+    stale_active_windows: bool = True,
 ) -> dict[str, Any]:
     """Cascade invalidation downstream from `source_node_id` across batch, window, and once nodes."""
     from . import goal_canvas, goal_runs
@@ -186,15 +223,20 @@ def invalidate_downstream(
     reset_once: list[dict[str, Any]] = []
     staled_windows: list[str] = []
 
-    queue = [source_node_id]
+    children_by_src: dict[str, list[dict[str, Any]]] = {}
+    for m in milestones:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        for dep in m.get("deps") or []:
+            children_by_src.setdefault(str(dep), []).append(m)
+
+    queue: deque[str] = deque([source_node_id])
     seen = {source_node_id}
     while queue:
-        src = queue.pop(0)
-        for m in milestones:
-            if not isinstance(m, dict):
-                continue
+        src = queue.popleft()
+        for m in children_by_src.get(src, ()):
             mid = str(m.get("id") or "")
-            if not mid or mid in seen or src not in (m.get("deps") or []):
+            if not mid or mid in seen:
                 continue
             seen.add(mid)
             mode = goal_canvas.node_cadence_mode(m)
@@ -219,7 +261,8 @@ def invalidate_downstream(
                 for wr in latest_by_node.get(mid, []):
                     is_final = str(wr.get("run_key") or "").endswith("#final")
                     is_active = wr.get("status") in ("pending", "running", "blocked")
-                    if (is_final or is_active) and wr.get("status") != "stale":
+                    should_stale = is_final or (stale_active_windows and is_active)
+                    if should_stale and wr.get("status") != "stale":
                         db.execute(
                             "UPDATE goal_node_runs SET status='stale',reason=?,updated=? WHERE goal=? AND node=? AND run_key=? AND attempt=?",
                             (f"上游重做：{clean_reason}"[:240], ts, gid, mid, wr["run_key"], wr["attempt"]),
@@ -246,6 +289,7 @@ def invalidate_downstream(
                                 ap["status"] = "dismissed"
                                 ap["updated"] = ts
                 elif nst in ("done", "review"):
+                    queue.append(mid)
                     rework_once.append(m)
 
     if approvals is not None and run_key:

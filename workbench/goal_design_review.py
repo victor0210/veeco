@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from . import goal_chat_progress as live
 from . import goal_journey as journey
-from . import goal_verifier
+from . import goal_reuse, goal_verifier
 from .store import pack
 
 # One ordinary planner response includes a first pass. Only a failed/incomplete pass
@@ -344,31 +344,104 @@ def run(ctx, plan, initial, invoke):
     pending = {}
     result = {"state": "unchecked", "passes": 0, "count": len(nodes)}
     verifier_rep = ctx.get("verifier_result")
+    confirmed_findings: list[dict] = []
     if isinstance(verifier_rep, dict):
         result["verifier_status"] = str(verifier_rep.get("status") or "complete")
         if verifier_rep.get("missing_dimensions"):
             result["missing_dimensions"] = list(verifier_rep["missing_dimensions"])
         if verifier_rep.get("findings"):
             result["verifier_findings"] = list(verifier_rep["findings"])
+            confirmed_findings = [
+                f for f in result["verifier_findings"]
+                if isinstance(f, dict) and str(f.get("verdict") or "").lower() == "confirmed"
+            ]
+        result["confirmed_count"] = len(confirmed_findings)
     else:
         det_info = goal_verifier.deterministic_structure_issues(list(all_nodes.values()))
         result["verifier_status"] = "complete"
-        if det_info.get("orphan_synthesis_roots"):
-            result["orphan_synthesis_roots"] = det_info["orphan_synthesis_roots"]
     if pulled:
         result["pulled_upstreams"] = [all_nodes[k]["title"] for k in pulled]
     if upstream_overflow:
         result["upstream_unchecked"] = upstream_overflow
     if kept or pulled:
         result.update(reused=len(kept), reviewed=list(nodes))
-    if not nodes and kept and not result.get("missing_dimensions"):
+    if not nodes and kept and not result.get("missing_dimensions") and not confirmed_findings:
         result.update(state="simulated", feasibility=evidence_kept, corrected=[])
         _layered_report(result, all_nodes, evidence=evidence_kept, rehearsal_status="ok")
         return Review(baseline, {}, result, _checkpoint(signatures, evidence_kept,
                       {k: v["output"] for k, v in kept.items()}, all_nodes))
+    questions = []
+    if isinstance(verifier_rep, dict) and initial is None and not ctx.get("force_legacy_sim"):
+        tasks = list(nodes.values())
+        det_cycles = goal_reuse.detect_cycles(list(all_nodes.values()))
+        missing = journey.design_gaps(plan | {"milestones": tasks})
+        incomplete = {
+            key for key, fields in (missing.get("playbook") or {}).items()
+            if set(fields) & {"input", "method", "output", "test", "resource"}
+        }
+        unsafe_ext = [
+            key for key, m in nodes.items()
+            if str(m.get("risk") or "") == "external" and str(m.get("owner_type") or "agent") == "agent"
+        ]
+        if result.get("missing_dimensions") or result.get("verifier_status") != "complete":
+            miss_txt = ", ".join(str(x) for x in (result.get("missing_dimensions") or ["verifier"]))
+            advice = (
+                f"Partial review only (missing checks: {miss_txt}). Re-run before finalizing."
+                if ctx.get("locale") == "en"
+                else f"设计复核未完整完成（缺失维度：{miss_txt}），暂不能认定为可免检通过。"
+            )
+            result.update(state="unchecked", advice=advice)
+            _layered_report(result, all_nodes, evidence=evidence_kept, rehearsal_status="incomplete")
+            return Review(baseline, {}, result, _safe_checkpoint(kept, review_base), questions)
+        if confirmed_findings or det_cycles or unsafe_ext or incomplete:
+            first_f = confirmed_findings[0] if confirmed_findings else {}
+            bad_id = str(first_f.get("node_id") or (det_cycles[0] if det_cycles else "") or (unsafe_ext[0] if unsafe_ext else "") or next(iter(incomplete), "")).strip()
+            advice = str(first_f.get("reason") or "").strip() or (
+                "Plan has unverified or unsafe steps that need revision before launch."
+                if ctx.get("locale") == "en"
+                else "方案存在待修订的结构、安全门禁或可执行性问题，请确认后再启动。"
+            )
+            struct_cycle = [{"task": cid, "title": all_nodes.get(cid, {}).get("title", cid), "cycle": [cid]} for cid in det_cycles]
+            result.update(state="review", affected=all_nodes.get(bad_id, {}).get("title", bad_id), advice=advice)
+            _layered_report(
+                result,
+                all_nodes,
+                structure={"status": ("error" if det_cycles else "warn"), "missing": [], "extra": [], "cycle": struct_cycle},
+                evidence=evidence_kept,
+                rehearsal_status="issue",
+            )
+            return Review(baseline, {}, result, _safe_checkpoint(kept, review_base), questions)
+        if not criteria or missing.get("verifier") or missing.get("anti_proxy"):
+            result["missing_evidence"] = True
+            result.update(
+                state="unchecked",
+                advice=("Missing verifiable acceptance criteria or anti-proxy checks." if ctx.get("locale") == "en" else "缺少可核验的目标验收标准或防刷指标规则。"),
+            )
+            _layered_report(result, all_nodes, evidence=evidence_kept, rehearsal_status="incomplete")
+            return Review(baseline, {}, result, _safe_checkpoint(kept, review_base), questions)
+        # Verifier complete with zero confirmed findings and zero structural/playbook gaps -> promote cleanly with 0 extra LLM calls!
+        synth_evidence = dict(evidence_kept)
+        synth_outputs = {k: v["output"] for k, v in kept.items()}
+        for k, m in nodes.items():
+            pb = m.get("playbook") or {}
+            synth_evidence[k] = {
+                "basis": "derived",
+                "path": str(pb.get("resource") or pb.get("method") or m.get("title") or k)[:200],
+                "probe": str(pb.get("test") or m.get("criteria") or "按验收标准核验")[:200],
+            }
+            synth_outputs[k] = str(pb.get("output") or m.get("title") or k)[:240]
+        final = _signatures(detail, plan, all_nodes, notes)
+        result.update(
+            state="simulated",
+            feasibility=synth_evidence,
+            corrected=[],
+            passes=1,
+            advice=("独立多视角与对抗复核已通过，各节点具备可执行依据。" if ctx.get("locale") != "en" else "Multi-angle adversarial verification passed cleanly."),
+        )
+        _layered_report(result, all_nodes, evidence=synth_evidence, rehearsal_status="ok")
+        return Review(baseline, {}, result, _checkpoint(final, synth_evidence, synth_outputs, all_nodes), questions)
     if nodes:
         live.report(ctx, "review", count=len(nodes), reused=len(kept))
-    questions = []
     first_issue = ""
     case = ""
     unresolved = set()
@@ -479,7 +552,8 @@ def run(ctx, plan, initial, invoke):
                 result["missing_evidence"] = True
         if (len(evidence) == len(nodes) and not blocked and status == "simulated"
                 and not any(step.get("repair") for step in raw["steps"])
-                and not result.get("missing_dimensions")):
+                and not result.get("missing_dimensions")
+                and not confirmed_findings):
             result.update(state="simulated", example=case, observed=observed, feasibility=evidence,
                           advice=parsed["advice"], corrected=[nodes[k]["title"] for k in pending])
             if pending:

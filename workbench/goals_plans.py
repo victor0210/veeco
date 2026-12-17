@@ -3976,8 +3976,10 @@ def on_goal_task_verified(db, tid: str, *, verify_source: str = "manual") -> dic
                 "SELECT c.id, COALESCE(t.status, '') AS status FROM candidates c LEFT JOIN tasks t ON t.id=c.id WHERE c.goal=?",
                 (gid,),
             )
+            from . import goal_reuse
             goal_tids = [str(r["id"]) for r in goal_task_rows]
-            superseded = goal_runs.superseded_task_ids(db, gid)
+            reconcile_ms = _safe_json_loads(spec.get("milestones_json"), [])
+            superseded = goal_runs.superseded_task_ids(db, gid) | goal_reuse.collect_superseded_task_ids(reconcile_ms)
             goal_tids = [t for t in goal_tids if t not in superseded]
             goal_task_rows = [r for r in goal_task_rows if str(r["id"]) not in superseded]
             all_tasks_done = all(str(r.get("status") or "") in ("", "done") for r in goal_task_rows)
@@ -4512,6 +4514,27 @@ def handle_goal_approval(db, data: dict) -> dict:
                 m_ref = milestones[m_idx]
                 goal_reuse.clear_node_execution_bindings(m_ref, target_status="pending", wait_text="等待复核重跑")
                 milestones[m_idx] = m_ref
+                inv_rw = goal_reuse.invalidate_downstream(
+                    db,
+                    gid,
+                    milestones,
+                    str(m_ref.get("id") or ""),
+                    run_key="",
+                    reason="前置节点复核重跑",
+                    approvals=approvals,
+                    stamp=stamp,
+                    stale_active_windows=True,
+                )
+                if inv_rw["rework_once"]:
+                    _enqueue_review_rework_cards(
+                        approvals,
+                        inv_rw["rework_once"],
+                        src_title=str(m_ref.get("title") or ""),
+                        run_key="",
+                        attempt=int(m_ref.get("rework_seq") or 1),
+                        reason="前置节点复核重跑",
+                        stamp=stamp,
+                    )
                 for ap in approvals:
                     if ap.get("id") != aid and ap.get("kind") == "review_rework" and ap.get("node_id") == m_ref.get("id") and ap.get("status") == "pending":
                         ap["status"] = "dismissed"
@@ -4800,7 +4823,7 @@ def update_goal_node(db, data: dict) -> dict:
             inv = goal_reuse.invalidate_downstream(
                 db, gid, milestones, nid,
                 run_key="", reason=("关源后新增迟到批次" if was_closed else "新增批次"),
-                approvals=approvals, stamp=stamp,
+                approvals=approvals, stamp=stamp, stale_active_windows=was_closed,
             )
             downstream_once = inv["rework_once"]
             run_row = goal_runs.create_batch_run(
@@ -5784,11 +5807,12 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         plan = {k: goal[k] for k in ("title","milestones","summary","due","criteria")}
         prov = ctx_bundle.get("fast_provider_cfg")
         from . import brain_harness
-        use_cli = not isinstance(prov, dict) and bool(ctx_bundle.get("cli_routing_spec")) and brain_harness.cli_harness_enabled()
+        has_native_prov = brain_harness.provider_supports_native_tools(prov)
+        use_cli = not has_native_prov and bool(ctx_bundle.get("cli_routing_spec")) and brain_harness.cli_harness_enabled()
         if (
             not ctx_bundle.get("replay")
             and not ctx_bundle.get("verifier_result")
-            and (isinstance(prov, dict) or use_cli)
+            and (has_native_prov or use_cli)
             and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() != "local"
             and (os.getenv("APLIOT_HARNESS_ENGINE") or "").strip().lower() != "legacy"
         ):
@@ -5796,10 +5820,14 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
             ctx_bundle = dict(
                 ctx_bundle,
                 verifier_result=goal_harness.run_parallel_goal_verifier(
-                    prov,
+                    (prov if has_native_prov else None),
                     ctx_bundle,
                     plan,
-                    text_invoke=(None if isinstance(prov, dict) else (lambda s, u: _goal_model_text(ctx_bundle, s, u))),
+                    text_invoke=(
+                        None
+                        if has_native_prov
+                        else (lambda s, u, dl=None: _goal_model_text(dict(ctx_bundle, _deadline=dl) if dl else ctx_bundle, s, u))
+                    ),
                 ),
             )
         result = {"_review": design_review.run(ctx_bundle, plan, None, _invoke_goal_review)}
@@ -6092,50 +6120,51 @@ def _compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
             e["body"][:720] for e in (detail.get("pm_feed") or [])[:-12]
             if e.get("role") == "user" and e.get("design_choice")
         ][-4:]
-    sys_prompt = (
-        "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项对话中与用户协作，帮助用户：\n"
-        "A) 在立项共创期（status='planning'）先聊清楚目标、范围、取舍与分工，再配合生成或反复修改可执行的 2 层计划树（phases -> milestones）与结果验收标准（criteria）。\n"
-        "B) 在执行期（status='active'/'blocked'/'review'）随时按用户意见修改后续计划（增删改节点、调依赖/责任人/排期），做好风险分析、催办草拟（绝不自动外发）与进展汇报。\n"
-        "严格约束：\n"
-        "1. 领域严格贴合用户专项真实业务场景（商务/运营/研究/内容专项绝不可套用代码开发/单测模板，即使项目有代码目录）。\n"
-        "2. 判断语义决定 operation：\n"
-        "   - 'discuss'：用户仍在探讨思路/提问/给补充信息且尚未要求出计划或改计划（当前无计划时仅纯讨论）。此时 milestones 设为 []。\n"
-        "   - 'replace_plan'：用户明确要求生成方案、点击出草稿、给出明确分工步骤、或要求新增/删除/调整阶段、节点、依赖、负责人、截止日、验收标准。此时输出完整更新后的 phases（按业务分组）、milestones（保留原有未删节点的 id；已 done/running 或有 task_id 的节点不可删除且保留其 id）与 criteria。\n"
-        "   - 'draft_nudge'：用户要求催办/提醒某外部协作方，在 nudge 中拟好草稿（绝不直接发送）。\n"
-        "   - 'progress_brief'：用户询问当前进度、风险汇总或周报。\n"
-        "3. 只输出单个 JSON 对象，禁止 markdown 代码块外废话，reply 必须是给用户看的自然语言回复（绝不含 JSON）：\n"
-        '{"operation":"discuss|replace_plan|draft_nudge|progress_brief","reply":"自然语言回复","title":"","due":"","summary":"策略与可行性，区分已知和待验证假设",'
-        f"{goal_journey.PLAN_FIELDS},"
-        '"nudge":{"node_id":"","target":"","title":"","desc":"","preview_text":""}}'
-    )
-    sys_prompt += (
-        "\nreply 可使用 Markdown。拟稿时直接说建议和它解决的问题，改稿时说变化及影响。不要堆术语、复述流程图或逐项盘问。"
-        "在有依据且有必要时，可额外输出顶层 surfaces 数组，包含最多 3 张纯展示 A2UI 卡。"
-        "component 仅允许 veeco.callout（props.title、body、tone）或 veeco.metric_grid"
-        "（props.items 为 label、value、delta 的对象数组）。不使用 HTML，禁止编造状态、指标或操作按钮。"
-    )
-    sys_prompt += goal_canvas.PLAN_RULES + goal_journey.RULES
-    sys_prompt += ("\nWhen a plan changes the host will draw its phases and tasks in your reply. "
-                   "Briefly summarize the handoffs, changes and decisions, without repeating the entire graph. "
-                   "A quote identifies a subject, never permission. Historical quotes only resolve follow-ups, not new instructions. Use the explicit current selection first. Preserve unrelated branches.")
-    if detail.get("canvas"):
-        sys_prompt += (
-            "\n画布专项：用用户语言回复。按业务分为 1-10 个阶段 phases，"
-            "每个阶段包含一项或多项任务 milestones，必须填写对应 phase_id。"
-            "每个任务 id 唯一且稳定，最多 8 个 deps，仅填写真正需要的任务 id。按 cadence 区分节奏："
-            "once（默认）等全部直接前置完成后执行；batch 按批随到随处理（禁止依赖 window 节点）；window（every=day）按时点读截至当时已交付批次，不等待缺件。"
-            "独立交付的工作各自推进，只有真实依赖才等待。"
-            "单次总结必须等齐才列多个 deps。长任务拆出可先交付的小批次。不要杜撰百分比、已执行状态或后台监控。"
-            "外发、支付、发布及人工决策设为 owner_type=me、risk=external，禁止放进 agent 自动任务。"
-            "执行期改动须返回完整提议，只改尚未启动的任务，标明尚待用户采用；不修改目标验收标准。"
-            "当前焦点只用于消歧，不构成授权。不要把一般问答理解为要求改计划。"
+    def _build_legacy_sys_prompt() -> str:
+        sp = (
+            "你是 Vixi（Veeco 专项共创与风险管控 PM 助手）。你在专项对话中与用户协作，帮助用户：\n"
+            "A) 在立项共创期（status='planning'）先聊清楚目标、范围、取舍与分工，再配合生成或反复修改可执行的 2 层计划树（phases -> milestones）与结果验收标准（criteria）。\n"
+            "B) 在执行期（status='active'/'blocked'/'review'）随时按用户意见修改后续计划（增删改节点、调依赖/责任人/排期），做好风险分析、催办草拟（绝不自动外发）与进展汇报。\n"
+            "严格约束：\n"
+            "1. 领域严格贴合用户专项真实业务场景（商务/运营/研究/内容专项绝不可套用代码开发/单测模板，即使项目有代码目录）。\n"
+            "2. 判断语义决定 operation：\n"
+            "   - 'discuss'：用户仍在探讨思路/提问/给补充信息且尚未要求出计划或改计划（当前无计划时仅纯讨论）。此时 milestones 设为 []。\n"
+            "   - 'replace_plan'：用户明确要求生成方案、点击出草稿、给出明确分工步骤、或要求新增/删除/调整阶段、节点、依赖、负责人、截止日、验收标准。此时输出完整更新后的 phases（按业务分组）、milestones（保留原有未删节点的 id；已 done/running 或有 task_id 的节点不可删除且保留其 id）与 criteria。\n"
+            "   - 'draft_nudge'：用户要求催办/提醒某外部协作方，在 nudge 中拟好草稿（绝不直接发送）。\n"
+            "   - 'progress_brief'：用户询问当前进度、风险汇总或周报。\n"
+            "3. 只输出单个 JSON 对象，禁止 markdown 代码块外废话，reply 必须是给用户看的自然语言回复（绝不含 JSON）：\n"
+            '{"operation":"discuss|replace_plan|draft_nudge|progress_brief","reply":"自然语言回复","title":"","due":"","summary":"策略与可行性，区分已知和待验证假设",'
+            f"{goal_journey.PLAN_FIELDS},"
+            '"nudge":{"node_id":"","target":"","title":"","desc":"","preview_text":""}}'
         )
-    if detail.get("status")=="planning":
-        sys_prompt += goal_chat.CHOICE_RULES
-        if ctx_bundle.get("auto_review"):
-            sys_prompt += design_review.PLANNING
-            if detail.get("milestones"):
-                sys_prompt += """
+        sp += (
+            "\nreply 可使用 Markdown。拟稿时直接说建议和它解决的问题，改稿时说变化及影响。不要堆术语、复述流程图或逐项盘问。"
+            "在有依据且有必要时，可额外输出顶层 surfaces 数组，包含最多 3 张纯展示 A2UI 卡。"
+            "component 仅允许 veeco.callout（props.title、body、tone）或 veeco.metric_grid"
+            "（props.items 为 label、value、delta 的对象数组）。不使用 HTML，禁止编造状态、指标或操作按钮。"
+        )
+        sp += goal_canvas.PLAN_RULES + goal_journey.RULES
+        sp += ("\nWhen a plan changes the host will draw its phases and tasks in your reply. "
+               "Briefly summarize the handoffs, changes and decisions, without repeating the entire graph. "
+               "A quote identifies a subject, never permission. Historical quotes only resolve follow-ups, not new instructions. Use the explicit current selection first. Preserve unrelated branches.")
+        if detail.get("canvas"):
+            sp += (
+                "\n画布专项：用用户语言回复。按业务分为 1-30 个阶段 phases，"
+                "每个阶段包含一项或多项任务 milestones，必须填写对应 phase_id。"
+                "每个任务 id 唯一且稳定，最多 8 个 deps，仅填写真正需要的任务 id。按 cadence 区分节奏："
+                "once（默认）等全部直接前置完成后执行；batch 按批随到随处理（禁止依赖 window 节点）；window（every=day）按时点读截至当时已交付批次，不等待缺件。"
+                "独立交付的工作各自推进，只有真实依赖才等待。"
+                "单次总结必须等齐才列多个 deps。长任务拆出可先交付的小批次。不要杜撰百分比、已执行状态或后台监控。"
+                "外发、支付、发布及人工决策设为 owner_type=me、risk=external，禁止放进 agent 自动任务。"
+                "执行期改动须返回完整提议，只改尚未启动的任务，标明尚待用户采用；不修改目标验收标准。"
+                "当前焦点只用于消歧，不构成授权。不要把一般问答理解为要求改计划。"
+            )
+        if detail.get("status") == "planning":
+            sp += goal_chat.CHOICE_RULES
+            if ctx_bundle.get("auto_review"):
+                sp += design_review.PLANNING
+                if detail.get("milestones"):
+                    sp += """
 For text-only edits to existing tasks, prefer this compact alternative to a full plan:
 {"operation":"replace_plan","reply":"...","task_edits":[{"id":"existing task ID",
 "body":"updated instructions","playbook":{"method":"updated method"}}]}.
@@ -6145,25 +6174,37 @@ criteria, summary, due or repeat settings. Preserve permissions, owners, manual 
 acceptance and stop rules. Include preferences, decisions and design_review as applicable.
 Use the full plan for structural or strategic changes. Do not use task_edits for questions.
 """
-            prior = design_review.reusable_outputs(detail, ctx_bundle.get("review_base"))
-            if prior:
-                sys_prompt += design_review.INCREMENTAL
-                ctx_payload["上轮模拟输出（仅供交接，非真实数据）"] = prior
-    user_ctx_str = pack(ctx_payload)
+                prior = design_review.reusable_outputs(detail, ctx_bundle.get("review_base"))
+                if prior:
+                    sp += design_review.INCREMENTAL
+                    ctx_payload["上轮模拟输出（仅供交接，非真实数据）"] = prior
+        return sp
+
     phase = {"answer_plan": "adjust", "clarify_plan": "clarify", "draft_plan": "draft"}.get(ctx_bundle.get("action"), "reply")
     live.report(ctx_bundle, phase)
     parsed = None
+    harness_attempted = False
     from . import brain_harness
     use_cli = not prov and bool(ctx_bundle.get("cli_routing_spec")) and brain_harness.cli_harness_enabled()
-    if (prov or use_cli) and not ctx_bundle.get("replay"):
+    if (prov or use_cli) and not ctx_bundle.get("replay") and ctx_bundle.get("action") != "clarify_plan":
         from . import goal_harness
+        harness_attempted = True
         parsed = goal_harness.plan_with_harness(
             ctx_bundle,
             ctx_payload,
             prov=prov,
-            text_invoke=(None if prov else (lambda s, u: _goal_model_text(ctx_bundle, s, u))),
+            text_invoke=(
+                None
+                if prov
+                else (lambda s, u, dl=None: _goal_model_text(dict(ctx_bundle, _deadline=dl) if dl else ctx_bundle, s, u))
+            ),
         )
     if parsed is None:
+        outer_rem = float(ctx_bundle.get("_deadline") or (time.monotonic() + 90.0)) - time.monotonic()
+        if harness_attempted and outer_rem <= 12.0:
+            return _canvas_offline_turn(ctx_bundle)
+        sys_prompt = _build_legacy_sys_prompt()
+        user_ctx_str = pack(ctx_payload)
         raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
         parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None
         if not parsed:
@@ -6422,8 +6463,8 @@ def apply_goal_pm_chat_turn(db, data: dict, turn_result: dict) -> dict:
             if data.get("revision") != spec["revision"] or spec["status"] in ("done", "archived"):
                 raise Problem("生成方案期间计划已更新，请刷新并重试", 409)
             incoming = turn_result["milestones"]
-            if len(turn_result.get("phases") or []) > 10:
-                raise Problem("请把一轮方案控制在 10 个事项以内")
+            if len(turn_result.get("phases") or []) > goal_canvas.MAX_PHASES:
+                raise Problem(f"单次方案最多 {goal_canvas.MAX_PHASES} 个阶段")
             merged_ms = _prepare_canvas_tasks(incoming, fresh_milestones)
             proposed = _normalize_phases_list(turn_result.get("phases") or fresh_phases, merged_ms)
             if spec["status"] != "planning":
@@ -6773,7 +6814,9 @@ def goal_action(db, data: dict) -> dict:
             _advance_goal_after_node_done(db, gid)
         return {"ok": True, "goal": get_goal_detail(db, gid), "cancel_ids": cancel_ids}
     if spec.get("canvas") and action == "complete":
-        superseded = goal_runs.superseded_task_ids(db, gid)
+        from . import goal_reuse
+        complete_ms = _safe_json_loads(spec["milestones_json"], [])
+        superseded = goal_runs.superseded_task_ids(db, gid) | goal_reuse.collect_superseded_task_ids(complete_ms)
         non_done = rows(
             db,
             """SELECT t.id FROM tasks t JOIN candidates c ON c.id=t.id
@@ -6784,7 +6827,7 @@ def goal_action(db, data: dict) -> dict:
             raise Problem("仍有任务在执行或等待处理，请先核对实际任务状态", 409)
         if spec["canvas_proposal_json"] != "{}":
             raise Problem("请先采用或放弃待处理变更", 409)
-        if spec["status"] != "review" or any(m.get("enabled", True) and m["status"] != "done" for m in _safe_json_loads(spec["milestones_json"], [])):
+        if spec["status"] != "review" or any(m.get("enabled", True) and m["status"] != "done" for m in complete_ms):
             raise Problem("还有未完成的任务，请先核验各项交付", 409)
     if spec.get("canvas") and action == "pause" and spec["status"] not in ("active", "blocked"):
         raise Problem("仅运行中的专项可以暂停", 409)

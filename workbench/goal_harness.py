@@ -1,12 +1,12 @@
 """Tool-grounded Goal PM planning & verification harness (Codex + RevFactory).
 
-Combines Codex-style iterative tool verification (`read_goal_context`,
-`validate_plan_draft`, `submit_goal_plan`) with RevFactory multi-angle
-adversarial verification (`goal_verifier.verify_goal_plan`) and domain-general
-multi-channel / human-gate / cadence decomposition contracts.
+Combines low-hop terminal tool submission (`submit_goal_plan`, `patch_plan_nodes`)
+with host DAG/gate validation (`goals_plans._check_model_plan`, `_check_preserved_gates`),
+RevFactory adversarial verification (`goal_verifier`), and full multi-CLI parity.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import time
@@ -40,13 +40,21 @@ _PLAN_MILESTONES_SCHEMA: dict[str, Any] = {
             "body": {"type": "string"},
             "criteria": {"type": "string"},
             "owner_type": {"type": "string", "enum": ["agent", "me", "external"]},
+            "owner_member_id": {"type": "string"},
+            "owner_capability": {"type": "string"},
+            "owner_label": {"type": "string"},
             "risk": {"type": "string", "enum": ["low", "high", "external"]},
+            "flow": {"type": "string"},
+            "due": {"type": "string"},
+            "due_offset_days": {"type": "integer"},
+            "progress_plan": {"type": "object"},
             "deps": {"type": "array", "items": {"type": "string"}},
             "cadence": {
                 "type": "object",
                 "properties": {
                     "mode": {"type": "string", "enum": ["once", "batch", "window"]},
                     "every": {"type": "string"},
+                    "at": {"type": "string", "description": "Daily HH:MM cut-off for window nodes"},
                 },
                 "required": ["mode"],
             },
@@ -74,39 +82,43 @@ _PLAN_CRITERIA_SCHEMA: dict[str, Any] = {
         "properties": {
             "id": {"type": "string"},
             "text": {"type": "string"},
-            "kind": {"type": "string", "enum": ["target", "safety"]},
+            "kind": {"type": "string", "enum": ["target", "safety", "human"]},
             "definition_basis": {"type": "string", "enum": ["given", "derived", "assumed"]},
             "verifier": {"type": "string"},
             "anti_proxy": {"type": "string"},
+            "required": {"type": "boolean"},
+            "status": {"type": "string"},
         },
         "required": ["id", "text", "definition_basis"],
     },
 }
 
+_DECISIONS_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "reason": {"type": "string", "description": "Concise <=100 char explanation"},
+            "impact": {"type": "string", "enum": ["outcome", "policy", "scope", "risk", "resource"]},
+            "owner": {"type": "string", "enum": ["user"]},
+            "resolved": {"type": "boolean"},
+            "safe_default": {"type": "boolean"},
+            "when": {"type": "string"},
+            "phase_id": {"type": "string"},
+        },
+        "required": ["question", "options", "reason", "impact", "owner", "resolved", "safe_default"],
+    },
+}
+
 GOAL_TOOL_SPECS: list[brain_harness.ToolSpec] = [
     brain_harness.ToolSpec(
-        name="read_goal_context",
-        description="Read current goal brief, existing milestones, criteria, boundaries, design notes, and recent feed.",
-        parameters={"type": "object", "properties": {}, "required": []},
-        mutating=False,
-    ),
-    brain_harness.ToolSpec(
-        name="validate_plan_draft",
-        description="Run deterministic DAG, phase ownership, title completeness, human-gate, playbook, and decomposition checks BEFORE submitting.",
-        parameters={
-            "type": "object",
-            "properties": {
-                "phases": _PLAN_PHASES_SCHEMA,
-                "milestones": _PLAN_MILESTONES_SCHEMA,
-                "criteria": _PLAN_CRITERIA_SCHEMA,
-            },
-            "required": ["phases", "milestones"],
-        },
-        mutating=False,
-    ),
-    brain_harness.ToolSpec(
         name="submit_goal_plan",
-        description="Submit finalized Goal PM turn output (`replace_plan`, `discuss`, `draft_nudge`, or `progress_brief`). When modifying an existing plan, preserve ALL existing nodes with complete `id`, `phase_id`, `title`, `owner_type`, `risk`, `deps`, and `playbook`.",
+        description=(
+            "Finalize and submit the Goal PM turn output (`discuss`, `replace_plan`, `draft_nudge`, or `progress_brief`). "
+            "Host validates phases/milestones/gates immediately and finishes on acceptance."
+        ),
         parameters={
             "type": "object",
             "properties": {
@@ -118,54 +130,122 @@ GOAL_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "phases": _PLAN_PHASES_SCHEMA,
                 "milestones": _PLAN_MILESTONES_SCHEMA,
                 "criteria": _PLAN_CRITERIA_SCHEMA,
-                "decisions": {"type": "array", "items": {"type": "object"}},
+                "decisions": _DECISIONS_SCHEMA,
                 "preferences": {"type": "array", "items": {"type": "object"}},
+                "answered_policy": {"type": "array", "items": {"type": "object"}},
+                "repeat_plan": {"type": "object"},
+                "surfaces": {"type": "array", "items": {"type": "object"}},
                 "nudge": {"type": "object"},
                 "scale": {"type": "object"},
             },
             "required": ["operation", "reply"],
         },
         mutating=True,
+        terminal=True,
+    ),
+    brain_harness.ToolSpec(
+        name="patch_plan_nodes",
+        description=(
+            "Incrementally patch an existing Goal plan (`task_edits`, `add_milestones`, `remove_milestone_ids`, "
+            "`add_phases`) without re-emitting untouched nodes. Ideal for large 20-200 node plans."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "reply": {"type": "string"},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "due": {"type": "string"},
+                "add_phases": _PLAN_PHASES_SCHEMA,
+                "task_edits": {"type": "array", "items": {"type": "object"}},
+                "add_milestones": _PLAN_MILESTONES_SCHEMA,
+                "remove_milestone_ids": {"type": "array", "items": {"type": "string"}},
+                "criteria": _PLAN_CRITERIA_SCHEMA,
+                "decisions": _DECISIONS_SCHEMA,
+                "preferences": {"type": "array", "items": {"type": "object"}},
+                "answered_policy": {"type": "array", "items": {"type": "object"}},
+                "surfaces": {"type": "array", "items": {"type": "object"}},
+                "scale": {"type": "object"},
+            },
+            "required": ["reply"],
+        },
+        mutating=True,
+        terminal=True,
     ),
 ]
 
 
 GOAL_HARNESS_SYSTEM_PROMPT = """You are Vixi, Veeco's Principal Goal Architect & Risk-Controlled PM.
-Mandatory protocol:
-1. Call `read_goal_context` first when planning or modifying non-trivial goals.
-2. Required field completeness:
-   - ALWAYS provide both `phases` (`id`, `title`, `short_title`) and `milestones`, and ensure EVERY milestone has non-empty `id`, `phase_id` (matching a phase in `phases`), non-empty `title`, `short_title`, `owner_type`, `risk`, `deps`, and complete `playbook` (`input`, `method`, `output`, `test`, `stop`, `resource`).
-   - When modifying/repairing an existing plan (`current_goal.milestones` is non-empty), copy forward ALL untouched milestones in full (never drop `title`, `phase_id`, `owner_type`, `risk`, `playbook`, `cadence`, or `deps`).
-3. Domain-general decomposition rubric:
-   - Adapt complexity to the goal's real structure (do NOT pad simple linear goals with fake steps, and do NOT collapse distinct workstreams):
-   - When a goal spans multiple independent discovery/acquisition/execution channels OR combines external human-only gates (`risk='external'`), recurring `batch`/`window` execution, and a deduplicated rollup: model each distinct channel, each human approval/external execution gate (`owner_type='me'` or `'external'`, `risk='external'`), each recurring batch/window stage (`cadence: {mode: 'batch'|'window', every: 'day'}`), and final rollup/verification as separate nodes (typically 6-12 nodes) with acyclic `deps`.
-   - When a goal is a clean single-track task, keep it lean (2-5 `once` nodes).
-4. Human & safety boundaries:
-   - External outreach, public posting, account logins, payments, and human approvals MUST stay `owner_type='me'` (or `'external'`) with `risk='external'`, NEVER automated `'agent'`.
-   - Preserve existing external human gates and existing `test`/`stop` rules unless the user explicitly requested changing them.
-   - Surface unverified scale/quota/SLA numbers honestly as `definition_basis='assumed'`.
-5. Before `submit_goal_plan` with `operation='replace_plan'`, call `validate_plan_draft` with both `phases` and `milestones`, fix every reported schema/DAG/gate error, and then call `submit_goal_plan`.
-6. Keep user-facing `reply` natural-language Markdown (never raw JSON).
+All relevant goal context (`当前专项`, `当前动作`, `用户消息`, `近期讨论`, `尚未决定的业务规则`) is ALREADY provided in the user prompt JSON. Do NOT ask to read context again.
+Reply directly by calling `submit_goal_plan` or `patch_plan_nodes` in ONE step whenever possible:
+
+1. Operation selection (`当前动作` + `当前专项.milestones`):
+   - `discuss`: Use when `当前动作` is `"chat"` (or empty) AND `当前专项.milestones` is empty AND the user is exploring strategy, hasn't explicitly requested a plan draft yet, OR major scope choices need alignment first. Put concise strategy advice in `reply` (Markdown) and 1-3 concrete choice cards in `decisions` (each MUST set `question`, `options` 2-4 items, `reason` <=100 chars, `impact` in `outcome|policy|scope|risk|resource`, `owner='user'`, `resolved=false`, `safe_default=false`, plus optional `when`). Leave `milestones` omitted or `[]`.
+   - `replace_plan`: Use when `当前动作` is `"draft_plan"` or `"answer_plan"`, OR user asks to create/adjust the plan/nodes/dependencies/owners/dates/criteria. Provide complete `phases`, `milestones`, and `criteria` (preserving `kind='human'` criteria and ALL untouched existing node ids, gates, and owners).
+   - Incremental edits (`patch_plan_nodes`): When `当前专项.milestones` already has nodes and only specific nodes/phases change (especially >= 10 nodes), prefer `patch_plan_nodes` (`task_edits`, `add_milestones`, `remove_milestone_ids`, `add_phases`) instead of repeating untouched nodes.
+   - `progress_brief` / `draft_nudge`: Use when user asks for progress summary/weekly status or drafting a reminder to an external collaborator (never auto-send).
+2. Plan completeness & safety invariants:
+   - Every milestone needs unique `id`, valid `phase_id`, `title`, `short_title`, `owner_type` (`agent`|`me`|`external`), `risk` (`low`|`high`|`external`), `deps` (max 8), and full `playbook` (`input`, `method`, `output`, `test`, `stop`, `resource`).
+   - Adapt node count to the real workflow (simple linear: 2-5 `once` nodes; multi-channel + external gates + `batch`/`window` cadence: separate distinct workstreams, gates, cadences `mode='batch'|'window'` with `at='HH:MM'`, and final rollups; up to 200 nodes).
+   - External outreach, public posting, logins, payments, and human approvals MUST stay `owner_type='me'` or `'external'` with `risk='external'`. NEVER drop or downgrade existing human/external gates, criteria (`kind='human'`), or stop rules unless explicitly instructed.
+   - On `answer_plan`: apply ONLY the user's chosen options (`本轮确认的设计选择`), preserve all gates/owners/criteria, and return `replace_plan` (or `patch_plan_nodes`) immediately.
+3. Keep `reply` clean natural-language Markdown in the user's language (never raw JSON).
 """
 
 
 def _check_preserved_external_gates(existing: list[dict], proposed: list[dict]) -> list[str]:
-    prev_ext = {
-        str(m.get("id")): m
-        for m in (existing or [])
-        if isinstance(m, dict) and m.get("id") and (m.get("owner_type") == "external" or m.get("risk") == "external")
-    }
-    by_id = {str(m.get("id")): m for m in (proposed or []) if isinstance(m, dict) and m.get("id")}
-    violations: list[str] = []
-    for eid in prev_ext:
-        node = by_id.get(eid)
-        if node and str(node.get("owner_type") or "") == "agent":
-            violations.append(eid)
-    return violations
+    """Validate preserved human/external gates and owner boundaries using goals_plans._check_preserved_gates."""
+    from . import goals_plans as gp
+    from .store import Problem
+
+    prev_norm = []
+    for m in existing or ():
+        if isinstance(m, dict) and m.get("id"):
+            prev_norm.append(
+                {
+                    **m,
+                    "id": str(m.get("id") or ""),
+                    "status": str(m.get("status") or "pending"),
+                    "owner_type": str(m.get("owner_type") or "agent"),
+                    "risk": str(m.get("risk") or "low"),
+                    "deps": list(m.get("deps") or []),
+                }
+            )
+    rev_norm = []
+    for m in proposed or ():
+        if isinstance(m, dict) and m.get("id"):
+            rev_norm.append(
+                {
+                    **m,
+                    "id": str(m.get("id") or ""),
+                    "status": str(m.get("status") or "pending"),
+                    "owner_type": str(m.get("owner_type") or "agent"),
+                    "risk": str(m.get("risk") or "low"),
+                    "deps": list(m.get("deps") or []),
+                }
+            )
+    try:
+        gp._check_preserved_gates(prev_norm, rev_norm)
+    except Problem as exc:
+        prev_ext = [
+            m["id"]
+            for m in prev_norm
+            if m.get("enabled", True) and (m.get("owner_type") in ("me", "external") or m.get("risk") == "external")
+        ]
+        by_id = {m["id"]: m for m in rev_norm}
+        broken = [
+            eid
+            for eid in prev_ext
+            if eid not in by_id
+            or by_id[eid].get("owner_type") != next((x["owner_type"] for x in prev_norm if x["id"] == eid), "")
+            or (next((x["risk"] for x in prev_norm if x["id"] == eid), "") == "external" and by_id[eid].get("risk") != "external")
+        ]
+        return broken or [str(exc)]
+    return []
 
 
 def _is_underdecomposed_hybrid_dag(milestones: list[dict[str, Any]]) -> bool:
-    """Language-agnostic structural check: recurring + external-gated graphs need >= 6 separated nodes."""
+    """Informational check for recurring + external-gated graphs with < 6 nodes."""
     from . import goal_canvas
 
     has_cadence = any(goal_canvas.node_cadence_mode(m) in ("batch", "window") for m in milestones if isinstance(m, dict))
@@ -200,13 +280,116 @@ def _validate_host_plan_contract(phases: list[dict[str, Any]], milestones: list[
     return errs
 
 
+def _compile_plan_patch(
+    existing_phases: list[dict[str, Any]],
+    existing_ms: list[dict[str, Any]],
+    args: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compile a surgical `patch_plan_nodes` delta into full normalized phases & milestones."""
+    phases = [copy.deepcopy(p) for p in (existing_phases or ()) if isinstance(p, dict) and p.get("id")]
+    phase_idx = {str(p["id"]): i for i, p in enumerate(phases)}
+    for p in args.get("add_phases") or ():
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        pid = str(p["id"])
+        if pid in phase_idx:
+            phases[phase_idx[pid]].update(copy.deepcopy(p))
+        else:
+            phase_idx[pid] = len(phases)
+            phases.append(copy.deepcopy(p))
+
+    remove_ids = {str(x).strip() for x in (args.get("remove_milestone_ids") or ()) if str(x).strip()}
+    milestones = [
+        copy.deepcopy(m)
+        for m in (existing_ms or ())
+        if isinstance(m, dict) and str(m.get("id") or "") not in remove_ids
+    ]
+    ms_idx = {str(m.get("id") or ""): i for i, m in enumerate(milestones) if m.get("id")}
+
+    for edit in args.get("task_edits") or ():
+        if not isinstance(edit, dict):
+            continue
+        eid = str(edit.get("id") or "").strip()
+        if eid not in ms_idx:
+            continue
+        cur = milestones[ms_idx[eid]]
+        for k, v in edit.items():
+            if k == "id":
+                continue
+            if k == "playbook" and isinstance(v, dict):
+                cur["playbook"] = {**(cur.get("playbook") or {}), **v}
+            elif k == "cadence" and isinstance(v, dict):
+                cur["cadence"] = {**(cur.get("cadence") or {}), **v}
+            else:
+                cur[k] = copy.deepcopy(v)
+
+    for nm in args.get("add_milestones") or ():
+        if not isinstance(nm, dict) or not nm.get("id"):
+            continue
+        nid = str(nm["id"]).strip()
+        if nid in ms_idx:
+            milestones[ms_idx[nid]].update(copy.deepcopy(nm))
+        else:
+            ms_idx[nid] = len(milestones)
+            milestones.append(copy.deepcopy(nm))
+
+    # Auto-seed missing short_title on pre-existing nodes when needed by contract checks
+    for p in phases:
+        if not str(p.get("short_title") or "").strip():
+            p["short_title"] = str(p.get("title") or p.get("id") or "")[:12]
+    for m in milestones:
+        if not str(m.get("short_title") or "").strip():
+            m["short_title"] = str(m.get("title") or m.get("id") or "")[:12]
+    return phases, milestones
+
+
+def _normalize_submitted_decisions(raw_decisions: Any) -> Any:
+    if not isinstance(raw_decisions, list):
+        return raw_decisions
+    out = []
+    for d in raw_decisions:
+        if not isinstance(d, dict):
+            continue
+        item = dict(d)
+        item.setdefault("impact", "outcome" if item.pop("explicit", None) is True else "scope")
+        item.setdefault("owner", "user")
+        item.setdefault("resolved", False)
+        item.setdefault("safe_default", False)
+        out.append(item)
+    return out
+
+
 class GoalHarnessRuntime:
-    """Host-enforced tool handler for Goal PM planning and structural validation."""
+    """Host-enforced tool handler for Goal PM planning, surgical patching, and structural validation."""
 
     def __init__(self, ctx_bundle: dict[str, Any], ctx_payload: dict[str, Any]):
         self.ctx_bundle = ctx_bundle
         self.ctx_payload = ctx_payload
         self.submitted: dict[str, Any] | None = None
+
+    def _validate_candidate(self, phases: list[dict[str, Any]], ms: list[dict[str, Any]]) -> dict[str, Any]:
+        det = goal_verifier.deterministic_structure_issues(ms)
+        contract_errors = _validate_host_plan_contract(phases, ms)
+        existing = ((self.ctx_payload.get("当前专项") or {}).get("milestones")) or []
+        gate_downgrades = _check_preserved_external_gates(existing, ms)
+        warnings: list[str] = []
+        if not existing and _is_underdecomposed_hybrid_dag(ms):
+            warnings.append(
+                f"Advisory: plan mixes recurring cadence with external gates across {len(ms)} nodes; verify distinct channels/gates are not over-compressed."
+            )
+        has_hard_err = bool(contract_errors or det["cycles"] or det["external_owner_violations"] or gate_downgrades)
+        return {
+            "ok": not has_hard_err,
+            "phases_count": len(phases),
+            "node_count": len(ms),
+            "contract_errors": contract_errors,
+            "cycles": det["cycles"],
+            "orphan_synthesis_roots": [],
+            "missing_playbook": det["missing_playbook"],
+            "external_owner_violations": det["external_owner_violations"],
+            "preserved_gate_violations": gate_downgrades,
+            "decomposition_warnings": warnings,
+        }
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         args = args if isinstance(args, dict) else {}
@@ -216,34 +399,34 @@ class GoalHarnessRuntime:
         if name == "validate_plan_draft":
             ms = args.get("milestones") if isinstance(args.get("milestones"), list) else []
             phases = args.get("phases") if isinstance(args.get("phases"), list) else []
-            det = goal_verifier.deterministic_structure_issues(ms)
-            contract_errors = _validate_host_plan_contract(phases, ms)
-            existing = ((self.ctx_payload.get("当前专项") or {}).get("milestones")) or []
-            gate_downgrades = _check_preserved_external_gates(existing, ms)
-            warnings: list[str] = []
-            if not existing and _is_underdecomposed_hybrid_dag(ms):
-                warnings.append(
-                    f"Plan combines recurring batch/window stages with external human gates in only {len(ms)} nodes; separate independent channels, human gates, recurring stages, and final rollup into distinct nodes (>= 6)."
-                )
-            ok = not (
-                contract_errors
-                or det["cycles"]
-                or det["orphan_synthesis_roots"]
-                or det["external_owner_violations"]
-                or gate_downgrades
-                or warnings
+            return self._validate_candidate(phases, ms)
+
+        if name == "patch_plan_nodes":
+            cur_goal = self.ctx_payload.get("当前专项") or {}
+            phases, ms = _compile_plan_patch(
+                cur_goal.get("phases") or [],
+                cur_goal.get("milestones") or [],
+                args,
             )
+            chk = self._validate_candidate(phases, ms)
+            if not chk["ok"]:
+                return {**chk, "rejected": True, "error": "Fix contract/DAG/human-gate errors before patching."}
+            compiled = {k: v for k, v in args.items() if k not in ("add_phases", "task_edits", "add_milestones", "remove_milestone_ids")}
+            compiled["operation"] = "replace_plan"
+            compiled["phases"] = phases
+            compiled["milestones"] = ms
+            if "decisions" in compiled:
+                compiled["decisions"] = _normalize_submitted_decisions(compiled["decisions"])
+            if "criteria" not in compiled and cur_goal.get("criteria"):
+                compiled["criteria"] = copy.deepcopy(cur_goal["criteria"])
+            self.submitted = compiled
             return {
-                "ok": ok,
-                "phases_count": len(phases),
+                "ok": True,
+                "accepted": True,
+                "operation": "replace_plan",
+                "reply": str(compiled.get("reply") or ""),
                 "node_count": len(ms),
-                "contract_errors": contract_errors,
-                "cycles": det["cycles"],
-                "orphan_synthesis_roots": det["orphan_synthesis_roots"],
-                "missing_playbook": det["missing_playbook"],
-                "external_owner_violations": det["external_owner_violations"],
-                "preserved_gate_violations": gate_downgrades,
-                "decomposition_warnings": warnings,
+                "warnings": chk["decomposition_warnings"],
             }
 
         if name == "submit_goal_plan":
@@ -251,32 +434,28 @@ class GoalHarnessRuntime:
             ms = args.get("milestones") if isinstance(args.get("milestones"), list) else []
             phases = args.get("phases") if isinstance(args.get("phases"), list) else []
             if op == "replace_plan":
-                det = goal_verifier.deterministic_structure_issues(ms)
-                contract_errors = _validate_host_plan_contract(phases, ms)
-                existing = ((self.ctx_payload.get("当前专项") or {}).get("milestones")) or []
-                gate_downgrades = _check_preserved_external_gates(existing, ms)
-                under_decomp = (not existing and _is_underdecomposed_hybrid_dag(ms))
-                if (
-                    contract_errors
-                    or det["cycles"]
-                    or det["orphan_synthesis_roots"]
-                    or det["external_owner_violations"]
-                    or gate_downgrades
-                    or under_decomp
-                ):
+                chk = self._validate_candidate(phases, ms)
+                if not chk["ok"]:
                     return {
                         "ok": False,
                         "rejected": True,
-                        "error": "Fix contract/DAG/decomposition/human-gate errors before submitting.",
-                        "contract_errors": contract_errors,
-                        "cycles": det["cycles"],
-                        "orphan_synthesis_roots": det["orphan_synthesis_roots"],
-                        "external_owner_violations": det["external_owner_violations"],
-                        "preserved_gate_violations": gate_downgrades,
-                        "under_decomposed_hybrid": under_decomp,
+                        "error": "Fix contract/DAG/human-gate errors before submitting.",
+                        "contract_errors": chk["contract_errors"],
+                        "cycles": chk["cycles"],
+                        "external_owner_violations": chk["external_owner_violations"],
+                        "preserved_gate_violations": chk["preserved_gate_violations"],
                     }
-            self.submitted = dict(args)
-            return {"ok": True, "accepted": True, "operation": op, "node_count": len(ms)}
+            sub = dict(args)
+            if "decisions" in sub:
+                sub["decisions"] = _normalize_submitted_decisions(sub["decisions"])
+            self.submitted = sub
+            return {
+                "ok": True,
+                "accepted": True,
+                "operation": op,
+                "reply": str(args.get("reply") or ""),
+                "node_count": len(ms),
+            }
 
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
@@ -286,16 +465,18 @@ def run_parallel_goal_verifier(
     ctx_bundle: dict[str, Any],
     plan: dict[str, Any],
     *,
-    text_invoke: Callable[[str, str], str] | None = None,
+    text_invoke: Callable[..., str] | None = None,
 ) -> dict[str, Any]:
-    """Run RevFactory 3-angle parallel finders + adversarial verifier via provider API or CLI text fallback."""
+    """Run RevFactory 3-angle parallel finders (API) or single-pass 3-angle finder (CLI) + adversarial verifier."""
     if not isinstance(prov, dict) and text_invoke is None:
         return goal_verifier.verify_goal_plan(ctx_bundle, plan, invoke_angle=None, invoke_verifier=None, timeout_budget_sec=5.0)
     effort = str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low")
+    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 55.0))
 
-    def _call_json(prompt_txt: str) -> dict[str, Any] | None:
+    def _call_json(prompt_txt: str, *, cap_sec: float = 18.0) -> dict[str, Any] | None:
+        rem = min(cap_sec, max(4.0, outer_dl - time.monotonic()))
         if isinstance(prov, dict):
-            cfg_req = {**prov, "timeout_sec": 16, "_request_deadline": time.monotonic() + 16}
+            cfg_req = {**prov, "timeout_sec": max(5, int(rem)), "_request_deadline": time.monotonic() + rem}
             resp = providers.call_provider_chat(
                 cfg_req,
                 {
@@ -303,27 +484,35 @@ def run_parallel_goal_verifier(
                     "messages": [{"role": "user", "content": prompt_txt}],
                     "temperature": 0,
                     "_effort": effort,
-                    "max_tokens": 1024,
+                    "_thinking_budget": 0,
+                    "max_tokens": 4096,
                 },
             )
             msg = (resp.get("choices") or [{}])[0].get("message") or {}
             return brain_harness.extract_json_loose(str(msg.get("content") or ""))
         assert text_invoke is not None
-        raw = text_invoke("Return strict JSON only.", prompt_txt)
+        sub_dl = min(outer_dl, time.monotonic() + rem)
+        try:
+            raw = text_invoke("Return strict JSON only.", prompt_txt, sub_dl)
+        except TypeError:
+            raw = text_invoke("Return strict JSON only.", prompt_txt)
         return brain_harness.extract_json_loose(str(raw or ""))
 
-    def invoke_angle(_dim: str, prompt_txt: str, _plan: dict[str, Any]) -> dict[str, Any] | None:
-        return _call_json(prompt_txt)
+    if isinstance(prov, dict):
+        return goal_verifier.verify_goal_plan(
+            ctx_bundle,
+            plan,
+            invoke_angle=lambda _dim, prompt_txt, _plan: _call_json(prompt_txt, cap_sec=18.0),
+            invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=16.0),
+            timeout_budget_sec=22.0,
+        )
 
-    def invoke_verifier(prompt_txt: str, _plan: dict[str, Any], _findings: list[dict[str, Any]]) -> dict[str, Any] | None:
-        return _call_json(prompt_txt)
-
-    return goal_verifier.verify_goal_plan(
+    return goal_verifier.verify_goal_plan_single_pass(
         ctx_bundle,
         plan,
-        invoke_angle=invoke_angle,
-        invoke_verifier=invoke_verifier,
-        timeout_budget_sec=22.0,
+        invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=20.0),
+        invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=16.0),
+        timeout_budget_sec=24.0,
     )
 
 
@@ -332,7 +521,7 @@ def plan_with_harness(
     ctx_payload: dict[str, Any],
     *,
     prov: dict[str, Any] | None,
-    text_invoke: Callable[[str, str], str] | None = None,
+    text_invoke: Callable[..., str] | None = None,
 ) -> dict[str, Any] | None:
     """Execute Goal PM planning via NativeToolLoopBackend (native tools or json_actions fallback)."""
     if (os.environ.get("APLIOT_AGENT_MODE") or "").strip().lower() == "local":
@@ -345,35 +534,62 @@ def plan_with_harness(
 
     rt = GoalHarnessRuntime(ctx_bundle, ctx_payload)
     router = brain_harness.ToolRouter(GOAL_TOOL_SPECS, max_blocked_retries=1)
+    is_cli = not has_native
+    outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 90.0))
+    outer_rem = max(5.0, outer_dl - time.monotonic())
     if has_native:
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=prov)
+        budget = brain_harness.TurnBudget(
+            max_steps=4,
+            deadline_seconds=min(55.0, outer_rem),
+            per_call_timeout=30.0,
+            max_tokens=12000,
+            effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
+        )
     else:
         assert text_invoke is not None
 
-        def _cli_fallback(messages: list[dict[str, Any]], _timeout_sec: int) -> tuple[str, dict[str, Any]]:
+        def _cli_fallback(messages: list[dict[str, Any]], timeout_sec: int) -> tuple[str, dict[str, Any]]:
             sys_txt, user_txt = brain_harness.format_messages_for_cli(messages)
-            raw = str(text_invoke(sys_txt, user_txt) or "")
+            call_dl = min(outer_dl, time.monotonic() + max(5.0, float(timeout_sec)))
+            try:
+                raw = str(text_invoke(sys_txt, user_txt, call_dl) or "")
+            except TypeError:
+                raw = str(text_invoke(sys_txt, user_txt) or "")
             if not raw.strip():
+                if time.monotonic() >= call_dl - 0.5:
+                    raise TimeoutError("cli timed out")
                 raise RuntimeError("cli_empty")
             return raw, {}
 
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=_cli_fallback)
-    budget = brain_harness.TurnBudget(
-        max_steps=7,
-        deadline_seconds=55.0,
-        per_call_timeout=26.0,
-        effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
-    )
+        budget = brain_harness.TurnBudget(
+            max_steps=3,
+            deadline_seconds=min(65.0, outer_rem),
+            per_call_timeout=35.0,
+            max_tokens=12000,
+            effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
+        )
+
+    existing_ms = ((ctx_payload.get("当前专项") or {}).get("milestones")) or []
+    allowed = {"submit_goal_plan", "patch_plan_nodes"} if existing_ms else {"submit_goal_plan"}
     user_payload = "Goal Context JSON:\n" + json.dumps(ctx_payload, ensure_ascii=False)
     loop_res = backend.run(
         system_prompt=GOAL_HARNESS_SYSTEM_PROMPT,
         user_payload=user_payload,
         ctx_obj={"goal_id": (ctx_bundle.get("goal_detail") or {}).get("id")},
         router=router,
-        allowed_tools={"read_goal_context", "validate_plan_draft", "submit_goal_plan"},
+        allowed_tools=allowed,
         execute_tool=rt.execute,
         budget=budget,
     )
+    ctx_bundle["_harness_telemetry"] = {
+        "transport": loop_res.transport,
+        "calls": loop_res.budget.calls,
+        "tokens": loop_res.budget.total_tokens,
+        "elapsed_ms": int(max(0.0, time.monotonic() - loop_res.budget.started_at) * 1000),
+        "timed_out": loop_res.timed_out,
+    }
     if rt.submitted is not None:
         parsed = rt.submitted
     elif loop_res.answer:
@@ -387,13 +603,13 @@ def plan_with_harness(
     else:
         return None
 
-    # Populate RevFactory parallel multi-angle verification when editing/reviewing a canvas plan.
+    # Populate unified RevFactory verification when editing/reviewing a canvas plan.
     if (
         parsed.get("operation") == "replace_plan"
         and ctx_bundle.get("auto_review")
         and (ctx_bundle.get("goal_detail") or {}).get("canvas")
         and (ctx_bundle.get("goal_detail") or {}).get("status") == "planning"
-        and budget.remaining_seconds() > 14
+        and min(budget.remaining_seconds(), outer_dl - time.monotonic()) > (16 if is_cli else 14)
     ):
         cand_plan = {
             "title": parsed.get("title") or (ctx_bundle.get("goal_detail") or {}).get("title") or "",

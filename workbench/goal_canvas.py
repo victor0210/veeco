@@ -218,7 +218,8 @@ def compute_scale_summary(scale: dict, milestones=(), *, today_date=None) -> dic
     }
 
 
-MAX_TASKS = 40
+MAX_TASKS = 200
+MAX_PHASES = 30
 PLAN_RULES = goal_progress.RULES + f"""
 If the user requests a recurring weekly workflow, include a top-level repeat_plan object
 with weekday (Monday=1), time_of_day (HH:MM), instructions for the current weekly window,

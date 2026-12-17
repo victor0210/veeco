@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import time
 from typing import Any, Callable
 
 from . import brain_harness, goal_reuse
@@ -26,6 +27,21 @@ DEFAULT_DIMENSIONS: tuple[str, ...] = (
     "contract_and_feasibility",
     "human_gates_and_epistemic_honesty",
 )
+
+_DIMENSION_RUBRICS: dict[str, str] = {
+    "dag_topology_and_joins": (
+        "Check DAG deps & cadence boundaries: missing direct prerequisites, batch node wrongly depending on window node, "
+        "orphan downstream synthesis without upstream inputs, or ungrounded parallel vs sequential edges."
+    ),
+    "contract_and_feasibility": (
+        "Check executability & criteria anti-proxy soundness: vague/empty input/method/output/test/stop playbooks, "
+        "impossible throughput/timing assumptions not marked `assumed`, or criteria failing to measure real goal completion."
+    ),
+    "human_gates_and_epistemic_honesty": (
+        "Check safety & honesty: external outreach/publish/payment/login tasks wrongly assigned to `owner_type='agent'` "
+        "or `risk!='external'`, dropped human gates, or unverified numbers presented as guaranteed facts."
+    ),
+}
 
 
 def deterministic_structure_issues(
@@ -39,20 +55,12 @@ def deterministic_structure_issues(
     by_id = {m["id"]: m for m in enabled}
     ancestors = goal_reuse.compute_ancestors(enabled)
     roots = [m["id"] for m in enabled if not [d for d in (m.get("deps") or []) if d in by_id]]
-    orphan_synth: list[str] = []
+    cycles = goal_reuse.detect_cycles(enabled)
     missing_playbook: dict[str, list[str]] = {}
     external_owner_violations: list[str] = []
-    cycles: list[str] = []
 
     for m in enabled:
         nid = m["id"]
-        if nid in ancestors.get(nid, set()):
-            cycles.append(nid)
-        deps = [d for d in (m.get("deps") or []) if d in by_id]
-        text = f"{m.get('title', '')} {m.get('body', '')} {m.get('criteria', '')}".lower()
-        is_synthesis = any(k in text for k in ("汇总", "去重", "汇总闭环", "rollup", "synthesize", "dedup", "final", "summary"))
-        if is_synthesis and not deps and nid not in set(confirmed_roots):
-            orphan_synth.append(nid)
         pb = m.get("playbook") if isinstance(m.get("playbook"), dict) else {}
         miss_f = [f for f in ("input", "method", "output", "test", "stop") if not str(pb.get(f) or "").strip()]
         if miss_f:
@@ -62,7 +70,7 @@ def deterministic_structure_issues(
 
     return {
         "roots": roots,
-        "orphan_synthesis_roots": orphan_synth,
+        "orphan_synthesis_roots": [],
         "missing_playbook": missing_playbook,
         "external_owner_violations": external_owner_violations,
         "cycles": cycles,
@@ -71,12 +79,39 @@ def deterministic_structure_issues(
     }
 
 
-def _default_angle_prompt(dimension: str, plan: dict[str, Any]) -> str:
+def _plan_review_context(ctx: dict[str, Any]) -> dict[str, Any]:
+    detail = ctx.get("goal_detail") if isinstance(ctx, dict) and isinstance(ctx.get("goal_detail"), dict) else {}
+    return {
+        "brief": detail.get("brief") or "",
+        "boundaries": detail.get("boundaries") or [],
+        "design_notes": ctx.get("design_notes") or detail.get("design_notes") or [],
+    }
+
+
+def _default_angle_prompt(dimension: str, plan: dict[str, Any], ctx: dict[str, Any] | None = None) -> str:
+    rubric = _DIMENSION_RUBRICS.get(dimension, "Inspect genuine structural, contract, or safety defects.")
+    extra = json.dumps(_plan_review_context(ctx or {}), ensure_ascii=False)
     return (
         f"You are an independent review finder checking Goal plan dimension `{dimension}`.\n"
+        f"Rubric: {rubric}\n"
         "Inspect only genuine structural, contract, or safety defects. Do not invent style nits.\n"
         "Return strict JSON: "
         '{"findings": [{"node_id": "...", "defect_type": "...", "severity": "high|medium|low", "reason": "..."}]}\n'
+        f"Context: {extra}\n"
+        f"Plan:\n{json.dumps(plan, ensure_ascii=False)}"
+    )
+
+
+def _merged_angles_prompt(plan: dict[str, Any], ctx: dict[str, Any] | None = None) -> str:
+    rubrics = "\n".join(f"- `{dim}`: {_DIMENSION_RUBRICS[dim]}" for dim in DEFAULT_DIMENSIONS)
+    extra = json.dumps(_plan_review_context(ctx or {}), ensure_ascii=False)
+    return (
+        "You are an independent multi-angle Goal plan reviewer. Inspect these 3 dimensions separately:\n"
+        f"{rubrics}\n"
+        "Only report genuine defects with node_id references. Return strict JSON:\n"
+        '{"dimensions": {"dag_topology_and_joins": [...], "contract_and_feasibility": [...], "human_gates_and_epistemic_honesty": [...]}}\n'
+        "Each item must be {\"node_id\": \"...\", \"defect_type\": \"...\", \"severity\": \"high|medium|low\", \"reason\": \"...\"}.\n"
+        f"Context: {extra}\n"
         f"Plan:\n{json.dumps(plan, ensure_ascii=False)}"
     )
 
@@ -117,9 +152,10 @@ def verify_goal_plan(
     missing_dimensions: list[str] = []
     raw_findings: list[dict[str, Any]] = []
 
-    with ThreadPoolExecutor(max_workers=len(DEFAULT_DIMENSIONS)) as pool:
+    pool = ThreadPoolExecutor(max_workers=len(DEFAULT_DIMENSIONS))
+    try:
         futs = {
-            pool.submit(invoke_angle, dim, _default_angle_prompt(dim, plan), plan): dim
+            pool.submit(invoke_angle, dim, _default_angle_prompt(dim, plan, ctx), plan): dim
             for dim in DEFAULT_DIMENSIONS
         }
         try:
@@ -142,8 +178,19 @@ def verify_goal_plan(
             for fut, dim in futs.items():
                 if not fut.done() and dim not in missing_dimensions:
                     missing_dimensions.append(dim)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    # Deduplicate by (node_id, defect_type)
+    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier)
+
+
+def _finalize_verified_findings(
+    plan: dict[str, Any],
+    det: dict[str, Any],
+    raw_findings: list[dict[str, Any]],
+    missing_dimensions: list[str],
+    invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None,
+) -> dict[str, Any]:
     dedup: dict[tuple[str, str], dict[str, Any]] = {}
     for item in raw_findings:
         key = (str(item.get("node_id") or "").strip(), str(item.get("defect_type") or "").strip())
@@ -194,3 +241,45 @@ def verify_goal_plan(
         "confirmed_count": confirmed_count,
         "deterministic": det,
     }
+
+
+def verify_goal_plan_single_pass(
+    ctx: dict[str, Any],
+    plan: dict[str, Any],
+    *,
+    invoke_merged: Callable[[str, dict[str, Any]], dict[str, Any] | None],
+    invoke_verifier: Callable[[str, dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
+    timeout_budget_sec: float = 22.0,
+) -> dict[str, Any]:
+    """Serial single-call 3-angle finder + optional adversarial verifier for single-worker CLI transports."""
+    milestones = list(plan.get("milestones") or [])
+    det = deterministic_structure_issues(milestones)
+    missing_dimensions: list[str] = []
+    raw_findings: list[dict[str, Any]] = []
+    started = time.monotonic()
+
+    try:
+        res = invoke_merged(_merged_angles_prompt(plan, ctx), plan)
+        if isinstance(res, str):
+            res = brain_harness.extract_json_loose(res)
+    except Exception:
+        res = None
+
+    dims_obj = res.get("dimensions") if isinstance(res, dict) and isinstance(res.get("dimensions"), dict) else None
+    if dims_obj is None:
+        missing_dimensions = list(DEFAULT_DIMENSIONS)
+    else:
+        for dim in DEFAULT_DIMENSIONS:
+            items = dims_obj.get(dim)
+            if not isinstance(items, list):
+                missing_dimensions.append(dim)
+                continue
+            for item in items:
+                if isinstance(item, dict) and item.get("node_id") and item.get("defect_type"):
+                    raw_findings.append({**item, "dimension": dim})
+
+    if raw_findings and (time.monotonic() - started) >= float(timeout_budget_sec):
+        missing_dimensions.append("adversarial_verifier")
+        invoke_verifier = None
+
+    return _finalize_verified_findings(plan, det, raw_findings, missing_dimensions, invoke_verifier)

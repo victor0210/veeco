@@ -254,9 +254,20 @@ def _readiness(goal, spec, notes, latest_report, stale_review):
     scale_unverified = bool(scale_sum.get("has_target") and not scale_sum.get("committable"))
     defaults = notes.get("defaults") or []
     missing_dims = [str(d) for d in ((latest_report or {}).get("missing_dimensions") or []) if str(d).strip()]
+    confirmed_findings = [
+        f for f in ((latest_report or {}).get("verifier_findings") or [])
+        if isinstance(f, dict) and str(f.get("verdict") or "").lower() == "confirmed"
+    ]
     verifier_failed = str((latest_report or {}).get("verifier_status") or "") == "failed"
 
-    needs_count = len(struct_missing) + len(struct_cycle) + len(criteria_unconfirmed) + (1 if stale_review else 0) + (1 if verifier_failed else 0)
+    needs_count = (
+        len(struct_missing)
+        + len(struct_cycle)
+        + len(criteria_unconfirmed)
+        + len(confirmed_findings)
+        + (1 if stale_review else 0)
+        + (1 if verifier_failed else 0)
+    )
     decisions_count = len(pending_decisions)
     unverified_count = len(feas_assumed) + (1 if scale_unverified else 0) + len(defaults) + (1 if missing_dims else 0)
     return {
@@ -265,6 +276,7 @@ def _readiness(goal, spec, notes, latest_report, stale_review):
         "unverified_count": unverified_count,
         "stale_review": bool(stale_review),
         "verifier_missing_dims": missing_dims,
+        "verifier_findings": confirmed_findings,
         "roots": roots,
         "structure_missing": struct_missing,
         "structure_cycle": struct_cycle,

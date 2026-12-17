@@ -895,6 +895,8 @@ const VeecoCanvas = (() => {
          ${src?button('addDep',lang('加上依赖','Add link'),src+'|'+m.task,'bgt-btn-text'):''}
          ${m.is_root?button('confirmRoot',lang('确认可立即开始','Start at launch'),m.task,'bgt-btn-text'):''}</p>`;
      }).join('')}</div>`:''}
+     ${r?.verifier_findings?.length?`<div class="gc-review-warn">${r.verifier_findings.map(f=>`<p>${h(f.node_id||'')}: ${h(f.reason||f.defect_type||'')}</p>`).join('')}</div>`:''}
+     ${r?.verifier_missing_dims?.length?`<div class="gc-review-warn"><p>${lang('复核未完整覆盖：','Partial review (missing checks): ')}${h(r.verifier_missing_dims.join(', '))}</p></div>`:''}
      ${scaleWarn?`<p><small>${lang('规模含假设或未知项，仅可小步推进，不可据此承诺周期。','Scale includes assumptions/unknowns. Pilot only; do not commit to a timeline.')}</small></p>`:''}
      ${!change&&g.deferred?.length?`<div>${g.deferred.map(q=>{
         const phase=g.phases.find(p=>p.id===q.phase_id);
