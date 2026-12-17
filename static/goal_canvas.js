@@ -426,6 +426,18 @@ const VeecoCanvas = (() => {
     if (typeof _applyBotDesktopTitlebar === 'function') _applyBotDesktopTitlebar({title:g.title,
       customCrumbHtml: back + `<span class="bgt-head-title">${h(g.title)}</span>`, actions: `<div class="bgt-head-actions">${actions}</div>`});
     if(s.home)return GoalJourney.center(g,s,all,status,back,actions);
+    const columnar=isColumnar(g,all,compact);
+    const trialRun=latestTrial(g);
+    const chkMap=trialCheckMap(g,trialRun);
+    const riskIds=riskNodeIds(g,chkMap);
+    const cfilter=planning?(s.cfilter||'all'):'all';
+    const meCnt=planning?g.nodes.filter(n=>n.owner_type==='me').length:0;
+    const riskCnt=planning?g.nodes.filter(n=>riskIds.has(n.id)).length:0;
+    const filterBar=planning&&!compact&&g.nodes.length?`<div class="gc-cfilters">
+      ${button('cfilter',lang('全部','All'),'all','gc-cf'+(cfilter==='all'?' is-active':''),'aria-pressed="'+(cfilter==='all')+'"')}
+      ${button('cfilter',lang('需我','Mine')+' '+meCnt,'me','gc-cf'+(cfilter==='me'?' is-active':''),'aria-pressed="'+(cfilter==='me')+'"')}
+      ${riskCnt?button('cfilter',lang('有风险','Risk')+' '+riskCnt,'risk','gc-cf is-warn'+(cfilter==='risk'?' is-active':''),'aria-pressed="'+(cfilter==='risk')+'"'):''}
+    </div>`:'';
     const cards = [...shown.values()].map((b,i) => {
       const folded = collapsed(g,b.id);
       const stageTasks=all.get(b.id).tasks;
@@ -448,13 +460,24 @@ const VeecoCanvas = (() => {
         const short=g.chat_labels?.['tasks:'+n.id];
         const display=planning&&short?.[0]===n.title&&short[1]?short[1]:n.title;
         const title=planning?`${n.title} · ${owner}`:n.title;
-        return `<div class="gc-frame" data-bot-key="task:${h(n.id)}" data-phase="${h(b.id)}" data-task="${h(n.id)}">
-          <button type="button" class="gc-card${selected?' picked':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(title)}" aria-label="${h(title)}">
-          ${planning?(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>'):''}
+        const chk=planning?chkMap.get(n.id):null;
+        const hasRisk=planning&&riskIds.has(n.id);
+        const dimmed=cfilter==='me'?n.owner_type!=='me':cfilter==='risk'?!hasRisk:false;
+        const dotCls=chk?.result==='ok'?'is-ok':(chk?.result==='revise'||hasRisk)?'is-warn':chk?.result==='held'?'is-held':chk?.result==='unknown'?'is-unknown':'';
+        const m=planning?(g.milestones?.find(x=>x.id===n.id)||n):null;
+        const outSnippet=columnar?(m?.playbook?.output||m?.criteria||''):'';
+        const ownerShort=n.owner_type==='me'?lang('我','Me'):'Agent';
+        const cardInner=columnar
+          ?`<div class="gc-col-top">${dotCls?`<span class="gc-tdot ${dotCls}" aria-hidden="true"></span>`:'<span class="gchat-pin" aria-hidden="true"></span>'}<span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span></div>
+            <div class="gc-col-bot"><span class="gc-col-out">${h(outSnippet||owner)}</span><span class="gc-col-own${n.owner_type==='me'?' is-me':''}">${h(ownerShort)}</span></div>`
+          :`${planning?(n.owner_type==='me'?glyph(glyphs.person):'<span class="gchat-pin" aria-hidden="true"></span>'):''}
           <span class="gc-task-title">${h(display)}${_bgtCadenceBadgeHtml(n)}</span>
           ${planning?'':`<span class="gc-meta"><span class="gc-state is-${st}">${h(statuses()[st])}</span>
           <span class="gr-card-value" title="${h(progress.text)}">${h(n.run_summary?.total?`${n.run_summary.done}/${n.run_summary.total} ${n.cadence?.mode==='window'?lang('期','runs'):lang('批','runs')}`:(st==='done'&&!n.progress_report?n.due||'':progress.text))}</span></span>
-          ${['running','need','paused'].includes(st)?progress.bar:''}`}</button>
+          ${['running','need','paused'].includes(st)?progress.bar:''}`}`;
+        return `<div class="gc-frame${dimmed?' is-dimmed':''}" data-bot-key="task:${h(n.id)}" data-phase="${h(b.id)}" data-task="${h(n.id)}">
+          <button type="button" class="gc-card${selected?' picked':''}${chk?.result?' is-chk-'+h(chk.result):''}${hasRisk?' is-risk':''}" data-cmd="botgoalcanvas" data-act="task" data-key="${h(n.id)}" title="${h(title)}" aria-label="${h(title)}">
+          ${cardInner}</button>
           ${planning?button('edit',lang('编辑','Edit'),n.id,'gc-pencil'):''}
           ${planning?`<button class="gc-port in" data-port="in" aria-label="${lang('前置连接点','Input port')}"></button><button class="gc-port out" data-port="out" title="${lang('拖到下游任务或空白处','Drag to another task or empty space')}" aria-label="${lang('下游连接点','Output port')}"></button>`: ''}
         </div>`;
@@ -463,20 +486,67 @@ const VeecoCanvas = (() => {
     const empty = `<div class="gc-intent"><strong>${h(g.title)}</strong><p>${h(g.brief || '')}</p>
       <p>${h(botGoalsState.draftingGoalId===g.id ? lang('Vixi 正在拟定事项、任务与交接关系…','Vixi is drafting the plan…') : lang('先和 Vixi 讨论，或手动添加任务。确认方案前不会派工。','Discuss the plan or add a task. Work starts only after confirmation.'))}</p>
       ${native('botgoaldraftplan',lang('生成方案','Draft plan'),g.id,botGoalsState.pmBusy?'disabled':'','bgt-btn-primary')}</div>`;
-    return `<div class="bot-v4-main bgt-center-shell gc-shell${compact?' gc-overview':planning?' gc-draft':''}" data-bot-key="gc:${h(g.id)}">
+    const trialBar=planning?renderTrialBar(g,s,trialRun):'';
+    return `<div class="bot-v4-main bgt-center-shell gc-shell${compact?' gc-overview':planning?' gc-draft':''}${columnar?' gc-columnar':''}" data-bot-key="gc:${h(g.id)}">
       <div class="gc-mobile">${back}${actions}</div>
       <div class="gc-bar">${planning?button('tab',lang('返回对话','Chat'),'feed','bgt-btn-text'):''}${tabs}${tools}<span class="bgt-badge">${h(planning?lang('草稿','Draft'):g.status==='done'?lang('已验收','Accepted'):g.status==='review'?lang('待验收','Review'):g.status==='paused'?lang('已暂停','Paused'):lang('专项画布','Goal canvas'))}</span>
-      <span>${lang('阶段','Stages')} ${all.size}</span>${planning?'<span>'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':GoalReporting.rollup(g.nodes)+activity(g,g.nodes.filter(n=>n.status!=='done'))}
+      <span class="gc-bar-stat">${lang('阶段','Stages')} ${all.size}</span>${planning?'<span class="gc-bar-stat">'+lang('任务','Tasks')+' '+g.nodes.length+'</span>':GoalReporting.rollup(g.nodes)+activity(g,g.nodes.filter(n=>n.status!=='done'))}
+      ${filterBar}
       <span class="gc-flex"></span>${!g.canvas?'<small>'+lang('沿用原调度','Original scheduling')+'</small>':''}${button('tab',lang('所有任务','All tasks'),'tasks')}${compact?'':button('layout',lang('自动排列','Arrange'))}</div>
-      ${lanes}
+      ${lanes}${trialBar}
       <div class="gc-view" data-bot-key="gc-view:${compact?'overview':'full'}" data-id="${h(g.id)}">${all.size ? `<div class="gc-world"><svg class="gc-edges" aria-hidden="true"></svg>${cards}</div>` : empty}</div>
       ${localEditor(g,s,all)}${wireEditor(g,s,all)}
       ${planning?'':`<div class="gc-foot"><span>${compact?lang('点击任务组查看明细','Open a group for details'):h(g.pm_feed?.at(-1)?.time_label || '')+' · '+lang('最近更新','Last update')}</span>${button('tab',lang('返回对话','Chat'),'feed')}</div>`}
       ${GoalChat.dock(g,canvasTopic(g,s))}</div>`;
   }
   const W=208,H=72,pad=16,gap=44,stepY=H+18,header=62,stageWidth=W+2*pad;
-  const planWidth=166,planHeight=52;
+  const planWidth=166,planHeight=52,colW=208,colH=74;
   const collapsed=(g,id)=>!!botGoalsState.collapsedBranches[g.id+':'+id];
+  const latestTrial=g=>{const r=g?.journey?.runs?.[0];return r&&r.current?r:null;};
+  function trialCheckMap(g,run){
+    const m=new Map();
+    for(const c of (run||latestTrial(g))?.checks||[])if(c?.id)m.set(c.id,c);
+    return m;
+  }
+  function riskNodeIds(g,chkMap){
+    const ids=new Set();
+    for(const [id,c] of chkMap)if(c.result==='revise'||c.unsafe)ids.add(id);
+    const rep=g?.draft_review||g?.pm_feed?.at(-1)?.design_review;
+    for(const f of rep?.verifier_findings||[])if(f?.node_id&&f?.verdict==='confirmed')ids.add(f.node_id);
+    for(const c of g?.readiness?.structure_cycle||[])if(c?.id)ids.add(c.id);
+    return ids;
+  }
+  function isColumnar(g,map,compact){
+    if(compact||!isPlan(g)||!map||!map.size)return false;
+    let totalCols=0;
+    for(const b of map.values()){
+      if(collapsed(g,b.id))continue;
+      totalCols+=stageGrid(b.tasks).columns;
+    }
+    return totalCols>6;
+  }
+  function renderTrialBar(g,s,run){
+    if(s.trialBusy){
+      const labels={prepare:lang('准备结构检查…','Checking structure…'),table:lang('核对本地表格…','Checking local table…'),simulate:lang(`正在推演交接（${s.trialCount||g.nodes.length} 项）…`,`Simulating handoffs (${s.trialCount||g.nodes.length} tasks)…`),verify:lang('汇总演练结果…','Summarizing results…'),save:lang('保存演练记录…','Saving trial…')};
+      const label=labels[s.trialPhase]||lang('正在演练方案…','Rehearsing plan…');
+      const sec=Math.max(0,Math.floor((s.trialElapsedMs||0)/1000));
+      return `<div class="gc-trial-bar is-busy" role="status"><span class="gchat-sdot is-live" aria-hidden="true"></span><span class="gc-tb-label">${h(label)}</span><span class="gc-tb-time">${sec}s</span><progress class="gc-trial-meter"></progress></div>`;
+    }
+    if(!run)return '';
+    const dismissKey=`${g.revision}:${run.created||run.request||run.status}`;
+    if(s.trialBarDismissed===dismissKey)return '';
+    const counts={ok:0,revise:0,held:0,unknown:0};
+    for(const c of run.checks||[])if(c?.result in counts)counts[c.result]++;
+    const parts=[lang(`通过 ${counts.ok}`,`OK ${counts.ok}`)];
+    if(counts.revise)parts.push(lang(`需修正 ${counts.revise}`,`Revise ${counts.revise}`));
+    if(counts.held)parts.push(lang(`等待上游 ${counts.held}`,`Held ${counts.held}`));
+    if(counts.unknown)parts.push(lang(`待实证 ${counts.unknown}`,`Unverified ${counts.unknown}`));
+    const dotCls=counts.revise?'is-warn':counts.ok&&!counts.held&&!counts.unknown?'is-ok':'';
+    const actBtn=counts.revise
+      ?button('fixTrial',lang('让 Vixi 修','Ask Vixi to fix'),'','bgt-btn-primary')
+      :button('check',lang('核对并启动','Review & start'),'','bgt-btn-primary');
+    return `<div class="gc-trial-bar${counts.revise?' is-warn':''}" role="status">${dotCls?`<span class="gchat-sdot ${dotCls}" aria-hidden="true"></span>`:''}<span class="gc-tb-label">${lang('演练完成：','Trial done: ')}${h(parts.join(' · '))}</span><span class="gc-flex"></span>${actBtn}${GoalJourney.action('result',lang('查看报告','Full report'),'','bgt-btn-text')}${button('dismissTrialBar','×',dismissKey,'bot-icon-btn gc-tb-close','aria-label="'+lang('关闭','Dismiss')+'"')}</div>`;
+  }
 
   // Only dependencies inside this stage determine its columns. Keep independent
   // chains together, even when the tree lists all sources before all handoffs.
@@ -525,9 +595,39 @@ const VeecoCanvas = (() => {
   }
 
   function graphLayout(g,map,compact=false){
+    const columnar=isColumnar(g,map,compact);
     const draft=!compact&&isPlan(g);
-    const width=compact?146:draft?planWidth:W, height=compact?104:draft?planHeight:H, space=compact?30:gap;
     const s=state(g), phases=new Map(), tasks=new Map();
+    if(columnar){
+      const spaceX=16, spaceY=14, stageGapX=32, stageGapY=36, maxRows=8, maxPerRow=map.size>6?5:map.size;
+      let left=0, top=0, rowMaxH=0, inRow=0;
+      for(const b of map.values()){
+        const folded=collapsed(g,b.id), saved=s.pos[b.id];
+        const stageCols=folded?1:Math.min(4,Math.max(1,Math.ceil(b.tasks.length/maxRows)));
+        const rowsPerCol=folded?0:Math.max(1,Math.ceil(b.tasks.length/stageCols));
+        const bw=pad*2+stageCols*colW+(stageCols-1)*spaceX;
+        const bh=folded?52:header+rowsPerCol*colH+Math.max(0,rowsPerCol-1)*spaceY+14;
+        if(inRow>=maxPerRow){left=0;top+=rowMaxH+stageGapY;rowMaxH=0;inRow=0;}
+        const box={x:left,y:top,width:bw,height:bh,folded};
+        if(Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))Object.assign(box,{x:saved.x,y:saved.y});
+        phases.set(b.id,box);
+        b.tasks.forEach((t,idx)=>{
+          const col=Math.floor(idx/rowsPerCol), row=idx%rowsPerCol;
+          tasks.set(t.id,{box,col,row});
+        });
+        left+=bw+stageGapX;
+        rowMaxH=Math.max(rowMaxH,bh);
+        inRow++;
+      }
+      const locate=id=>{
+        const item=tasks.get(id);
+        if(!item)return null;
+        if(item.box.folded)return item.box;
+        return {x:item.box.x+pad+item.col*(colW+spaceX),y:item.box.y+header+item.row*(colH+spaceY),width:colW,height:colH,box:item.box};
+      };
+      return {phases,locate,via:()=>null,columnar:true};
+    }
+    const width=compact?146:draft?planWidth:W, height=compact?104:draft?planHeight:H, space=compact?30:gap;
     const ranks=new Map(),slots=[];
     let left=0;
     for(const b of map.values()){
@@ -589,6 +689,12 @@ const VeecoCanvas = (() => {
   }
 
   function connector(a,b,layout){
+    if(layout.columnar&&Math.abs(a.x-b.x)<4&&b.y>a.y&&a.box===b.box){
+      const cx=a.x+a.width/2, ay=a.y+a.height, by=b.y;
+      if(by-ay<=28)return `M${cx} ${ay} L${cx} ${by}`;
+      const gx=a.x+a.width+8, y1=a.y+a.height/2, y2=b.y+b.height/2, r=6;
+      return `M${a.x+a.width} ${y1} H${gx-r} Q${gx} ${y1} ${gx} ${y1+r} V${y2-r} Q${gx} ${y2} ${gx-r} ${y2} H${b.x+b.width}`;
+    }
     const right=a.x+a.width,y=a.y+a.height/2,x=b.x,z=b.y+b.height/2;
     const direct=()=>{
       const bend=Math.min(65,(x-right)*.52);
@@ -619,6 +725,7 @@ const VeecoCanvas = (() => {
     let paths='<defs><marker id="gcArrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M1 1L6 3.5L1 6" fill="none" stroke="currentColor"/></marker></defs>';
     const summaries=new Set();
     const marker=isPlan(g)?'':'marker-end="url(#gcArrow)"';
+    const riskIds=isPlan(g)?riskNodeIds(g,trialCheckMap(g)):new Set();
     for(const task of g.nodes)for(const parent of deps(g,task)){
       let a=layout.locate(parent.id),b=layout.locate(task.id);
       if(!a||!b||a===b)continue;
@@ -632,8 +739,8 @@ const VeecoCanvas = (() => {
       }
       const path=layout.via(parent.id,task.id);
       const d=path?GoalChat.curve([a,...path,b].map(p=>({l:p.x,r:p.x+p.width,y:p.y+p.height/2}))):connector(a,b,layout);
-      const selected=s.task? [task,parent].some(n=>n.members?n.members.some(m=>m.id===s.task):n.id===s.task):[task.phase_id,parent.phase_id].includes(s.focus);
-      paths+=`<path class="gc-edge${selected?' on':s.task?' muted':''}${folded?' summary':''}" d="${d}" ${marker}/>`;
+      const selected=s.task? [task,parent].some(n=>n.members?n.members.some(m=>m.id===s.task):n.id===s.task):([task.phase_id,parent.phase_id].includes(s.focus)||riskIds.has(task.id)||riskIds.has(parent.id));
+      paths+=`<path class="gc-edge${selected?' on':s.task?' muted':''}${folded?' summary':''}" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}" ${marker}/>`;
       if(!folded&&!compact)paths+=`<path class="gc-hit" data-from="${h(parent.id)}" data-to="${h(task.id)}" d="${d}"><title>${h(parent.title)} → ${h(task.title)}</title></path>`;
     }
     svg.innerHTML=paths;
@@ -719,7 +826,7 @@ const VeecoCanvas = (() => {
         const fit=Math.min(1,available/w,Math.max(80,view.clientHeight-84)/ht);
         // Show every stage when possible, but don't shrink a wide plan to a thumbnail.
         const byWidth=Math.min(1,available/w);
-        s.zoom=s.fitAll?fit:byWidth>=(isPlan(g) ? .74 : .6)?byWidth:Math.min(.78,available/stageWidth);
+        s.zoom=(s.fitAll||layout.columnar)?fit:byWidth>=(isPlan(g) ? .74 : .6)?byWidth:Math.min(.78,available/stageWidth);
         s.x=Math.max(20,(view.clientWidth-w*s.zoom)/2)-x*s.zoom;
         const room=view.clientHeight-ht*s.zoom;
         s.y=Math.max(16,room*.44)-y*s.zoom;
@@ -790,6 +897,18 @@ const VeecoCanvas = (() => {
       view.gcObserved=new ResizeObserver(()=>{if(view.isConnected)view.redraw?.();else view.gcObserved.disconnect();});
       view.gcObserved.observe(view);
     }
+    if(!world.dataset.hoverBound){
+      world.dataset.hoverBound='1';
+      let litId='';
+      const setLit=id=>{
+        if(id===litId)return;
+        litId=id;
+        for(const p of world.querySelectorAll('.gc-edge.is-lit'))p.classList.remove('is-lit');
+        if(id)for(const p of world.querySelectorAll(`.gc-edge[data-from="${CSS.escape(id)}"],.gc-edge[data-to="${CSS.escape(id)}"]`))p.classList.add('is-lit');
+      };
+      world.addEventListener('pointerover',e=>{const f=e.target.closest('.gc-frame');if(f)setLit(f.dataset.task||'');});
+      world.addEventListener('pointerout',e=>{const f=e.target.closest('.gc-frame');if(f&&!f.contains(e.relatedTarget))setLit('');});
+    }
     view.redraw=draw;draw();
   }
   function row(g,n,s) {
@@ -811,7 +930,15 @@ const VeecoCanvas = (() => {
     const attrs = `data-node="${h(n.id)}" data-goal="${h(g.id)}"`;
     const meta=isPlan(g)?((n.progress_plan?.mode&&n.progress_plan.mode!=='auto')?p.text:(!s.focus?parent:'')):st==='need'?hint:busy?[p.phase!==p.text?p.phase:'',p.kind==='report'&&selected?'':p.step].filter(Boolean).join(' · '):
       [!s.focus?parent:'',st==='done'?n.owner_label:p.text].filter(Boolean).join(' · ');
+    const chkNote=(()=>{
+      if(!isPlan(g)||!selected)return '';
+      const c=trialCheckMap(g).get(n.id);
+      if(!c||c.result==='ok')return '';
+      const txt=c.sample?.check||c.sample?.output||(c.unsafe?lang('外部动作建议改为人工确认','Add human gate for external action'):c.result==='held'?lang('等待上游节点通过','Waiting on upstream node'):lang('缺少实证样本','Unverified'));
+      return `<p class="gc-detail-chk is-${h(c.result)}"><b>${h(lang('演练：','Trial: '))}</b>${h(txt)}</p>`;
+    })();
     const detail = selected ? `<div class="gc-detail">
+        ${chkNote}
         ${GoalReporting.detail(g,n,p)}
         ${hasRuns?_bgtRenderNodeRunsHtml(g,n):''}
         ${n.body && n.body!==n.title?(isPlan(g)?_bgtProse(n.body):
@@ -925,7 +1052,7 @@ const VeecoCanvas = (() => {
     if(chat&&!_isBotRightPanelOpen())return '';
     // In conversation the requested inspector context renders cleanly in a single-context drawer.
     const ctxBody=chat&&['criteria','checks','reviewCtx'].includes(tab)?GoalChat.contextPanel(g,s,tab):'';
-    const stageBody=chat&&['taskFocus','phase'].includes(tab)?GoalChat.phasePanel(g,s):'';
+    const stageBody=(chat||(isPlan(g)&&tab==='taskFocus'))&&['taskFocus','phase'].includes(tab)?GoalChat.phasePanel(g,s):'';
     if(chat&&(['guide','tasks'].includes(tab)||(['taskFocus','phase'].includes(tab)&&!stageBody)))body=tasks(g,s,approvals);
     if(ctxBody)body=ctxBody;
     else if(stageBody)body=stageBody;
@@ -976,9 +1103,27 @@ const VeecoCanvas = (() => {
     if(el.dataset.act==='forget'){await GoalChat.forget(g,key);return true;}
     if(el.dataset.act==='more'){openGoalTools(g,el);return true;}
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
-    if(['quote','unquote','phaseInfo','phaseTask','graph','drawerCtx'].includes(el.dataset.act)){
+    if(['quote','unquote','phaseInfo','phaseTask','graph','drawerCtx','openChecks','fixIssue'].includes(el.dataset.act)){
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}
+      if(el.dataset.act==='phaseTask'&&!state(g).home){state(g).task=key;botGoalsState.selectedNodeId=key;}
       GoalChat.select(g,state(g),el.dataset.act,key,el);return true;
+    }
+    if(el.dataset.act==='cfilter'){
+      state(g).cfilter=key||'all';render();return true;
+    }
+    if(el.dataset.act==='dismissTrialBar'){
+      state(g).trialBarDismissed=key||'1';render();return true;
+    }
+    if(el.dataset.act==='fixTrial'){
+      const s=state(g), run=latestTrial(g);
+      const issues=(run?.checks||[]).filter(c=>c.result==='revise').map(c=>`「${c.title||c.id}」：${c.sample?.check||lang('需修正','revise')}`);
+      const prompt=issues.length?lang(`请帮我修复演练发现的问题：\n${issues.join('\n')}`,`Please fix the trial issues:\n${issues.join('\n')}`):lang('请帮我修复演练发现的问题','Please fix the trial issues');
+      s.home=true;s.section='chat';
+      if(_botIsNarrow())GoalChat.panel(false);
+      render();
+      const input=document.getElementById('agentInput');
+      if(input){input.value=prompt;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});}
+      return true;
     }
     if(['clarify','answer','decision','unfold','stepSkip','stepNext'].includes(el.dataset.act)){
       await GoalChat.decide(g,state(g),el.dataset.act,key,el);return true;

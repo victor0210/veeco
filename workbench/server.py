@@ -6253,16 +6253,24 @@ def handler(store, secure=False, *, local_desktop=False):
             if post and path == "/api/goal/trial":
                 from . import goal_journey
                 with store.read() as db:
-                    self.session(db)
+                    session = self.session(db)
                     trial = goal_journey.prepare(db, store.root, data)
                 if data.get("suggest_columns") is True:
                     self.reply(200, goal_journey.propose_columns(trial,data.get("approved_columns")), headers=headers)
                     return
-                report = goal_journey.exercise(trial)
-                with store.tx() as db:
-                    self.session(db)
-                    goal_journey.record(db, trial, report)
-                    result = goal_journey.detail(db, trial["gid"])
+                trial_ctx = {
+                    **trial,
+                    "goal_detail": {"line": trial["line"]},
+                    "goal_id": trial["gid"],
+                    "request_id": trial.get("request"),
+                }
+                with live_turns.track(session, trial_ctx, data.get("watch_id")):
+                    report = goal_journey.exercise(trial_ctx)
+                    goal_chat_progress.report(trial_ctx, "save")
+                    with store.tx() as db:
+                        self.session(db)
+                        goal_journey.record(db, trial_ctx, report)
+                        result = goal_journey.detail(db, trial_ctx["gid"])
                 self.reply(200, result, headers=headers)
                 return
             if post and path == "/api/goal/pm-chat/progress":

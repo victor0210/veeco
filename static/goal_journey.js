@@ -243,17 +243,63 @@ const GoalJourney=(()=>{
 
   async function execute(g,s,phase,source,simulate){
     if(s.trialBusy||botGoalsState.pmBusy)return;
-    s.problem='';s.lastPhase=phase;s.trialBusy=true;s.section='trial';botGoalsState.rpTab='guide';render();
+    const fromChatOrCanvas=simulate===true&&(GoalChat.isChat(s)||!s.home);
+    const request_id=_bgtReqId(), watch_id=_bgtReqId();
+    const peerId=typeof activePeerId!=='undefined'?activePeerId:'';
+    const started=Date.now();
+    s.problem='';s.lastPhase=phase;s.trialBusy=true;s.trialPhase='prepare';s.trialElapsedMs=0;s.trialCount=(g.nodes||[]).length;s.trialBarDismissed='';
+    if(fromChatOrCanvas){s.home=false;s.view=true;GoalChat.panel(false);}
+    else{s.section='trial';botGoalsState.rpTab='guide';}
+    render();
+    const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    let timer=null, tickTimer=null;
+    const updateBar=()=>{
+      s.trialElapsedMs=Date.now()-started;
+      const el=document.querySelector('.gc-tb-time');
+      if(el)el.textContent=Math.max(0,Math.floor(s.trialElapsedMs/1000))+'s';
+    };
+    const poll=async()=>{
+      if(!s.trialBusy||ctrl?.signal?.aborted)return;
+      try{
+        const st=await api('/api/goal/pm-chat/progress',{goal_id:g.id,request_id,watch_id},{peerId,timeoutMs:3000,signal:ctrl?.signal});
+        if(st?.phase&&st.phase!==s.trialPhase){
+          s.trialPhase=st.phase;
+          if(st.count)s.trialCount=st.count;
+          render();
+        }
+      }catch{/* Ignore transient progress poll errors; never abort trial. */}
+    };
+    if(fromChatOrCanvas){
+      tickTimer=setInterval(updateBar,1000);
+      timer=setInterval(poll,1200);
+    }
     try{
-      const payload={..._bgtResolveActiveExec(),id:g.id,confirmed:true,revision:g.revision,request_id:_bgtReqId(),phase,simulate,source};
+      const payload={..._bgtResolveActiveExec(),id:g.id,confirmed:true,revision:g.revision,request_id,watch_id,phase,simulate,source};
       const res=await api('/api/goal/trial',payload,{timeoutMs:360000});
       if(botGoalsState.activeGoalId===g.id){
         const current=_bgtGetGoal(g.id);
         if(current.line===g.line&&current.revision===g.revision)current.journey=res;
         await loadBotGoalDetail(g.id,{silent:true});
+        if(fromChatOrCanvas){
+          const updated=_bgtGetGoal(g.id);
+          const run=latest(updated);
+          const firstRev=run?.current?run.checks?.find(c=>c.result==='revise'):null;
+          if(firstRev){
+            s.task=firstRev.id;s.phaseTask=firstRev.id;s.focus=firstRev.phase||'';
+            s.phase={id:firstRev.phase||'',version:updated?.chat_map?.version||'',revision:updated?.revision};
+            botGoalsState.selectedNodeId=firstRev.id;botGoalsState.rpTab='taskFocus';
+            GoalChat.panel(true);
+          }
+        }
       }
     }catch(err){s.problem=err.message;toast(err.message)}
-    finally{s.trialBusy=false;render()}
+    finally{
+      if(timer)clearInterval(timer);
+      if(tickTimer)clearInterval(tickTimer);
+      ctrl?.abort();
+      s.trialBusy=false;
+      render();
+    }
   }
   function sampleForm(g,file,suggested){
     const previous=(g.journey.runs||[]).find(r=>r.current&&r.source?.artifact===file.id);
@@ -373,7 +419,7 @@ const GoalJourney=(()=>{
       document.getElementById('close')?.click();
       await execute(g,s,key,source,act==='run');return true;
     }
-    if(act==='result'){s.section='trial';botGoalsState.rpTab='guide'}
+    if(act==='result'){s.home=true;s.section='trial';botGoalsState.rpTab='guide'}
     if(act==='discuss'||act==='revise'){
       if(key)s.task=key;
       const target=key&&GoalChat.find(g.chat_map,'task',key);

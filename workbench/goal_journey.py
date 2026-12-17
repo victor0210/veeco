@@ -705,11 +705,14 @@ def check_samples(tasks, checks, samples, failed_node=None, measured=False):
 def exercise(ctx):
     if ctx.get("replay"):
         return {}
+    from . import goal_chat_progress
     checks=ctx["checks"]
     file=ctx["file"]
     report={"checks":checks}
+    goal_chat_progress.report(ctx, "prepare", done=len(checks), total=len(ctx.get("tasks") or checks))
     if file:
         from . import goal_runs
+        goal_chat_progress.report(ctx, "table")
         report["snapshot"]=_read(ctx["root"],ctx["line"],file,metadata=True)
         raw=_read(ctx["root"],ctx["line"],file)
         if sum(f["size"] for f,_ in ctx["previous"])>MAX_SIZE*12:
@@ -737,9 +740,14 @@ def exercise(ctx):
         measured["prior_batches"]=len({f["id"] for f,_ in ctx["previous"]})
         report.update(measure=measured,source=ctx["source"],filename=file["name"],
                       version=[file["sha256"],file["size"]],node=file["node"])
-    simulation=_simulation(ctx["engine"],ctx["tasks"],checks,report.get("measure")) if ctx["engine"] else {}
+    if ctx["engine"]:
+        goal_chat_progress.report(ctx, "simulate", count=len(ctx.get("tasks") or []))
+        simulation=_simulation(ctx["engine"],ctx["tasks"],checks,report.get("measure"))
+    else:
+        simulation={}
     samples=simulation.get("examples",{})
     failed = report.get("node") if file and report["measure"]["status"] == "review" else None
+    goal_chat_progress.report(ctx, "verify", count=len(checks))
     report["status"] = check_samples(ctx["tasks"], checks, samples, failed, bool(file))
     report["advice"]=simulation.get("advice","")
     report["requested_simulation"]=ctx["engine"] is not None

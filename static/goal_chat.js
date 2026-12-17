@@ -364,14 +364,37 @@ const GoalChat=(()=>{
     const waitText=deps.length?(deps.length>1?t('全部完成 · ','All · '):'')+deps.join('、'):'';
     const seen=new Set();
     const take=val=>{if(!val||seen.has(val))return '';seen.add(val);return String(val);};
-    const rows=[
-      [t('交付','Output'),take(book.output||m.criteria||'')],
-      [t('做法','Method'),take(book.method||m.body||'')],
-      [t('所需','Needs'),take(book.resource||book.input)],
-      [t('等待','Wait for'),take(waitText)],
-      [t('核验','Check'),take(book.test)],
-      [t('暂停条件','Stop when'),take(book.stop)],
+    const outputText=take(book.output||m.criteria||'');
+    const methodText=take(book.method||m.body||'');
+    const needsText=take(book.resource||book.input);
+    const waitVal=take(waitText);
+    const checkText=take(book.test);
+    const stopText=take(book.stop);
+    const detailRows=[
+      [t('做法','Method'),methodText],
+      [t('所需','Needs'),needsText],
+      [t('等待','Wait for'),waitVal],
+      [t('核验','Check'),checkText],
     ].filter(([,v])=>v);
+    const detailKey='tf:'+task.id;
+    const moreOpen=s.disclosures?.revision===g.revision&&s.disclosures.open.has(detailKey);
+    const trialRun=g.journey?.runs?.[0]?.current?g.journey.runs[0]:null;
+    const trialChk=trialRun?.checks?.find(c=>c.id===task.id);
+    const rep=g.draft_review||g.pm_feed?.at(-1)?.design_review;
+    const finding=(rep?.verifier_findings||[]).find(f=>f?.node_id===task.id&&f?.verdict==='confirmed'&&f?.reason);
+    const chkMap={ok:[t('模拟通过','Simulated'),'is-ok'],revise:[t('需修正','Revise'),'is-warn'],held:[t('等待上游','Held'),''],unknown:[t('待实证','Unverified'),'']};
+    let findingHtml='';
+    if(trialChk&&trialChk.result&&trialChk.result!=='ok'){
+      const [lbl,cls]=chkMap[trialChk.result]||[trialChk.result,''];
+      const msg=trialChk.sample?.check||trialChk.sample?.output||(trialChk.unsafe?t('外部动作由 Agent 自动执行，建议改为人工确认','External action assigned to Agent; add human confirmation'):trialChk.result==='held'?t('依赖的上游节点尚未通过','Blocked by an upstream node'):t('缺少实证样本','No verification sample yet'));
+      const fixBtn=trialChk.result==='revise'?control('fixIssue',task.id,t('让 Vixi 修','Ask Vixi to fix'),'bgt-btn-text',`data-prompt="${h(t(`请帮我修改任务「${task.title}」的演练问题：${msg}`,`Fix trial issue on "${task.title}": ${msg}`))}"`):'';
+      findingHtml=`<div class="gchat-tf-card ${cls}"><div class="gchat-tf-card-head"><span class="gchat-tf-label">${t('演练检查','Trial check')} · ${h(lbl)}</span>${fixBtn}</div><p>${h(msg)}</p></div>`;
+    }else if(finding){
+      const fixBtn=control('fixIssue',task.id,t('让 Vixi 修','Ask Vixi to fix'),'bgt-btn-text',`data-prompt="${h(t(`请帮我修改任务「${task.title}」的检查问题：${finding.reason}`,`Fix review issue on "${task.title}": ${finding.reason}`))}"`);
+      findingHtml=`<div class="gchat-tf-card is-warn"><div class="gchat-tf-card-head"><span class="gchat-tf-label">${t('AI 体检发现','Review finding')}</span>${fixBtn}</div><p>${h(finding.reason)}</p></div>`;
+    }else if(trialChk?.result==='ok'){
+      findingHtml=`<div class="gchat-tf-card is-ok"><div class="gchat-tf-card-head"><span class="gchat-tf-label">${t('演练检查','Trial check')} · ${t('模拟通过','Simulated')}</span></div><p>${h(trialChk.sample?.check||t('交接与核验通过推演','Handoff and check passed simulation'))}</p></div>`;
+    }
     const prevId=gIdx>0?all[gIdx-1].tk.id:'';
     const nextId=gIdx<all.length-1?all[gIdx+1].tk.id:'';
     const quoteActive=s.quote?.kind==='task'&&s.quote?.id===task.id&&s.quote?.version===map.version;
@@ -390,11 +413,14 @@ const GoalChat=(()=>{
       <div class="gchat-tf-title">
         <h3>${h(task.title)}</h3>
         <div class="gchat-tf-badges">
-          ${who?`<span class="gchat-tf-badge">${h(who)}</span>`:''}
+          ${who?`<span class="gchat-tf-badge${ownerType==='me'?' is-me':''}">${h(who)}</span>`:''}
           ${cadText?`<span class="gchat-tf-badge">${h(cadText)}</span>`:''}
         </div>
       </div>
-      <dl class="gchat-tf-grid">${rows.map(([k,v])=>`<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl>
+      ${findingHtml}
+      ${outputText?`<div class="gchat-tf-card"><span class="gchat-tf-label">${t('要交什么','Deliverable')}</span><p>${h(outputText)}</p></div>`:''}
+      ${stopText?`<div class="gchat-tf-card is-warn"><span class="gchat-tf-label">${t('风险 / 暂停条件','Stop when / risk')}</span><p>${h(stopText)}</p></div>`:''}
+      ${detailRows.length?`<details class="gchat-tf-more" data-disc="${h(detailKey)}"${moreOpen?' open':''}><summary>${t('查看执行细则','Execution details')} <small>${detailRows.map(([k])=>h(k)).join(' · ')}</small></summary><dl class="gchat-tf-grid">${detailRows.map(([k,v])=>`<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></details>`:''}
       <div class="gchat-tf-actions">${quote}${editBtn}</div>
     </div>`;
   }
@@ -453,9 +479,11 @@ const GoalChat=(()=>{
           parts.push(`<div class="gchat-ctx-item"><div class="gchat-ctx-item-head"><span class="gchat-ctx-tag">${h(n.title)}</span>${control('phaseTask',n.id,t('查看任务','Open task'),'bgt-btn-text',`data-version="${h(g.chat_map?.version||'')}"`)}</div><p>${h([book.resource,book.test?`${t('检查','Check')}: ${book.test}`:''].filter(Boolean).join(' · '))}</p></div>`);
         }
       }
+      const nodeNames=new Map((g.nodes||[]).map(n=>[n.id,n.title]));
       for(const f of rep?.verifier_findings||[]){
         if(!f?.reason)continue;
-        parts.push(`<div class="gchat-ctx-item"><span class="gchat-ctx-tag${f.verdict==='confirmed'?' is-warn':''}">${h(f.node_id||'')} · ${h(f.verdict||'')}</span><p>${h(f.reason)}</p></div>`);
+        const label=nodeNames.get(f.node_id)||f.node_id||'';
+        parts.push(`<div class="gchat-ctx-item"><span class="gchat-ctx-tag${f.verdict==='confirmed'?' is-warn':''}">${h(label)} · ${h(f.verdict||'')}</span><p>${h(f.reason)}</p></div>`);
       }
       if(g.status==='planning')parts.push(`<div class="gchat-tf-actions">${control('recheck','',t('重新检查','Recheck'),'bgt-btn-subtle')}</div>`);
       return `<div class="bgt-rp-stream gchat-ctx-list">${parts.join('')||`<p class="gchat-ctx-empty">${t('暂无检查记录。','No check details yet.')}</p>`}</div>`;
@@ -720,7 +748,7 @@ const GoalChat=(()=>{
     const paragraphs=body.trim().split(/\n\s*\n/);
     const long=Array.from(body).length>110||paragraphs.length>1||body.includes('\n');
     if(!long)return _bgtDiscussionBody(entry);
-    const firstSentence=paragraphs[0].split(/(?<=[。！？.!?])\s*/u)[0]||'';
+    const firstSentence=paragraphs[0].split(/(?<=[。！？!?])\s*|(?<=\.)(?:\s+|$)/u)[0]||'';
     const leadText=paragraphs.length>1&&Array.from(paragraphs[0]).length<=86&&!paragraphs[0].includes('\n')
       ?paragraphs[0]
       :(Array.from(firstSentence).length>=6&&Array.from(firstSentence).length<=86?firstSentence:'');
@@ -897,7 +925,71 @@ const GoalChat=(()=>{
       const label=report?.state==='simulated'?t('已检查','Checked'):report?.state==='review'?t('发现问题','Needs revision'):(report||r.stale_review||enr?.status==='failed')?t('未检查','Unchecked'):t('方案说明','Summary');
       pills.push(control('drawerCtx','reviewCtx',`${warn}<span>${h(label)}</span>`,'gchat-pill'));
     }
-    return pills.length?`<div class="gchat-status-strip">${pills.join('')}</div>`:'';
+    const map=g.chat_map;
+    let checkup='';
+    if(map?.groups?.length){
+      const {names,steps}=stageContext(g,map);
+      const allTasks=map.groups.flatMap(gr=>gr.tasks);
+      const total=allTasks.length;
+      const isMe=tk=>{
+        const m=g.milestones?.find(n=>n.id===tk.id);
+        return (steps.get(tk.id)?.owner_type||m?.owner_type)==='me';
+      };
+      const meTasks=allTasks.filter(isMe);
+      const meCnt=meTasks.length, agentCnt=total-meCnt;
+      const trialRun=g.journey?.runs?.[0]?.current?g.journey.runs[0]:null;
+      const reviseChk=trialRun?.checks?.find(c=>c.result==='revise');
+      const confirmed=(report?.verifier_findings||[]).filter(f=>f?.verdict==='confirmed'&&f?.reason);
+      const cycle=r.structure_cycle?.[0];
+      const checking=Boolean(enr?.hydrating||enr?.verifying||rechecking||(report?.state==='pending'&&enr?.status!=='failed'));
+      let topIssue='';
+      if(reviseChk){
+        const nm=names.get(reviseChk.id)||reviseChk.title||reviseChk.id;
+        topIssue=`${nm}：${reviseChk.sample?.check||t('演练未通过','Failed trial')}`;
+      }else if(confirmed.length){
+        const f=confirmed[0];
+        const nm=names.get(f.node_id)||f.node_id;
+        topIssue=nm?`${nm}：${f.reason}`:f.reason;
+      }else if(cycle){
+        topIssue=`${cycle.title} ${t('存在互相等待','has circular dependency')}`;
+      }else if(report?.issue){
+        topIssue=String(report.issue);
+      }
+      const shortIssue=Array.from(topIssue).length>46?Array.from(topIssue).slice(0,45).join('')+'…':topIssue;
+      let healthHtml='';
+      if(checking){
+        const msg=enr?.hydrating?t(`正在补充细节 ${enr.hydrated_phases||0}/${enr.total_phases||0}…`,`Detailing ${enr.hydrated_phases||0}/${enr.total_phases||0}…`):t('正在审查方案…','Reviewing plan…');
+        healthHtml=`<span class="gchat-sdot is-live" aria-hidden="true"></span><span class="gchat-ck-val">${h(msg)}</span>`;
+      }else if(topIssue||report?.state==='review'){
+        const cnt=Math.max(1,confirmed.length+(reviseChk?1:0)+(r.structure_cycle?.length||0));
+        const txt=shortIssue||(cnt>1?t(`发现 ${cnt} 个问题`,`${cnt} issues found`):t('发现需调整的问题','Needs revision'));
+        healthHtml=`<span class="gchat-sdot is-warn" aria-hidden="true"></span><span class="gchat-ck-val" title="${h(topIssue)}">${h(txt)}</span>${control('fixIssue','top',t('让 Vixi 修','Ask Vixi to fix'),'bgt-btn-text gchat-ck-act',`data-prompt="${h(t(`请帮我修复方案检查发现的问题：${topIssue||'见检查详情'}`,`Please fix the plan review issue: ${topIssue||'see details'}`))}"`)}`;
+      }else if(report?.state==='simulated'){
+        const txt=r.needs_count?t(`已通过检查 · ${r.needs_count} 项待确认`,`Passed · ${r.needs_count} to confirm`):t('已通过检查，无结构阻断','Passed, no structural blockers');
+        healthHtml=`<span class="gchat-sdot is-ok" aria-hidden="true"></span><span class="gchat-ck-val">${h(txt)}</span>`;
+      }else{
+        healthHtml=`<span class="gchat-sdot is-warn" aria-hidden="true"></span><span class="gchat-ck-val">${t('还未运行体检','Not checked yet')}</span>${control('recheck','',t('立即检查','Check now'),'bgt-btn-text gchat-ck-act')}`;
+      }
+      const focusTask=reviseChk?allTasks.find(x=>x.id===reviseChk.id):meTasks[0];
+      const openCr=r.criteria_unconfirmed?.[0];
+      let nextHtml='';
+      if(focusTask){
+        const tag=reviseChk?t('先修问题：','Fix first: '):t('先处理：','First up: ');
+        nextHtml=`<span class="gchat-ck-val" title="${h(focusTask.title)}">${h(tag+focusTask.title)}</span>${control('phaseTask',focusTask.id,t('查看 ›','Open ›'),'bgt-btn-text gchat-ck-act',`data-version="${h(map.version)}"`)}`;
+      }else if(openCr){
+        nextHtml=`<span class="gchat-ck-val" title="${h(openCr.text)}">${h(t('确认标准：','Confirm: ')+openCr.text)}</span>${control('openChecks','',t('核对 ›','Review ›'),'bgt-btn-text gchat-ck-act')}`;
+      }else{
+        nextHtml=`<span class="gchat-ck-val">${t('无需你提前介入，可直接启动','No manual step needed first')}</span>`;
+      }
+      const planSummary=t(`${map.groups.length} 阶段 · ${total} 项 · Agent ${agentCnt} / 我 ${meCnt}`,`${map.groups.length} stages · ${total} tasks · Agent ${agentCnt} / You ${meCnt}`);
+      checkup=`<div class="gchat-checkup">
+        <div class="gchat-ck-row"><span class="gchat-ck-k">${t('怎么干','Plan')}</span><span class="gchat-ck-val">${h(planSummary)}</span>${control('view','',t('打开大盘 ›','Canvas ›'),'bgt-btn-text gchat-ck-act')}</div>
+        <div class="gchat-ck-row"><span class="gchat-ck-k">${t('AI 体检','Check')}</span>${healthHtml}</div>
+        <div class="gchat-ck-row"><span class="gchat-ck-k">${t('先看这里','Next')}</span>${nextHtml}</div>
+      </div>`;
+    }
+    if(!checkup&&!pills.length)return '';
+    return `<div class="gchat-status-strip">${checkup}${pills.length?`<div class="gchat-pills">${pills.join('')}</div>`:''}</div>`;
   }
   function feed(g,s){
     const list=g.pm_feed||[], map=g.chat_map, pending=busy(g);
@@ -930,13 +1022,22 @@ const GoalChat=(()=>{
   }
   function sync(view,g,s){
     syncGraph(view);
+    if(s.disclosures?.revision!==g.revision)s.disclosures={revision:g.revision,open:new Set()};
+    const expanded=s.disclosures.open;
+    const rp=document.getElementById('botTaskPanel');
+    if(rp){
+      for(const detail of rp.querySelectorAll('details[data-disc]')){
+        const key=detail.dataset.disc;
+        detail.open=expanded.has(key);
+        const sum=detail.querySelector('summary');
+        if(sum)sum.onclick=()=>{if(detail.open)expanded.delete(key);else expanded.add(key);};
+      }
+    }
     if(!view.classList.contains('gchat'))return;
     const stream=view.querySelector('.gchat-stream');
     const mark=[g.id,g.pm_feed?.at(-1)?.id,busy(g),g.revision].join(':');
     if(!stream)return;
     // Preserve expansion across workspace refreshes for this revision only.
-    if(s.disclosures?.revision!==g.revision)s.disclosures={revision:g.revision,open:new Set()};
-    const expanded=s.disclosures.open;
     for(const detail of stream.querySelectorAll('.gchat-extras details')){
       const key=detail.className;
       detail.open=expanded.has(key);
@@ -991,7 +1092,26 @@ const GoalChat=(()=>{
     }
   }
   function select(g,s,act,key,el){
-    if(act==='phaseInfo'||act==='phaseTask'||act==='graph'||act==='drawerCtx'){
+    if(act==='phaseInfo'||act==='phaseTask'||act==='graph'||act==='drawerCtx'||act==='openChecks'||act==='fixIssue'){
+      if(act==='openChecks'){
+        botGoalsState.rpTab='checks';
+        panel(true);
+        render();
+        return;
+      }
+      if(act==='fixIssue'){
+        const prompt=el.dataset.prompt||'';
+        s.home=true;s.section='chat';
+        if(_botIsNarrow())panel(false);
+        render();
+        const input=document.getElementById('agentInput');
+        if(input&&prompt){
+          input.value=prompt;
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+          input.focus({preventScroll:true});
+        }
+        return;
+      }
       if(act==='drawerCtx'){
         const active=_isBotRightPanelOpen()&&botGoalsState.rpTab===key;
         if(active){

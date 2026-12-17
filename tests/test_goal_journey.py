@@ -312,3 +312,25 @@ class RehearsalTest(unittest.TestCase):
         samples["a"]["result"]="unknown"
         self.assertEqual(journey.check_samples(tasks,checks,samples),"review")
         self.assertEqual([c["result"] for c in checks],["unknown","ok","held","ok"])
+
+    def test_exercise_reports_progress_and_replay_safe(self):
+        from workbench import goal_chat_progress
+        lt=goal_chat_progress.LiveTurns()
+        ctx=self.ctx()
+        phases=[]
+        trial_ctx={**ctx,"goal_detail":{"line":ctx["line"]},"goal_id":ctx["gid"],"request_id":ctx.get("request")}
+        with lt.track("sess-1",trial_ctx,"w-1"):
+            orig=trial_ctx.get("_progress")
+            self.assertIsNotNone(orig)
+            def spy(snap):
+                phases.append(snap["phase"])
+                orig(snap)
+            trial_ctx["_progress"]=spy
+            journey.exercise(trial_ctx)
+        self.assertIn("prepare",phases)
+        self.assertIn("verify",phases)
+        # Idempotent replay dict omits "request"; must not raise KeyError.
+        replay={"replay":True,"gid":ctx["gid"],"line":ctx["line"]}
+        replay_ctx={**replay,"goal_detail":{"line":replay["line"]},"goal_id":replay["gid"],"request_id":replay.get("request")}
+        with lt.track("sess-1",replay_ctx,"w-2"):
+            self.assertEqual(journey.exercise(replay_ctx),{})
