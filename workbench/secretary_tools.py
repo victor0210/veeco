@@ -57,6 +57,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
             "required": ["slots"],
         },
         mutating=False,
+        concurrency_safe=True,
     ),
     brain_harness.ToolSpec(
         name="inspect_project_source",
@@ -72,6 +73,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
             "required": ["terms"],
         },
         mutating=False,
+        concurrency_safe=True,
     ),
     brain_harness.ToolSpec(
         name="select_pending_choice",
@@ -944,6 +946,21 @@ def run_secretary_harness_turn(
         per_call_timeout=28.0,
         effort=str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
     )
+    dsh_cfg = audit.get("_dsh_config")
+    if dsh_cfg is None and (os.environ.get("APLIOT_HARNESS_DSH") or "").strip().lower() in ("1", "true", "yes", "on"):
+        from . import dsh_guards
+
+        dsh_cfg = dsh_guards.DshRuntimeConfig(
+            repeat_reminder=dsh_guards.RepeatToolReminder(
+                thresholds=(2, 3),
+                restart_count_after=("query_workbench", "select_pending_choice"),
+            ),
+            spill_store=dsh_guards.SpillStore(),
+            spill_policy=dsh_guards.SpillPolicy(max_inline_chars=4096),
+            timeout_guard=dsh_guards.ToolTimeoutGuard(default_timeout_sec=15.0),
+            enable_parallel_reads=True,
+            session_id=str(getattr(store, "root", "default")),
+        )
     loop_res = backend.run(
         system_prompt=SECRETARY_SYSTEM_PROMPT,
         user_payload="Context JSON:\n" + json.dumps(ctx_obj, ensure_ascii=False, indent=2),
@@ -952,6 +969,7 @@ def run_secretary_harness_turn(
         allowed_tools=scoped_tool_names(ctx_obj),
         execute_tool=rt.execute,
         budget=budget,
+        dsh_config=dsh_cfg,
     )
 
     audit["calls"] = loop_res.budget.calls
@@ -966,8 +984,10 @@ def run_secretary_harness_turn(
             "input": loop_res.budget.input_tokens,
             "output": loop_res.budget.output_tokens,
             "total": loop_res.budget.total_tokens,
+            "cached": loop_res.budget.cached_tokens,
         },
         "parse_errors": loop_res.budget.parse_errors,
+        **({"dsh_telemetry": loop_res.dsh_telemetry} if loop_res.dsh_telemetry else {}),
     }
     runtime_used = (cli_meta["runtime"] if provider_cfg is None else "provider-direct") or "provider-direct"
     model_used = loop_res.model or (cli_meta["model"] if provider_cfg is None else "") or str(prov.get("model") or "")

@@ -574,11 +574,13 @@ def run_parallel_goal_verifier(
     effort = str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low")
     outer_dl = float(ctx_bundle.get("_deadline") or (time.monotonic() + 180.0))
     ver_budget = min(150.0, max(20.0, outer_dl - time.monotonic() - 5.0))
+    ver_budget_acc = brain_harness.TurnBudget(max_steps=10, deadline_seconds=ver_budget, effort=effort)
 
     def _call_json(prompt_txt: str, *, cap_sec: float = 90.0) -> dict[str, Any] | None:
         rem = min(cap_sec, max(4.0, outer_dl - time.monotonic()))
         if isinstance(prov, dict):
             cfg_req = {**prov, "timeout_sec": max(5, int(rem)), "_request_deadline": time.monotonic() + rem}
+            ver_budget_acc.calls += 1
             resp = providers.call_provider_chat(
                 cfg_req,
                 {
@@ -590,10 +592,12 @@ def run_parallel_goal_verifier(
                     "max_tokens": 4096,
                 },
             )
+            ver_budget_acc.record_usage(resp.get("usage"))
             msg = (resp.get("choices") or [{}])[0].get("message") or {}
             return brain_harness.extract_json_loose(str(msg.get("content") or ""))
         assert text_invoke is not None
         sub_dl = min(outer_dl, time.monotonic() + rem)
+        ver_budget_acc.calls += 1
         try:
             raw = text_invoke("Return strict JSON only.", prompt_txt, sub_dl)
         except TypeError:
@@ -610,7 +614,7 @@ def run_parallel_goal_verifier(
         )
 
     if isinstance(prov, dict):
-        return goal_verifier.verify_goal_plan(
+        rep = goal_verifier.verify_goal_plan(
             ctx_bundle,
             plan,
             invoke_angle=lambda _dim, prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
@@ -618,15 +622,24 @@ def run_parallel_goal_verifier(
             timeout_budget_sec=ver_budget,
             on_progress=_on_progress,
         )
-
-    return goal_verifier.verify_goal_plan_single_pass(
-        ctx_bundle,
-        plan,
-        invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
-        invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(75.0, ver_budget)),
-        timeout_budget_sec=ver_budget,
-        on_progress=_on_progress,
-    )
+    else:
+        rep = goal_verifier.verify_goal_plan_single_pass(
+            ctx_bundle,
+            plan,
+            invoke_merged=lambda prompt_txt, _plan: _call_json(prompt_txt, cap_sec=min(90.0, ver_budget)),
+            invoke_verifier=lambda prompt_txt, _plan, _f: _call_json(prompt_txt, cap_sec=min(75.0, ver_budget)),
+            timeout_budget_sec=ver_budget,
+            on_progress=_on_progress,
+        )
+    if isinstance(ctx_bundle, dict):
+        ctx_bundle["_verifier_telemetry"] = {
+            "calls": ver_budget_acc.calls,
+            "input_tokens": ver_budget_acc.input_tokens,
+            "output_tokens": ver_budget_acc.output_tokens,
+            "total_tokens": ver_budget_acc.total_tokens,
+            "cached_tokens": ver_budget_acc.cached_tokens,
+        }
+    return rep
 
 
 def plan_with_harness(
@@ -695,6 +708,14 @@ def plan_with_harness(
     allowed = {"submit_goal_plan", "patch_plan_nodes"} if existing_ms else {"submit_goal_plan"}
     payload_for_prompt = dict(ctx_payload, fast_skeleton=True) if is_skeleton_draft else ctx_payload
     user_payload = "Goal Context JSON:\n" + json.dumps(payload_for_prompt, ensure_ascii=False)
+    dsh_cfg = ctx_bundle.get("_dsh_config")
+    if dsh_cfg is None and (os.environ.get("APLIOT_HARNESS_DSH") or "").strip().lower() in ("1", "true", "yes", "on"):
+        from . import dsh_guards
+
+        dsh_cfg = dsh_guards.DshRuntimeConfig(
+            repeat_reminder=dsh_guards.RepeatToolReminder(thresholds=(2, 3)),
+            timeout_guard=dsh_guards.ToolTimeoutGuard(default_timeout_sec=30.0),
+        )
     loop_res = backend.run(
         system_prompt=GOAL_HARNESS_SYSTEM_PROMPT,
         user_payload=user_payload,
@@ -703,16 +724,21 @@ def plan_with_harness(
         allowed_tools=allowed,
         execute_tool=rt.execute,
         budget=budget,
+        dsh_config=dsh_cfg,
     )
     ctx_bundle["_harness_telemetry"] = {
         "transport": loop_res.transport,
         "calls": loop_res.budget.calls,
+        "input_tokens": loop_res.budget.input_tokens,
+        "output_tokens": loop_res.budget.output_tokens,
         "tokens": loop_res.budget.total_tokens,
+        "cached_tokens": loop_res.budget.cached_tokens,
         "elapsed_ms": int(max(0.0, time.monotonic() - loop_res.budget.started_at) * 1000),
         "timed_out": loop_res.timed_out,
         "skeleton_mode": is_skeleton_draft,
         "skeleton_nodes": len(rt.skeleton_node_ids),
         "heal_notes": list(rt.heal_notes),
+        "dsh_telemetry": dict(loop_res.dsh_telemetry or {}),
     }
     if rt.submitted is not None:
         parsed = rt.submitted

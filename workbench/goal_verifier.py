@@ -90,41 +90,47 @@ def _plan_review_context(ctx: dict[str, Any]) -> dict[str, Any]:
 
 def _default_angle_prompt(dimension: str, plan: dict[str, Any], ctx: dict[str, Any] | None = None) -> str:
     rubric = _DIMENSION_RUBRICS.get(dimension, "Inspect genuine structural, contract, or safety defects.")
-    extra = json.dumps(_plan_review_context(ctx or {}), ensure_ascii=False)
+    extra = json.dumps(_plan_review_context(ctx or {}), sort_keys=True, ensure_ascii=False)
+    canon_plan = json.dumps(plan, sort_keys=True, ensure_ascii=False)
+    # Place shared Context + Plan FIRST so parallel angle calls share an identical KV-cache prefix.
     return (
-        f"You are an independent review finder checking Goal plan dimension `{dimension}`.\n"
+        "You are an independent Goal plan defect finder.\n"
+        f"Context: {extra}\n"
+        f"Plan:\n{canon_plan}\n\n"
+        f"Target Dimension: `{dimension}`\n"
         f"Rubric: {rubric}\n"
         "Inspect only genuine structural, contract, or safety defects. Do not invent style nits.\n"
         "Return strict JSON: "
-        '{"findings": [{"node_id": "...", "defect_type": "...", "severity": "high|medium|low", "reason": "..."}]}\n'
-        f"Context: {extra}\n"
-        f"Plan:\n{json.dumps(plan, ensure_ascii=False)}"
+        '{"findings": [{"node_id": "...", "defect_type": "...", "severity": "high|medium|low", "reason": "..."}]}'
     )
 
 
 def _merged_angles_prompt(plan: dict[str, Any], ctx: dict[str, Any] | None = None) -> str:
     rubrics = "\n".join(f"- `{dim}`: {_DIMENSION_RUBRICS[dim]}" for dim in DEFAULT_DIMENSIONS)
-    extra = json.dumps(_plan_review_context(ctx or {}), ensure_ascii=False)
+    extra = json.dumps(_plan_review_context(ctx or {}), sort_keys=True, ensure_ascii=False)
+    canon_plan = json.dumps(plan, sort_keys=True, ensure_ascii=False)
     return (
-        "You are an independent multi-angle Goal plan reviewer. Inspect these 3 dimensions separately:\n"
+        "You are an independent multi-angle Goal plan reviewer.\n"
+        f"Context: {extra}\n"
+        f"Plan:\n{canon_plan}\n\n"
+        "Inspect these 3 dimensions separately:\n"
         f"{rubrics}\n"
         "Only report genuine defects with node_id references. Return strict JSON:\n"
         '{"dimensions": {"dag_topology_and_joins": [...], "contract_and_feasibility": [...], "human_gates_and_epistemic_honesty": [...]}}\n'
-        "Each item must be {\"node_id\": \"...\", \"defect_type\": \"...\", \"severity\": \"high|medium|low\", \"reason\": \"...\"}.\n"
-        f"Context: {extra}\n"
-        f"Plan:\n{json.dumps(plan, ensure_ascii=False)}"
+        "Each item must be {\"node_id\": \"...\", \"defect_type\": \"...\", \"severity\": \"high|medium|low\", \"reason\": \"...\"}."
     )
 
 
 def _default_verifier_prompt(plan: dict[str, Any], findings: list[dict[str, Any]]) -> str:
+    canon_plan = json.dumps(plan, sort_keys=True, ensure_ascii=False)
     return (
-        "You are an Adversarial Finding Verifier. For each candidate finding below, "
-        "verify against the plan JSON whether it is genuinely true (`confirmed`), "
+        "You are an Adversarial Finding Verifier.\n"
+        f"Plan:\n{canon_plan}\n\n"
+        "For each candidate finding below, verify against the Plan JSON whether it is genuinely true (`confirmed`), "
         "false/already satisfied (`refuted`), or ambiguous (`uncertain`).\n"
         "Return strict JSON: "
         '{"verdicts": [{"node_id": "...", "defect_type": "...", "verdict": "confirmed|refuted|uncertain", "evidence": "..."}]}\n'
-        f"Findings:\n{json.dumps(findings, ensure_ascii=False)}\n"
-        f"Plan:\n{json.dumps(plan, ensure_ascii=False)}"
+        f"Findings:\n{json.dumps(findings, sort_keys=True, ensure_ascii=False)}"
     )
 
 
