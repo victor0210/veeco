@@ -1327,7 +1327,7 @@ function _bgtComposer(g, chips) {
     inputPlaceholder: VeecoCanvas.state(g).quote
       ?VeecoCanvas.lang('想怎样调整这一步？','What should change here?')
       :g.canvas&&g.status==='planning'&&g.nodes?.length
-        ?VeecoCanvas.lang('说说想改哪里，也可以补充偏好、限制或试过无效的做法…','Suggest changes, preferences, limits or approaches that didn’t work…')
+        ?VeecoCanvas.lang('想调整哪一步，或补充要求和限制？','Tell Vixi what to change, or add requirements and limits…')
         :VeecoCanvas.lang('和 Vixi 讨论，或发流程图生成草稿…','Discuss with Vixi or send a workflow image…'),
   });
   return `<div class="bgt-rp-composer bot-v4-composer-dock" data-bot-key="goal-chat:${_bgtEsc(g.id)}"><div class="composer-inner">${form}</div></div>`;

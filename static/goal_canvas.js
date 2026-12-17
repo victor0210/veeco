@@ -809,7 +809,7 @@ const VeecoCanvas = (() => {
     const hold = held(g,n.phase_id), done = n.status==='done';
     const enabled = (!n.cadence || n.cadence.mode === 'once') && !n.task_id && !hold && mutable(g) && !done && upstream.every(m=>m.status==='done');
     const attrs = `data-node="${h(n.id)}" data-goal="${h(g.id)}"`;
-    const meta=isPlan(g)?p.text:st==='need'?hint:busy?[p.phase!==p.text?p.phase:'',p.kind==='report'&&selected?'':p.step].filter(Boolean).join(' · '):
+    const meta=isPlan(g)?((n.progress_plan?.mode&&n.progress_plan.mode!=='auto')?p.text:(!s.focus?parent:'')):st==='need'?hint:busy?[p.phase!==p.text?p.phase:'',p.kind==='report'&&selected?'':p.step].filter(Boolean).join(' · '):
       [!s.focus?parent:'',st==='done'?n.owner_label:p.text].filter(Boolean).join(' · ');
     const detail = selected ? `<div class="gc-detail">
         ${GoalReporting.detail(g,n,p)}
@@ -841,7 +841,7 @@ const VeecoCanvas = (() => {
     const lane=summary?.filter, focus=!lane&&groups(g).get(s.focus);
     const items=lane?summary.branch:(focus?.tasks||g.nodes||[]);
     const options=Object.entries(statuses());
-    const order=isPlan(g)?[['plan',lang('拟定任务','Proposed tasks')]]:options;
+    const order=isPlan(g)?[['plan',lang('全部任务','All tasks')]]:options;
     const blocks=order.map(([key,label])=>{
       if(s.filter!=='all'&&s.filter!==key)return '';
       const list=items.filter(n=>key==='plan'||status(g,n)===key);
@@ -950,7 +950,7 @@ const VeecoCanvas = (() => {
     const tabs=[['guide',lang('建议','Guide')],['tasks',lang('任务','Tasks')+' '+nodes.filter(n=>status(g,n)!=='done').length],['criteria',lang('验收','Review')]];
     if(proposal)tabs.push(['changes',lang('变更','Changes')]);
     return `<aside id="botTaskPanel" class="${cls} gc-rail" aria-label="${lang('专项任务与讨论','Goal tasks and discussion')}">
-      ${chat?`<div class="gc-context-head"><strong>${(ctxBody?({criteria:lang('验收标准','Criteria'),checks:lang('启动前检查','Launch checks'),reviewCtx:lang('方案复核与思路','Review & approach')})[tab]:stageBody?lang('任务详情','Task detail'):({check:lang('核对启动范围','Review launch'),changes:lang('方案变更','Changes'),finish:lang('验收专项','Review goal')})[tab])||lang('专项任务','Goal tasks')}</strong>
+      ${chat?`<div class="gc-context-head"><strong>${(ctxBody?({criteria:lang('完成标准','Success criteria'),checks:lang('启动前确认','Before starting'),reviewCtx:lang('方案检查','Plan check')})[tab]:stageBody?lang('任务详情','Task detail'):({check:lang('启动前确认','Before starting'),changes:lang('方案改动','Plan changes'),finish:lang('确认完成','Finish goal')})[tab])||lang('任务清单','Tasks')}</strong>
         ${button('overview','×','','bot-icon-btn','aria-label="'+lang('关闭','Close')+'"')}</div>`:`<div class="bgt-rail-tabs">${tabs.map(([k,label])=>button('tab',label,k,'bgt-rail-tab'+(tab===k?' is-active':''))).join('')}
         <span class="gc-flex"></span>${native('botmobrailclose','×',g.id,'','bot-icon-btn mobile-only gc-dismiss')}</div>`}
       ${body}
@@ -980,7 +980,7 @@ const VeecoCanvas = (() => {
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}
       GoalChat.select(g,state(g),el.dataset.act,key,el);return true;
     }
-    if(['clarify','answer','decision','unfold'].includes(el.dataset.act)){
+    if(['clarify','answer','decision','unfold','stepSkip','stepNext'].includes(el.dataset.act)){
       await GoalChat.decide(g,state(g),el.dataset.act,key,el);return true;
     }
     if(el.dataset.act==='treeClear'){

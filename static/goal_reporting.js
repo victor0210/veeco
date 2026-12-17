@@ -13,7 +13,7 @@ const GoalReporting = (()=>{
     if(plan.mode==='count')return plan.label+' · '+(plan.target?tr('目标 ','Target ')+plan.target+(plan.unit||''):tr('累计','Cumulative')+(plan.unit?'（'+plan.unit+'）':''));
     if(plan.mode==='percent')return plan.label+' · 0–100%';
     if(plan.mode==='steps')return plan.steps.join(' → ');
-    return tr('自动跟踪执行清单与阶段','Track checklist and stages automatically');
+    return tr('按任务完成情况自动更新','Auto-tracked from tasks');
   }
   function meter(value,total,title){
     if(!valid(value)||!valid(total)||!total)return '';

@@ -155,7 +155,7 @@ def verify():
                     p.fill("#agentInput", "先出一版 12 项执行方案")
                     p.locator("#agentInput").press("Enter")
                     expect(p.locator(".gchat-status-strip [data-key=checks]")).to_be_visible()
-                    expect(p.locator(".gchat-status-strip [data-key=criteria]")).to_contain_text("验收")
+                    expect(p.locator(".gchat-status-strip [data-key=criteria]")).to_contain_text("完成标准")
 
                 # Expand task graph (`查看任务`) -> see both missing suggested dashed edges M9->M11, M10->M11!
                 p.locator(".gchat-switch:visible").first.click()
@@ -169,7 +169,7 @@ def verify():
                 p.locator('.gchat-status-strip [data-key=checks]:visible').first.click()
                 p.locator('#botTaskPanel [data-act="addDep"]:visible').first.click()
                 p.wait_for_timeout(400)
-                if p.locator(".gchat-switch:visible").count() and "查看任务" in p.locator(".gchat-switch:visible").first.inner_text():
+                if p.locator(".gchat-switch:visible").count() and "查看流程图" in p.locator(".gchat-switch:visible").first.inner_text():
                     p.locator(".gchat-switch:visible").first.click()
                 if p.locator('#botTaskPanel [data-act="addDep"]').count():
                     expect(p.locator(".gchat-suggested")).to_have_count(1)
