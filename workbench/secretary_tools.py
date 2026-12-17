@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from typing import Any
 
@@ -57,6 +58,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
             "required": ["slots"],
         },
         mutating=False,
+        concurrency_safe=True,
     ),
     brain_harness.ToolSpec(
         name="inspect_project_source",
@@ -72,6 +74,7 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
             "required": ["terms"],
         },
         mutating=False,
+        concurrency_safe=True,
     ),
     brain_harness.ToolSpec(
         name="select_pending_choice",
@@ -430,6 +433,7 @@ class SecretarySessionRuntime:
         self.feedback_verdict: str = "none"
         self._feedback_written: bool = False
         self.pending_feedback: dict[str, str] | None = None
+        self._lock = threading.Lock()
 
     def _resolve_line(self, proj: str) -> str:
         clean = str(proj or "").strip().lower()
@@ -450,15 +454,17 @@ class SecretarySessionRuntime:
             self.actual_intent = "clarify"
             return {"ok": False, "error": f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能跨线查询。"}
         eff_lid = self.locked_line or req_lid
-        if eff_lid:
-            self.target_line = eff_lid
-        for s in slots:
-            if s not in self.queried_slots:
-                self.queried_slots.append(s)
-        self.actual_intent = "workspace"
+        with self._lock:
+            if eff_lid:
+                self.target_line = eff_lid
+            for s in slots:
+                if s not in self.queried_slots:
+                    self.queried_slots.append(s)
+            self.actual_intent = "workspace"
+            slots_snap = list(self.queried_slots)
 
         with self.store.read() as db:
-            out: dict[str, Any] = {"slots": list(self.queried_slots), "project": self.id_to_name.get(eff_lid, "all")}
+            out: dict[str, Any] = {"slots": slots_snap, "project": self.id_to_name.get(eff_lid, "all")}
             if "running" in slots or "briefing" in slots or "today" in slots:
                 q = "SELECT t.id, t.line, c.title, t.status FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.status IN ('running','queued','waiting')"
                 prm: tuple = ()
@@ -513,8 +519,12 @@ class SecretarySessionRuntime:
         if not eff_lid:
             self.actual_intent = "clarify"
             return {"ok": False, "error": "无法识别目标项目，请向用户确认具体项目。"}
-        self.target_line = eff_lid
-        self.actual_intent = "inspect"
+        with self._lock:
+            self.target_line = eff_lid
+            if not self.actual_intent:
+                self.actual_intent = "inspect"
+            else:
+                self.actual_intent = "inspect"
         if self.scope:
             with self.store.read() as db:
                 self.scope.verify(db, eff_lid, latest=False)
@@ -944,6 +954,17 @@ def run_secretary_harness_turn(
         per_call_timeout=28.0,
         effort=str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
     )
+    dsh_cfg = audit.get("_dsh_config")
+    dsh_env = os.environ.get("APLIOT_HARNESS_DSH")
+    dsh_on = True if dsh_env is None else dsh_env.strip().lower() not in ("0", "false", "no", "off")
+    if dsh_cfg is None and dsh_on:
+        from . import dsh_guards
+
+        spill_opt_in = (os.environ.get("APLIOT_HARNESS_SPILL") or "").strip().lower() in ("1", "true", "yes", "on")
+        dsh_cfg = dsh_guards.build_secretary_dsh_config(
+            enable_spill_tool=spill_opt_in,
+            session_id=str(getattr(store, "root", "default")),
+        )
     loop_res = backend.run(
         system_prompt=SECRETARY_SYSTEM_PROMPT,
         user_payload="Context JSON:\n" + json.dumps(ctx_obj, ensure_ascii=False, indent=2),
@@ -952,6 +973,7 @@ def run_secretary_harness_turn(
         allowed_tools=scoped_tool_names(ctx_obj),
         execute_tool=rt.execute,
         budget=budget,
+        dsh_config=dsh_cfg,
     )
 
     audit["calls"] = loop_res.budget.calls
@@ -966,8 +988,10 @@ def run_secretary_harness_turn(
             "input": loop_res.budget.input_tokens,
             "output": loop_res.budget.output_tokens,
             "total": loop_res.budget.total_tokens,
+            "cached": loop_res.budget.cached_tokens,
         },
         "parse_errors": loop_res.budget.parse_errors,
+        **({"dsh_telemetry": loop_res.dsh_telemetry} if loop_res.dsh_telemetry else {}),
     }
     runtime_used = (cli_meta["runtime"] if provider_cfg is None else "provider-direct") or "provider-direct"
     model_used = loop_res.model or (cli_meta["model"] if provider_cfg is None else "") or str(prov.get("model") or "")
@@ -979,6 +1003,19 @@ def run_secretary_harness_turn(
         return None
 
     rt.commit_pending_feedback()
+
+    # Preserve exact model tool-call order for queried_slots even under parallel read batching
+    ordered_slots: list[str] = []
+    for ev in loop_res.tool_events:
+        if ev.get("tool") == "query_workbench" and not ev.get("blocked"):
+            res_ev = ev.get("result") or {}
+            if res_ev.get("ok"):
+                for s in ((ev.get("args") or {}).get("slots") or ()):
+                    sc = str(s).strip()
+                    if sc and sc not in ordered_slots:
+                        ordered_slots.append(sc)
+    if ordered_slots:
+        rt.queried_slots = ordered_slots
 
     if rt.result_obj is not None:
         audit["intent"] = rt.actual_intent or "execute"

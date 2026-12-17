@@ -621,6 +621,128 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
         self.assertEqual(len(out["milestones"]), 1)
         self.assertEqual(out["milestones"][0]["title"], "定标准（实际发出 10 万次）")
 
+    def test_v3_refined_g1_g2_g3_contracts_and_test_stop_protection(self):
+        # G1: initial submit_goal_plan rejects empty criteria and <6-node compressed hybrid DAG
+        rt_g1 = goal_harness.GoalHarnessRuntime(
+            {"goal_detail": {"id": "g1_init"}},
+            {"当前专项": {"title": "Multi-channel outreach", "brief": "B", "milestones": [], "criteria": []}},
+        )
+        no_crit = rt_g1.execute(
+            "submit_goal_plan",
+            {
+                "operation": "replace_plan",
+                "reply": "ok",
+                "phases": [{"id": "p1", "title": "执行", "short_title": "执行"}],
+                "milestones": [
+                    {"id": "M1", "phase_id": "p1", "title": "准备", "short_title": "准备", "owner_type": "agent", "risk": "low", "deps": [], "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}},
+                ],
+                "criteria": [],
+            },
+        )
+        self.assertFalse(no_crit["ok"])
+        self.assertTrue(any("criteria" in e for e in no_crit["contract_errors"]))
+
+        under_hyb = rt_g1.execute(
+            "submit_goal_plan",
+            {
+                "operation": "replace_plan",
+                "reply": "ok",
+                "phases": [{"id": "p1", "title": "执行", "short_title": "执行"}],
+                "milestones": [
+                    {"id": "M1", "phase_id": "p1", "title": "按批处理", "short_title": "批处理", "owner_type": "agent", "risk": "low", "deps": [], "cadence": {"mode": "batch"}, "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}},
+                    {"id": "M2", "phase_id": "p1", "title": "发送邮件", "short_title": "发邮件", "owner_type": "me", "risk": "external", "deps": ["M1"], "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}},
+                ],
+                "criteria": [{"id": "c1", "text": "达标", "definition_basis": "assumed"}],
+            },
+        )
+        self.assertFalse(under_hyb["ok"])
+        self.assertTrue(under_hyb["under_decomposed_hybrid"])
+
+        under_scale = rt_g1.execute(
+            "submit_goal_plan",
+            {
+                "operation": "replace_plan",
+                "reply": "ok",
+                "scale": {"target": 100000, "unit": "leads"},
+                "phases": [{"id": "p1", "title": "执行", "short_title": "执行"}],
+                "milestones": [
+                    {"id": "M1", "phase_id": "p1", "title": "搜集", "short_title": "搜集", "owner_type": "me", "risk": "low", "deps": [], "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}},
+                    {"id": "M2", "phase_id": "p1", "title": "触达", "short_title": "触达", "owner_type": "me", "risk": "external", "deps": ["M1"], "playbook": {"input": "i", "method": "m", "output": "o", "resource": "r", "test": "t", "stop": "s"}},
+                ],
+                "criteria": [{"id": "c1", "text": "达标", "definition_basis": "assumed"}],
+            },
+        )
+        self.assertFalse(under_scale["ok"])
+        self.assertTrue(under_scale["under_decomposed_hybrid"])
+
+        # G2 + G3: patch_plan_nodes surfaces upstream handoff mismatch AND protects test/stop by default
+        phases = [{"id": "p1", "title": "P1", "short_title": "P1"}]
+        ms_existing = [
+            {
+                "id": "M6",
+                "phase_id": "p1",
+                "title": "发布评论",
+                "short_title": "评论",
+                "owner_type": "me",
+                "risk": "external",
+                "deps": [],
+                "playbook": {"input": "清单", "method": "旧方式", "output": "评论发布回执", "resource": "账号", "test": "ORIGINAL_TEST_RULE", "stop": "ORIGINAL_STOP_RULE"},
+            },
+            {
+                "id": "M9",
+                "phase_id": "p1",
+                "title": "按批回收评论",
+                "short_title": "回收",
+                "owner_type": "agent",
+                "risk": "low",
+                "deps": ["M6"],
+                "cadence": {"mode": "batch"},
+                "playbook": {"input": "带批号 batch_id 的评论发布回执", "method": "登记", "output": "明细", "resource": "台账", "test": "有批号", "stop": "缺批号"},
+            },
+        ]
+        rt_g23 = goal_harness.GoalHarnessRuntime(
+            {"goal_detail": {"id": "g23"}},
+            {"当前专项": {"phases": phases, "milestones": ms_existing, "criteria": [{"id": "c1", "text": "达标", "definition_basis": "given"}]}},
+        )
+        # Patching M6 method WITHOUT fixing M6.output (missing batch_id) -> rejected due to handoff_mismatches!
+        bad_patch = rt_g23.execute(
+            "patch_plan_nodes",
+            {
+                "reply": "改了 M6 方法",
+                "task_edits": [{"id": "M6", "playbook": {"method": "礼貌署名发布", "test": "CHANGED_TEST", "stop": "CHANGED_STOP"}}],
+            },
+        )
+        self.assertFalse(bad_patch["ok"])
+        self.assertTrue(bad_patch["handoff_mismatches"])
+
+        # Unknown task id in task_edits -> rejected instead of silent no-op!
+        bad_id = rt_g23.execute("patch_plan_nodes", {"reply": "x", "task_edits": [{"id": "M999", "title": "x"}]})
+        self.assertFalse(bad_id["ok"])
+        self.assertEqual(bad_id["unknown_task_ids"], ["M999"])
+
+        # Fixing M6.output with batch_id succeeds AND preserves ORIGINAL_TEST_RULE / ORIGINAL_STOP_RULE!
+        ok_patch = rt_g23.execute(
+            "patch_plan_nodes",
+            {
+                "reply": "已修补 M6 产出并保留规则。",
+                "task_edits": [{"id": "M6", "playbook": {"method": "礼貌署名发布", "output": "带批号 batch_id 的评论发布回执", "test": "DRIFTED_TEST", "stop": "DRIFTED_STOP"}}],
+            },
+        )
+        self.assertTrue(ok_patch["ok"])
+        m6_after = next(m for m in rt_g23.submitted["milestones"] if m["id"] == "M6")
+        self.assertIn("batch_id", m6_after["playbook"]["output"])
+        self.assertEqual(m6_after["playbook"]["method"], "礼貌署名发布")
+        self.assertEqual(m6_after["playbook"]["test"], "ORIGINAL_TEST_RULE")
+        self.assertEqual(m6_after["playbook"]["stop"], "ORIGINAL_STOP_RULE")
+
+        # Explicit allow_test_stop_edit=True allows updating test/stop
+        _, ms_explicit = goal_harness._compile_plan_patch(
+            phases,
+            ms_existing,
+            {"task_edits": [{"id": "M6", "allow_test_stop_edit": True, "playbook": {"test": "EXPLICIT_NEW_TEST"}}]},
+        )
+        self.assertEqual(next(m for m in ms_explicit if m["id"] == "M6")["playbook"]["test"], "EXPLICIT_NEW_TEST")
+
 
 if __name__ == "__main__":
     unittest.main()
