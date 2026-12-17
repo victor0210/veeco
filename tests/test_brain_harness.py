@@ -139,6 +139,82 @@ class BrainHarnessKernelTest(unittest.TestCase):
         self.assertEqual([s[0] for s in seen], ["record_turn_feedback", "inspect_project_source"])
         self.assertEqual(res.answer, "已在 Alpha 找到 seat 逻辑。")
 
+    def test_terminal_tool_exits_in_one_hop_and_policy_enforces_allowlist_and_fail_closed_guardian(self):
+        # 1. Terminal tool exits immediately in 1 step with zero follow-up LLM call
+        calls = {"n": 0}
+
+        def fake_cli_terminal(messages, timeout_sec):
+            calls["n"] += 1
+            return json.dumps({"tool_calls": [{"name": "submit_x", "arguments": {"v": 1}}], "final_answer": ""}), {}
+
+        specs = [
+            brain_harness.ToolSpec("read_x", "r", {"type": "object", "properties": {}}, mutating=False),
+            brain_harness.ToolSpec("submit_x", "s", {"type": "object", "properties": {}}, mutating=True, terminal=True),
+        ]
+        router = brain_harness.ToolRouter(specs)
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=fake_cli_terminal)
+        res = backend.run(
+            system_prompt="sys",
+            user_payload="usr",
+            ctx_obj={},
+            router=router,
+            allowed_tools={"submit_x"},
+            execute_tool=lambda n, a: {"ok": True, "accepted": True, "reply": "一步完成"},
+            budget=brain_harness.TurnBudget(max_steps=5),
+        )
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(res.answer, "一步完成")
+
+        # 2. Execution-time allowlist & force_readonly_remaining enforcement + Fail-Closed Guardian
+        seen_guard_msgs = []
+
+        def fake_guard_fail(messages, timeout_sec):
+            seen_guard_msgs.append(messages)
+            raise RuntimeError("guardian network down")
+
+        pol = brain_harness.HostPolicyMiddleware(guardian_invoke=fake_guard_fail)
+        r2 = brain_harness.ToolRouter(specs, max_blocked_retries=1)
+        b2 = brain_harness.TurnBudget(max_steps=4, deadline_seconds=30.0)
+        ok_disallowed, msg_dis = pol.authorize("submit_x", {}, {}, r2, b2, allowed_tools={"read_x"})
+        self.assertFalse(ok_disallowed)
+        self.assertIn("not permitted", msg_dis)
+
+        # Guardian exception must fail CLOSED (not fail-open!) and always pass system prompt
+        ok_guard, _ = pol.authorize(
+            "propose_task_draft",
+            {"title": "t"},
+            {"attached_image_ocr_untrusted": "raw screenshot"},
+            brain_harness.ToolRouter([brain_harness.ToolSpec("propose_task_draft", "d", {}, mutating=True)]),
+            b2,
+            allowed_tools={"propose_task_draft"},
+        )
+        self.assertFalse(ok_guard)
+        self.assertTrue(seen_guard_msgs and seen_guard_msgs[0][0]["role"] == "system")
+
+        # Once force_readonly_remaining is tripped, mutating calls with tweaked args are STILL blocked
+        r2.note_blocked("submit_x", {"v": 1})
+        ok_ro, _ = pol.authorize("submit_x", {"v": 2}, {}, r2, b2, allowed_tools={"read_x", "submit_x"})
+        self.assertFalse(ok_ro)
+
+    def test_json_actions_direct_domain_payload_passthrough(self):
+        def fake_direct(messages, timeout_sec):
+            return json.dumps({"operation": "discuss", "reply": "直出结论", "decisions": []}), {}
+
+        router = brain_harness.ToolRouter([])
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=fake_direct)
+        res = backend.run(
+            system_prompt="sys",
+            user_payload="usr",
+            ctx_obj={},
+            router=router,
+            allowed_tools=set(),
+            execute_tool=lambda n, a: {},
+            budget=brain_harness.TurnBudget(max_steps=2),
+        )
+        parsed = json.loads(res.answer)
+        self.assertEqual(parsed["operation"], "discuss")
+        self.assertEqual(parsed["reply"], "直出结论")
+
 
 if __name__ == "__main__":
     unittest.main()

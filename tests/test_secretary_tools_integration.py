@@ -84,7 +84,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             }
 
         audit = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.brain_harness.resolve_tool_provider", return_value=fake_prov):
                 with patch("workbench.providers.call_provider_chat", side_effect=fake_call_provider_chat):
                     res = harness.turn(
@@ -135,7 +135,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             return {"choices": [{"message": {"role": "assistant", "content": "你想撤回排队的附加说明，还是停止整个任务？"}}]}
 
         audit = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.brain_harness.resolve_tool_provider", return_value=fake_prov):
                 with patch("workbench.providers.call_provider_chat", side_effect=fake_t050):
                     harness.turn(
@@ -174,7 +174,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             return {"choices": [{"message": {"role": "assistant", "content": "请选择要核查的项目："}}]}
 
         audit2 = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.brain_harness.resolve_tool_provider", return_value=fake_prov):
                 with patch("workbench.providers.call_provider_chat", side_effect=fake_p005):
                     res2 = harness.turn(
@@ -298,7 +298,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             return {"choices": [{"message": {"role": "assistant", "content": "已为您暂停任务"}}]}
 
         aud_ctrl = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.brain_harness.resolve_tool_provider", return_value=fake_prov):
                 with patch("workbench.providers.call_provider_chat", side_effect=fake_ctrl):
                     res_ctrl = harness.turn(
@@ -323,7 +323,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             return {"choices": [{"message": {"role": "assistant", "content": "你想撤回排队补充说明还是停止整个任务？"}}]}
 
         aud_blk = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": ""}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.brain_harness.resolve_tool_provider", return_value=fake_prov):
                 with patch("workbench.providers.call_provider_chat", side_effect=fake_blk):
                     harness.turn(
@@ -361,6 +361,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
         res = rt.execute("propose_task_draft", {"project": "Alpha", "title": "修复导出空白页", "summary": "排查分页逻辑", "flow": "fix"})
         self.assertTrue(res["ok"])
         self.assertIsInstance(rt.result_obj, harness.Draft)
+        self.assertFalse(rt.result_obj.auto_start_eligible)
         self.assertEqual(rt.result_obj.data["flow"], "build")
         with self.store.tx() as db:
             txt, cards = rt.result_obj.persist(db, "th_d", "msg_d", auto_start=False)
@@ -388,7 +389,7 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             )
 
         aud_on = {}
-        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1", "APLIOT_HARNESS_SECRETARY": "1"}):
             with patch("workbench.line_routing._resolve_routing_engine", return_value=cli_spec):
                 with patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_turn):
                     res = harness.turn(
@@ -408,6 +409,25 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
         self.assertEqual(res[2], "cli-light:antigravity")
         self.assertEqual(res[3], "gemini-4-neon-high")
         self.assertEqual(calls["n"], 2)
+
+        # Default Route B: even with APLIOT_HARNESS_CLI=1, Secretary stays on legacy _decide unless APLIOT_HARNESS_SECRETARY=1.
+        aud_def = {}
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1", "APLIOT_HARNESS_SECRETARY": ""}):
+            with patch("workbench.secretary_tools.run_secretary_harness_turn") as mock_st:
+                with patch("workbench.harness._decide", return_value=("legacy-default", [], "cli", "m")):
+                    res_def = harness.turn(
+                        self.store,
+                        text="看看我有哪些项目",
+                        history=[],
+                        line="",
+                        engine="antigravity",
+                        params={},
+                        attachments=[],
+                        executor="antigravity",
+                        audit=aud_def,
+                    )
+        self.assertFalse(mock_st.called)
+        self.assertEqual(res_def[0], "legacy-default")
 
         # With APLIOT_HARNESS_CLI unset, CLI engine stays on existing legacy path.
         aud_off = {}

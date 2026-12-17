@@ -171,6 +171,39 @@ class GeminiToolsProtocolTest(unittest.TestCase):
         tc = parsed["choices"][0]["message"]["tool_calls"][0]
         self.assertEqual((tc["id"], tc["function"]["name"], tc["function"]["arguments"]), ("fc_1", "ping", '{"a":2}'))
 
+    def test_gemini_thinking_output_headroom_and_anthropic_raw_blocks_plus_tool_choice(self):
+        gem_req = providers._gemini_request_from_openai({
+            "model": "gemini-2.5-flash",
+            "max_tokens": 2048,
+            "_effort": "medium",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        gen_cfg = gem_req["generationConfig"]
+        self.assertEqual(gen_cfg["thinkingConfig"]["thinkingBudget"], 4096)
+        self.assertGreaterEqual(gen_cfg["maxOutputTokens"], 4096 + 2048)
+
+        anth_resp = providers._anthropic_response_to_openai({
+            "content": [
+                {"type": "thinking", "thinking": "step1", "signature": "sig-thk-1"},
+                {"type": "tool_use", "id": "tu_1", "name": "submit_goal_plan", "input": {"operation": "discuss", "reply": "ok"}},
+            ]
+        })
+        asst_msg = anth_resp["choices"][0]["message"]
+        self.assertTrue(asst_msg.get("_anthropic_raw_blocks"))
+        anth_req = providers._anthropic_request_from_openai({
+            "model": "claude-sonnet-4-5",
+            "_effort": "low",
+            "messages": [
+                {"role": "user", "content": "plan"},
+                asst_msg,
+                {"role": "tool", "tool_call_id": "tu_1", "content": '{"ok":true}'},
+            ],
+            "tools": [{"type": "function", "function": {"name": "submit_goal_plan", "description": "d", "parameters": {"type": "object", "properties": {}}}}],
+            "tool_choice": "auto",
+        })
+        self.assertEqual(anth_req["tool_choice"], {"type": "auto"})
+        self.assertEqual(anth_req["messages"][1]["content"][0]["signature"], "sig-thk-1")
+
 
 if __name__ == "__main__":
     unittest.main()

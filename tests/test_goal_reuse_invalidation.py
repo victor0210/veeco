@@ -188,20 +188,96 @@ class GoalReuseAndInvalidationTest(unittest.TestCase):
             self.assertEqual(m4_after.get("delegation_status"), "")
             self.assertIn("del_old_m4", m4_after.get("prev_delegation_ids") or [])
 
-            # P2-2: complete goal must dismiss any remaining pending review_rework cards
+            # P2-2: complete goal must succeed even when superseded once task `t_paused_sup` remains `paused` (no SQL hack!),
+            # and must dismiss any remaining pending review_rework cards
             cur = gp.get_goal_detail(db, gid)
-            ms_done = [dict(m, status="done") for m in cur["milestones"]]
+            ms_done = []
+            for m in cur["milestones"]:
+                item = dict(m, status="done")
+                if item["id"] == "m3":
+                    item["superseded_task_ids"] = list(dict.fromkeys([*(item.get("superseded_task_ids") or []), "t_paused_sup"]))
+                ms_done.append(item)
+            db.execute(
+                "INSERT INTO candidates(id,line,goal,title,body,source,flow,status,created) VALUES('t_paused_sup','personal',?,'Superseded Paused','b','goal','ops','confirmed',?)",
+                (gid, now()),
+            )
+            db.execute(
+                "INSERT INTO tasks(id,line,status,created,updated,wake) VALUES('t_paused_sup','personal','paused',?,?,0)",
+                (now(), now()),
+            )
             aps = list(cur["pending_approvals"])
             aps.append({"id": "rr_leftover", "kind": "review_rework", "node_id": "m4", "status": "pending", "title": "Leftover"})
-            db.execute("UPDATE tasks SET status='done' WHERE id IN (SELECT id FROM candidates WHERE goal=?)", (gid,))
+            db.execute("UPDATE tasks SET status='done' WHERE id IN (SELECT id FROM candidates WHERE goal=?) AND id!='t_paused_sup'", (gid,))
             db.execute("UPDATE goal_node_runs SET status='done' WHERE goal=? AND status IN ('pending','running','blocked')", (gid,))
             db.execute(
                 "UPDATE goal_specs SET status='review',milestones_json=?,pending_approvals_json=? WHERE goal=?",
                 (json.dumps(ms_done), json.dumps(aps), gid),
             )
             done_res = gp.goal_action(db, {"id": gid, "action": "complete", "revision": cur["revision"]})
+            self.assertEqual(done_res["goal"]["status"], "done")
             rr_after = next(a for a in done_res["goal"]["pending_approvals"] if a.get("id") == "rr_leftover")
             self.assertEqual(rr_after["status"], "dismissed")
+
+    def test_cycle_detection_open_window_nonabort_rework_cascade_and_200_nodes(self):
+        import time as _time
+        from workbench import goal_canvas, goal_runs, goals_plans as gp
+
+        # 1. Exact 3-color cycle detection catches self-loops, 2-cycles, and 3-cycles
+        self.assertEqual(goal_reuse.detect_cycles([{"id": "A", "deps": ["A"]}]), ["A"])
+        self.assertEqual(goal_reuse.detect_cycles([{"id": "A", "deps": ["B"]}, {"id": "B", "deps": ["A"]}, {"id": "C", "deps": []}]), ["A", "B"])
+        self.assertEqual(goal_reuse.detect_cycles([{"id": "A", "deps": ["C"]}, {"id": "B", "deps": ["A"]}, {"id": "C", "deps": ["B"]}]), ["A", "B", "C"])
+
+        with self.store.tx() as db:
+            # 2. Normal add_batch on open source does NOT abort active daily window; review_rework cascades downstream once
+            g_launch = gp.launch_goal(db, {"line": "personal", "mode": "planning", "canvas": True, "title": "Cycle Window Test", "brief": "B"})["goal"]
+            gid = g_launch["id"]
+            init_ms = [
+                {"id": "b1", "phase_id": "p1", "title": "Batch", "cadence": {"mode": "batch"}, "deps": [], "status": "running", "owner_type": "agent", "risk": "low"},
+                {"id": "w1", "phase_id": "p1", "title": "Window", "cadence": {"mode": "window", "every": "day", "at": "18:00"}, "deps": ["b1"], "status": "running", "owner_type": "agent", "risk": "low"},
+                {"id": "o1", "phase_id": "p1", "title": "Once 1", "cadence": {"mode": "once"}, "deps": [], "status": "done", "task_id": "to1", "owner_type": "agent", "risk": "low"},
+                {"id": "o2", "phase_id": "p1", "title": "Once 2", "cadence": {"mode": "once"}, "deps": ["o1"], "status": "done", "task_id": "to2", "owner_type": "agent", "risk": "low"},
+            ]
+            init_ap = [{"id": "ap_o1", "kind": "review_rework", "node_id": "o1", "status": "pending", "title": "Rework o1"}]
+            db.execute(
+                "UPDATE goal_specs SET milestones_json=?,pending_approvals_json=?,status='active',revision=revision+1 WHERE goal=?",
+                (json.dumps(init_ms), json.dumps(init_ap), gid),
+            )
+            goal_runs.create_window_run(db, gid, "personal", "w1", "2026-12-16", label="Daily")
+            cur = gp.get_goal_detail(db, gid)
+            gp.update_goal_node(
+                db,
+                {"goal_id": gid, "node_id": "b1", "op": "add_batch", "run_key": "batch2", "label": "B2", "revision": cur["revision"]},
+            )
+            w_row = db.execute("SELECT status FROM goal_node_runs WHERE goal=? AND node='w1' AND run_key='2026-12-16'", (gid,)).fetchone()
+            self.assertEqual(w_row["status"], "pending")
+
+            # Approving review_rework on o1 must enqueue rework card for downstream done o2
+            rw = gp.handle_goal_approval(db, {"goal_id": gid, "approval_id": "ap_o1", "decision": "approve"})
+            self.assertTrue(any(a.get("kind") == "review_rework" and a.get("node_id") == "o2" and a.get("status") == "pending" for a in rw["goal"]["pending_approvals"]))
+
+        # 3. 200-node DAG scalability benchmark (< 1s)
+        nodes_200 = [
+            {
+                "id": f"N{i}",
+                "phase_id": f"P{(i // 10) + 1}",
+                "title": f"Node {i}",
+                "deps": [f"N{i - 1}"] if i > 0 and i % 10 != 0 else [],
+                "cadence": {"mode": "once"},
+                "playbook": {"input": "i", "method": "m", "output": "o", "test": "t", "stop": "s"},
+            }
+            for i in range(200)
+        ]
+        t0 = _time.monotonic()
+        goal_canvas.check_graph(nodes_200)
+        self.assertEqual(goal_reuse.detect_cycles(nodes_200), [])
+        manifest = goal_reuse.compute_stage_manifest({"due": ""}, nodes_200)
+        self.assertEqual(len(manifest), 200)
+        with self.store.tx() as db:
+            g200 = gp.launch_goal(db, {"line": "personal", "mode": "planning", "canvas": True, "title": "Scale200", "brief": "B"})["goal"]
+            goal_reuse.invalidate_downstream(db, g200["id"], nodes_200, "N0", reason="scale")
+        self.assertLess(_time.monotonic() - t0, 1.0)
+        with self.assertRaises(Exception):
+            goal_canvas.check_graph(nodes_200 + [{"id": "N200", "title": "Overflow", "deps": []}])
 
 
 if __name__ == "__main__":
