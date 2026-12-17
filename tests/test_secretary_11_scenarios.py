@@ -556,6 +556,249 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         )
         self.assertEqual(clar_unrelated["cards"], [])
 
+    def test_dsml_and_xml_inline_tool_calls_across_cli_and_provider_transports(self):
+        from workbench import brain_harness
+
+        # 1) Exact live `cli-light:claude` + `deepseek-flash` DSML reproduction:
+        #    Step 1 emits `<｜｜DSML｜｜ calls>` -> executes `query_workbench` (including connectors.grokbot) -> Step 2 replies cleanly!
+        cli_steps = {"n": 0, "seen_obs": ""}
+
+        def fake_cli_invoke(_store, *, user_text="", history=None, cli_agent="", model_params=None, system_prompt="", timeout_sec=30.0):
+            cli_steps["n"] += 1
+            if cli_steps["n"] == 1:
+                return (
+                    '<｜｜DSML｜｜ calls>\n'
+                    '<｜｜DSML｜｜ invoke name="query_workbench">\n'
+                    '<｜｜DSML｜｜ parameter name="slots" string="false">["goals", "today", "deliverables", "running"]</｜｜DSML｜｜ parameter>\n'
+                    '</｜｜DSML｜｜ invoke>\n'
+                    '</｜｜DSML｜｜ calls>',
+                    "cli-light:claude",
+                    "deepseek-flash",
+                )
+            cli_steps["seen_obs"] = user_text
+            return (
+                '{"tool_calls": [], "final_answer": "当前没有配置开启的 Grok Bot 例程，后台有 1 项个人工作任务正在排队。"}',
+                "cli-light:claude",
+                "deepseek-flash",
+            )
+
+        env_cli = {
+            "APLIOT_AGENT_MODE": "auto",
+            "APLIOT_HARNESS_ENGINE": "",
+            "APLIOT_HARNESS_SECRETARY": "1",
+            "APLIOT_HARNESS_CLI": "1",
+        }
+        with (
+            patch.dict(os.environ, env_cli),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch("workbench.line_routing._resolve_routing_engine", return_value={"kind": "cli", "agent": "claude"}),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_invoke),
+            patch("workbench.grok.routines", return_value={"p_vmeg_core": {"url": "https://x"}}),
+            patch.object(agents, "wake_workers"),
+        ):
+            cli_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "你看看我的grokbot开着吗",
+                page_context="bot",
+                cli_agent="claude",
+                model_params={"model": "deepseek-flash", "effort": "high"},
+                include_state=False,
+            )["assistant_message"]
+
+            # Line-locked query_workbench on p_veeco MUST NOT leak p_vmeg_core grokbot connector!
+            locked_obs: list[str] = []
+            lk_step = {"n": 0}
+
+            def fake_cli_locked(_store, *, user_text="", **kw):
+                lk_step["n"] += 1
+                if lk_step["n"] == 1:
+                    return (
+                        '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="query_workbench">'
+                        '<｜｜DSML｜｜ parameter name="slots" string="false">["running"]</｜｜DSML｜｜ parameter>'
+                        '</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>',
+                        "cli-light:claude",
+                        "deepseek-flash",
+                    )
+                locked_obs.append(user_text)
+                return ('{"tool_calls": [], "final_answer": "veeco 当前未开启 Grok Bot。"}', "cli-light:claude", "deepseek-flash")
+
+            with patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_locked):
+                agent_core.chat_turn(
+                    self.store,
+                    self.bot_th,
+                    "看看当前项目 grokbot",
+                    line_override="p_veeco",
+                    page_context="bot",
+                    cli_agent="claude",
+                    model_params={"model": "deepseek-flash"},
+                    include_state=False,
+                )
+
+        self.assertEqual(cli_steps["n"], 2)
+        self.assertNotIn("no such column", cli_steps["seen_obs"])
+        self.assertIn("configured_projects", cli_steps["seen_obs"])
+        self.assertIn("vmeg-core", cli_steps["seen_obs"])
+        self.assertNotIn("vmeg-core", locked_obs[0])
+        self.assertIn('"enabled": false', locked_obs[0])
+        self.assertNotIn("DSML", cli_out["content"])
+        self.assertIn("Grok Bot", cli_out["content"])
+
+        # 2) Multi-invoke DSML batch (`2x propose_task_draft`) + `<tool_call>{...}</tool_call>` (M1 extract_json_loose guard)
+        dsml_multi = (
+            '<｜DSML｜function_calls>\n'
+            '<｜DSML｜invoke name="propose_task_draft">\n'
+            '<｜DSML｜parameter string="true" name="project">veeco</｜DSML｜parameter>\n'
+            '<｜DSML｜parameter name="title" string="true">修复输入框横向滚动条</｜DSML｜parameter>\n'
+            '<｜DSML｜parameter name="summary" string="true">补充 overflow-x: hidden</｜DSML｜parameter>\n'
+            '</｜DSML｜invoke>\n'
+            '<｜DSML｜invoke name="propose_task_draft">\n'
+            '<｜DSML｜parameter name="project" string="true">vmeg-core</｜DSML｜parameter>\n'
+            '<｜DSML｜parameter name="title" string="true">校验字幕时间轴</｜DSML｜parameter>\n'
+            '<｜DSML｜parameter name="summary" string="true">检查 SRT 导出偏移</｜DSML｜parameter>\n'
+            '</｜DSML｜invoke>\n'
+            '</｜DSML｜function_calls>'
+        )
+        parsed_multi, clean_multi, saw_m = brain_harness.parse_inline_tool_calls(
+            dsml_multi, allowed_names={"propose_task_draft"}
+        )
+        self.assertTrue(saw_m)
+        self.assertEqual(clean_multi, "")
+        self.assertEqual(len(parsed_multi), 2)
+        self.assertEqual([c["arguments"]["project"] for c in parsed_multi], ["veeco", "vmeg-core"])
+
+        tc_xml = '我将查询工作台：\n<tool_call>{"name": "query_workbench", "arguments": {"slots": ["running"]}}</tool_call>'
+        parsed_tc, clean_tc, _ = brain_harness.parse_inline_tool_calls(tc_xml, allowed_names={"query_workbench"})
+        self.assertEqual(parsed_tc, [{"name": "query_workbench", "arguments": {"slots": ["running"]}}])
+        self.assertEqual(clean_tc, "我将查询工作台：")
+
+        # 3) Provider normalization pops `_anthropic_raw_blocks` / `_gemini_raw_parts` on promotion (M2 Step-2 HTTP 400 guard)
+        ant_resp = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="query_workbench"><｜｜DSML｜｜ parameter name="slots" string="false">["running"]</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>',
+                        "_anthropic_raw_blocks": [{"type": "thinking", "thinking": "..."}],
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+        norm_ant = providers._normalize_chat_completion_inline_tools(
+            ant_resp,
+            [{"type": "function", "function": {"name": "query_workbench", "parameters": {"type": "object", "properties": {"slots": {"type": "array"}}}}}],
+        )
+        norm_msg = norm_ant["choices"][0]["message"]
+        self.assertEqual(norm_ant["choices"][0]["finish_reason"], "tool_calls")
+        self.assertNotIn("_anthropic_raw_blocks", norm_msg)
+        self.assertEqual(norm_msg["content"], "")
+        self.assertEqual(json.loads(norm_msg["tool_calls"][0]["function"]["arguments"]), {"slots": ["running"]})
+
+        # 4) Adversarial / Negative: CommonMark multi-backtick & 4-backtick fence immunity, CLI fenced `<tool_call>` immunity,
+        #    unregistered tool rejection, unclosed outer DSML + partial second invoke, & unmocked call_provider_chat retry!
+        code_mention = (
+            "双反引号示例：`` `<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=\"query_workbench\"></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>` ``\n"
+            "````md\n```xml\n" + dsml_multi + "\n```\n````"
+        )
+        calls_code, clean_code, saw_code = brain_harness.parse_inline_tool_calls(
+            code_mention, allowed_names={"query_workbench", "propose_task_draft"}
+        )
+        self.assertFalse(saw_code)
+        self.assertEqual(calls_code, [])
+        self.assertEqual(clean_code, code_mention)
+
+        # CLI `json_actions` reply containing explanatory prose + fenced `<tool_call>{...}</tool_call>` MUST NOT execute tools!
+        fenced_prose = (
+            "你可以参考以下标签示例：\n"
+            "```xml\n"
+            '<tool_call>{"name": "query_workbench", "arguments": {"slots": ["goals"]}}</tool_call>\n'
+            "```"
+        )
+        exec_cnt = {"n": 0}
+        cli_doc_backend = brain_harness.NativeToolLoopBackend(
+            provider_cfg=None,
+            fallback_invoke=lambda _msgs, _to: (fenced_prose, {}),
+        )
+        cli_doc_res = cli_doc_backend.run(
+            system_prompt="sys",
+            user_payload="解释一下标签格式",
+            ctx_obj={},
+            router=brain_harness.ToolRouter(
+                [brain_harness.ToolSpec("query_workbench", "q", {"type": "object", "properties": {"slots": {"type": "array"}}})]
+            ),
+            allowed_tools={"query_workbench"},
+            execute_tool=lambda _n, _a: (exec_cnt.__setitem__("n", exec_cnt["n"] + 1) or {"ok": True}),
+            budget=brain_harness.TurnBudget(max_steps=3),
+        )
+        self.assertEqual(exec_cnt["n"], 0)
+        self.assertEqual(cli_doc_res.budget.calls, 1)
+        self.assertIn("<tool_call>", cli_doc_res.answer)
+
+        # Unclosed outer DSML after 1 closed invoke + partial `<｜｜DSML｜｜ inv` strips trailing fragment completely
+        part_second = (
+            '先查一下：\n<｜｜DSML｜｜ calls>\n'
+            '<｜｜DSML｜｜ invoke name="query_workbench"><｜｜DSML｜｜ parameter name="slots" string="false">["goals"]</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>\n'
+            '<｜｜DSML｜｜ inv'
+        )
+        p2_calls, p2_clean, p2_saw = brain_harness.parse_inline_tool_calls(
+            part_second, allowed_names={"query_workbench"}
+        )
+        self.assertTrue(p2_saw)
+        self.assertEqual(len(p2_calls), 1)
+        self.assertEqual(p2_clean, "先查一下：")
+
+        unreg_calls, unreg_clean, saw_unreg = brain_harness.parse_inline_tool_calls(
+            '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="evil_exec"><｜｜DSML｜｜ parameter name="cmd">id</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>',
+            allowed_names={"query_workbench"},
+        )
+        self.assertTrue(saw_unreg)
+        self.assertEqual(unreg_calls, [])
+        self.assertEqual(unreg_clean, "")
+
+        # Unmocked `providers.call_provider_chat` wire test for truncated DSML -> Step 2 `[Runtime Notice]` retry!
+        wire_step = {"n": 0}
+
+        def fake_keepalive_post(_url, _body, _hdrs, _timeout):
+            wire_step["n"] += 1
+            if wire_step["n"] == 1:
+                return json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="query_workbench">',
+                                },
+                                "finish_reason": "length",
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+            return json.dumps(
+                {"choices": [{"message": {"role": "assistant", "content": "目前工作台一切正常，没有阻塞任务。"}, "finish_reason": "stop"}]}
+            ).encode("utf-8")
+
+        openai_prov = {**self.fake_prov, "protocol": "openai"}
+        with (
+            patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}),
+            patch.object(providers, "resolve_active_provider", return_value=openai_prov),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=openai_prov),
+            patch("workbench.providers._keepalive_post", side_effect=fake_keepalive_post),
+            patch.object(agents, "wake_workers"),
+        ):
+            mal_msg = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "看看现在有没有异常",
+                page_context="bot",
+                provider_id="gemini",
+                include_state=False,
+            )["assistant_message"]
+        self.assertEqual(wire_step["n"], 2)
+        self.assertEqual(mal_msg["content"], "目前工作台一切正常，没有阻塞任务。")
+        self.assertNotIn("DSML", mal_msg["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

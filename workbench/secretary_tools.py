@@ -1079,12 +1079,30 @@ class SecretarySessionRuntime:
         with self.store.read() as db:
             out: dict[str, Any] = {"slots": slots_snap, "project": self.id_to_name.get(eff_lid, "all")}
             if "running" in slots or "briefing" in slots or "today" in slots:
-                q = "SELECT t.id, t.line, c.title, t.status FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.status IN ('running','queued','waiting')"
+                q = "SELECT t.id, t.line, c.title, t.status, c.agent FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.status IN ('running','queued','waiting','remote')"
                 prm: tuple = ()
                 if eff_lid:
                     q += " AND t.line=?"
                     prm = (eff_lid,)
                 out["running_tasks"] = [dict(r) for r in db.execute(q, prm).fetchall()]
+                try:
+                    from . import grok as _grok_mod
+
+                    visible_lids = {str(p["id"]) for p in self.projects if isinstance(p, dict) and p.get("id")}
+                    raw_grok = _grok_mod.routines()
+                    scoped_grok = [
+                        lid_g
+                        for lid_g in raw_grok
+                        if lid_g in visible_lids and (not eff_lid or lid_g == eff_lid)
+                    ]
+                    out["connectors"] = {
+                        "grokbot": {
+                            "enabled": bool(scoped_grok),
+                            "configured_projects": [self.id_to_name.get(lid_g, lid_g) for lid_g in scoped_grok],
+                        }
+                    }
+                except Exception:
+                    pass
             if "schedule_list" in slots:
                 q = "SELECT id, title, line, status, repeat_kind, time_of_day FROM schedules"
                 prm = ()

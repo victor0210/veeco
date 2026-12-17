@@ -17,6 +17,273 @@ from typing import Any, Callable
 
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I | re.S)
+_STANDALONE_JSON_FENCE_RE = re.compile(
+    r"^\s*(`{3,}|~{3,})(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1\s*$",
+    re.I,
+)
+_FENCED_CODE_MASK_RE = re.compile(
+    r"(^|\n)([ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$))"
+)
+_INLINE_CODE_MASK_RE = re.compile(r"(`+)(?!`)[^\n]+?(?<!`)\1(?!`)")
+_INLINE_MARKUP_DETECT_RE = re.compile(
+    r"<\s*(?:/\s*)?(?:[|｜│]+\s*DSML\s*[|｜│]+|(?:antml:)?(?:function_calls|tool_call)\b)",
+    re.I,
+)
+_DSML_OUTER_BLOCK_RE = re.compile(
+    r"<\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\b[^>]*>"
+    r"([\s\S]*?)"
+    r"</\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\s*>",
+    re.I,
+)
+_XML_FN_CALLS_BLOCK_RE = re.compile(
+    r"<\s*(?:antml:)?function_calls\b[^>]*>([\s\S]*?)</\s*(?:antml:)?function_calls\s*>",
+    re.I,
+)
+_INVOKE_BLOCK_RE = re.compile(
+    r"<\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*|(?:antml:)?)invoke\b([^>]*)>"
+    r"([\s\S]*?)"
+    r"</\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*|(?:antml:)?)invoke\s*>",
+    re.I,
+)
+_PARAM_BLOCK_RE = re.compile(
+    r"<\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*|(?:antml:)?)parameter\b([^>]*)>"
+    r"([\s\S]*?)"
+    r"</\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*|(?:antml:)?)parameter\s*>",
+    re.I,
+)
+_TOOL_CALL_TAG_RE = re.compile(
+    r"<\s*tool_call\b[^>]*>([\s\S]*?)</\s*tool_call\s*>",
+    re.I,
+)
+_UNCLOSED_OPEN_TAG_RE = re.compile(
+    r"<\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls|invoke|parameter)\b"
+    r"|(?:antml:)?(?:function_calls|tool_call)\b)[^>]*>",
+    re.I,
+)
+_PARTIAL_DSML_EOF_RE = re.compile(r"<\s*(?:/\s*)?[|｜│]+\s*DSML[\s\S]*$", re.I)
+_ORPHAN_INLINE_TOOL_TAG_RE = re.compile(
+    r"</?\s*(?:[|｜│]+\s*DSML\s*[|｜│]+[^>]*|(?:antml:)?(?:function_calls|tool_call)\b[^>]*)>",
+    re.I,
+)
+_XML_ATTR_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+
+
+def _mask_markdown_code_spans(text: str) -> str:
+    """Replace fenced and inline Markdown code spans with spaces of equal length (preserving newlines)."""
+    if "`" not in text and "~" not in text:
+        return text
+    masked = _FENCED_CODE_MASK_RE.sub(
+        lambda m: m.group(1) + re.sub(r"[^\n]", " ", m.group(2)),
+        text,
+    )
+    return _INLINE_CODE_MASK_RE.sub(lambda m: " " * len(m.group(0)), masked)
+
+
+def _extract_action_json_safe(text: str) -> dict[str, Any]:
+    """Parse top-level JSON action envelope without extracting `{...}` from prose code examples."""
+    raw = str(text or "").strip()
+    if not raw:
+        return {}
+    m_fence = _STANDALONE_JSON_FENCE_RE.match(raw)
+    if m_fence:
+        return extract_json_loose(m_fence.group(2))
+    masked = _mask_markdown_code_spans(raw)
+    if "{" not in masked:
+        return {}
+    start = masked.find("{")
+    end = masked.rfind("}")
+    if 0 <= start < end:
+        try:
+            obj = json.loads(raw[start : end + 1])
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def has_inline_tool_markup(text: str) -> bool:
+    """Return True if `text` contains non-code-span DSML or XML tool-call markup."""
+    src = str(text or "")
+    if "<" not in src:
+        return False
+    masked = _mask_markdown_code_spans(src)
+    return bool(_INLINE_MARKUP_DETECT_RE.search(masked))
+
+
+def _parse_xml_attrs(attr_str: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for m in _XML_ATTR_RE.finditer(attr_str or ""):
+        k = m.group(1).strip().lower()
+        v = m.group(2) if m.group(2) is not None else (m.group(3) or "")
+        out[k] = v
+    return out
+
+
+def _coerce_inline_param_value(
+    raw_val: str,
+    *,
+    str_flag: str | None,
+    expected_type: str | None,
+) -> Any:
+    if str_flag == "true":
+        return raw_val
+    trimmed = raw_val.strip()
+    if str_flag == "false":
+        try:
+            return json.loads(trimmed)
+        except Exception:
+            return trimmed
+    if expected_type == "string":
+        return raw_val
+    if trimmed and (
+        (trimmed[0] == "[" and trimmed[-1] == "]")
+        or (trimmed[0] == "{" and trimmed[-1] == "}")
+        or trimmed in ("true", "false", "null")
+        or re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?", trimmed)
+    ):
+        try:
+            return json.loads(trimmed)
+        except Exception:
+            return raw_val
+    return raw_val
+
+
+def _remove_spans(src: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return src
+    ordered = sorted(spans, key=lambda x: (x[0], x[1]))
+    out_parts: list[str] = []
+    cur = 0
+    for s_idx, e_idx in ordered:
+        if e_idx <= cur:
+            continue
+        if s_idx > cur:
+            out_parts.append(src[cur:s_idx])
+        cur = max(cur, e_idx)
+    if cur < len(src):
+        out_parts.append(src[cur:])
+    return re.sub(r"\n{3,}", "\n\n", "".join(out_parts)).strip()
+
+
+def parse_inline_tool_calls(
+    text: str,
+    *,
+    allowed_names: set[str] | None = None,
+    param_schemas: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], str, bool]:
+    """Extract DSML / `<function_calls>` / `<tool_call>` calls outside code spans and strip markup."""
+    src = str(text or "")
+    if "<" not in src:
+        return [], src.strip(), False
+    masked = _mask_markdown_code_spans(src)
+    saw_markup = bool(_INLINE_MARKUP_DETECT_RE.search(masked))
+    if not saw_markup:
+        return [], src.strip(), False
+
+    calls: list[dict[str, Any]] = []
+    strip_spans: list[tuple[int, int]] = []
+
+    def _extract_invokes(segment_src: str, base_offset: int) -> bool:
+        found_any = False
+        for inv_m in _INVOKE_BLOCK_RE.finditer(segment_src):
+            found_any = True
+            inv_attrs = _parse_xml_attrs(inv_m.group(1))
+            tname = str(inv_attrs.get("name") or "").strip()
+            if not tname or (allowed_names is not None and tname not in allowed_names):
+                continue
+            props = (((param_schemas or {}).get(tname) or {}).get("properties") or {}) if param_schemas else {}
+            args_dict: dict[str, Any] = {}
+            inv_body = inv_m.group(2)
+            for pm in _PARAM_BLOCK_RE.finditer(inv_body):
+                p_attrs = _parse_xml_attrs(pm.group(1))
+                pname = str(p_attrs.get("name") or "").strip()
+                if not pname:
+                    continue
+                s_flag = p_attrs.get("string")
+                s_flag_norm = s_flag.strip().lower() if isinstance(s_flag, str) else None
+                exp_t = (props.get(pname) or {}).get("type") if isinstance(props.get(pname), dict) else None
+                args_dict[pname] = _coerce_inline_param_value(
+                    pm.group(2),
+                    str_flag=s_flag_norm,
+                    expected_type=str(exp_t) if isinstance(exp_t, str) else None,
+                )
+            calls.append({"name": tname, "arguments": args_dict, "_pos": base_offset + inv_m.start()})
+        return found_any
+
+    covered: list[tuple[int, int]] = []
+    for outer_re in (_DSML_OUTER_BLOCK_RE, _XML_FN_CALLS_BLOCK_RE):
+        for om in outer_re.finditer(masked):
+            s_i, e_i = om.start(), om.end()
+            strip_spans.append((s_i, e_i))
+            covered.append((s_i, e_i))
+            _extract_invokes(src[s_i:e_i], s_i)
+
+    def _is_covered(pos: int) -> bool:
+        return any(cs <= pos < ce for cs, ce in covered)
+
+    # Standalone DSML invoke blocks without outer <...calls> wrapper
+    for inv_m in _INVOKE_BLOCK_RE.finditer(masked):
+        if _is_covered(inv_m.start()):
+            continue
+        raw_open = src[inv_m.start() : inv_m.start() + 40]
+        if re.search(r"[|｜│]+\s*DSML|antml:", raw_open, re.I):
+            strip_spans.append((inv_m.start(), inv_m.end()))
+            covered.append((inv_m.start(), inv_m.end()))
+            _extract_invokes(src[inv_m.start() : inv_m.end()], inv_m.start())
+
+    for tc_m in _TOOL_CALL_TAG_RE.finditer(masked):
+        s_i, e_i = tc_m.start(), tc_m.end()
+        strip_spans.append((s_i, e_i))
+        covered.append((s_i, e_i))
+        inner = src[tc_m.start(1) : tc_m.end(1)].strip()
+        obj_tc = extract_json_loose(inner)
+        if not obj_tc:
+            continue
+        tname = str(obj_tc.get("name") or "").strip()
+        if not tname or (allowed_names is not None and tname not in allowed_names):
+            continue
+        raw_a = obj_tc.get("arguments") if "arguments" in obj_tc else obj_tc.get("parameters", {})
+        if isinstance(raw_a, str):
+            try:
+                parsed_a = json.loads(raw_a)
+                args_tc = parsed_a if isinstance(parsed_a, dict) else {}
+            except Exception:
+                args_tc = {}
+        elif isinstance(raw_a, dict):
+            args_tc = raw_a
+        else:
+            args_tc = {}
+        calls.append({"name": tname, "arguments": args_tc, "_pos": s_i})
+
+    uncovered_open: int | None = None
+    for open_m in _UNCLOSED_OPEN_TAG_RE.finditer(masked):
+        if not _is_covered(open_m.start()):
+            uncovered_open = open_m.start()
+            break
+    if uncovered_open is not None:
+        strip_spans.append((uncovered_open, len(src)))
+    else:
+        outer_tail_start = max((e for _, e in covered), default=0)
+        part_m = _PARTIAL_DSML_EOF_RE.search(masked[outer_tail_start:])
+        if part_m:
+            strip_spans.append((outer_tail_start + part_m.start(), len(src)))
+
+    for orph_m in _ORPHAN_INLINE_TOOL_TAG_RE.finditer(masked):
+        strip_spans.append((orph_m.start(), orph_m.end()))
+
+    calls.sort(key=lambda c: int(c.get("_pos", 0)))
+    norm_calls = [{"name": c["name"], "arguments": c["arguments"]} for c in calls]
+    cleaned_prose = _remove_spans(src, strip_spans)
+    return norm_calls, cleaned_prose, True
+
+
+def strip_inline_tool_markup(text: str) -> str:
+    """Remove any non-code-span DSML / `<function_calls>` / `<tool_call>` markup from user-facing text."""
+    src = str(text or "")
+    if "<" not in src:
+        return src
+    _, cleaned, saw = parse_inline_tool_calls(src, allowed_names=set())
+    return cleaned if saw else src
 
 
 def extract_json_loose(text: str) -> dict[str, Any]:
@@ -371,6 +638,7 @@ def _build_json_actions_instruction(specs: list[ToolSpec]) -> str:
         "{\"tool_calls\": [{\"name\": \"<tool_name>\", \"arguments\": {...}}], \"final_answer\": \"<text when done>\"}\n"
         "- To call tools, put one or more tool calls in `tool_calls` (array) and leave `final_answer` empty.\n"
         "- When no more tools are needed, return `tool_calls: []` and put the user-facing response in `final_answer`.\n"
+        "- NEVER emit XML or DSML tool tags (such as `<｜DSML｜calls>`, `<function_calls>`, or `<tool_call>`); ALWAYS return the JSON object above.\n"
         f"Available tools:\n{json.dumps(catalog, ensure_ascii=False)}\n"
     )
 
@@ -903,11 +1171,51 @@ class NativeToolLoopBackend:
                         is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
                         return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
                 b.record_usage(usage)
-                # Preserve exact assistant message (including _gemini_raw_parts / _anthropic_raw_blocks!)
+                reg_names = {s.name for s in static_specs}
+                reg_schemas = {s.name: s.parameters for s in static_specs}
+                tcs = list(msg.get("tool_calls") or [])
+                raw_msg_content = str(msg.get("content") or "")
+                pre_saw_inline = bool(msg.get("_saw_inline_tool_markup"))
+                if "_saw_inline_tool_markup" in msg:
+                    msg = {k: v for k, v in msg.items() if k != "_saw_inline_tool_markup"}
+                saw_inline_native = pre_saw_inline
+                if not tcs and has_inline_tool_markup(raw_msg_content):
+                    in_calls, cleaned_native, saw_inline_native = parse_inline_tool_calls(
+                        raw_msg_content, allowed_names=reg_names, param_schemas=reg_schemas
+                    )
+                    if in_calls:
+                        tcs = [
+                            {
+                                "id": f"call_in_{b.calls}_{i}",
+                                "type": "function",
+                                "function": {
+                                    "name": c["name"],
+                                    "arguments": json.dumps(c["arguments"], ensure_ascii=False),
+                                },
+                            }
+                            for i, c in enumerate(in_calls)
+                        ]
+                        msg = {
+                            k: v
+                            for k, v in msg.items()
+                            if k not in ("_anthropic_raw_blocks", "_gemini_raw_parts")
+                        }
+                        msg["content"] = cleaned_native
+                        msg["tool_calls"] = tcs
+                    elif saw_inline_native:
+                        msg = {**msg, "content": cleaned_native}
+                # Preserve exact assistant message (including _gemini_raw_parts / _anthropic_raw_blocks when native)
                 convo.append(msg)
-                tcs = msg.get("tool_calls") or []
                 if not tcs:
-                    answer = str(msg.get("content") or "").strip()
+                    answer = strip_inline_tool_markup(str(msg.get("content") or "")).strip()
+                    if saw_inline_native and step < b.max_steps - 1:
+                        convo.append(
+                            {
+                                "role": "user",
+                                "content": "[Runtime Notice] Your previous turn emitted malformed or unclosed XML/DSML tool markup without a valid registered tool call. Invoke a registered tool properly or reply directly to the user in plain text without XML/DSML tags.",
+                            }
+                        )
+                        continue
                     has_thought_only = bool(
                         not answer
                         and any(
@@ -1065,7 +1373,9 @@ class NativeToolLoopBackend:
                         else:
                             committed = bool(not is_err and isinstance(res, dict) and res.get("ok") and res.get("accepted", True))
                         if committed:
-                            terminal_exit_answer = str(res.get("reply") or answer)
+                            terminal_exit_answer = strip_inline_tool_markup(
+                                str(res.get("reply") or msg.get("content") or answer)
+                            ).strip()
                 if terminal_exit_answer is not None:
                     answer = terminal_exit_answer
                     return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
@@ -1102,10 +1412,47 @@ class NativeToolLoopBackend:
                         is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
                         return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
                 b.record_usage(usage)
-                obj = extract_json_loose(raw_txt)
-                if not obj:
+                reg_names_cli = {s.name for s in static_specs}
+                reg_schemas_cli = {s.name: s.parameters for s in static_specs}
+                obj = _extract_action_json_safe(raw_txt)
+                if (
+                    obj
+                    and not any(k in obj for k in ("tool_calls", "final_answer", "operation", "milestones"))
+                    and str(obj.get("name") or "").strip() in reg_names_cli
+                    and isinstance(obj.get("arguments", {}), dict)
+                ):
+                    obj = {
+                        "tool_calls": [
+                            {
+                                "name": str(obj["name"]).strip(),
+                                "arguments": obj.get("arguments") or {},
+                            }
+                        ],
+                        "final_answer": "",
+                    }
+                has_envelope = bool(
+                    obj and any(k in obj for k in ("tool_calls", "final_answer", "operation", "milestones"))
+                )
+                if not has_envelope:
+                    in_calls_cli, cleaned_cli, saw_markup_cli = parse_inline_tool_calls(
+                        raw_txt, allowed_names=reg_names_cli, param_schemas=reg_schemas_cli
+                    )
+                    if in_calls_cli:
+                        obj = {"tool_calls": in_calls_cli, "final_answer": cleaned_cli}
+                        has_envelope = True
+                    elif saw_markup_cli:
+                        b.parse_errors += 1
+                        convo.append({"role": "assistant", "content": (cleaned_cli or "[malformed_tool_markup]")[:500]})
+                        convo.append(
+                            {
+                                "role": "user",
+                                "content": "Observation: Malformed or unregistered XML/DSML tool markup. Do NOT emit DSML or XML tags; return valid JSON matching {\"tool_calls\": [...], \"final_answer\": \"...\"}.",
+                            }
+                        )
+                        continue
+                if not has_envelope:
                     b.parse_errors += 1
-                    plain = str(raw_txt or "").strip()
+                    plain = strip_inline_tool_markup(str(raw_txt or "")).strip()
                     if plain and not plain.startswith("{") and not plain.startswith("```"):
                         answer = plain
                         break
@@ -1113,8 +1460,19 @@ class NativeToolLoopBackend:
                     convo.append({"role": "user", "content": "Observation: Invalid JSON. Return valid JSON matching the schema."})
                     continue
                 tcs = obj.get("tool_calls") or []
+                if (not isinstance(tcs, list) or not tcs) and isinstance(obj.get("final_answer"), str):
+                    fa_raw = obj["final_answer"]
+                    if has_inline_tool_markup(fa_raw):
+                        fa_calls, fa_clean, fa_saw = parse_inline_tool_calls(
+                            fa_raw, allowed_names=reg_names_cli, param_schemas=reg_schemas_cli
+                        )
+                        if fa_calls:
+                            obj = {**obj, "tool_calls": fa_calls, "final_answer": fa_clean}
+                            tcs = fa_calls
+                        elif fa_saw:
+                            obj = {**obj, "final_answer": fa_clean}
                 if not isinstance(tcs, list) or not tcs:
-                    fa = str(obj.get("final_answer") or "").strip()
+                    fa = strip_inline_tool_markup(str(obj.get("final_answer") or "")).strip()
                     if not fa and ("operation" in obj or "milestones" in obj):
                         answer = json.dumps(obj, ensure_ascii=False)
                         break
@@ -1242,7 +1600,9 @@ class NativeToolLoopBackend:
                         else:
                             committed = bool(not is_err and isinstance(res, dict) and res.get("ok") and res.get("accepted", True))
                         if committed:
-                            terminal_exit_cli = str(res.get("reply") or answer)
+                            terminal_exit_cli = strip_inline_tool_markup(
+                                str(res.get("reply") or obj.get("final_answer") or answer)
+                            ).strip()
                 if terminal_exit_cli is not None:
                     answer = terminal_exit_cli
                     return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
@@ -1250,7 +1610,7 @@ class NativeToolLoopBackend:
                 if repeat_notes_cli:
                     obs_msg += "\n\n" + "\n\n".join(repeat_notes_cli)
                 convo.append({"role": "user", "content": obs_msg})
-        return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
+        return LoopResult(strip_inline_tool_markup(answer).strip(), b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
 
 
 class CodexAppServerBackend:

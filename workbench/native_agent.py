@@ -726,8 +726,43 @@ def stream_provider_turn(
                     }
 
     tool_calls = [tool_calls_map[i] for i in sorted(tool_calls_map)]
+    joined_text = "".join(text_parts)
+    if "<" in joined_text:
+        from . import brain_harness
+
+        if brain_harness.has_inline_tool_markup(joined_text):
+            if not tool_calls and tools:
+                allowed_s: set[str] = set()
+                schemas_s: dict[str, dict[str, Any]] = {}
+                for t_spec in tools:
+                    if not isinstance(t_spec, dict):
+                        continue
+                    fn_s = t_spec.get("function") if isinstance(t_spec.get("function"), dict) else t_spec
+                    nm_s = str(fn_s.get("name") or "").strip()
+                    if nm_s:
+                        allowed_s.add(nm_s)
+                        if isinstance(fn_s.get("parameters"), dict):
+                            schemas_s[nm_s] = fn_s["parameters"]
+                in_calls_s, cleaned_s, _ = brain_harness.parse_inline_tool_calls(
+                    joined_text, allowed_names=allowed_s, param_schemas=schemas_s
+                )
+                if in_calls_s:
+                    tool_calls = [
+                        {
+                            "id": f"call_stream_dsml_{idx_s}",
+                            "type": "function",
+                            "function": {
+                                "name": c_s["name"],
+                                "arguments": json.dumps(c_s["arguments"], ensure_ascii=False),
+                            },
+                        }
+                        for idx_s, c_s in enumerate(in_calls_s)
+                    ]
+                joined_text = cleaned_s
+            else:
+                joined_text = brain_harness.strip_inline_tool_markup(joined_text)
     return {
-        "text": "".join(text_parts),
+        "text": joined_text,
         "thinking": "".join(thinking_parts),
         "tool_calls": tool_calls,
         "usage": usage_out,

@@ -4977,18 +4977,84 @@ def call_provider_chat(
     if protocol == "anthropic":
         if not isinstance(parsed, dict) or not parsed.get("content"):
             raise Problem(f"{label} 返回缺少有效内容", 502)
-        return _anthropic_response_to_openai(parsed)
-    if protocol == "openai_responses":
+        out_resp = _anthropic_response_to_openai(parsed)
+    elif protocol == "openai_responses":
         if not isinstance(parsed, dict) or (not parsed.get("output_text") and not parsed.get("output")):
             raise Problem(f"{label} 返回缺少有效内容", 502)
-        return _openai_responses_to_openai(parsed)
-    if protocol == "gemini":
+        out_resp = _openai_responses_to_openai(parsed)
+    elif protocol == "gemini":
         if not isinstance(parsed, dict) or not parsed.get("candidates"):
             raise Problem(f"{label} 返回缺少有效内容", 502)
-        return _gemini_response_to_openai(parsed)
-    if not isinstance(parsed, dict) or not parsed.get("choices"):
-        raise Problem(f"{label} 返回缺少有效回复内容", 502)
-    return parsed
+        out_resp = _gemini_response_to_openai(parsed)
+    else:
+        if not isinstance(parsed, dict) or not parsed.get("choices"):
+            raise Problem(f"{label} 返回缺少有效回复内容", 502)
+        out_resp = parsed
+    return _normalize_chat_completion_inline_tools(out_resp, enriched_payload.get("tools"))
+
+
+def _normalize_chat_completion_inline_tools(resp_obj: dict, req_tools: Any) -> dict:
+    """Promote inline DSML / XML tool-call markup into OpenAI `tool_calls` across all protocols."""
+    if not isinstance(resp_obj, dict):
+        return resp_obj
+    choices = resp_obj.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return resp_obj
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict) or not isinstance(msg.get("content"), str) or "<" not in msg["content"]:
+        return resp_obj
+
+    from . import brain_harness
+
+    if msg.get("tool_calls"):
+        if brain_harness.has_inline_tool_markup(msg["content"]):
+            msg["content"] = brain_harness.strip_inline_tool_markup(msg["content"])
+        return resp_obj
+    if not brain_harness.has_inline_tool_markup(msg["content"]):
+        return resp_obj
+
+    allowed_names: set[str] = set()
+    param_schemas: dict[str, dict] = {}
+    for t in (req_tools or ()):
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        tname = str(fn.get("name") or "").strip()
+        if tname:
+            allowed_names.add(tname)
+            if isinstance(fn.get("parameters"), dict):
+                param_schemas[tname] = fn["parameters"]
+
+    if allowed_names:
+        calls, cleaned, saw = brain_harness.parse_inline_tool_calls(
+            msg["content"], allowed_names=allowed_names, param_schemas=param_schemas
+        )
+        if calls:
+            msg["tool_calls"] = [
+                {
+                    "id": f"call_dsml_{i}_{secrets.token_hex(4)}",
+                    "type": "function",
+                    "function": {
+                        "name": c["name"],
+                        "arguments": json.dumps(c["arguments"], ensure_ascii=False),
+                    },
+                }
+                for i, c in enumerate(calls)
+            ]
+            msg["content"] = cleaned
+            msg.pop("_anthropic_raw_blocks", None)
+            msg.pop("_gemini_raw_parts", None)
+            choices[0]["finish_reason"] = "tool_calls"
+        elif saw:
+            msg["content"] = cleaned
+            msg["_saw_inline_tool_markup"] = True
+            msg.pop("_anthropic_raw_blocks", None)
+            msg.pop("_gemini_raw_parts", None)
+    else:
+        msg["content"] = brain_harness.strip_inline_tool_markup(msg["content"])
+        msg.pop("_anthropic_raw_blocks", None)
+        msg.pop("_gemini_raw_parts", None)
+    return resp_obj
 
 
 def test_provider(store, provider_id: str = "", *, chat_fn=None) -> dict:

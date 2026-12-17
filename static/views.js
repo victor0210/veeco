@@ -6819,32 +6819,58 @@ function hasStreamingQuestionTag(rawText){
   const masked=maskMarkdownCodeSpans(src,{streaming:true});
   return /\[VEECO_QUESTIONS?\b/i.test(masked);
 }
+function _findFirstUncoveredProtocolOpen(masked,closedSpans,includeVeeco){
+  const openTagRe=includeVeeco
+    ?/(?:\[VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\]|<\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls|invoke|parameter)\b|(?:antml:)?(?:function_calls|tool_call)\b)[^>]*>)/gi
+    :/<\s*(?:[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls|invoke|parameter)\b|(?:antml:)?(?:function_calls|tool_call)\b)[^>]*>/gi;
+  let om;
+  while((om=openTagRe.exec(masked))!==null){
+    const idx=om.index;
+    if(!closedSpans.some(([cs,ce])=>idx>=cs&&idx<ce))return idx;
+  }
+  return -1;
+}
 function stripStreamingProtocolTags(rawText){
   const src=String(rawText||'');
-  if(!src||!src.includes('['))return src;
+  if(!src||(!src.includes('[')&&!src.includes('<')))return src;
   const masked=maskMarkdownCodeSpans(src,{streaming:true});
-  if(!masked.includes('['))return src;
-  const spans=[];
-  const closedRe=/\[VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\][\s\S]*?\[(?:\/|\\)VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\]/gi;
-  let m;
-  while((m=closedRe.exec(masked))!==null){
-    spans.push([m.index,m.index+m[0].length]);
-  }
-  let tailStart=spans.length?spans[spans.length-1][1]:0;
-  const tailMasked=masked.slice(tailStart);
-  const openTail=tailMasked.match(/\[VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\][\s\S]*$/i);
-  if(openTail&&typeof openTail.index==='number'){
-    spans.push([tailStart+openTail.index,src.length]);
-  }else{
-    const partTail=tailMasked.match(/\[(?:VEECO(?:_(?:Q(?:U(?:E(?:S(?:T(?:I(?:O(?:N(?:S)?)?)?)?)?)?)?)?|S(?:U(?:M(?:M(?:A(?:R(?:Y)?)?)?)?)?)?|P(?:E(?:E(?:R(?:_(?:I(?:N(?:Q(?:U(?:I(?:R(?:Y)?)?)?)?)?)?)?)?)?)?)?)?)?|V(?:E(?:E(?:C)?)?)?)?$/i);
-    if(partTail&&typeof partTail.index==='number'){
-      spans.push([tailStart+partTail.index,src.length]);
+  if(!masked.includes('[')&&!masked.includes('<'))return src;
+  const closedSpans=[];
+  const closedSpecs=[
+    /\[VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\][\s\S]*?\[(?:\/|\\)VEECO_(?:QUESTIONS?|SUMMARY|PEER_INQUIRY)\]/gi,
+    /<\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\b[^>]*>[\s\S]*?<\/\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\s*>/gi,
+    /<\s*(?:antml:)?(?:function_calls|tool_call)\b[^>]*>[\s\S]*?<\/\s*(?:antml:)?(?:function_calls|tool_call)\s*>/gi,
+    /<\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:invoke|parameter)\b[^>]*>[\s\S]*?<\/\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:invoke|parameter)\s*>/gi,
+  ];
+  for(const re of closedSpecs){
+    let m;
+    while((m=re.exec(masked))!==null){
+      closedSpans.push([m.index,m.index+m[0].length]);
     }
   }
+  const spans=closedSpans.slice();
+  const unclosedIdx=_findFirstUncoveredProtocolOpen(masked,closedSpans,true);
+  if(unclosedIdx>=0){
+    spans.push([unclosedIdx,src.length]);
+  }else{
+    const maxClosedEnd=closedSpans.reduce((mx,sp)=>Math.max(mx,sp[1]),0);
+    const tailMasked=masked.slice(maxClosedEnd);
+    const partTail=tailMasked.match(/(?:\[(?:VEECO(?:_(?:Q(?:U(?:E(?:S(?:T(?:I(?:O(?:N(?:S)?)?)?)?)?)?)?)?|S(?:U(?:M(?:M(?:A(?:R(?:Y)?)?)?)?)?)?|P(?:E(?:E(?:R(?:_(?:I(?:N(?:Q(?:U(?:I(?:R(?:Y)?)?)?)?)?)?)?)?)?)?)?)?)?|V(?:E(?:E(?:C)?)?)?)?|<\s*(?:\/\s*)?(?:[|｜│]+[\s|｜│A-Za-z0-9_="'-]*|ant(?:m(?:l(?::[A-Za-z_]*)?)?)?|func(?:t(?:i(?:o(?:n(?:_(?:c(?:a(?:l(?:l(?:s)?)?)?)?)?)?)?)?)?)?|tool_(?:c(?:a(?:l(?:l)?)?)?)?))$/i);
+    if(partTail&&typeof partTail.index==='number'){
+      spans.push([maxClosedEnd+partTail.index,src.length]);
+    }
+  }
+  const orphanTagRe=/<\/?\s*[|｜│]+\s*DSML\s*[|｜│]+[^>]*>/gi;
+  let om;
+  while((om=orphanTagRe.exec(masked))!==null){
+    spans.push([om.index,om.index+om[0].length]);
+  }
   if(!spans.length)return src;
+  spans.sort((a,b)=>a[0]-b[0]||(b[1]-a[1]));
   let out='';
   let cur=0;
   for(const [sIdx,eIdx] of spans){
+    if(eIdx<=cur)continue;
     if(sIdx>cur)out+=src.slice(cur,sIdx);
     cur=Math.max(cur,eIdx);
   }
@@ -6993,19 +7019,34 @@ function parseInlineVeecoQuestionPayload(innerRaw){
 }
 function extractSettledProtocolBlocks(rawText){
   const src=String(rawText||'');
-  if(!src||!/\[veeco_(?:questions?|summary|peer_inquiry)/i.test(src))return {text:src,qaBlocks:[]};
+  const settledProtoRe=/\[veeco_(?:questions?|summary|peer_inquiry)|<\s*(?:\/?\s*[|｜│]+\s*dsml\s*[|｜│]+|(?:antml:)?(?:function_calls|tool_call)\b)/i;
+  if(!src||!settledProtoRe.test(src))return {text:src,qaBlocks:[]};
   const masked=maskMarkdownCodeSpans(src,{streaming:false});
-  if(!/\[veeco_(?:questions?|summary|peer_inquiry)/i.test(masked))return {text:src,qaBlocks:[]};
+  if(!settledProtoRe.test(masked))return {text:src,qaBlocks:[]};
   const actions=[];
-  const stripSpecs=[
+  const closedToolSpans=[];
+  const closedBlockSpecs=[
     /\[VEECO_SUMMARY\][\s\S]*?\[(?:\/|\\)VEECO_SUMMARY\]/gi,
     /\[VEECO_PEER_INQUIRY\][\s\S]*?\[(?:\/|\\)VEECO_PEER_INQUIRY\]/gi,
+    /<\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\b[^>]*>[\s\S]*?<\/\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:function_calls|calls|tool_calls)\s*>/gi,
+    /<\s*(?:antml:)?(?:function_calls|tool_call)\b[^>]*>[\s\S]*?<\/\s*(?:antml:)?(?:function_calls|tool_call)\s*>/gi,
+    /<\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:invoke|parameter)\b[^>]*>[\s\S]*?<\/\s*[|｜│]+\s*DSML\s*[|｜│]+\s*(?:invoke|parameter)\s*>/gi,
   ];
-  for(const re of stripSpecs){
+  for(const re of closedBlockSpecs){
     let m;
     while((m=re.exec(masked))!==null){
+      closedToolSpans.push([m.index,m.index+m[0].length]);
       actions.push({start:m.index,end:m.index+m[0].length,kind:'strip'});
     }
+  }
+  const unclosedSettledIdx=_findFirstUncoveredProtocolOpen(masked,closedToolSpans,false);
+  if(unclosedSettledIdx>=0){
+    actions.push({start:unclosedSettledIdx,end:src.length,kind:'strip'});
+  }
+  const orphanSettledRe=/<\/?\s*[|｜│]+\s*DSML\s*[|｜│]+[^>]*>/gi;
+  let osm;
+  while((osm=orphanSettledRe.exec(masked))!==null){
+    actions.push({start:osm.index,end:osm.index+osm[0].length,kind:'strip'});
   }
   const qRe=/\[VEECO_QUESTIONS?\]([\s\S]*?)\[(?:\/|\\)VEECO_QUESTIONS?\]/gi;
   let qm;
@@ -7038,11 +7079,15 @@ function extractSettledProtocolBlocks(rawText){
     }
   }
   if(!actions.length)return {text:src,qaBlocks:[]};
-  actions.sort((a,b)=>a.start-b.start);
+  actions.sort((a,b)=>(a.start-b.start)||(b.end-a.end));
   const qaBlocks=[];
   let out='',cur=0;
   for(const act of actions){
-    if(act.start<cur)continue;
+    if(act.end<=cur)continue;
+    if(act.start<cur){
+      if(act.kind==='strip'){cur=Math.max(cur,act.end);}
+      continue;
+    }
     out+=src.slice(cur,act.start);
     if(act.kind==='qa'){
       const idx=qaBlocks.length;

@@ -127,3 +127,58 @@ test('historical card recovers a single complete question inside an unclosed bat
   assert.equal(incomplete.questions[0].options.length, 0);
   assert.ok(!incomplete.questions[0].question.includes('"questions"'));
 });
+
+test('stripStreamingProtocolTags and markdown strip DeepSeek DSML / XML tool tags while preserving code examples and composer overflow-x rules', () => {
+  const box = createViewsBox();
+
+  const leakedDsml = [
+    '<｜｜DSML｜｜ calls>',
+    '<｜｜DSML｜｜ invoke name="query_workbench">',
+    '<｜｜DSML｜｜ parameter name="slots" string="false">["goals", "today", "deliverables", "running"]</｜｜DSML｜｜ parameter>',
+    '</｜｜DSML｜｜ invoke>',
+    '</｜｜DSML｜｜ calls>',
+  ].join('\n');
+  assert.equal(box.stripStreamingProtocolTags(leakedDsml), '');
+  assert.equal(box.markdown(leakedDsml), '');
+
+  const mixedSettled = '先帮你查一下当前状态：\n\n' + leakedDsml + '\n\n查询完毕：当前没有开启的 Grok Bot 例程，有 1 个任务排队中。\n\n[VEECO_QUESTION]{"question":"需要现在开启吗？","options":[{"label":"开启"}]}[/VEECO_QUESTION]';
+  const settledStream = box.stripStreamingProtocolTags(mixedSettled);
+  assert.ok(settledStream.includes('先帮你查一下当前状态：'));
+  assert.ok(settledStream.includes('查询完毕：当前没有开启的 Grok Bot 例程'));
+  assert.ok(!settledStream.includes('DSML'));
+  const settledHtml = box.markdown(mixedSettled);
+  assert.ok(settledHtml.includes('先帮你查一下当前状态：'));
+  assert.ok(settledHtml.includes('查询完毕：当前没有开启的 Grok Bot 例程'), `Trailing prose wiped after closed DSML: ${settledHtml}`);
+  assert.ok(settledHtml.includes('class="ap-qa-inline-card"'), `Trailing QA card wiped after closed DSML: ${settledHtml}`);
+  assert.ok(!settledHtml.includes('DSML'));
+  assert.ok(!settledHtml.includes('query_workbench'));
+
+  // Streaming character-by-character across every single frame MUST NEVER leak DSML tags or inner parameter payloads
+  const fullStream = '正在检查状态：\n\n' + leakedDsml;
+  for (let i = 1; i <= fullStream.length; i++) {
+    const frameOut = box.stripStreamingProtocolTags(fullStream.slice(0, i));
+    assert.ok(!frameOut.includes('DSML'), `Frame ${i} leaked DSML: ${frameOut}`);
+    assert.ok(!frameOut.includes('query_workbench'), `Frame ${i} leaked tool name: ${frameOut}`);
+    assert.ok(!frameOut.includes('["goals"'), `Frame ${i} leaked parameter payload: ${frameOut}`);
+  }
+  // Settled markdown on truncated mid-parameter DSML MUST ALSO strip the entire unclosed tail cleanly
+  const truncatedSettled = '正在检查状态：\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="query_workbench">\n<｜｜DSML｜｜ parameter name="slots" string="false">["goals", "today"';
+  const truncHtml = box.markdown(truncatedSettled);
+  assert.ok(truncHtml.includes('正在检查状态：'));
+  assert.ok(!truncHtml.includes('DSML'), `Truncated settled HTML leaked DSML: ${truncHtml}`);
+  assert.ok(!truncHtml.includes('goals'), `Truncated settled HTML leaked param payload: ${truncHtml}`);
+
+  assert.equal(box.stripStreamingProtocolTags('满足 a < b 且延迟 < 10ms'), '满足 a < b 且延迟 < 10ms');
+  assert.equal(box.stripStreamingProtocolTags('HTML 标签如 <t'), 'HTML 标签如 <t');
+  const codeDoc = '若模型输出 `<｜｜DSML｜｜ calls>` 或：\n```xml\n' + leakedDsml + '\n```';
+  assert.equal(box.stripStreamingProtocolTags(codeDoc), codeDoc);
+  const codeDocHtml = box.markdown(codeDoc);
+  assert.ok(codeDocHtml.includes('DSML'));
+
+  // Composer zoom horizontal-scrollbar guard in app.css
+  const css = fs.readFileSync(path.join(__dirname, '../static/app.css'), 'utf8');
+  assert.match(css, /\.session-composer-box\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css, /\.session-composer-box textarea\{[^}]*overflow-x:hidden/);
+  assert.match(css, /\.kb-mention-wrap\s*\{[^}]*overflow-x:\s*hidden/);
+  assert.match(css, /::-webkit-scrollbar\{width:6px;height:0\}/);
+});
