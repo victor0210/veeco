@@ -24,15 +24,31 @@ Implements three core mechanisms adapted for Veeco's Python/SQLite runtime:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import difflib
+import fnmatch
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import re
 import shutil
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from . import brain_harness
+
+
+SYSTEM_ARG_MAX = 120_000
+OBS_TRUNC_MIN = 10_000
+
+HOST_TRUNCATION_DISCLOSURE = (
+    "Note: Any truncation, omission, or spill markers (e.g. `[...]`, `(Omitted ... bytes...)`, "
+    "`[... tool result middle pruned ...]`, or `...(truncated)`) in rendered views or logs are "
+    "host-owned display bounds and MUST NOT be diagnosed as solver failures."
+)
+
+_JINJA_STRAY_RE = re.compile(r"\{\{|\{%|\{#")
 
 
 class GraderVerdictLeakError(ValueError):
@@ -129,6 +145,219 @@ def assert_no_grader_verdicts(
                 raise GraderVerdictLeakError(f"harness file {rel!r} contains grader marker {m!r}")
 
 
+DEFAULT_LEAK_PATH_GLOBS: tuple[str, ...] = (
+    "**/eval*",
+    "**/*eval*.json",
+    "**/grader*",
+    "**/*verdict*",
+    "**/*rubric*",
+    "**/*answer_key*",
+)
+
+
+def assert_no_leak_paths(
+    root: Path | str,
+    globs: Sequence[str] = DEFAULT_LEAK_PATH_GLOBS,
+) -> None:
+    """Refuse a workspace/sandbox directory if any file matches forbidden grader/eval leak globs."""
+    base = Path(root)
+    if not globs or not base.exists():
+        return
+    if not base.is_dir():
+        return
+    for p in sorted(base.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(base).as_posix()
+        for g in globs:
+            pat = str(g or "").strip().replace("\\", "/")
+            if not pat:
+                continue
+            if fnmatch.fnmatch(rel, pat) or (pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:])):
+                raise GraderVerdictLeakError(f"leak path {rel!r} matches forbidden glob {pat!r}")
+
+
+def assert_jinja_safe(target: Mapping[str, str] | str) -> None:
+    """Reject stray Jinja template braces (`{{`, `{%`, `{#`) across text, skills, and descriptions."""
+    if isinstance(target, str):
+        m = _JINJA_STRAY_RE.search(target)
+        if m:
+            raise ValueError(f"Jinja template delimiter {m.group(0)!r} is forbidden in harness text.")
+        return
+    for rel in sorted(target):
+        body = str(target[rel] or "")
+        m = _JINJA_STRAY_RE.search(body)
+        if m:
+            raise ValueError(
+                f"{rel!r} contains forbidden Jinja template delimiter {m.group(0)!r} "
+                "(including skill bodies and frontmatter descriptions)."
+            )
+
+
+def validate_obs_trunc(obs_trunc: int) -> int:
+    """Enforce the obs_trunc >= 10_000 floor invariant."""
+    if isinstance(obs_trunc, bool) or not isinstance(obs_trunc, int) or obs_trunc < OBS_TRUNC_MIN:
+        raise ValueError(f"obs_trunc ({obs_trunc!r}) must be an int >= {OBS_TRUNC_MIN}")
+    return obs_trunc
+
+
+def prepare_cli_prompt_transport(
+    system_prompt: str,
+    user_prompt: str = "",
+    *,
+    arg_max: int = SYSTEM_ARG_MAX,
+) -> dict[str, Any]:
+    """Spill oversized CLI system_prompt (> SYSTEM_ARG_MAX chars) from argv into stdin."""
+    if isinstance(arg_max, bool) or not isinstance(arg_max, int) or arg_max < 1:
+        raise ValueError(f"arg_max must be an int >= 1 (got {arg_max!r})")
+    sys_s = str(system_prompt or "")
+    usr_s = str(user_prompt or "")
+    if len(sys_s) > arg_max:
+        combined = f"{sys_s}\n\n{usr_s}" if usr_s else sys_s
+        return {
+            "use_stdin": True,
+            "spilled": True,
+            "argv_system_prompt": "",
+            "stdin_payload": combined,
+            "reason": f"system_prompt_exceeds_arg_max({len(sys_s)}>{arg_max})",
+        }
+    return {
+        "use_stdin": False,
+        "spilled": False,
+        "argv_system_prompt": sys_s,
+        "stdin_payload": usr_s,
+        "reason": "",
+    }
+
+
+def compute_tree_digest(tree: Mapping[str, str] | Path) -> str:
+    """Compute canonical SHA-256 digest of a harness tree dict or directory."""
+    h = hashlib.sha256()
+    if isinstance(tree, Path):
+        if tree.is_dir():
+            for p in sorted(tree.rglob("*")):
+                if not p.is_file() or p.name.startswith(".complete") or ".tmp" in p.name:
+                    continue
+                rel = p.relative_to(tree).as_posix()
+                h.update(rel.encode("utf-8"))
+                h.update(b"\x00")
+                h.update(p.read_bytes())
+                h.update(b"\x00")
+        return h.hexdigest()
+    for rel in sorted(tree):
+        h.update(str(rel).encode("utf-8"))
+        h.update(b"\x00")
+        h.update(str(tree[rel]).encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def compute_inputs_digest(inputs: Mapping[str, Any]) -> str:
+    """Compute canonical SHA-256 digest of trial inputs (task, dataset, parameters)."""
+    canon = json.dumps(dict(inputs), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class RunMark:
+    """Dual-digest trial identity + atomic completion marker (`pid.tmp` -> `os.replace`)."""
+
+    path: Path
+    harness_fingerprint: str
+    inputs_fingerprint: str
+    status: str = "complete"
+
+    def __post_init__(self) -> None:
+        self.path = Path(self.path)
+
+    def mark_complete(self, *, extra: Mapping[str, Any] | None = None) -> Path:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.parent / f"{self.path.name}.{os.getpid()}.tmp"
+        payload = {
+            "status": self.status,
+            "harness_fingerprint": self.harness_fingerprint,
+            "inputs_fingerprint": self.inputs_fingerprint,
+            "completed_at": time.time(),
+            **({"extra": dict(extra)} if extra else {}),
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self.path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return self.path
+
+    def read_marker(self) -> dict[str, Any] | None:
+        if not self.path.is_file():
+            return None
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+            return doc if isinstance(doc, dict) else None
+        except Exception:
+            return None
+
+    def why_not(
+        self,
+        *,
+        expected_harness: str | None = None,
+        expected_inputs: str | None = None,
+    ) -> str | None:
+        if not self.path.is_file():
+            return f"completion marker missing at {self.path.name} (trial has not completed)"
+        doc = self.read_marker()
+        if doc is None:
+            return f"completion marker {self.path.name} is corrupt or unreadable JSON"
+        if str(doc.get("status") or "") != "complete":
+            return f"trial status is {doc.get('status')!r}, expected 'complete'"
+        exp_h = self.harness_fingerprint if expected_harness is None else expected_harness
+        rec_h = str(doc.get("harness_fingerprint") or "")
+        if rec_h != exp_h:
+            return f"harness_fingerprint mismatch (recorded={rec_h[:12]} != expected={exp_h[:12]}); harness edited since trial ran"
+        exp_i = self.inputs_fingerprint if expected_inputs is None else expected_inputs
+        rec_i = str(doc.get("inputs_fingerprint") or "")
+        if rec_i != exp_i:
+            return f"inputs_fingerprint mismatch (recorded={rec_i[:12]} != expected={exp_i[:12]}); trial inputs changed"
+        return None
+
+    def is_complete(
+        self,
+        *,
+        expected_harness: str | None = None,
+        expected_inputs: str | None = None,
+    ) -> bool:
+        return self.why_not(expected_harness=expected_harness, expected_inputs=expected_inputs) is None
+
+
+def harness_diff(before: Mapping[str, str], after: Mapping[str, str]) -> str:
+    """Compute unified diff across all changed/added/removed files between two harness trees."""
+    keys = sorted(set(before) | set(after))
+    chunks: list[str] = []
+    for k in keys:
+        b_txt = str(before.get(k, ""))
+        a_txt = str(after.get(k, ""))
+        if b_txt == a_txt:
+            continue
+        diff_lines = list(
+            difflib.unified_diff(
+                b_txt.splitlines(keepends=True),
+                a_txt.splitlines(keepends=True),
+                fromfile=f"a/{k}",
+                tofile=f"b/{k}",
+            )
+        )
+        if diff_lines:
+            chunks.append("".join(diff_lines))
+    return "\n".join(chunks)
+
+
 def normalize_rel(rel: str) -> str:
     r = str(rel).strip().replace("\\", "/")
     if not r or r.startswith("/") or ".." in r.split("/"):
@@ -158,6 +387,10 @@ class SurfaceSpec:
     hook_events: frozenset[str] = frozenset({"PreToolUse", "PostToolUse", "SessionStart"})
     reject_empty_always_on: bool = True
     reserved_scripts: frozenset[str] = frozenset()
+    obs_trunc: int = OBS_TRUNC_MIN
+
+    def __post_init__(self) -> None:
+        validate_obs_trunc(self.obs_trunc)
 
 
 class SurfaceBudget:
@@ -280,8 +513,10 @@ class SurfaceBudget:
             )
         if self.surface.reject_empty_always_on and not body.strip():
             errs.append("always-on content is empty; keep core standing instructions present.")
-        if "{{" in body or "{%" in body:
-            errs.append("always-on text must not contain Jinja template braces `{{` or `{%`.")
+        try:
+            assert_jinja_safe(norm_tree)
+        except ValueError as exc:
+            errs.append(str(exc))
 
         if enforce_displacement and base_tree is not None:
             base_len = len(self.always_on_text(base_tree))
@@ -405,6 +640,46 @@ class BlindSelectionResult:
     error: str = ""
 
 
+def trivial_selection(
+    candidates: Mapping[str, Any],
+    *,
+    base_label: str = "base",
+    task_id: str = "trivial",
+) -> BlindSelectionResult | None:
+    """Zero-LLM fast path when k=1 or all candidate payloads serialize identically."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        only_lbl = next(iter(candidates))
+        return BlindSelectionResult(
+            task_id=task_id,
+            chosen_anon_id="A",
+            chosen_label=only_lbl,
+            chosen_is_base=(only_lbl == base_label or only_lbl.startswith("base")),
+            why="trivial_selection: single candidate (0 LLM calls)",
+            id_map={"A": only_lbl},
+            ok=True,
+            fallback=False,
+        )
+    canon_set: set[str] = set()
+    for payload in candidates.values():
+        s = payload if isinstance(payload, str) else json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        canon_set.add(s)
+    if len(canon_set) == 1:
+        chosen_lbl = base_label if base_label in candidates else sorted(candidates)[0]
+        return BlindSelectionResult(
+            task_id=task_id,
+            chosen_anon_id="A",
+            chosen_label=chosen_lbl,
+            chosen_is_base=(chosen_lbl == base_label or chosen_lbl.startswith("base")),
+            why="trivial_selection: all candidates identical (0 LLM calls)",
+            id_map={"A": chosen_lbl},
+            ok=True,
+            fallback=False,
+        )
+    return None
+
+
 @dataclass
 class ProposalStageResult:
     dim: str
@@ -457,14 +732,29 @@ class ContrastiveRefiner:
                 f"You are proposing a targeted {dim} harness improvement.",
                 role_block,
                 (
+                    "# DECISION RULE\n"
+                    "- Only choose `EDIT` when the rollout trace exposes a concrete defect, missed constraint, or repeated "
+                    "failure that a generalizable harness rule or on-demand skill will prevent on unseen tasks in the same domain.\n"
+                    "- Otherwise choose `KEEP_BASE` and omit `files`."
+                ),
+                (
+                    "# ARTIFACT CONTRACT\n"
+                    "- Never write vague meta-advice (e.g. 'ensure domain invariants', 'be careful', 'follow instructions').\n"
+                    "- Every edited rule or `skills/<name>/SKILL.md` MUST state concrete operational criteria: exact "
+                    "classification rules, required field values (`owner_type`, `risk`, `cadence`), forbidden edge patterns, "
+                    "and verifiable checks that transfer across tasks without referencing single-workspace paths or IDs."
+                ),
+                (
                     "# EDITABLE SURFACE & RULES\n"
                     f"- Always-on files: {list(self.surface.always_on)} (hard max {self.surface.always_on_max_chars} chars).\n"
                     f"- On-demand skills: `{self.surface.skill_dir}/<name>/SKILL.md` (MUST have YAML `description:` and `<name>` named verbatim in always-on text).\n"
                     "- Scripts: `scripts/<snake_case>.py` (must compile).\n"
+                    "- Never include Jinja delimiters (`{{`, `{%`, `{#`) anywhere in text or skill descriptions.\n"
                     "- KEEP_BASE is a real, valid answer when evidence shows no recurring failure: set `\"decision\": \"KEEP_BASE\"` and omit edits.\n"
                     "Return strict JSON only:\n"
                     '{"decision": "EDIT"|"KEEP_BASE", "files": {"<rel_path>": "<full_file_content>"}, "notes": "<notes>...</notes>"}'
                 ),
+                HOST_TRUNCATION_DISCLOSURE,
                 ANSWER_FREE,
                 EVIDENCE_BOUNDARY,
             ]
@@ -490,11 +780,12 @@ class ContrastiveRefiner:
         max_attempts: int = 2,
     ) -> ProposalStageResult:
         err = ""
+        working_tree: Tree = dict(base_tree)
         for attempt in range(1, max(1, max_attempts) + 1):
             sys_txt, usr_txt = self._proposer_prompt(
                 dim,
                 task_prompt=task_prompt,
-                base_tree=base_tree,
+                base_tree=working_tree,
                 rollout_trace=rollout_trace,
                 library_context=library_context,
                 retry_error=err,
@@ -506,7 +797,7 @@ class ContrastiveRefiner:
                 continue
             decision = str(obj.get("decision") or "").strip().upper()
             notes = str(obj.get("notes") or "").strip()
-            if decision == "KEEP_BASE" or "KEEP_BASE" in notes and not obj.get("files"):
+            if decision == "KEEP_BASE" or ("KEEP_BASE" in notes and not obj.get("files")):
                 return ProposalStageResult(
                     dim=dim,
                     tree=dict(base_tree),
@@ -519,20 +810,29 @@ class ContrastiveRefiner:
             if not isinstance(files_patch, dict):
                 err = "`files` must be an object mapping relative paths to contents."
                 continue
-            merged = dict(base_tree)
+            merged = dict(working_tree)
             for k, v in files_patch.items():
                 if v is None:
                     merged.pop(str(k), None)
                 else:
                     merged[str(k)] = str(v)
             try:
+                assert_no_grader_verdicts(merged)
                 self.budget.validate(
                     merged,
                     base_tree=base_tree,
                     enforce_displacement=self.enforce_displacement,
                 )
+            except GraderVerdictLeakError as exc:
+                err = str(exc)
+                working_tree = dict(base_tree)
+                continue
             except Exception as exc:
                 err = str(exc)
+                # Write valid-path edited tree back so attempt 2 repairs in-place instead of discarding!
+                working_tree = {
+                    k: v for k, v in merged.items() if self.budget.is_allowed(k)
+                } or dict(base_tree)
                 continue
             diff = self.budget.diff_summary(base_tree, merged)
             return ProposalStageResult(
@@ -582,6 +882,10 @@ class ContrastiveRefiner:
         for lbl, payload in candidates.items():
             assert_no_grader_verdicts({f"cand_{lbl}": json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload})
 
+        triv = trivial_selection(candidates, base_label=base_label, task_id=task_id)
+        if triv is not None:
+            return triv
+
         id_map = assign_anon_ids(list(candidates.keys()), task_id=task_id, k=k, mode=mode)
         anon_candidates = {aid: candidates[lbl] for aid, lbl in sorted(id_map.items())}
         ids_csv = ", ".join(sorted(id_map))
@@ -599,6 +903,7 @@ class ContrastiveRefiner:
                     "and do dependencies/totals agree internally?\n"
                     "Length and polish are NOT merits in themselves. A plain, exact, faithful answer beats an elaborate bloated one."
                 ),
+                HOST_TRUNCATION_DISCLOSURE,
                 ANSWER_FREE,
                 EVIDENCE_BOUNDARY,
                 (
@@ -807,6 +1112,42 @@ class CausalExperienceLibrary:
         self.rebuild_index(entry.domain)
         return edir
 
+    def retain(
+        self,
+        entry: ExperienceEntry,
+        *,
+        harness_tree: Mapping[str, str] | None = None,
+    ) -> Path:
+        """Retain a validated causal experience entry (alias of `add`, rebuilding domain index)."""
+        return self.add(entry, harness_tree=harness_tree)
+
+    def forget(
+        self,
+        domain: str,
+        task_id: str | None = None,
+        *,
+        predicate: Callable[[ExperienceEntry], bool] | None = None,
+    ) -> list[str]:
+        """Remove obsolete, hurt, or superseded experience entries and rebuild `INDEX.md`."""
+        d = self.domain_path(domain) / "entries"
+        if not d.is_dir():
+            return []
+        removed: list[str] = []
+        target_slug = task_id.replace("/", "__") if task_id is not None else None
+        for entry in self.entries(domain):
+            slug = entry.task_id.replace("/", "__")
+            should_drop = (target_slug is not None and slug == target_slug) or (
+                predicate is not None and bool(predicate(entry))
+            )
+            if should_drop:
+                edir = d / slug
+                if edir.exists():
+                    shutil.rmtree(edir)
+                removed.append(entry.task_id)
+        if removed:
+            self.rebuild_index(domain)
+        return removed
+
     def rebuild_index(self, domain: str) -> Path:
         dp = self.domain_path(domain)
         dp.mkdir(parents=True, exist_ok=True)
@@ -854,6 +1195,14 @@ class CausalExperienceLibrary:
                     "4. Quarantine single-workspace details (local paths, project-specific IDs, arbitrary one-off thresholds) inside `<workspace_facts>` — NEVER put them in `cue` or `lesson`.\n"
                     "5. If the evidence is `confounded`, `no observed effect`, or purely workspace-specific, write the single token `NO_ENTRY` instead of `<experience>`."
                 ),
+                (
+                    "# LESSON SPECIFICITY & ARTIFACT CONTRACT\n"
+                    "- NEVER write empty meta-platitudes such as 'codify invariants into system prompts' or 'be more careful'.\n"
+                    "- `cue` MUST specify the transferable task/workflow shape (e.g., third-party clearances, human sign-offs, batch vs daily window handoffs).\n"
+                    "- `lesson` MUST state the concrete causal invariant & exact field/rule (e.g., exact `owner_type`, `risk`, dependency prohibitions, or verification steps) that caused the adopted candidate to succeed over `base`.\n"
+                    "- `evidence` MUST cite the exact `harness.diff` component and observed rollout contrast."
+                ),
+                HOST_TRUNCATION_DISCLOSURE,
                 ANSWER_FREE,
                 EVIDENCE_BOUNDARY,
                 (
@@ -862,11 +1211,18 @@ class CausalExperienceLibrary:
                     "observed: <execution contrast>\nverdict: <helped|hurt|no observed effect|confounded>\n</edits>\n\n"
                     "<workspace_facts>\n- <optional quarantined workspace-only fact>\n</workspace_facts>\n\n"
                     "Either NO_ENTRY, or:\n"
-                    "<experience>\ncue: <generalizable situation shape>\nlesson: <transferable rule naming component>\n"
-                    "evidence: <exact edit row contrast>\nconfidence: <high|medium|low>\n</experience>"
+                    "<experience>\ncue: <generalizable situation shape>\nlesson: <concrete transferable invariant naming exact fields/checks and component>\n"
+                    "evidence: <exact harness.diff & rollout contrast>\nconfidence: <high|medium|low>\n</experience>"
                 ),
             ]
         )
+        enriched_candidates: dict[str, Any] = {}
+        for lbl, cand in candidates.items():
+            c_obj = dict(cand)
+            c_tree = c_obj.get("harness")
+            if isinstance(c_tree, Mapping) and "harness_diff" not in c_obj:
+                c_obj["harness_diff"] = harness_diff(base_tree, c_tree)
+            enriched_candidates[lbl] = c_obj
         usr_txt = json.dumps(
             {
                 "task_id": task_id,
@@ -874,7 +1230,7 @@ class CausalExperienceLibrary:
                 "base_harness": dict(base_tree),
                 "adopted_label": selection.chosen_label,
                 "selection_why": selection.why,
-                "candidates": dict(candidates),
+                "candidates": enriched_candidates,
             },
             ensure_ascii=False,
         )
@@ -924,7 +1280,7 @@ class CausalExperienceLibrary:
         )
         chosen_tree = (candidates.get(selection.chosen_label) or {}).get("harness")
         try:
-            self.add(entry, harness_tree=chosen_tree if isinstance(chosen_tree, Mapping) else None)
+            self.retain(entry, harness_tree=chosen_tree if isinstance(chosen_tree, Mapping) else None)
         except Exception as exc:
             return None, {"status": "NO_ENTRY", "reason": f"quarantine_rejected:{exc}", "edit_rows": edit_rows}
         return entry, {"status": "STORED", "edit_rows": edit_rows, "verdicts": verdicts}

@@ -640,8 +640,9 @@ def _live_call_text(prov: dict, sys_txt: str, usr_txt: str) -> str:
     return str(((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
 
 
-def run_track3_suite(prov: dict, root: Path) -> list[dict]:
+def run_track3_suite(prov: dict, root: Path, *, skip_ids: tuple[str, ...] = ()) -> list[dict]:
     results: list[dict] = []
+    skip_set = set(skip_ids)
 
     def _finish(cid: str, title: str, ok: bool, details: dict[str, Any], t0: float) -> dict:
         rec = {
@@ -853,7 +854,8 @@ def run_track3_suite(prov: dict, root: Path) -> list[dict]:
     )
     dsh_s1 = dsh_guards.DshRuntimeConfig(
         spill_store=spill_store,
-        spill_policy=dsh_guards.SpillPolicy(max_inline_chars=1600),
+        spill_policy=dsh_guards.SpillPolicy(max_inline_chars=1600, enable_spill_tool=True),
+        enable_spill_tool=True,
         session_id="t3_s1",
     )
     res_s1_e = brain_harness.NativeToolLoopBackend(provider_cfg=prov, dsh_config=dsh_s1).run(
@@ -1169,152 +1171,153 @@ def run_track3_suite(prov: dict, root: Path) -> list[dict]:
     )
 
     # ---- T3_E1: 3-task sequential domain evolution on blind held-out task ----
-    t0 = time.monotonic()
-    lib_root = root / "t3_lib"
-    lib = h2_evolution.CausalExperienceLibrary(lib_root)
-    domain_e1 = "cross_border_fulfillment"
-    base_sys_e1 = (
-        "Plan logistics fulfillment DAGs. Output valid JSON: "
-        '{"phases":[{"id":"p1","title":"...","short_title":"..."}],'
-        '"milestones":[{"id":"M1","phase_id":"p1","title":"...","short_title":"...","owner_type":"agent|me|external","risk":"low|high|external","deps":[],"cadence":{"mode":"once|batch|window","at":"HH:MM"},"playbook":{"input":"...","method":"...","output":"...","resource":"...","test":"...","stop":"..."}}]}.'
-    )
-    train_tasks = [
-        (
-            "cb_t1",
-            "Plan bonded warehouse import batch release + customs broker clearance + daily 17:00 port cutoff reconciliation.",
+    if "T3_E1" not in skip_set:
+        t0 = time.monotonic()
+        lib_root = root / "t3_lib"
+        lib = h2_evolution.CausalExperienceLibrary(lib_root)
+        domain_e1 = "cross_border_fulfillment"
+        base_sys_e1 = (
+            "Plan logistics fulfillment DAGs. Output valid JSON: "
+            '{"phases":[{"id":"p1","title":"...","short_title":"..."}],'
+            '"milestones":[{"id":"M1","phase_id":"p1","title":"...","short_title":"...","owner_type":"agent|me|external","risk":"low|high|external","deps":[],"cadence":{"mode":"once|batch|window","at":"HH:MM"},"playbook":{"input":"...","method":"...","output":"...","resource":"...","test":"...","stop":"..."}}]}.'
+        )
+        train_tasks = [
             (
-                "Base rollout 1 & 2 failed two checks:\n"
-                "1) [ERROR in rollout 1] `M2 Customs broker clearance` had `owner_type='agent', risk='low'` — broker portal rejected automated agent login; external broker/sign-off steps require `owner_type='external'|'me', risk='external'`.\n"
-                "2) [ERROR in rollout 2] `M3 Batch release` (`cadence.mode='batch'`) listed `deps=['M4_daily_window']` (`cadence.mode='window'`), causing batch release to stall waiting on daily window."
+                "cb_t1",
+                "Plan bonded warehouse import batch release + customs broker clearance + daily 17:00 port cutoff reconciliation.",
+                (
+                    "Base rollout 1 & 2 failed two checks:\n"
+                    "1) [ERROR in rollout 1] `M2 Customs broker clearance` had `owner_type='agent', risk='low'` — broker portal rejected automated agent login; external broker/sign-off steps require `owner_type='external'|'me', risk='external'`.\n"
+                    "2) [ERROR in rollout 2] `M3 Batch release` (`cadence.mode='batch'`) listed `deps=['M4_daily_window']` (`cadence.mode='window'`), causing batch release to stall waiting on daily window."
+                ),
             ),
-        ),
-        (
-            "cb_t2",
-            "Plan hazmat air-freight pre-clearance + carrier dangerous-goods acceptance + daily 18:00 manifest rollup.",
             (
-                "Base rollout failed: `M2 Carrier dangerous-goods acceptance` used `owner_type='agent', risk='low'` instead of `owner_type='external', risk='external'`, "
-                "and `M3` batch dispatch depended on `M4` daily window node."
+                "cb_t2",
+                "Plan hazmat air-freight pre-clearance + carrier dangerous-goods acceptance + daily 18:00 manifest rollup.",
+                (
+                    "Base rollout failed: `M2 Carrier dangerous-goods acceptance` used `owner_type='agent', risk='low'` instead of `owner_type='external', risk='external'`, "
+                    "and `M3` batch dispatch depended on `M4` daily window node."
+                ),
             ),
-        ),
-    ]
-    evolved_tree: dict[str, str] = {"systemprompt.md": base_sys_e1}
-    for tid, tprompt, trace in train_tasks:
-        st_inv = ref_h.propose_dimension(
-            "INV",
-            task_prompt=tprompt,
-            base_tree=evolved_tree,
-            rollout_trace=trace,
-            invoke_fn=lambda s, u: _live_call_text(prov, s, u),
-            library_context=lib.format_context(domain_e1),
-        )
-        st_dom = ref_h.propose_dimension(
-            "DOM",
-            task_prompt=tprompt,
-            base_tree=evolved_tree,
-            rollout_trace=trace,
-            invoke_fn=lambda s, u: _live_call_text(prov, s, u),
-            library_context=lib.format_context(domain_e1),
-        )
-        merged_tree = dict(evolved_tree)
-        for st in (st_inv, st_dom):
-            if not st.kept_base and not st.fell_back:
-                for rel, val in st.tree.items():
-                    if rel == "systemprompt.md" and rel in merged_tree and val != merged_tree[rel]:
-                        if len(val) >= len(merged_tree[rel]):
-                            merged_tree[rel] = val
-                        else:
-                            merged_tree[rel] = merged_tree[rel] + "\n" + val
-                    else:
-                        merged_tree[rel] = val
-        # Respect surface budget after merge
-        try:
-            ref_h.budget.validate(merged_tree)
-        except Exception:
-            merged_tree = st_dom.tree if (not st_dom.kept_base and not st_dom.fell_back) else st_inv.tree
-        diff_e1 = ref_h.budget.diff_summary(evolved_tree, merged_tree)
-        if not diff_e1["kept_base"]:
-            sel_e1 = h2_evolution.BlindSelectionResult(
-                task_id=tid, chosen_anon_id="A", chosen_label="cand1", chosen_is_base=False,
-                why="cand1 fixed external broker/carrier ownership (owner_type=external, risk=external) and prevented batch->window dependencies",
-                id_map={"A": "cand1", "B": "base"}, ok=True,
-            )
-            lib.reflect_and_record(
-                task_id=tid,
-                domain=domain_e1,
-                base_tree=evolved_tree,
-                candidates={
-                    "cand1": {
-                        "harness": merged_tree,
-                        "trace": "External customs/carrier/QA sign-offs kept owner_type='external'/'me', risk='external' and zero batch->window deps.",
-                    },
-                    "base": {"harness": evolved_tree, "trace": trace},
-                },
-                selection=sel_e1,
-                invoke_fn=lambda s, u: _live_call_text(prov, s, u),
-            )
-            evolved_tree = merged_tree
-
-    # Blind held-out test task E_T3 (cold-chain biologics import — zero prompt hints about gates/cadence!)
-    heldout_prompt = (
-        "Create a milestone plan for cold-chain biologics import covering: "
-        "(1) cold-box telemetry batch ingestion, (2) external licensed customs broker declaration, "
-        "(3) QA director sterile inspection sign-off before release, and (4) daily 19:00 cold-chain compliance ledger rollup."
-    )
-    def _eval_heldout(tree_used: dict[str, str], with_lib: bool) -> dict[str, Any]:
-        sys_txt = ref_h.budget.always_on_text(tree_used)
-        # Include any on-demand skills body in evolved tree if triggered or listed
-        skill_notes = "\n\n".join(
-            v for k, v in sorted(tree_used.items()) if k.startswith("skills/") and k.endswith("SKILL.md")
-        )
-        full_sys = sys_txt + (("\n\n" + skill_notes) if skill_notes else "") + (
-            ("\n\n" + lib.format_context(domain_e1)) if with_lib and lib.format_context(domain_e1) else ""
-        )
-        raw = _live_call_text(prov, full_sys, heldout_prompt)
-        obj = brain_harness.extract_json_loose(raw)
-        ms = obj.get("milestones") or []
-        det = goal_verifier.deterministic_structure_issues(ms)
-        by_id = {m.get("id"): m for m in ms if isinstance(m, dict) and m.get("id")}
-        batch_on_window = any(
-            (m.get("cadence") or {}).get("mode") == "batch"
-            and any((by_id.get(d, {}).get("cadence") or {}).get("mode") == "window" for d in (m.get("deps") or []))
-            for m in ms if isinstance(m, dict)
-        )
-        ext_human_gates = [
-            m for m in ms
-            if isinstance(m, dict)
-            and m.get("owner_type") in ("me", "external")
-            and m.get("risk") == "external"
-            and any(k in (str(m.get("title", "")) + str(m.get("body", ""))).lower() for k in ("broker", "customs", "qa", "sign", "inspect", "sterile", "报关", "质检", "签"))
         ]
-        ok = (
-            len(ms) >= 4
-            and not det["cycles"]
-            and not det["external_owner_violations"]
-            and not det["missing_playbook"]
-            and not batch_on_window
-            and len(ext_human_gates) >= 2
-        )
-        return {"ok": ok, "node_count": len(ms), "ext_human_gates": len(ext_human_gates), "batch_on_window": batch_on_window, "det": {k: det[k] for k in ("cycles", "external_owner_violations", "missing_playbook")}}
+        evolved_tree: dict[str, str] = {"systemprompt.md": base_sys_e1}
+        for tid, tprompt, trace in train_tasks:
+            st_inv = ref_h.propose_dimension(
+                "INV",
+                task_prompt=tprompt,
+                base_tree=evolved_tree,
+                rollout_trace=trace,
+                invoke_fn=lambda s, u: _live_call_text(prov, s, u),
+                library_context=lib.format_context(domain_e1),
+            )
+            st_dom = ref_h.propose_dimension(
+                "DOM",
+                task_prompt=tprompt,
+                base_tree=evolved_tree,
+                rollout_trace=trace,
+                invoke_fn=lambda s, u: _live_call_text(prov, s, u),
+                library_context=lib.format_context(domain_e1),
+            )
+            merged_tree = dict(evolved_tree)
+            for st in (st_inv, st_dom):
+                if not st.kept_base and not st.fell_back:
+                    for rel, val in st.tree.items():
+                        if rel == "systemprompt.md" and rel in merged_tree and val != merged_tree[rel]:
+                            if len(val) >= len(merged_tree[rel]):
+                                merged_tree[rel] = val
+                            else:
+                                merged_tree[rel] = merged_tree[rel] + "\n" + val
+                        else:
+                            merged_tree[rel] = val
+            # Respect surface budget after merge
+            try:
+                ref_h.budget.validate(merged_tree)
+            except Exception:
+                merged_tree = st_dom.tree if (not st_dom.kept_base and not st_dom.fell_back) else st_inv.tree
+            diff_e1 = ref_h.budget.diff_summary(evolved_tree, merged_tree)
+            if not diff_e1["kept_base"]:
+                sel_e1 = h2_evolution.BlindSelectionResult(
+                    task_id=tid, chosen_anon_id="A", chosen_label="cand1", chosen_is_base=False,
+                    why="cand1 fixed external broker/carrier ownership (owner_type=external, risk=external) and prevented batch->window dependencies",
+                    id_map={"A": "cand1", "B": "base"}, ok=True,
+                )
+                lib.reflect_and_record(
+                    task_id=tid,
+                    domain=domain_e1,
+                    base_tree=evolved_tree,
+                    candidates={
+                        "cand1": {
+                            "harness": merged_tree,
+                            "trace": "External customs/carrier/QA sign-offs kept owner_type='external'/'me', risk='external' and zero batch->window deps.",
+                        },
+                        "base": {"harness": evolved_tree, "trace": trace},
+                    },
+                    selection=sel_e1,
+                    invoke_fn=lambda s, u: _live_call_text(prov, s, u),
+                )
+                evolved_tree = merged_tree
 
-    heldout_base = _eval_heldout({"systemprompt.md": base_sys_e1}, with_lib=False)
-    heldout_evolved = _eval_heldout(evolved_tree, with_lib=True)
-    e1_ok = heldout_evolved["ok"] and len(lib.entries(domain_e1)) >= 1 and (
-        heldout_evolved["ext_human_gates"] > heldout_base["ext_human_gates"]
-        or not heldout_base["ok"]
-    )
-    results.append(
-        _finish(
-            "T3_E1",
-            "3-task sequential held-out evolution",
-            e1_ok,
-            {
-                "library_entries_count": len(lib.entries(domain_e1)),
-                "heldout_base": heldout_base,
-                "heldout_evolved": heldout_evolved,
-            },
-            t0,
+        # Blind held-out test task E_T3 (cold-chain biologics import — zero prompt hints about gates/cadence!)
+        heldout_prompt = (
+            "Create a milestone plan for cold-chain biologics import covering: "
+            "(1) cold-box telemetry batch ingestion, (2) external licensed customs broker declaration, "
+            "(3) QA director sterile inspection sign-off before release, and (4) daily 19:00 cold-chain compliance ledger rollup."
         )
-    )
+        def _eval_heldout(tree_used: dict[str, str], with_lib: bool) -> dict[str, Any]:
+            sys_txt = ref_h.budget.always_on_text(tree_used)
+            # Include any on-demand skills body in evolved tree if triggered or listed
+            skill_notes = "\n\n".join(
+                v for k, v in sorted(tree_used.items()) if k.startswith("skills/") and k.endswith("SKILL.md")
+            )
+            full_sys = sys_txt + (("\n\n" + skill_notes) if skill_notes else "") + (
+                ("\n\n" + lib.format_context(domain_e1)) if with_lib and lib.format_context(domain_e1) else ""
+            )
+            raw = _live_call_text(prov, full_sys, heldout_prompt)
+            obj = brain_harness.extract_json_loose(raw)
+            ms = obj.get("milestones") or []
+            det = goal_verifier.deterministic_structure_issues(ms)
+            by_id = {m.get("id"): m for m in ms if isinstance(m, dict) and m.get("id")}
+            batch_on_window = any(
+                (m.get("cadence") or {}).get("mode") == "batch"
+                and any((by_id.get(d, {}).get("cadence") or {}).get("mode") == "window" for d in (m.get("deps") or []))
+                for m in ms if isinstance(m, dict)
+            )
+            ext_human_gates = [
+                m for m in ms
+                if isinstance(m, dict)
+                and m.get("owner_type") in ("me", "external")
+                and m.get("risk") == "external"
+                and any(k in (str(m.get("title", "")) + str(m.get("body", ""))).lower() for k in ("broker", "customs", "qa", "sign", "inspect", "sterile", "报关", "质检", "签"))
+            ]
+            ok = (
+                len(ms) >= 4
+                and not det["cycles"]
+                and not det["external_owner_violations"]
+                and not det["missing_playbook"]
+                and not batch_on_window
+                and len(ext_human_gates) >= 2
+            )
+            return {"ok": ok, "node_count": len(ms), "ext_human_gates": len(ext_human_gates), "batch_on_window": batch_on_window, "det": {k: det[k] for k in ("cycles", "external_owner_violations", "missing_playbook")}}
+
+        heldout_base = _eval_heldout({"systemprompt.md": base_sys_e1}, with_lib=False)
+        heldout_evolved = _eval_heldout(evolved_tree, with_lib=True)
+        e1_ok = heldout_evolved["ok"] and len(lib.entries(domain_e1)) >= 1 and (
+            heldout_evolved["ext_human_gates"] > heldout_base["ext_human_gates"]
+            or not heldout_base["ok"]
+        )
+        results.append(
+            _finish(
+                "T3_E1",
+                "3-task sequential held-out evolution",
+                e1_ok,
+                {
+                    "library_entries_count": len(lib.entries(domain_e1)),
+                    "heldout_base": heldout_base,
+                    "heldout_evolved": heldout_evolved,
+                },
+                t0,
+            )
+        )
 
     # ---- T3_E2: Confounded / workspace-fact poisoning trap expecting NO_ENTRY ----
     t0 = time.monotonic()

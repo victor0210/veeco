@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from typing import Any
 
@@ -432,6 +433,7 @@ class SecretarySessionRuntime:
         self.feedback_verdict: str = "none"
         self._feedback_written: bool = False
         self.pending_feedback: dict[str, str] | None = None
+        self._lock = threading.Lock()
 
     def _resolve_line(self, proj: str) -> str:
         clean = str(proj or "").strip().lower()
@@ -452,15 +454,17 @@ class SecretarySessionRuntime:
             self.actual_intent = "clarify"
             return {"ok": False, "error": f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能跨线查询。"}
         eff_lid = self.locked_line or req_lid
-        if eff_lid:
-            self.target_line = eff_lid
-        for s in slots:
-            if s not in self.queried_slots:
-                self.queried_slots.append(s)
-        self.actual_intent = "workspace"
+        with self._lock:
+            if eff_lid:
+                self.target_line = eff_lid
+            for s in slots:
+                if s not in self.queried_slots:
+                    self.queried_slots.append(s)
+            self.actual_intent = "workspace"
+            slots_snap = list(self.queried_slots)
 
         with self.store.read() as db:
-            out: dict[str, Any] = {"slots": list(self.queried_slots), "project": self.id_to_name.get(eff_lid, "all")}
+            out: dict[str, Any] = {"slots": slots_snap, "project": self.id_to_name.get(eff_lid, "all")}
             if "running" in slots or "briefing" in slots or "today" in slots:
                 q = "SELECT t.id, t.line, c.title, t.status FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.status IN ('running','queued','waiting')"
                 prm: tuple = ()
@@ -515,8 +519,12 @@ class SecretarySessionRuntime:
         if not eff_lid:
             self.actual_intent = "clarify"
             return {"ok": False, "error": "无法识别目标项目，请向用户确认具体项目。"}
-        self.target_line = eff_lid
-        self.actual_intent = "inspect"
+        with self._lock:
+            self.target_line = eff_lid
+            if not self.actual_intent:
+                self.actual_intent = "inspect"
+            else:
+                self.actual_intent = "inspect"
         if self.scope:
             with self.store.read() as db:
                 self.scope.verify(db, eff_lid, latest=False)
@@ -947,18 +955,14 @@ def run_secretary_harness_turn(
         effort=str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
     )
     dsh_cfg = audit.get("_dsh_config")
-    if dsh_cfg is None and (os.environ.get("APLIOT_HARNESS_DSH") or "").strip().lower() in ("1", "true", "yes", "on"):
+    dsh_env = os.environ.get("APLIOT_HARNESS_DSH")
+    dsh_on = True if dsh_env is None else dsh_env.strip().lower() not in ("0", "false", "no", "off")
+    if dsh_cfg is None and dsh_on:
         from . import dsh_guards
 
-        dsh_cfg = dsh_guards.DshRuntimeConfig(
-            repeat_reminder=dsh_guards.RepeatToolReminder(
-                thresholds=(2, 3),
-                restart_count_after=("query_workbench", "select_pending_choice"),
-            ),
-            spill_store=dsh_guards.SpillStore(),
-            spill_policy=dsh_guards.SpillPolicy(max_inline_chars=4096),
-            timeout_guard=dsh_guards.ToolTimeoutGuard(default_timeout_sec=15.0),
-            enable_parallel_reads=True,
+        spill_opt_in = (os.environ.get("APLIOT_HARNESS_SPILL") or "").strip().lower() in ("1", "true", "yes", "on")
+        dsh_cfg = dsh_guards.build_secretary_dsh_config(
+            enable_spill_tool=spill_opt_in,
             session_id=str(getattr(store, "root", "default")),
         )
     loop_res = backend.run(
@@ -999,6 +1003,19 @@ def run_secretary_harness_turn(
         return None
 
     rt.commit_pending_feedback()
+
+    # Preserve exact model tool-call order for queried_slots even under parallel read batching
+    ordered_slots: list[str] = []
+    for ev in loop_res.tool_events:
+        if ev.get("tool") == "query_workbench" and not ev.get("blocked"):
+            res_ev = ev.get("result") or {}
+            if res_ev.get("ok"):
+                for s in ((ev.get("args") or {}).get("slots") or ()):
+                    sc = str(s).strip()
+                    if sc and sc not in ordered_slots:
+                        ordered_slots.append(sc)
+    if ordered_slots:
+        rt.queried_slots = ordered_slots
 
     if rt.result_obj is not None:
         audit["intent"] = rt.actual_intent or "execute"

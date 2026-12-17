@@ -1,6 +1,7 @@
 """Unit tests for workbench.dsh_guards, workbench.h2_evolution, and KV-cache/terminal-tool fixes."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -9,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from workbench import brain_harness, dsh_guards, goal_verifier, h2_evolution
+from workbench import brain_harness, dsh_guards, goal_verifier, h2_evolution, secretary_tools
 
 
 class DshGuardsTest(unittest.TestCase):
@@ -274,11 +275,38 @@ class KVCacheAndTerminalFixesTest(unittest.TestCase):
     def test_native_loop_with_dsh_guards_spill_recovery_and_repeat_nudge(self):
         with tempfile.TemporaryDirectory() as td:
             spill_store = dsh_guards.SpillStore(td)
+            # 1) Default enable_spill_tool=False must NOT inject read_spill_slice schema
+            seen_tools_off: list[list] = []
+
+            def fake_no_spill(_prov, body, timeout=30):
+                seen_tools_off.append(body.get("tools") or [])
+                return {"choices": [{"message": {"role": "assistant", "content": "done"}}], "usage": {}}
+
+            dsh_off = dsh_guards.build_secretary_dsh_config(enable_spill_tool=False, session_id="sec_short")
+            self.assertFalse(dsh_off.enable_spill_tool)
+            with patch("workbench.providers.call_provider_chat", side_effect=fake_no_spill):
+                res_off = brain_harness.NativeToolLoopBackend(
+                    provider_cfg={"protocol": "gemini", "model": "gemini-2.5-flash", "base_url": "http://localhost"},
+                    dsh_config=dsh_off,
+                ).run(
+                    system_prompt="sys",
+                    user_payload="hi",
+                    ctx_obj={},
+                    router=brain_harness.ToolRouter([brain_harness.ToolSpec("query_wb", "q", {"type": "object", "properties": {}})]),
+                    allowed_tools={"query_wb"},
+                    execute_tool=lambda n, a: {"ok": True},
+                    budget=brain_harness.TurnBudget(max_steps=2),
+                )
+            self.assertEqual(res_off.answer, "done")
+            self.assertEqual([t["function"]["name"] for t in seen_tools_off[0]], ["query_wb"])
+
+            # 2) Long-output loop with enable_spill_tool=True injects read_spill_slice and recovers needle
             dsh_cfg = dsh_guards.DshRuntimeConfig(
                 repeat_reminder=dsh_guards.RepeatToolReminder(thresholds=(2, 3)),
                 spill_store=spill_store,
-                spill_policy=dsh_guards.SpillPolicy(max_inline_chars=500),
+                spill_policy=dsh_guards.SpillPolicy(max_inline_chars=500, enable_spill_tool=True),
                 timeout_guard=dsh_guards.ToolTimeoutGuard(per_tool_timeout_sec={"big_read": 2.0}),
+                enable_spill_tool=True,
                 session_id="eval_sess",
             )
             needle = "TARGET_FINDING_7788"
@@ -314,6 +342,262 @@ class KVCacheAndTerminalFixesTest(unittest.TestCase):
             )
             self.assertIn(needle, res.answer)
             self.assertEqual(len(res.dsh_telemetry["spills"]), 1)
+
+    def test_kv_preserving_prefix_compaction_and_tool_pairing_balance(self):
+        msgs = [
+            {"role": "system", "content": "STATIC_SYS"},
+            {"role": "user", "content": "Turn 1: " + ("long details " * 80)},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "r1"}}]},
+            {"role": "tool", "tool_call_id": "c1", "name": "r1", "content": "result " * 120},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "r2"}}]},
+            {"role": "tool", "tool_call_id": "c2", "name": "r2", "content": "latest result"},
+            {"role": "user", "content": "current question"},
+        ]
+        # Default keep_prefix=2 preserves [system, initial_user] anchor
+        rng_def = dsh_guards.select_compactable_range(msgs, keep_recent_messages=2)
+        self.assertTrue(rng_def.can_compact)
+        self.assertEqual((rng_def.start, rng_def.end), (2, 4))
+
+        # keep_recent_messages=2 puts initial boundary at idx=5 (inside c2 tool pair) -> walks back to idx=4!
+        rng = dsh_guards.select_compactable_range(msgs, keep_recent_messages=2, keep_prefix=1)
+        self.assertTrue(rng.can_compact)
+        self.assertEqual((rng.start, rng.end), (1, 4))
+        self.assertEqual(rng.in_progress_tool_calls, 0)
+
+        tools = [brain_harness.ToolSpec("r1", "read", {"type": "object", "properties": {}})]
+        req = dsh_guards.build_compaction_request(msgs, system_prompt="STATIC_SYS", tools=tools, compact_range=rng)
+        self.assertEqual(req["system_prompt"], "STATIC_SYS")
+        self.assertEqual(req["tools"], tools)
+        self.assertEqual(req["messages"][-1]["role"], "user")
+        self.assertEqual(len(req["messages"]), len(msgs) + 1)
+
+        comp = dsh_guards.PrefixCompactor(keep_recent_messages=2, keep_prefix=1)
+        # Abort if framed summary >= shadowed range tokens
+        huge_summary = "bloated summary " * 500
+        aborted = comp.commit_compaction(msgs, rng, huge_summary)
+        self.assertTrue(aborted.aborted)
+        self.assertFalse(aborted.committed)
+        self.assertEqual(aborted.reason, "summary_not_smaller")
+        self.assertEqual(comp.replace_generation, 0)
+        self.assertFalse(comp.should_retry_after_overflow(0))
+
+        # Commit strictly smaller summary -> advances replace_generation
+        ok_out = comp.commit_compaction(msgs, rng, "Turn 1 checked r1.")
+        self.assertTrue(ok_out.committed)
+        self.assertFalse(ok_out.aborted)
+        self.assertEqual(comp.replace_generation, 1)
+        self.assertTrue(comp.should_retry_after_overflow(0))
+        self.assertEqual(ok_out.messages[0]["role"], "system")
+        self.assertIn("[Compacted Conversation Summary]", ok_out.messages[1]["content"])
+
+        # End-to-end overflow retry in NativeToolLoopBackend: only retries when generation advances
+        calls = {"n": 0}
+        seen_sys = []
+
+        def fake_overflow(_prov, body, timeout=30):
+            calls["n"] += 1
+            seen_sys.append(body["messages"][0]["content"])
+            if calls["n"] == 1:
+                raise RuntimeError("context_length_exceeded: maximum context length reached")
+            return {"choices": [{"message": {"role": "assistant", "content": "Recovered after compact"}}], "usage": {}}
+
+        comp2 = dsh_guards.PrefixCompactor(keep_recent_messages=0, keep_prefix=1)
+        dsh_ov = dsh_guards.DshRuntimeConfig(
+            compactor=comp2,
+            compact_fn=lambda req: "Compact summary.",
+        )
+        with patch("workbench.providers.call_provider_chat", side_effect=fake_overflow):
+            res = brain_harness.NativeToolLoopBackend(
+                provider_cfg={"protocol": "gemini", "model": "gemini-2.5-flash", "base_url": "http://localhost"},
+                dsh_config=dsh_ov,
+            ).run(
+                system_prompt="SYS_CONST",
+                user_payload="Very long prompt " * 120,
+                ctx_obj={},
+                router=brain_harness.ToolRouter(tools),
+                allowed_tools={"r1"},
+                execute_tool=lambda n, a: {"ok": True},
+                budget=brain_harness.TurnBudget(max_steps=2),
+            )
+        self.assertEqual(res.answer, "Recovered after compact")
+        self.assertEqual(res.dsh_telemetry["replace_generation"], 1)
+        self.assertEqual(seen_sys, ["SYS_CONST", "SYS_CONST"])
+
+        # If compaction aborts (summary too big), overflow must NOT infinite-retry
+        comp_abort = dsh_guards.PrefixCompactor(keep_recent_messages=0, keep_prefix=1)
+        calls_ab = {"n": 0}
+
+        def fake_overflow_abort(_prov, body, timeout=30):
+            calls_ab["n"] += 1
+            raise RuntimeError("context_length_exceeded")
+
+        with patch("workbench.providers.call_provider_chat", side_effect=fake_overflow_abort):
+            res_ab = brain_harness.NativeToolLoopBackend(
+                provider_cfg={"protocol": "gemini", "model": "gemini-2.5-flash", "base_url": "http://localhost"},
+                dsh_config=dsh_guards.DshRuntimeConfig(compactor=comp_abort, compact_fn=lambda req: "X " * 400),
+            ).run(
+                system_prompt="SYS_CONST",
+                user_payload="short",
+                ctx_obj={},
+                router=brain_harness.ToolRouter(tools),
+                allowed_tools={"r1"},
+                execute_tool=lambda n, a: {"ok": True},
+                budget=brain_harness.TurnBudget(max_steps=2),
+            )
+        self.assertEqual(calls_ab["n"], 1)
+        self.assertIn("context_length_exceeded", res_ab.error)
+        self.assertEqual(res_ab.dsh_telemetry["replace_generation"], 0)
+
+    def test_two_phase_staged_commit_and_monotonic_deny_guard(self):
+        # 1) Unit test StagedToolCommit & MonotonicDenyGuard
+        sc = dsh_guards.StagedToolCommit()
+        committed_vals: list[dict] = []
+        sc.stage("e1", "submit", {"v": 1})
+        self.assertTrue(sc.is_staged("e1"))
+        self.assertFalse(sc.commit("e1", is_error=True, on_commit=committed_vals.append))
+        self.assertEqual(committed_vals, [])
+        self.assertEqual(len(sc.rolled_back_records), 1)
+
+        sc.stage("e2", "submit", {"v": 2})
+        self.assertTrue(sc.commit("e2", is_error=False, on_commit=committed_vals.append))
+        self.assertEqual(committed_vals, [{"v": 2}])
+
+        mg = dsh_guards.MonotonicDenyGuard()
+        self.assertFalse(mg.deny_only)
+        self.assertTrue(mg.check("t1", "1")[0])
+        mg.trip("terminal_output_staged")
+        self.assertTrue(mg.deny_only)
+        ok_trailing, msg_trailing = mg.check("t2", "2")
+        self.assertFalse(ok_trailing)
+        self.assertIn("denied_by_monotonic_guard", msg_trailing)
+
+        # 2) Loop integration: batch [submit_x, trailing_read] rejects trailing_read without executing it!
+        specs = [
+            brain_harness.ToolSpec("submit_x", "term", {"type": "object", "properties": {}}, mutating=True, terminal=True),
+            brain_harness.ToolSpec("trailing_read", "read", {"type": "object", "properties": {}}, mutating=False),
+        ]
+        executed: list[str] = []
+        committed_flag = {"done": False}
+
+        def exec_fn(name, args):
+            executed.append(name)
+            if name == "submit_x":
+                return {
+                    "ok": True,
+                    "accepted": True,
+                    "reply": "COMMITTED_OK",
+                    "_on_commit": lambda _p: committed_flag.__setitem__("done", True),
+                }
+            return {"ok": True}
+
+        def cli_batch(_msgs, _to):
+            return json.dumps({
+                "tool_calls": [
+                    {"name": "submit_x", "arguments": {}},
+                    {"name": "trailing_read", "arguments": {}},
+                ],
+                "final_answer": "",
+            }), {}
+
+        res = brain_harness.NativeToolLoopBackend(
+            provider_cfg=None,
+            fallback_invoke=cli_batch,
+            dsh_config=dsh_guards.DshRuntimeConfig(enable_staged_terminal_commit=True),
+        ).run(
+            system_prompt="sys",
+            user_payload="go",
+            ctx_obj={},
+            router=brain_harness.ToolRouter(specs),
+            allowed_tools={"submit_x", "trailing_read"},
+            execute_tool=exec_fn,
+            budget=brain_harness.TurnBudget(max_steps=3),
+        )
+        self.assertEqual(res.answer, "COMMITTED_OK")
+        self.assertEqual(executed, ["submit_x"])  # trailing_read was NEVER executed!
+        self.assertTrue(committed_flag["done"])
+        self.assertEqual(len(res.dsh_telemetry["monotonic_denied"]), 1)
+
+        # 3) If post_tool_hook rejects after validate, terminal commit rolls back & loop continues!
+        committed_rb = {"done": False}
+        steps_rb = {"n": 0}
+
+        def cli_rb(_msgs, _to):
+            steps_rb["n"] += 1
+            if steps_rb["n"] == 1:
+                return json.dumps({"tool_calls": [{"name": "submit_x", "arguments": {}}], "final_answer": ""}), {}
+            return json.dumps({"tool_calls": [], "final_answer": "Rolled back cleanly"}), {}
+
+        res_rb = brain_harness.NativeToolLoopBackend(
+            provider_cfg=None,
+            fallback_invoke=cli_rb,
+            dsh_config=dsh_guards.DshRuntimeConfig(
+                enable_staged_terminal_commit=True,
+                post_tool_hook=lambda n, a, r: False,
+            ),
+        ).run(
+            system_prompt="sys",
+            user_payload="go",
+            ctx_obj={},
+            router=brain_harness.ToolRouter(specs),
+            allowed_tools={"submit_x"},
+            execute_tool=lambda n, a: {"ok": True, "accepted": True, "reply": "SHOULD_NOT_COMMIT", "_on_commit": lambda _p: committed_rb.__setitem__("done", True)},
+            budget=brain_harness.TurnBudget(max_steps=3),
+        )
+        self.assertFalse(committed_rb["done"])
+        self.assertEqual(res_rb.answer, "Rolled back cleanly")
+        self.assertEqual(len(res_rb.dsh_telemetry["rolled_back_commits"]), 1)
+
+    def test_goal_round_authority_and_throttled_time_context(self):
+        # GoalRoundAuthority starts disarmed=True on init/restart
+        auth = dsh_guards.GoalRoundAuthority(blocked_after_rounds=3)
+        self.assertTrue(auth.disarmed)
+        # direct_human can create_goal/edit/pause/resume even while disarmed=True
+        for act in ("create_goal", "edit", "pause", "resume"):
+            self.assertTrue(auth.authorize_action(act, authority_scope="direct_human").allowed)
+        # autonomous goal_round is blocked while disarmed=True
+        dec_dis = auth.authorize_action("advance", authority_scope="goal_round", goal_id="g1")
+        self.assertFalse(dec_dis.allowed)
+        self.assertEqual(dec_dis.code, "PROCESS_DISARMED")
+
+        auth.arm()
+        # Even when armed, autonomous goal_round blocks create_goal/edit/pause/resume
+        for act in ("create_goal", "edit", "pause", "resume"):
+            dec_mut = auth.authorize_action(act, authority_scope="goal_round", goal_id="g1")
+            self.assertFalse(dec_mut.allowed)
+            self.assertEqual(dec_mut.code, "AUTONOMOUS_LIFECYCLE_FORBIDDEN")
+
+        # Round-threshold blocker gate: rejects blocked until rounds_started >= 3
+        auth.record_round_started("g1")  # 1
+        auth.record_round_started("g1")  # 2
+        dec_b2 = auth.authorize_action("blocked", authority_scope="goal_round", goal_id="g1")
+        self.assertFalse(dec_b2.allowed)
+        self.assertEqual(dec_b2.code, "BLOCKED_ROUND_THRESHOLD_NOT_MET")
+        auth.record_round_started("g1")  # 3
+        dec_b3 = auth.authorize_action("blocked", authority_scope="goal_round", goal_id="g1")
+        self.assertTrue(dec_b3.allowed)
+
+        # Restart resets disarmed=True
+        auth.on_restart()
+        self.assertTrue(auth.disarmed)
+        self.assertFalse(auth.authorize_action("advance", authority_scope="goal_round", goal_id="g1").allowed)
+
+        # ThrottledTimeContext + classify_client_timezone
+        self.assertEqual(dsh_guards.classify_client_timezone(None)["status"], "missing")
+        self.assertEqual(dsh_guards.classify_client_timezone(["Invalid/TZ"])["status"], "missing")
+        self.assertEqual(dsh_guards.classify_client_timezone(["Asia/Shanghai", "Asia/Shanghai"])["status"], "resolved")
+        self.assertEqual(dsh_guards.classify_client_timezone(["Asia/Shanghai", "America/New_York"])["status"], "mixed")
+
+        tc = dsh_guards.ThrottledTimeContext(refresh_interval_s=600.0)
+        d0 = tc.maybe_emit(now_ts=1000.0, client_timezones=["Asia/Shanghai"])
+        self.assertIsNotNone(d0)
+        assert d0 is not None
+        self.assertEqual(d0.tz_status, "resolved")
+        self.assertIsNone(tc.maybe_emit(now_ts=1200.0, client_timezones=["Asia/Shanghai"]))
+        self.assertIsNone(tc.maybe_emit(now_ts=1599.0, client_timezones=["Asia/Shanghai"]))
+        d1 = tc.maybe_emit(now_ts=1600.0, client_timezones=["Asia/Shanghai", "Europe/London"])
+        self.assertIsNotNone(d1)
+        assert d1 is not None
+        self.assertEqual(d1.tz_status, "mixed")
 
 
 class H2EvolutionTest(unittest.TestCase):
@@ -399,6 +683,54 @@ class H2EvolutionTest(unittest.TestCase):
         self.assertFalse(stage.fell_back)
         self.assertFalse(stage.kept_base)
         self.assertEqual(stage.attempts, 2)
+
+        # In-place retry test: attempt 1 writes skills/in_place/SKILL.md (missing trigger),
+        # attempt 2 ONLY emits systemprompt.md trigger and STILL keeps skills/in_place/SKILL.md from attempt 1!
+        inplace_calls = {"n": 0}
+
+        def fake_inplace_propose(sys_txt, usr_txt):
+            inplace_calls["n"] += 1
+            if inplace_calls["n"] == 1:
+                return json.dumps({
+                    "decision": "EDIT",
+                    "files": {"skills/in_place/SKILL.md": "---\ndescription: Verify receipts.\n---\nRequire receipt ID."},
+                    "notes": "added skill only",
+                })
+            # Verify working_tree from attempt 1 is present in base_harness!
+            payload = json.loads(usr_txt)
+            self.assertIn("skills/in_place/SKILL.md", payload["base_harness"])
+            return json.dumps({
+                "decision": "EDIT",
+                "files": {"systemprompt.md": "Base instructions. Load `in_place` when checking receipts."},
+                "notes": "added trigger in place",
+            })
+
+        st_ip = ref.propose_dimension(
+            "DOM",
+            task_prompt="Check receipts",
+            base_tree=base_tree,
+            rollout_trace="missing receipt id",
+            invoke_fn=fake_inplace_propose,
+        )
+        self.assertFalse(st_ip.fell_back)
+        self.assertIn("skills/in_place/SKILL.md", st_ip.tree)
+        self.assertIn("in_place", st_ip.tree["systemprompt.md"])
+
+        # Trivial selection fast-path (k=1 or identical payloads): 0 LLM calls!
+        triv_one = ref.blind_select(
+            task_id="triv_1",
+            task_prompt="p",
+            source_material="s",
+            candidates={"base": "Exact output"},
+            invoke_fn=lambda s, u: (_ for _ in ()).throw(AssertionError("LLM must not be called for k=1")),
+        )
+        self.assertTrue(triv_one.ok)
+        self.assertEqual(triv_one.chosen_label, "base")
+
+        triv_same = h2_evolution.trivial_selection({"base": {"x": 1}, "inv1": {"x": 1}})
+        self.assertIsNotNone(triv_same)
+        assert triv_same is not None
+        self.assertTrue(triv_same.chosen_is_base)
 
         # Blind selector anonymizes candidates and handles valid choice vs malformed fallback
         sel_ok = ref.blind_select(
@@ -496,6 +828,84 @@ class H2EvolutionTest(unittest.TestCase):
             self.assertEqual(meta_ok["status"], "STORED")
             self.assertEqual(len(lib.entries("ops")), 1)
             self.assertIn("planning external outreach", lib.format_context("ops"))
+
+            # Test retain() & forget() lifecycle
+            removed = lib.forget("ops", "task_clean")
+            self.assertEqual(removed, ["task_clean"])
+            self.assertEqual(lib.entries("ops"), [])
+
+    def test_run_mark_dual_digest_and_safety_invariants(self):
+        # 1) RunMark dual-digest atomic marker & invalidation reasons
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            h_tree = {"systemprompt.md": "V1", "skills/s1/SKILL.md": "---\ndescription: d\n---\nbody"}
+            h_dig = h2_evolution.compute_tree_digest(h_tree)
+            i_dig = h2_evolution.compute_inputs_digest({"task": "t1", "limit": 5})
+            mark = h2_evolution.RunMark(root / "trial_1" / ".complete.json", h_dig, i_dig)
+            self.assertFalse(mark.is_complete())
+            self.assertIn("missing", mark.why_not() or "")
+
+            mark.mark_complete(extra={"score_note": "ok"})
+            self.assertTrue(mark.is_complete())
+            self.assertIsNone(mark.why_not())
+            # No temp files left behind
+            self.assertEqual([p.name for p in (root / "trial_1").iterdir()], [".complete.json"])
+
+            # Mutated harness or inputs invalidates marker with clear why_not()
+            h_dig2 = h2_evolution.compute_tree_digest({**h_tree, "systemprompt.md": "V2"})
+            self.assertFalse(mark.is_complete(expected_harness=h_dig2))
+            self.assertIn("harness_fingerprint mismatch", mark.why_not(expected_harness=h_dig2) or "")
+            i_dig2 = h2_evolution.compute_inputs_digest({"task": "t1", "limit": 6})
+            self.assertFalse(mark.is_complete(expected_inputs=i_dig2))
+            self.assertIn("inputs_fingerprint mismatch", mark.why_not(expected_inputs=i_dig2) or "")
+
+            # Corrupt marker detected cleanly
+            mark.path.write_text("{corrupt", encoding="utf-8")
+            self.assertFalse(mark.is_complete())
+            self.assertIn("corrupt", mark.why_not() or "")
+
+            # assert_no_leak_paths detects forbidden globs
+            leak_dir = root / "sandbox"
+            leak_dir.mkdir()
+            (leak_dir / "notes.md").write_text("clean", encoding="utf-8")
+            h2_evolution.assert_no_leak_paths(leak_dir)
+            (leak_dir / "eval_rubric.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(h2_evolution.GraderVerdictLeakError):
+                h2_evolution.assert_no_leak_paths(leak_dir)
+
+        # 2) SYSTEM_ARG_MAX spill helper
+        small_t = h2_evolution.prepare_cli_prompt_transport("A" * 1000, "usr")
+        self.assertFalse(small_t["use_stdin"])
+        self.assertEqual(small_t["argv_system_prompt"], "A" * 1000)
+
+        huge_sys = "X" * (h2_evolution.SYSTEM_ARG_MAX + 5)
+        big_t = h2_evolution.prepare_cli_prompt_transport(huge_sys, "usr")
+        self.assertTrue(big_t["use_stdin"])
+        self.assertEqual(big_t["argv_system_prompt"], "")
+        self.assertIn(huge_sys, big_t["stdin_payload"])
+        self.assertIn("usr", big_t["stdin_payload"])
+
+        # 3) assert_jinja_safe rejects {{, {%, {# including inside skill descriptions
+        with self.assertRaises(ValueError):
+            h2_evolution.assert_jinja_safe({"skills/s1/SKILL.md": "---\ndescription: uses {# comment #}\n---\nbody"})
+        with self.assertRaises(ValueError):
+            h2_evolution.SurfaceBudget().validate({
+                "systemprompt.md": "Use `s1`.",
+                "skills/s1/SKILL.md": "---\ndescription: check {% if x %}\n---\nbody",
+            })
+
+        # 4) obs_trunc >= 10_000 floor invariant
+        with self.assertRaises(ValueError):
+            h2_evolution.validate_obs_trunc(9999)
+        with self.assertRaises(ValueError):
+            h2_evolution.SurfaceSpec(obs_trunc=5000)
+        self.assertEqual(h2_evolution.validate_obs_trunc(10_000), 10_000)
+
+        # 5) Renderer-Truncation Disclosure present in goal_verifier & h2_evolution
+        self.assertIn("host-owned", goal_verifier.HOST_TRUNCATION_DISCLOSURE)
+        self.assertIn("host-owned", h2_evolution.HOST_TRUNCATION_DISCLOSURE)
+        ang = goal_verifier._default_angle_prompt("dag_topology_and_joins", {"milestones": []}, {})
+        self.assertIn(goal_verifier.HOST_TRUNCATION_DISCLOSURE, ang)
 
 
 if __name__ == "__main__":

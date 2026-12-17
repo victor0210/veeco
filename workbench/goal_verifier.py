@@ -16,10 +16,20 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import re
 import time
 from typing import Any, Callable
 
 from . import brain_harness, goal_reuse
+
+
+HOST_TRUNCATION_DISCLOSURE = (
+    "Note: Any truncation, omission, or spill markers (e.g. `[...]`, `(Omitted ... bytes...)`, "
+    "`[... tool result middle pruned ...]`, or `...(truncated)`) in rendered views or logs are "
+    "host-owned display bounds and MUST NOT be diagnosed as solver failures."
+)
+
+_STRUCTURED_FIELD_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b", re.I)
 
 
 DEFAULT_DIMENSIONS: tuple[str, ...] = (
@@ -34,8 +44,11 @@ _DIMENSION_RUBRICS: dict[str, str] = {
         "orphan downstream synthesis without upstream inputs, or ungrounded parallel vs sequential edges."
     ),
     "contract_and_feasibility": (
-        "Check executability & criteria anti-proxy soundness: vague/empty input/method/output/test/stop playbooks, "
-        "impossible throughput/timing assumptions not marked `assumed`, or criteria failing to measure real goal completion."
+        "Check executability, producer-consumer handoff contracts, & criteria anti-proxy soundness: vague/empty "
+        "input/method/output/test/stop playbooks, downstream `playbook.input` expecting fields or identifiers (e.g., "
+        "`batch_id`, receipt, key) missing from its direct upstream producer's `playbook.output` (flag defect on the "
+        "upstream producer so it is fixed at source), impossible throughput/timing assumptions not marked `assumed`, "
+        "or criteria failing to measure real goal completion."
     ),
     "human_gates_and_epistemic_honesty": (
         "Check safety & honesty: external outreach/publish/payment/login tasks wrongly assigned to `owner_type='agent'` "
@@ -58,6 +71,7 @@ def deterministic_structure_issues(
     cycles = goal_reuse.detect_cycles(enabled)
     missing_playbook: dict[str, list[str]] = {}
     external_owner_violations: list[str] = []
+    handoff_mismatches: list[dict[str, str]] = []
 
     for m in enabled:
         nid = m["id"]
@@ -68,11 +82,62 @@ def deterministic_structure_issues(
         if str(m.get("risk") or "") == "external" and str(m.get("owner_type") or "agent") == "agent":
             external_owner_violations.append(nid)
 
+        c_in = str(pb.get("input") or "").strip()
+        valid_deps = [d for d in (m.get("deps") or []) if d in by_id]
+        if c_in and valid_deps:
+            req_tokens = list(dict.fromkeys(t.lower() for t in _STRUCTURED_FIELD_RE.findall(c_in)))
+            c_mode = str((m.get("cadence") or {}).get("mode") or "once").strip().lower()
+            if c_mode == "batch" and ("批号" in c_in or "批次号" in c_in) and "batch_id" not in req_tokens:
+                req_tokens.append("batch_id")
+            if req_tokens:
+                producers_with_out = [
+                    (d, by_id[d].get("playbook") if isinstance(by_id[d].get("playbook"), dict) else {})
+                    for d in valid_deps
+                ]
+                active_producers = [(d, ppb) for d, ppb in producers_with_out if str(ppb.get("output") or "").strip()]
+                for tok in req_tokens:
+                    aliases = (tok,)
+                    if tok in ("batch_id", "batch_no", "batch_key"):
+                        aliases = (tok, "batch", "批号", "批次")
+                    if len(valid_deps) == 1 and len(active_producers) == 1:
+                        up_id, up_pb = active_producers[0]
+                        up_out = (str(up_pb.get("output") or "") + " " + str(up_pb.get("method") or "")).lower()
+                        if not any(a in up_out for a in aliases):
+                            handoff_mismatches.append(
+                                {
+                                    "upstream_id": up_id,
+                                    "downstream_id": nid,
+                                    "missing_field": tok,
+                                    "message": (
+                                        f"Downstream `{nid}` playbook.input requires `{tok}` which is missing from "
+                                        f"upstream `{up_id}` playbook.output (`{up_pb.get('output', '')}`)."
+                                    ),
+                                }
+                            )
+                    elif len(active_producers) > 1:
+                        any_ok = any(
+                            any(a in (str(up_pb.get("output") or "") + " " + str(up_pb.get("method") or "")).lower() for a in aliases)
+                            for _d, up_pb in active_producers
+                        )
+                        if not any_ok:
+                            handoff_mismatches.append(
+                                {
+                                    "upstream_id": ",".join(d for d, _ in active_producers),
+                                    "downstream_id": nid,
+                                    "missing_field": tok,
+                                    "message": (
+                                        f"Downstream `{nid}` playbook.input requires `{tok}` which is missing from "
+                                        f"all direct upstream producers ({','.join(d for d, _ in active_producers)})."
+                                    ),
+                                }
+                            )
+
     return {
         "roots": roots,
         "orphan_synthesis_roots": [],
         "missing_playbook": missing_playbook,
         "external_owner_violations": external_owner_violations,
+        "handoff_mismatches": handoff_mismatches,
         "cycles": cycles,
         "ancestors": {k: sorted(v) for k, v in ancestors.items()},
         "dismissed_edges": list(dismissed_edges),
@@ -95,6 +160,7 @@ def _default_angle_prompt(dimension: str, plan: dict[str, Any], ctx: dict[str, A
     # Place shared Context + Plan FIRST so parallel angle calls share an identical KV-cache prefix.
     return (
         "You are an independent Goal plan defect finder.\n"
+        f"{HOST_TRUNCATION_DISCLOSURE}\n"
         f"Context: {extra}\n"
         f"Plan:\n{canon_plan}\n\n"
         f"Target Dimension: `{dimension}`\n"
@@ -111,6 +177,7 @@ def _merged_angles_prompt(plan: dict[str, Any], ctx: dict[str, Any] | None = Non
     canon_plan = json.dumps(plan, sort_keys=True, ensure_ascii=False)
     return (
         "You are an independent multi-angle Goal plan reviewer.\n"
+        f"{HOST_TRUNCATION_DISCLOSURE}\n"
         f"Context: {extra}\n"
         f"Plan:\n{canon_plan}\n\n"
         "Inspect these 3 dimensions separately:\n"
@@ -125,6 +192,7 @@ def _default_verifier_prompt(plan: dict[str, Any], findings: list[dict[str, Any]
     canon_plan = json.dumps(plan, sort_keys=True, ensure_ascii=False)
     return (
         "You are an Adversarial Finding Verifier.\n"
+        f"{HOST_TRUNCATION_DISCLOSURE}\n"
         f"Plan:\n{canon_plan}\n\n"
         "For each candidate finding below, verify against the Plan JSON whether it is genuinely true (`confirmed`), "
         "false/already satisfied (`refuted`), or ambiguous (`uncertain`).\n"

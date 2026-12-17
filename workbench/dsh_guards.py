@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -25,7 +26,9 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
-from typing import Any, Callable, Sequence
+import time
+from typing import Any, Callable, Mapping, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 TOOL_TIMEOUT = "TOOL_TIMEOUT"
@@ -383,11 +386,13 @@ class SpillPolicy:
         *,
         max_inline_chars: int = 4096,
         exclude_tools: Sequence[str] = ("read_spill_slice",),
+        enable_spill_tool: bool = False,
     ) -> None:
         if isinstance(max_inline_chars, bool) or not isinstance(max_inline_chars, int) or max_inline_chars < 0:
             raise ValueError(f"spill-policy: max_inline_chars must be a non-negative integer (got {max_inline_chars!r})")
         self.max_inline_chars = max_inline_chars
         self.exclude_tools = frozenset(exclude_tools)
+        self.enable_spill_tool = bool(enable_spill_tool)
         self.spills: list[dict[str, Any]] = []
 
     def maybe_spill(
@@ -681,6 +686,592 @@ def execute_tool_batch(
     return results
 
 
+# ---------------------------------------------------------------------------
+# KV-Cache-Preserving Prefix Compaction + Incremental Tool-Pairing Balance
+# ---------------------------------------------------------------------------
+
+def estimate_text_tokens(text: str) -> int:
+    """Conservative char-to-token estimate supporting CJK and ASCII."""
+    s = str(text or "")
+    if not s:
+        return 0
+    cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
+    ascii_chars = max(0, len(s) - cjk)
+    return cjk + (ascii_chars + 3) // 4
+
+
+def estimate_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        if not isinstance(msg, Mapping):
+            continue
+        total += 4
+        total += estimate_text_tokens(str(msg.get("content") or ""))
+        if msg.get("tool_calls"):
+            try:
+                total += estimate_text_tokens(json.dumps(msg["tool_calls"], ensure_ascii=False))
+            except Exception:
+                total += 16
+    return total
+
+
+def _tool_balance_through(messages: Sequence[Mapping[str, Any]], end_idx: int) -> tuple[set[str], int]:
+    """Return `(open_call_ids, pending_unnamed)` after scanning `messages[:end_idx]`."""
+    open_ids: set[str] = set()
+    unnamed = 0
+    for idx in range(max(0, min(end_idx, len(messages)))):
+        msg = messages[idx]
+        if not isinstance(msg, Mapping):
+            continue
+        role = str(msg.get("role") or "")
+        if role == "assistant":
+            tcs = msg.get("tool_calls") or []
+            if isinstance(tcs, list) and tcs:
+                for k, tc in enumerate(tcs):
+                    if isinstance(tc, Mapping):
+                        cid = str(tc.get("id") or "").strip()
+                        if cid:
+                            open_ids.add(cid)
+                        else:
+                            unnamed += 1
+                    else:
+                        unnamed += 1
+            else:
+                blocks = msg.get("_anthropic_raw_blocks") or []
+                if isinstance(blocks, list) and any(isinstance(b, Mapping) and b.get("type") == "tool_use" for b in blocks):
+                    for b in blocks:
+                        if isinstance(b, Mapping) and b.get("type") == "tool_use":
+                            cid = str(b.get("id") or "").strip()
+                            if cid:
+                                open_ids.add(cid)
+                            else:
+                                unnamed += 1
+                else:
+                    parts = msg.get("_gemini_raw_parts") or []
+                    if isinstance(parts, list):
+                        for p in parts:
+                            if isinstance(p, Mapping) and "functionCall" in p:
+                                unnamed += 1
+        elif role == "tool":
+            cid = str(msg.get("tool_call_id") or "").strip()
+            if cid and cid in open_ids:
+                open_ids.discard(cid)
+            elif open_ids and not cid:
+                open_ids.pop()
+            elif unnamed > 0:
+                unnamed -= 1
+    return open_ids, unnamed
+
+
+@dataclass(frozen=True)
+class CompactionRange:
+    """Slice `[start, end)` guaranteed to have zero in-progress/unpaired tool calls."""
+
+    start: int
+    end: int
+    message_count: int
+    shadowed_tokens_est: int
+    in_progress_tool_calls: int
+    can_compact: bool
+
+
+@dataclass(frozen=True)
+class CompactionOutcome:
+    committed: bool
+    aborted: bool
+    reason: str
+    replace_generation: int
+    shadowed_tokens: int
+    framed_tokens: int
+    messages: list[dict[str, Any]]
+
+
+def select_compactable_range(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    keep_recent_messages: int = 2,
+    keep_prefix: int = 2,
+) -> CompactionRange:
+    """Select `[start, end)` walking `end` backward until `in_progress_tool_calls == 0`."""
+    n = len(messages)
+    start = max(0, min(int(keep_prefix), n))
+    while start < n and str((messages[start] or {}).get("role") or "") == "system":
+        start += 1
+    while start < n and str((messages[start] or {}).get("role") or "") == "tool":
+        start += 1
+    # Ensure start itself is not immediately after an unpaired assistant tool_call
+    open_at_start, unnamed_at_start = _tool_balance_through(messages, start)
+    while start < n and (len(open_at_start) + unnamed_at_start) > 0:
+        start += 1
+        open_at_start, unnamed_at_start = _tool_balance_through(messages, start)
+
+    cand_end = max(start, n - max(0, int(keep_recent_messages)))
+    while cand_end > start:
+        open_ids, unnamed = _tool_balance_through(messages, cand_end)
+        if (len(open_ids) + unnamed) == 0:
+            break
+        cand_end -= 1
+
+    if cand_end <= start:
+        return CompactionRange(
+            start=start,
+            end=start,
+            message_count=0,
+            shadowed_tokens_est=0,
+            in_progress_tool_calls=0,
+            can_compact=False,
+        )
+    open_end, unnamed_end = _tool_balance_through(messages, cand_end)
+    shadowed = estimate_messages_tokens(messages[start:cand_end])
+    return CompactionRange(
+        start=start,
+        end=cand_end,
+        message_count=cand_end - start,
+        shadowed_tokens_est=shadowed,
+        in_progress_tool_calls=len(open_end) + unnamed_end,
+        can_compact=True,
+    )
+
+
+def build_compaction_request(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    system_prompt: str = "",
+    tools: Sequence[Any] = (),
+    compact_range: CompactionRange | None = None,
+    instruction: str = "",
+) -> dict[str, Any]:
+    """Build a KV-cache-preserving compaction call with instruction appended as final `user` message."""
+    copied = [dict(m) for m in messages if isinstance(m, Mapping)]
+    rng = compact_range or select_compactable_range(copied)
+    note = instruction.strip() or (
+        "Summarize the earlier conversation turns cleanly (goals, confirmed facts, tool findings, "
+        "previously compacted facts, pending errors, and constraints) in concise bullet points so work can resume seamlessly. "
+        "Preserve exact file paths, IDs, retrieved codes/values, and unresolved blockers."
+    )
+    if rng.can_compact:
+        note = f"{note}\n[Compacting messages {rng.start}..{rng.end}; preserve prefix invariants.]"
+    copied.append({"role": "user", "content": note})
+    return {
+        "system_prompt": system_prompt,
+        "tools": list(tools),
+        "messages": copied,
+        "compact_range": rng,
+    }
+
+
+def frame_compaction_summary(summary_text: str) -> dict[str, Any]:
+    return {"role": "user", "content": f"[Compacted Conversation Summary]\n{summary_text.strip()}"}
+
+
+class PrefixCompactor:
+    """KV-cache-preserving prefix compactor with non-expansion abort & generation counter."""
+
+    def __init__(self, *, keep_recent_messages: int = 2, keep_prefix: int = 2) -> None:
+        self.keep_recent_messages = max(0, int(keep_recent_messages))
+        self.keep_prefix = max(0, int(keep_prefix))
+        self.replace_generation: int = 0
+        self.history: list[dict[str, Any]] = []
+
+    def select_compactable_range(self, messages: Sequence[Mapping[str, Any]]) -> CompactionRange:
+        return select_compactable_range(
+            messages,
+            keep_recent_messages=self.keep_recent_messages,
+            keep_prefix=self.keep_prefix,
+        )
+
+    def build_compaction_request(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        system_prompt: str = "",
+        tools: Sequence[Any] = (),
+        compact_range: CompactionRange | None = None,
+        instruction: str = "",
+    ) -> dict[str, Any]:
+        rng = compact_range or self.select_compactable_range(messages)
+        return build_compaction_request(
+            messages,
+            system_prompt=system_prompt,
+            tools=tools,
+            compact_range=rng,
+            instruction=instruction,
+        )
+
+    def commit_compaction(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        compact_range: CompactionRange,
+        summary_text: str,
+    ) -> CompactionOutcome:
+        copied = [dict(m) for m in messages if isinstance(m, Mapping)]
+        if not compact_range.can_compact or compact_range.end <= compact_range.start:
+            return CompactionOutcome(
+                committed=False,
+                aborted=True,
+                reason="empty_compact_range",
+                replace_generation=self.replace_generation,
+                shadowed_tokens=0,
+                framed_tokens=0,
+                messages=copied,
+            )
+        clean_sum = str(summary_text or "").strip()
+        if not clean_sum:
+            return CompactionOutcome(
+                committed=False,
+                aborted=True,
+                reason="empty_summary",
+                replace_generation=self.replace_generation,
+                shadowed_tokens=compact_range.shadowed_tokens_est,
+                framed_tokens=0,
+                messages=copied,
+            )
+        framed = frame_compaction_summary(clean_sum)
+        shadowed_tok = estimate_messages_tokens(copied[compact_range.start : compact_range.end])
+        framed_tok = estimate_messages_tokens([framed])
+        if framed_tok >= shadowed_tok:
+            self.history.append(
+                {
+                    "committed": False,
+                    "reason": "summary_not_smaller",
+                    "shadowed_tokens": shadowed_tok,
+                    "framed_tokens": framed_tok,
+                    "generation": self.replace_generation,
+                }
+            )
+            return CompactionOutcome(
+                committed=False,
+                aborted=True,
+                reason="summary_not_smaller",
+                replace_generation=self.replace_generation,
+                shadowed_tokens=shadowed_tok,
+                framed_tokens=framed_tok,
+                messages=copied,
+            )
+        new_msgs = [*copied[: compact_range.start], framed, *copied[compact_range.end :]]
+        self.replace_generation += 1
+        self.history.append(
+            {
+                "committed": True,
+                "reason": "compacted",
+                "range": [compact_range.start, compact_range.end],
+                "shadowed_tokens": shadowed_tok,
+                "framed_tokens": framed_tok,
+                "generation": self.replace_generation,
+            }
+        )
+        return CompactionOutcome(
+            committed=True,
+            aborted=False,
+            reason="compacted",
+            replace_generation=self.replace_generation,
+            shadowed_tokens=shadowed_tok,
+            framed_tokens=framed_tok,
+            messages=new_msgs,
+        )
+
+    def should_retry_after_overflow(self, prev_generation: int, current_generation: int | None = None) -> bool:
+        cur = self.replace_generation if current_generation is None else int(current_generation)
+        return cur > int(prev_generation)
+
+
+# ---------------------------------------------------------------------------
+# Two-Phase Tool Commit + Monotonic Deny-Only Guard
+# ---------------------------------------------------------------------------
+
+class StagedToolCommit:
+    """Two-phase terminal tool staging: validate/stage by execution_id, commit only when !is_error."""
+
+    def __init__(self) -> None:
+        self._staged: dict[str, dict[str, Any]] = {}
+        self.committed_records: list[dict[str, Any]] = []
+        self.rolled_back_records: list[dict[str, Any]] = []
+
+    def stage(self, execution_id: str, tool_name: str, payload: Any) -> str:
+        eid = str(execution_id or "").strip()
+        if not eid:
+            raise ValueError("execution_id must not be empty")
+        self._staged[eid] = {"execution_id": eid, "tool": tool_name, "payload": payload}
+        return eid
+
+    def is_staged(self, execution_id: str) -> bool:
+        return str(execution_id or "").strip() in self._staged
+
+    def has_staged_or_committed(self) -> bool:
+        return bool(self._staged or self.committed_records)
+
+    def discard(self, execution_id: str, *, reason: str = "rolled_back") -> bool:
+        eid = str(execution_id or "").strip()
+        entry = self._staged.pop(eid, None)
+        if entry is None:
+            return False
+        self.rolled_back_records.append({"execution_id": eid, "tool": entry["tool"], "reason": reason})
+        return True
+
+    def commit(
+        self,
+        execution_id: str,
+        *,
+        is_error: bool = False,
+        on_commit: Callable[[Any], None] | None = None,
+    ) -> bool:
+        eid = str(execution_id or "").strip()
+        if is_error:
+            self.discard(eid, reason="post_hook_or_timeout_error")
+            return False
+        entry = self._staged.pop(eid, None)
+        if entry is None:
+            return False
+        if on_commit is not None:
+            on_commit(entry["payload"])
+        self.committed_records.append({"execution_id": eid, "tool": entry["tool"]})
+        return True
+
+
+class MonotonicDenyGuard:
+    """Monotonic deny_only latch rejecting trailing calls in the same batch once terminal output is staged."""
+
+    def __init__(self) -> None:
+        self._deny_only: bool = False
+        self.reason: str = ""
+        self.rejected_calls: list[dict[str, Any]] = []
+
+    @property
+    def deny_only(self) -> bool:
+        return self._deny_only
+
+    def trip(self, reason: str = "terminal_output_staged") -> None:
+        if not self._deny_only:
+            self._deny_only = True
+            self.reason = str(reason or "terminal_output_staged")
+
+    def check(self, tool_name: str, execution_id: str = "") -> tuple[bool, str]:
+        if not self._deny_only:
+            return True, ""
+        self.rejected_calls.append({"tool": tool_name, "execution_id": execution_id, "reason": self.reason})
+        msg = json.dumps(
+            {
+                "ok": False,
+                "isError": True,
+                "denied_by_monotonic_guard": True,
+                "error": f"Rejected trailing tool call `{tool_name}`: {self.reason}",
+            },
+            ensure_ascii=False,
+        )
+        return False, msg
+
+
+# ---------------------------------------------------------------------------
+# Turn-Scoped Authority + Round-Threshold Blocker Gate
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class AuthorityDecision:
+    allowed: bool
+    code: str
+    reason: str
+    authority_scope: str
+    rounds_started: int
+
+
+class GoalRoundAuthority:
+    """Separates `direct_human` vs autonomous `goal_round` authority with restart-safe `disarmed=True`."""
+
+    AUTONOMOUS_BLOCKED_ACTIONS: frozenset[str] = frozenset({"create_goal", "edit", "pause", "resume"})
+    BLOCK_CLAIM_ACTIONS: frozenset[str] = frozenset({"blocked", "claim_blocked"})
+
+    def __init__(self, *, blocked_after_rounds: int = 3, disarmed: bool = True) -> None:
+        if isinstance(blocked_after_rounds, bool) or not isinstance(blocked_after_rounds, int) or blocked_after_rounds < 1:
+            raise ValueError(f"blocked_after_rounds must be an int >= 1 (got {blocked_after_rounds!r})")
+        self.blocked_after_rounds = blocked_after_rounds
+        self.disarmed: bool = bool(disarmed)
+        self._rounds_by_goal: dict[str, int] = {}
+
+    def arm(self) -> None:
+        self.disarmed = False
+
+    def disarm(self) -> None:
+        self.disarmed = True
+
+    def on_restart(self) -> None:
+        """Process-local restart safety latch: resumed goals stay disarmed until explicitly armed."""
+        self.disarmed = True
+
+    def record_round_started(self, goal_id: str = "default") -> int:
+        gid = str(goal_id or "default")
+        self._rounds_by_goal[gid] = self._rounds_by_goal.get(gid, 0) + 1
+        return self._rounds_by_goal[gid]
+
+    def get_rounds_started(self, goal_id: str = "default") -> int:
+        return self._rounds_by_goal.get(str(goal_id or "default"), 0)
+
+    def authorize_action(
+        self,
+        action: str,
+        *,
+        authority_scope: str = "direct_human",
+        goal_id: str = "default",
+        rounds_started: int | None = None,
+    ) -> AuthorityDecision:
+        clean_act = str(action or "").strip().lower()
+        clean_scope = str(authority_scope or "").strip().lower()
+        eff_rounds = int(rounds_started) if rounds_started is not None else self.get_rounds_started(goal_id)
+        if clean_scope not in ("direct_human", "goal_round"):
+            return AuthorityDecision(
+                allowed=False,
+                code="INVALID_AUTHORITY_SCOPE",
+                reason=f"Unknown authority_scope {authority_scope!r}; expected 'direct_human' or 'goal_round'.",
+                authority_scope=clean_scope,
+                rounds_started=eff_rounds,
+            )
+        if clean_scope == "direct_human":
+            return AuthorityDecision(
+                allowed=True,
+                code="ALLOWED_DIRECT_HUMAN",
+                reason="Explicit direct_human turn authorized.",
+                authority_scope=clean_scope,
+                rounds_started=eff_rounds,
+            )
+        # Autonomous goal_round checks
+        if self.disarmed:
+            return AuthorityDecision(
+                allowed=False,
+                code="PROCESS_DISARMED",
+                reason="Autonomous goal_round is disarmed after process start/restart; human arming required.",
+                authority_scope=clean_scope,
+                rounds_started=eff_rounds,
+            )
+        if clean_act in self.AUTONOMOUS_BLOCKED_ACTIONS:
+            return AuthorityDecision(
+                allowed=False,
+                code="AUTONOMOUS_LIFECYCLE_FORBIDDEN",
+                reason=f"Action `{clean_act}` requires direct_human authority and is forbidden in autonomous goal_round.",
+                authority_scope=clean_scope,
+                rounds_started=eff_rounds,
+            )
+        if clean_act in self.BLOCK_CLAIM_ACTIONS and eff_rounds < self.blocked_after_rounds:
+            return AuthorityDecision(
+                allowed=False,
+                code="BLOCKED_ROUND_THRESHOLD_NOT_MET",
+                reason=(
+                    f"Cannot claim `blocked` until rounds_started >= {self.blocked_after_rounds} "
+                    f"(currently {eff_rounds}); continue verifying or trying alternatives."
+                ),
+                authority_scope=clean_scope,
+                rounds_started=eff_rounds,
+            )
+        return AuthorityDecision(
+            allowed=True,
+            code="ALLOWED_GOAL_ROUND",
+            reason="Autonomous goal_round action permitted.",
+            authority_scope=clean_scope,
+            rounds_started=eff_rounds,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Throttled Time/Timezone Context (KV-Cache-Safe Reminder Delta)
+# ---------------------------------------------------------------------------
+
+_UTC_OFFSET_RE = re.compile(r"^(?:UTC|GMT)(?:[+-](?:0?\d|1\d|2[0-3])(?::?[0-5]\d)?)?$", re.I)
+
+
+def _is_valid_timezone_label(raw: str) -> bool:
+    if _UTC_OFFSET_RE.fullmatch(raw):
+        return True
+    try:
+        ZoneInfo(raw)
+        return True
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return False
+
+
+def classify_client_timezone(client_timezones: Sequence[str | None] | str | None) -> dict[str, Any]:
+    """Classify client timezone state as `resolved | mixed | missing`."""
+    if client_timezones is None:
+        raw_items: list[str] = []
+    elif isinstance(client_timezones, str):
+        raw_items = [client_timezones]
+    else:
+        raw_items = [str(x or "") for x in client_timezones]
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        clean = item.strip()
+        if not clean or clean in seen:
+            continue
+        if _is_valid_timezone_label(clean):
+            seen.add(clean)
+            unique.append(clean)
+    if not unique:
+        return {"status": "missing", "timezone": None, "timezones": ()}
+    if len(unique) == 1:
+        return {"status": "resolved", "timezone": unique[0], "timezones": (unique[0],)}
+    return {"status": "mixed", "timezone": None, "timezones": tuple(sorted(unique))}
+
+
+@dataclass(frozen=True)
+class TimeContextDelta:
+    emitted: bool
+    timestamp: float
+    tz_status: str
+    timezone: str | None
+    timezones: tuple[str, ...]
+    text: str
+
+
+class ThrottledTimeContext:
+    """Emits time/timezone reminder deltas at most once per `refresh_interval_s` (default 600s)."""
+
+    def __init__(self, *, refresh_interval_s: float = 600.0) -> None:
+        if isinstance(refresh_interval_s, bool) or float(refresh_interval_s) < 0:
+            raise ValueError(f"refresh_interval_s must be >= 0 (got {refresh_interval_s!r})")
+        self.refresh_interval_s = float(refresh_interval_s)
+        self.last_injected_ts: float | None = None
+        self.last_tz_status: str | None = None
+        self.emissions: list[dict[str, Any]] = []
+
+    def maybe_emit(
+        self,
+        *,
+        now_ts: float | None = None,
+        client_timezones: Sequence[str | None] | str | None = None,
+        force: bool = False,
+    ) -> TimeContextDelta | None:
+        ts = float(now_ts if now_ts is not None else time.time())
+        if not force and self.last_injected_ts is not None and (ts - self.last_injected_ts) < self.refresh_interval_s:
+            return None
+        tz_info = classify_client_timezone(client_timezones)
+        iso_utc = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        tz_desc = tz_info["timezone"] if tz_info["status"] == "resolved" else (
+            ", ".join(tz_info["timezones"]) if tz_info["status"] == "mixed" else "unspecified"
+        )
+        text = (
+            f"[Time Context Delta] utc={iso_utc} | client_timezone_status={tz_info['status']} "
+            f"| client_timezones={tz_desc}"
+        )
+        self.last_injected_ts = ts
+        self.last_tz_status = tz_info["status"]
+        delta = TimeContextDelta(
+            emitted=True,
+            timestamp=ts,
+            tz_status=tz_info["status"],
+            timezone=tz_info["timezone"],
+            timezones=tz_info["timezones"],
+            text=text,
+        )
+        self.emissions.append(
+            {
+                "timestamp": ts,
+                "tz_status": delta.tz_status,
+                "timezone": delta.timezone,
+                "timezones": list(delta.timezones),
+            }
+        )
+        return delta
+
+
 @dataclass
 class DshRuntimeConfig:
     """Opt-in runtime guard configuration attached to NativeToolLoopBackend."""
@@ -690,8 +1281,69 @@ class DshRuntimeConfig:
     spill_policy: SpillPolicy | None = None
     result_pruner: ToolResultPruner | None = None
     timeout_guard: ToolTimeoutGuard | None = None
+    compactor: PrefixCompactor | None = None
+    compact_trigger_tokens: int = 0
+    compact_fn: Callable[[dict[str, Any]], str] | None = None
+    round_authority: GoalRoundAuthority | None = None
+    authority_scope: str = "direct_human"
+    time_context: ThrottledTimeContext | None = None
+    client_timezones: Sequence[str | None] | str | None = None
+    post_tool_hook: Callable[[str, dict[str, Any], dict[str, Any]], bool] | None = None
+    enable_spill_tool: bool = False
+    enable_staged_terminal_commit: bool = True
     enable_parallel_reads: bool = False
     concurrency_safe_tools: frozenset[str] = field(default_factory=frozenset)
     session_id: str = "default"
     prune_keep_recent: int = 0
     max_parallel_tools: int = 8
+
+
+def build_secretary_dsh_config(
+    *,
+    enable_spill_tool: bool = False,
+    session_id: str = "default",
+    time_context: ThrottledTimeContext | None = None,
+    client_timezones: Sequence[str | None] | str | None = None,
+) -> DshRuntimeConfig:
+    """V3-refined Secretary runtime guard bundle (0 schema token overhead when enable_spill_tool=False)."""
+    spill_store = SpillStore() if enable_spill_tool else None
+    spill_policy = SpillPolicy(max_inline_chars=4096, enable_spill_tool=enable_spill_tool) if enable_spill_tool else None
+    return DshRuntimeConfig(
+        repeat_reminder=RepeatToolReminder(
+            thresholds=(2, 3),
+            restart_count_after=("query_workbench", "select_pending_choice"),
+        ),
+        spill_store=spill_store,
+        spill_policy=spill_policy,
+        timeout_guard=ToolTimeoutGuard(default_timeout_sec=15.0),
+        time_context=time_context,
+        client_timezones=client_timezones,
+        enable_spill_tool=bool(enable_spill_tool),
+        enable_staged_terminal_commit=True,
+        enable_parallel_reads=True,
+        session_id=session_id,
+    )
+
+
+def build_goal_dsh_config(
+    *,
+    enable_spill_tool: bool = False,
+    session_id: str = "goal",
+    round_authority: GoalRoundAuthority | None = None,
+    authority_scope: str = "direct_human",
+) -> DshRuntimeConfig:
+    """V3-refined Goal PM runtime guard bundle (0 schema token overhead)."""
+    spill_store = SpillStore() if enable_spill_tool else None
+    spill_policy = SpillPolicy(max_inline_chars=8192, enable_spill_tool=enable_spill_tool) if enable_spill_tool else None
+    return DshRuntimeConfig(
+        repeat_reminder=RepeatToolReminder(thresholds=(2, 3)),
+        spill_store=spill_store,
+        spill_policy=spill_policy,
+        timeout_guard=ToolTimeoutGuard(default_timeout_sec=30.0),
+        round_authority=round_authority,
+        authority_scope=authority_scope,
+        enable_spill_tool=bool(enable_spill_tool),
+        enable_staged_terminal_commit=True,
+        enable_parallel_reads=False,
+        session_id=session_id,
+    )

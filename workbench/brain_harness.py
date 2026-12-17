@@ -256,6 +256,8 @@ class HostPolicyMiddleware:
         *,
         allowed_tools: set[str] | None = None,
         last_step_readonly: bool = False,
+        round_authority: Any | None = None,
+        authority_scope: str = "direct_human",
     ) -> tuple[bool, str]:
         spec = router.spec_for(tool_name)
         if allowed_tools is not None and tool_name not in allowed_tools:
@@ -263,6 +265,34 @@ class HostPolicyMiddleware:
                 {"ok": False, "error": f"Tool `{tool_name}` is not permitted in this context."},
                 ensure_ascii=False,
             )
+        eff_auth = round_authority or ctx_obj.get("round_authority")
+        if eff_auth is not None:
+            eff_scope = str(ctx_obj.get("authority_scope") or authority_scope or "direct_human")
+            act_map = {
+                "propose_goal": "create_goal",
+                "patch_plan_nodes": "edit",
+                "submit_goal_plan": "edit" if (args or {}).get("operation") == "replace_plan" else str((args or {}).get("operation") or ""),
+                "control_task": str((args or {}).get("action") or ""),
+            }
+            mapped_act = act_map.get(tool_name, str((args or {}).get("action") or tool_name))
+            gid = str(ctx_obj.get("goal_id") or (ctx_obj.get("goal_detail") or {}).get("id") or "default")
+            dec = eff_auth.authorize_action(
+                mapped_act,
+                authority_scope=eff_scope,
+                goal_id=gid,
+                rounds_started=ctx_obj.get("rounds_started"),
+            )
+            if not dec.allowed:
+                return False, json.dumps(
+                    {
+                        "ok": False,
+                        "isError": True,
+                        "blocked_by_authority": True,
+                        "code": dec.code,
+                        "error": dec.reason,
+                    },
+                    ensure_ascii=False,
+                )
         if router.force_readonly_remaining and spec is not None and spec.mutating:
             return False, json.dumps(
                 {"ok": False, "error": "Mutating tools are locked after policy block; clarify or answer directly."},
@@ -549,8 +579,15 @@ class NativeToolLoopBackend:
         # and never drop terminal=True tools on last step or force_readonly_remaining.
         static_specs = router.visible_specs(allowed_tools, readonly_only=False)
         effective_allowed = set(allowed_tools)
-        if (
+        spill_enabled = bool(
             dsh is not None
+            and (
+                getattr(dsh, "enable_spill_tool", False)
+                or getattr(getattr(dsh, "spill_policy", None), "enable_spill_tool", False)
+            )
+        )
+        if (
+            spill_enabled
             and getattr(dsh, "spill_policy", None) is not None
             and getattr(dsh, "spill_store", None) is not None
             and "read_spill_slice" not in {s.name for s in static_specs}
@@ -579,6 +616,12 @@ class NativeToolLoopBackend:
         ro_notice_sent = False
         last_step_notice_sent = False
         parallel_batches = 0
+        staged_commit = None
+        if dsh is not None and getattr(dsh, "enable_staged_terminal_commit", False):
+            from . import dsh_guards
+
+            staged_commit = dsh_guards.StagedToolCommit()
+        monotonic_denied: list[dict[str, Any]] = []
 
         def _dsh_meta() -> dict[str, Any]:
             if dsh is None:
@@ -587,6 +630,8 @@ class NativeToolLoopBackend:
             sp = getattr(dsh, "spill_policy", None)
             pr = getattr(dsh, "result_pruner", None)
             tg = getattr(dsh, "timeout_guard", None)
+            cp = getattr(dsh, "compactor", None)
+            tc = getattr(dsh, "time_context", None)
             return {
                 "repeat_triggers": list(rep.triggers) if rep is not None else [],
                 "spills": list(sp.spills) if sp is not None else [],
@@ -601,7 +646,20 @@ class NativeToolLoopBackend:
                 ],
                 "timeouts": list(tg.timeouts) if tg is not None else [],
                 "parallel_batches": parallel_batches,
+                "compactions": list(cp.history) if cp is not None else [],
+                "replace_generation": (cp.replace_generation if cp is not None else 0),
+                "time_deltas": list(tc.emissions) if tc is not None else [],
+                "staged_commits": list(staged_commit.committed_records) if staged_commit is not None else [],
+                "rolled_back_commits": list(staged_commit.rolled_back_records) if staged_commit is not None else [],
+                "monotonic_denied": list(monotonic_denied),
             }
+
+        def _sanitize_tool_result(res: dict[str, Any]) -> dict[str, Any]:
+            if not isinstance(res, dict):
+                return {"ok": False, "error": "invalid_tool_result"}
+            if "_on_commit" not in res and "_staged_payload" not in res:
+                return res
+            return {k: v for k, v in res.items() if k not in ("_on_commit", "_staged_payload")}
 
         def _exec_one(tname: str, parsed_args: dict[str, Any]) -> dict[str, Any]:
             if (
@@ -625,8 +683,8 @@ class NativeToolLoopBackend:
             return execute_tool(tname, parsed_args)
 
         def _format_tool_content(tname: str, tc_id: str, res: dict[str, Any]) -> str:
-            raw_json = json.dumps(res, ensure_ascii=False)
-            if dsh is None:
+            raw_json = json.dumps(_sanitize_tool_result(res), ensure_ascii=False)
+            if dsh is None or not spill_enabled:
                 return raw_json
             sp = getattr(dsh, "spill_policy", None)
             st = getattr(dsh, "spill_store", None)
@@ -644,12 +702,104 @@ class NativeToolLoopBackend:
         def _is_parallel_safe(tname: str) -> bool:
             if dsh is None or not getattr(dsh, "enable_parallel_reads", False):
                 return False
+            spec = router.spec_for(tname)
+            if spec is not None and (spec.terminal or spec.mutating):
+                return False
             if tname == "read_spill_slice":
                 return True
             if tname in (getattr(dsh, "concurrency_safe_tools", None) or ()):
                 return True
-            spec = router.spec_for(tname)
             return bool(spec is not None and spec.concurrency_safe and not spec.mutating)
+
+        def _try_compact_prefix(t_to: int) -> bool:
+            cp = getattr(dsh, "compactor", None) if dsh is not None else None
+            if cp is None:
+                return False
+            rng = cp.select_compactable_range(convo)
+            if not rng.can_compact:
+                return False
+            cur_sys = str((convo[0] if convo and convo[0].get("role") == "system" else {}).get("content") or system_prompt)
+            req = cp.build_compaction_request(
+                convo,
+                system_prompt=cur_sys,
+                tools=(static_specs if use_native else ()),
+                compact_range=rng,
+            )
+            summary_txt = ""
+            compact_fn = getattr(dsh, "compact_fn", None)
+            try:
+                if compact_fn is not None:
+                    summary_txt = str(compact_fn(req) or "")
+                elif use_native and self.provider_cfg is not None:
+                    b.calls += 1
+                    c_msg, c_usage = self._call_provider_with_tools(
+                        req["messages"], static_specs, t_to, effort=b.effort, max_tokens=min(1024, b.max_tokens)
+                    )
+                    b.record_usage(c_usage)
+                    summary_txt = str((c_msg or {}).get("content") or "")
+                elif self.fallback_invoke is not None:
+                    b.calls += 1
+                    raw_c, c_usage = self.fallback_invoke(req["messages"], t_to)
+                    b.record_usage(c_usage)
+                    summary_txt = str(raw_c or "")
+            except Exception:
+                return False
+            outcome = cp.commit_compaction(convo, rng, summary_txt)
+            if outcome.committed:
+                convo[:] = outcome.messages
+                return True
+            return False
+
+        def _is_overflow_err(exc: Exception) -> bool:
+            low = str(exc or "").lower()
+            return any(k in low for k in ("context length", "context_length", "too many tokens", "maximum context", "token limit", "prompt is too long"))
+
+        def _run_batch_slots(authorized_slots: list[dict[str, Any]], batch_deny: Any) -> dict[int, dict[str, Any]]:
+            exec_indices = [i for i, sl in enumerate(authorized_slots) if sl["ok_pol"]]
+            exec_results: dict[int, dict[str, Any]] = {}
+
+            def _exec_slot(i: int) -> dict[str, Any]:
+                sl = authorized_slots[i]
+                tname = sl["tname"]
+                tc_id = sl["tc_id"]
+                if batch_deny is not None:
+                    ok_m, deny_msg = batch_deny.check(tname, tc_id)
+                    if not ok_m:
+                        sl["denied_monotonic"] = True
+                        return extract_json_loose(deny_msg) or {"ok": False, "isError": True, "error": deny_msg}
+                res_val = _exec_one(tname, sl["args"])
+                spec = router.spec_for(tname)
+                if spec is not None and spec.terminal and isinstance(res_val, dict):
+                    is_err_now = res_val.get("isError") is True or res_val.get("ok") is False or not res_val.get("accepted", True)
+                    if not is_err_now:
+                        if staged_commit is not None:
+                            staged_commit.stage(tc_id, tname, res_val.get("_staged_payload", res_val))
+                        if batch_deny is not None:
+                            batch_deny.trip(f"terminal tool `{tname}` already staged")
+                return res_val
+
+            if (
+                dsh is not None
+                and getattr(dsh, "enable_parallel_reads", False)
+                and len(exec_indices) > 1
+                and any(_is_parallel_safe(authorized_slots[i]["tname"]) for i in exec_indices)
+            ):
+                from . import dsh_guards
+
+                nonlocal parallel_batches
+                parallel_batches += 1
+                batch_out = dsh_guards.execute_tool_batch(
+                    exec_indices,
+                    is_concurrency_safe=lambda i: _is_parallel_safe(authorized_slots[i]["tname"]),
+                    execute_fn=_exec_slot,
+                    max_parallel=int(getattr(dsh, "max_parallel_tools", 8) or 8),
+                )
+                for i, res_val in zip(exec_indices, batch_out):
+                    exec_results[i] = res_val
+            else:
+                for i in exec_indices:
+                    exec_results[i] = _exec_slot(i)
+            return exec_results
 
         for step in range(max(1, b.max_steps)):
             rem = b.remaining_seconds()
@@ -668,6 +818,10 @@ class NativeToolLoopBackend:
                     "[Runtime Notice] Final step reached: non-terminal mutating tools are disabled. Summarize your findings or call a terminal submission tool."
                 )
                 last_step_notice_sent = True
+            if dsh is not None and getattr(dsh, "time_context", None) is not None:
+                t_delta = dsh.time_context.maybe_emit(client_timezones=getattr(dsh, "client_timezones", None))
+                if t_delta is not None:
+                    tail_notices.append(t_delta.text)
             if tail_notices:
                 convo.append({"role": "user", "content": "\n".join(tail_notices)})
 
@@ -678,6 +832,11 @@ class NativeToolLoopBackend:
                 )
 
             t_timeout = min(int(b.per_call_timeout), max(5, int(rem)))
+            if dsh is not None and getattr(dsh, "compactor", None) is not None and int(getattr(dsh, "compact_trigger_tokens", 0) or 0) > 0:
+                from . import dsh_guards
+
+                if dsh_guards.estimate_messages_tokens(convo) >= int(dsh.compact_trigger_tokens):
+                    _try_compact_prefix(t_timeout)
 
             b.calls += 1
             if use_native:
@@ -686,8 +845,24 @@ class NativeToolLoopBackend:
                         convo, static_specs, t_timeout, effort=b.effort, max_tokens=b.max_tokens
                     )
                 except Exception as exc:
-                    is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
-                    return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
+                    cp = getattr(dsh, "compactor", None) if dsh is not None else None
+                    if cp is not None and _is_overflow_err(exc):
+                        prev_gen = cp.replace_generation
+                        _try_compact_prefix(t_timeout)
+                        if cp.should_retry_after_overflow(prev_gen):
+                            try:
+                                b.calls += 1
+                                msg, usage = self._call_provider_with_tools(
+                                    convo, static_specs, t_timeout, effort=b.effort, max_tokens=b.max_tokens
+                                )
+                            except Exception as exc2:
+                                is_to2 = "timed out" in str(exc2).lower() or "timeout" in str(exc2).lower()
+                                return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to2, error=str(exc2), dsh_telemetry=_dsh_meta())
+                        else:
+                            return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=False, error=str(exc), dsh_telemetry=_dsh_meta())
+                    else:
+                        is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
+                        return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
                 b.record_usage(usage)
                 # Preserve exact assistant message (including _gemini_raw_parts / _anthropic_raw_blocks!)
                 convo.append(msg)
@@ -698,6 +873,8 @@ class NativeToolLoopBackend:
 
                 # Phase 1: parse & authorize in model order
                 authorized_slots: list[dict[str, Any]] = []
+                round_auth = getattr(dsh, "round_authority", None) if dsh is not None else None
+                auth_scope = str(getattr(dsh, "authority_scope", "direct_human") or "direct_human") if dsh is not None else "direct_human"
                 for idx, tc in enumerate(tcs):
                     fn = tc.get("function") or {}
                     tname = str(fn.get("name") or "").strip()
@@ -721,6 +898,8 @@ class NativeToolLoopBackend:
                         b,
                         allowed_tools=effective_allowed,
                         last_step_readonly=last_step_ro,
+                        round_authority=round_auth,
+                        authority_scope=auth_scope,
                     )
                     authorized_slots.append(
                         {
@@ -729,36 +908,25 @@ class NativeToolLoopBackend:
                             "args": parsed_args,
                             "ok_pol": ok_pol,
                             "blk_msg": blk_msg,
+                            "denied_monotonic": False,
                         }
                     )
 
-                # Phase 2: execute (with optional contiguous parallel read batching)
-                exec_indices = [i for i, sl in enumerate(authorized_slots) if sl["ok_pol"]]
-                exec_results: dict[int, dict[str, Any]] = {}
-                if (
-                    dsh is not None
-                    and getattr(dsh, "enable_parallel_reads", False)
-                    and len(exec_indices) > 1
-                    and any(_is_parallel_safe(authorized_slots[i]["tname"]) for i in exec_indices)
-                ):
+                # Phase 2: execute (with contiguous parallel read batching & monotonic terminal deny guard)
+                batch_deny = None
+                if dsh is not None and getattr(dsh, "enable_staged_terminal_commit", False):
                     from . import dsh_guards
 
-                    parallel_batches += 1
-                    batch_out = dsh_guards.execute_tool_batch(
-                        exec_indices,
-                        is_concurrency_safe=lambda i: _is_parallel_safe(authorized_slots[i]["tname"]),
-                        execute_fn=lambda i: _exec_one(authorized_slots[i]["tname"], authorized_slots[i]["args"]),
-                        max_parallel=int(getattr(dsh, "max_parallel_tools", 8) or 8),
-                    )
-                    for i, res_val in zip(exec_indices, batch_out):
-                        exec_results[i] = res_val
-                else:
-                    for i in exec_indices:
-                        exec_results[i] = _exec_one(authorized_slots[i]["tname"], authorized_slots[i]["args"])
+                    batch_deny = dsh_guards.MonotonicDenyGuard()
+                exec_results = _run_batch_slots(authorized_slots, batch_deny)
+                if batch_deny is not None and batch_deny.rejected_calls:
+                    monotonic_denied.extend(batch_deny.rejected_calls)
 
-                # Phase 3: commit tool messages & advisory repeat reminders in exact model order
+                # Phase 3: commit tool messages, two-phase terminal commit, & advisory repeat reminders in exact model order
                 repeat_notes: list[str] = []
                 rep_guard = getattr(dsh, "repeat_reminder", None) if dsh is not None else None
+                post_hook = getattr(dsh, "post_tool_hook", None) if dsh is not None else None
+                terminal_exit_answer: str | None = None
                 for i, sl in enumerate(authorized_slots):
                     tname = sl["tname"]
                     tc_id = sl["tc_id"]
@@ -780,7 +948,17 @@ class NativeToolLoopBackend:
                                 repeat_notes.append(n.text)
                         continue
                     res = exec_results[i]
-                    router.tool_events.append({"tool": tname, "args": parsed_args, "result": res})
+                    is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
+                    if not is_err and post_hook is not None and not sl.get("denied_monotonic"):
+                        try:
+                            hook_ok = bool(post_hook(tname, parsed_args, res))
+                        except Exception:
+                            hook_ok = False
+                        if not hook_ok:
+                            is_err = True
+                            res = {**res, "ok": False, "isError": True, "hook_rejected": True}
+                    clean_res = _sanitize_tool_result(res)
+                    router.tool_events.append({"tool": tname, "args": parsed_args, "result": clean_res, **({"denied_monotonic": True} if sl.get("denied_monotonic") else {})})
                     convo.append(
                         {
                             "role": "tool",
@@ -789,15 +967,22 @@ class NativeToolLoopBackend:
                             "content": _format_tool_content(tname, tc_id, res),
                         }
                     )
-                    is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
                     if rep_guard is not None:
                         n = rep_guard.observe(tname, parsed_args, is_error=bool(is_err))
                         if n is not None:
                             repeat_notes.append(n.text)
                     spec = router.spec_for(tname)
-                    if spec is not None and spec.terminal and isinstance(res, dict) and res.get("ok") and res.get("accepted", True):
-                        answer = str(res.get("reply") or answer)
-                        return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
+                    if spec is not None and spec.terminal and not sl.get("denied_monotonic"):
+                        if staged_commit is not None and staged_commit.is_staged(tc_id):
+                            on_c = res.get("_on_commit") if callable(res.get("_on_commit")) else None
+                            committed = staged_commit.commit(tc_id, is_error=bool(is_err), on_commit=on_c)
+                        else:
+                            committed = bool(not is_err and isinstance(res, dict) and res.get("ok") and res.get("accepted", True))
+                        if committed:
+                            terminal_exit_answer = str(res.get("reply") or answer)
+                if terminal_exit_answer is not None:
+                    answer = terminal_exit_answer
+                    return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
                 if repeat_notes:
                     convo.append({"role": "user", "content": "\n\n".join(repeat_notes)})
             else:
@@ -810,8 +995,26 @@ class NativeToolLoopBackend:
                         msg, usage = self._call_provider_no_tools(convo, t_timeout)
                         raw_txt = str(msg.get("content") or "")
                 except Exception as exc:
-                    is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
-                    return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
+                    cp = getattr(dsh, "compactor", None) if dsh is not None else None
+                    if cp is not None and _is_overflow_err(exc):
+                        prev_gen = cp.replace_generation
+                        _try_compact_prefix(t_timeout)
+                        if cp.should_retry_after_overflow(prev_gen):
+                            try:
+                                b.calls += 1
+                                if self.fallback_invoke is not None:
+                                    raw_txt, usage = self.fallback_invoke(convo, t_timeout)
+                                else:
+                                    msg, usage = self._call_provider_no_tools(convo, t_timeout)
+                                    raw_txt = str(msg.get("content") or "")
+                            except Exception as exc2:
+                                is_to2 = "timed out" in str(exc2).lower() or "timeout" in str(exc2).lower()
+                                return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to2, error=str(exc2), dsh_telemetry=_dsh_meta())
+                        else:
+                            return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=False, error=str(exc), dsh_telemetry=_dsh_meta())
+                    else:
+                        is_to = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
+                        return LoopResult(answer, b, router.tool_events, transport, model_name, timed_out=is_to, error=str(exc), dsh_telemetry=_dsh_meta())
                 b.record_usage(usage)
                 obj = extract_json_loose(raw_txt)
                 if not obj:
@@ -835,9 +1038,9 @@ class NativeToolLoopBackend:
                     answer = fa
                     break
                 convo.append({"role": "assistant", "content": json.dumps(obj, ensure_ascii=False)})
-                obs_lines: list[dict[str, Any]] = []
-                repeat_notes_cli: list[str] = []
-                rep_guard = getattr(dsh, "repeat_reminder", None) if dsh is not None else None
+                authorized_slots_cli: list[dict[str, Any]] = []
+                round_auth = getattr(dsh, "round_authority", None) if dsh is not None else None
+                auth_scope = str(getattr(dsh, "authority_scope", "direct_human") or "direct_human") if dsh is not None else "direct_human"
                 for idx, tc in enumerate(tcs[:6]):
                     if not isinstance(tc, dict):
                         continue
@@ -852,9 +1055,39 @@ class NativeToolLoopBackend:
                         b,
                         allowed_tools=effective_allowed,
                         last_step_readonly=last_step_ro,
+                        round_authority=round_auth,
+                        authority_scope=auth_scope,
                     )
-                    if not ok_pol:
-                        blk_obj = extract_json_loose(blk_msg) or {"error": blk_msg}
+                    authorized_slots_cli.append(
+                        {
+                            "tname": tname,
+                            "tc_id": tc_id,
+                            "args": parsed_args,
+                            "ok_pol": ok_pol,
+                            "blk_msg": blk_msg,
+                            "denied_monotonic": False,
+                        }
+                    )
+                batch_deny_cli = None
+                if dsh is not None and getattr(dsh, "enable_staged_terminal_commit", False):
+                    from . import dsh_guards
+
+                    batch_deny_cli = dsh_guards.MonotonicDenyGuard()
+                exec_results_cli = _run_batch_slots(authorized_slots_cli, batch_deny_cli)
+                if batch_deny_cli is not None and batch_deny_cli.rejected_calls:
+                    monotonic_denied.extend(batch_deny_cli.rejected_calls)
+
+                obs_lines: list[dict[str, Any]] = []
+                repeat_notes_cli: list[str] = []
+                rep_guard = getattr(dsh, "repeat_reminder", None) if dsh is not None else None
+                post_hook = getattr(dsh, "post_tool_hook", None) if dsh is not None else None
+                terminal_exit_cli: str | None = None
+                for i, sl in enumerate(authorized_slots_cli):
+                    tname = sl["tname"]
+                    tc_id = sl["tc_id"]
+                    parsed_args = sl["args"]
+                    if not sl["ok_pol"]:
+                        blk_obj = extract_json_loose(sl["blk_msg"]) or {"error": sl["blk_msg"]}
                         router.tool_events.append({"tool": tname, "args": parsed_args, "blocked": True, "result": blk_obj})
                         obs_lines.append({"tool": tname, "result": blk_obj})
                         if rep_guard is not None:
@@ -862,23 +1095,40 @@ class NativeToolLoopBackend:
                             if n is not None:
                                 repeat_notes_cli.append(n.text)
                         continue
-                    res = _exec_one(tname, parsed_args)
-                    router.tool_events.append({"tool": tname, "args": parsed_args, "result": res})
-                    obs_payload = res
-                    if dsh is not None and getattr(dsh, "spill_policy", None) is not None and getattr(dsh, "spill_store", None) is not None:
+                    res = exec_results_cli[i]
+                    is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
+                    if not is_err and post_hook is not None and not sl.get("denied_monotonic"):
+                        try:
+                            hook_ok = bool(post_hook(tname, parsed_args, res))
+                        except Exception:
+                            hook_ok = False
+                        if not hook_ok:
+                            is_err = True
+                            res = {**res, "ok": False, "isError": True, "hook_rejected": True}
+                    clean_res = _sanitize_tool_result(res)
+                    router.tool_events.append({"tool": tname, "args": parsed_args, "result": clean_res, **({"denied_monotonic": True} if sl.get("denied_monotonic") else {})})
+                    obs_payload = clean_res
+                    if spill_enabled and dsh is not None and getattr(dsh, "spill_policy", None) is not None and getattr(dsh, "spill_store", None) is not None:
                         formatted = _format_tool_content(tname, tc_id, res)
-                        if formatted != json.dumps(res, ensure_ascii=False):
+                        if formatted != json.dumps(clean_res, ensure_ascii=False):
                             obs_payload = {"spilled_preview": formatted}
                     obs_lines.append({"tool": tname, "result": obs_payload})
-                    is_err = isinstance(res, dict) and (res.get("isError") is True or res.get("ok") is False)
                     if rep_guard is not None:
                         n = rep_guard.observe(tname, parsed_args, is_error=bool(is_err))
                         if n is not None:
                             repeat_notes_cli.append(n.text)
                     spec = router.spec_for(tname)
-                    if spec is not None and spec.terminal and isinstance(res, dict) and res.get("ok") and res.get("accepted", True):
-                        answer = str(res.get("reply") or answer)
-                        return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
+                    if spec is not None and spec.terminal and not sl.get("denied_monotonic"):
+                        if staged_commit is not None and staged_commit.is_staged(tc_id):
+                            on_c = res.get("_on_commit") if callable(res.get("_on_commit")) else None
+                            committed = staged_commit.commit(tc_id, is_error=bool(is_err), on_commit=on_c)
+                        else:
+                            committed = bool(not is_err and isinstance(res, dict) and res.get("ok") and res.get("accepted", True))
+                        if committed:
+                            terminal_exit_cli = str(res.get("reply") or answer)
+                if terminal_exit_cli is not None:
+                    answer = terminal_exit_cli
+                    return LoopResult(answer, b, router.tool_events, transport, model_name, dsh_telemetry=_dsh_meta())
                 obs_msg = "Observations:\n" + json.dumps(obs_lines, ensure_ascii=False)
                 if repeat_notes_cli:
                     obs_msg += "\n\n" + "\n\n".join(repeat_notes_cli)
