@@ -287,7 +287,11 @@ class GoalReuseAndInvalidationTest(unittest.TestCase):
             {"id": "M3", "phase_id": "p_missing", "title": "Biweekly Review", "deps": ["M2", "M3", "MISSING"], "cadence": {"mode": "batch"}},
         ]
         hp, hm, notes = goal_reuse.heal_plan_graph(phases, ms)
-        self.assertEqual(hp[0]["short_title"], "Execution")
+        self.assertNotIn("short_title", hp[0])
+        hp_named, _, _ = goal_reuse.heal_plan_graph(
+            [{"id": "p1", "title": "Execution", "short_title": "执行"}], ms[:1]
+        )
+        self.assertEqual(hp_named[0]["short_title"], "执行")
         by_id = {m["id"]: m for m in hm}
         self.assertEqual(by_id["M3"]["phase_id"], "p1")
         # Window M2 bypassed onto M1, self-loop M3 and MISSING stripped cleanly!

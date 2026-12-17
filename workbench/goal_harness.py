@@ -373,13 +373,13 @@ def _compile_plan_patch(
             ms_idx[nid] = len(milestones)
             milestones.append(copy.deepcopy(nm))
 
-    # Auto-seed missing short_title on pre-existing nodes when needed by contract checks
+    # Preserve existing curated goal_chat_labels; never fabricate truncated short_title slices.
     for p in phases:
-        if not str(p.get("short_title") or "").strip():
-            p["short_title"] = str(p.get("title") or p.get("id") or "")[:12]
+        if "short_title" in p and not str(p.get("short_title") or "").strip():
+            p.pop("short_title", None)
     for m in milestones:
-        if not str(m.get("short_title") or "").strip():
-            m["short_title"] = str(m.get("title") or m.get("id") or "")[:12]
+        if "short_title" in m and not str(m.get("short_title") or "").strip():
+            m.pop("short_title", None)
     return phases, milestones
 
 

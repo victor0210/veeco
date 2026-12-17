@@ -299,12 +299,17 @@ const GoalChat=(()=>{
   }
 
   function compactName(g,kind,item){
+    const maxLen=kind==='phases'?8:10;
     const saved=g.chat_labels?.[kind+':'+item.id];
-    if(saved?.[0]===item.title)return saved[1];
+    if(saved?.[0]===item.title&&saved[1]){
+      const su=Array.from(String(saved[1]).trim());
+      if(su.length<=maxLen)return su.join('');
+    }
     const full=item.title.trim();
     const text=full.replace(/^[^·|｜]{1,12}\s*[·|｜]\s*/u,match=>/\d/.test(match)?'':match);
     const units=Array.from(text);
-    if(units.length<=10)return text;
+    if(units.length<=maxLen)return text;
+    if(kind==='phases')return units.slice(0,maxLen-1).join('')+'…';
     // Keep both the source/actor and the final action in older, unlabelled plans.
     return units.slice(0,5).join('')+'…'+units.slice(-3).join('');
   }
@@ -488,13 +493,15 @@ const GoalChat=(()=>{
         }
       }
     }
-    const header=groups.map(a=>{
+    const header=groups.map((a,i)=>{
       const active=q?.kind==='group'?q.id===a.id:a.tasks.some(x=>selected.has(x.id));
       const label=h(compactName(g,'phases',a));
       if(!planning)return pick(map.version,'group',a.id,label,'gchat-stage',active,a.title);
       const updated=changes.includes(a.id);
       const isChosen=(openStage===a)||(drawerGroup===a);
-      return control('phaseInfo',a.id,label,'gchat-stage'+(updated?' changed':'')+(isChosen?' chosen':''),
+      const num=`<span class="gchat-stage-num">${String(i+1).padStart(2,'0')}</span>`;
+      const dot=updated?'<span class="gchat-stage-dot" aria-hidden="true"></span>':'';
+      return control('phaseInfo',a.id,`${num}<span class="gchat-stage-lbl">${label}</span>${dot}`,'gchat-stage'+(updated?' changed':'')+(isChosen?' chosen':''),
         `data-version="${h(map.version)}" title="${h(a.title)}" aria-expanded="${openStage===a}" aria-label="${h(a.title)}${updated?t('，已调整',', updated'):''}"`);
     }).join('');
     const toggle=planning?control('graph','',expanded?t('收起流程图','Hide graph'):t('查看流程图','Show graph'),
@@ -713,8 +720,11 @@ const GoalChat=(()=>{
     const paragraphs=body.trim().split(/\n\s*\n/);
     const long=Array.from(body).length>110||paragraphs.length>1||body.includes('\n');
     if(!long)return _bgtDiscussionBody(entry);
-    const lead=paragraphs.length>1&&Array.from(paragraphs[0]).length<=86&&!paragraphs[0].includes('\n')?
-      _bgtProse(paragraphs[0]):'';
+    const firstSentence=paragraphs[0].split(/(?<=[。！？.!?])\s*/u)[0]||'';
+    const leadText=paragraphs.length>1&&Array.from(paragraphs[0]).length<=86&&!paragraphs[0].includes('\n')
+      ?paragraphs[0]
+      :(Array.from(firstSentence).length>=6&&Array.from(firstSentence).length<=86?firstSentence:'');
+    const lead=leadText?_bgtProse(leadText):'';
     return `${lead}<details class="gchat-original"><summary>${t('查看完整说明','Read full explanation')}</summary>${_bgtDiscussionBody(entry)}</details>`;
   }
   async function decide(g,s,act,key,el){

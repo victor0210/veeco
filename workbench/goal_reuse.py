@@ -372,8 +372,8 @@ def heal_plan_graph(
         p["id"] = pid
         title = str(p.get("title") or pid).strip()
         p["title"] = title
-        if not str(p.get("short_title") or "").strip():
-            p["short_title"] = title[:12]
+        if "short_title" in p and not str(p.get("short_title") or "").strip():
+            p.pop("short_title", None)
 
     phase_ids = [p["id"] for p in healed_phases]
     phase_set = set(phase_ids)
@@ -389,8 +389,8 @@ def heal_plan_graph(
         title = str(m.get("title") or nid).strip()
         if title:
             m["title"] = title
-        if not str(m.get("short_title") or "").strip() and title:
-            m["short_title"] = title[:12]
+        if "short_title" in m and not str(m.get("short_title") or "").strip():
+            m.pop("short_title", None)
         mpid = str(m.get("phase_id") or "").strip()
         if phase_ids and (not mpid or mpid not in phase_set):
             m["phase_id"] = first_phase
