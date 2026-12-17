@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -140,6 +141,68 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
         )
         self.assertFalse(compressed["ok"])
         self.assertTrue(compressed["decomposition_warnings"])
+
+    def test_goal_pm_cli_json_actions_and_parallel_verifier(self):
+        from workbench import goals_plans
+
+        step = {"n": 0, "verifier_calls": 0}
+
+        def fake_goal_model(ctx_bundle, sys_prompt, user_ctx_str):
+            if "independent review finder" in user_ctx_str:
+                step["verifier_calls"] += 1
+                return '{"findings": []}'
+            step["n"] += 1
+            if step["n"] == 1:
+                return (
+                    '{"tool_calls": [{"name": "submit_goal_plan", "arguments": {"operation": "replace_plan", "reply": "已按 CLI harness 生成双节点方案。", '
+                    '"phases": [{"id": "p1", "title": "执行", "short_title": "执行"}], '
+                    '"milestones": ['
+                    '{"id": "M1", "phase_id": "p1", "title": "准备数据", "short_title": "准备", "owner_type": "agent", "risk": "low", "deps": [], "playbook": {"input": "i", "method": "m", "output": "o", "test": "t", "stop": "s"}}, '
+                    '{"id": "M2", "phase_id": "p1", "title": "确认发送", "short_title": "确认", "owner_type": "external", "risk": "external", "deps": ["M1"], "playbook": {"input": "i", "method": "m", "output": "o", "test": "t", "stop": "s"}}'
+                    '], "criteria": [{"id": "c1", "text": "完成核验", "definition_basis": "given", "verifier": "agent", "anti_proxy": "ok"}]}}], "final_answer": ""}'
+                )
+            return '{"tool_calls": [], "final_answer": "已按 CLI harness 生成双节点方案。"}'
+
+        ctx_bundle = {
+            "goal_id": "g_cli",
+            "action": "draft_plan",
+            "text": "出一版方案",
+            "user_input": "出一版方案",
+            "draft_notes": {},
+            "skipped_choices": [],
+            "selected_choices": [],
+            "auto_review": True,
+            "goal_detail": {
+                "id": "g_cli",
+                "title": "CLI 测试专项",
+                "brief": "CLI 测试专项",
+                "line": "a",
+                "status": "planning",
+                "canvas": True,
+                "phases": [],
+                "milestones": [],
+                "nodes": [],
+                "boundaries": [],
+                "criteria": [],
+                "due": "",
+                "summary": "",
+            },
+            "fast_provider_cfg": None,
+            "has_deepseek_key": False,
+            "cli_routing_spec": {"kind": "cli", "cli_id": "antigravity"},
+            "store_root": "/tmp",
+            "model_params": {},
+        }
+        rev_stub = goal_design_review.Review(original="", changes={}, report={"state": "simulated"})
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
+            with patch.object(goals_plans, "_goal_model_text", side_effect=fake_goal_model):
+                with patch("workbench.goal_design_review.run", return_value=rev_stub) as rev_run:
+                    res = goals_plans.compute_goal_pm_chat_turn(ctx_bundle)
+        self.assertEqual(res.get("operation"), "replace_plan")
+        self.assertEqual(len(res.get("milestones") or []), 2)
+        self.assertEqual(step["verifier_calls"], 3)
+        passed_ctx = rev_run.call_args.args[0]
+        self.assertEqual((passed_ctx.get("verifier_result") or {}).get("status"), "complete")
 
 
 if __name__ == "__main__":

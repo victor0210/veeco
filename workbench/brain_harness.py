@@ -305,6 +305,61 @@ def resolve_tool_provider(store, engine: str, params: dict[str, Any] | None = No
         return cfg
 
 
+def cli_harness_enabled() -> bool:
+    """Return True when multi-CLI `json_actions` parity is explicitly enabled via env."""
+    if (os.environ.get("APLIOT_AGENT_MODE") or "").strip().lower() == "local":
+        return False
+    eng_mode = (os.environ.get("APLIOT_HARNESS_ENGINE") or "").strip().lower()
+    if eng_mode == "legacy":
+        return False
+    if eng_mode == "hybrid_cli":
+        return True
+    return (os.environ.get("APLIOT_HARNESS_CLI") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_cli_tool_spec(store, engine: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Resolve an active CLI engine spec for `json_actions` harness parity, or None."""
+    if not cli_harness_enabled():
+        return None
+    clean_eng = str(engine or "").strip()
+    if clean_eng in ("local", "none", "chat"):
+        return None
+    from . import line_routing
+
+    norm_params = params if isinstance(params, dict) else {}
+    with store.read() as db:
+        engine_spec = line_routing._resolve_routing_engine(
+            db,
+            store.root,
+            agent=clean_eng,
+            model_params=norm_params or None,
+        )
+    if isinstance(engine_spec, dict) and engine_spec.get("kind") == "cli":
+        return dict(engine_spec)
+    return None
+
+
+def format_messages_for_cli(messages: list[dict[str, Any]]) -> tuple[str, str]:
+    """Flatten conversation turns into `(system_prompt, user_text)` for stateless CLI transports."""
+    sys_prompt = ""
+    rest = list(messages or ())
+    if rest and rest[0].get("role") == "system":
+        sys_prompt = str(rest[0].get("content") or "")
+        rest = rest[1:]
+    chunks: list[str] = []
+    for idx, msg in enumerate(rest):
+        content = str(msg.get("content") or "")
+        if not content:
+            continue
+        if idx == 0:
+            chunks.append(content)
+        elif msg.get("role") == "assistant":
+            chunks.append(f"\n\n[Previous Assistant Action]\n{content}")
+        else:
+            chunks.append(f"\n\n[Host Observations]\n{content}")
+    return sys_prompt, "".join(chunks)
+
+
 def provider_supports_native_tools(prov: dict[str, Any] | None) -> bool:
     if not isinstance(prov, dict):
         return False

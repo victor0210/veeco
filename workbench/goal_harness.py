@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any
+import time
+from typing import Any, Callable
 
 from . import brain_harness, goal_verifier, providers
 
@@ -281,27 +282,35 @@ class GoalHarnessRuntime:
 
 
 def run_parallel_goal_verifier(
-    prov: dict[str, Any],
+    prov: dict[str, Any] | None,
     ctx_bundle: dict[str, Any],
     plan: dict[str, Any],
+    *,
+    text_invoke: Callable[[str, str], str] | None = None,
 ) -> dict[str, Any]:
-    """Run RevFactory 3-angle parallel finders + adversarial verifier via configured provider."""
-    effort = str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low")
+    """Run RevFactory 3-angle parallel finders + adversarial verifier via provider API or CLI text fallback."""
+    if not isinstance(prov, dict) and text_invoke is None:
+        return goal_verifier.verify_goal_plan(ctx_bundle, plan, invoke_angle=None, invoke_verifier=None, timeout_budget_sec=5.0)
+    effort = str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low")
 
     def _call_json(prompt_txt: str) -> dict[str, Any] | None:
-        resp = providers.call_provider_chat(
-            prov,
-            {
-                "model": prov.get("model") or "",
-                "messages": [{"role": "user", "content": prompt_txt}],
-                "temperature": 0,
-                "_effort": effort,
-                "max_tokens": 1024,
-            },
-            timeout=16,
-        )
-        msg = (resp.get("choices") or [{}])[0].get("message") or {}
-        return brain_harness.extract_json_loose(str(msg.get("content") or ""))
+        if isinstance(prov, dict):
+            cfg_req = {**prov, "timeout_sec": 16, "_request_deadline": time.monotonic() + 16}
+            resp = providers.call_provider_chat(
+                cfg_req,
+                {
+                    "model": prov.get("model") or "",
+                    "messages": [{"role": "user", "content": prompt_txt}],
+                    "temperature": 0,
+                    "_effort": effort,
+                    "max_tokens": 1024,
+                },
+            )
+            msg = (resp.get("choices") or [{}])[0].get("message") or {}
+            return brain_harness.extract_json_loose(str(msg.get("content") or ""))
+        assert text_invoke is not None
+        raw = text_invoke("Return strict JSON only.", prompt_txt)
+        return brain_harness.extract_json_loose(str(raw or ""))
 
     def invoke_angle(_dim: str, prompt_txt: str, _plan: dict[str, Any]) -> dict[str, Any] | None:
         return _call_json(prompt_txt)
@@ -323,23 +332,37 @@ def plan_with_harness(
     ctx_payload: dict[str, Any],
     *,
     prov: dict[str, Any] | None,
+    text_invoke: Callable[[str, str], str] | None = None,
 ) -> dict[str, Any] | None:
     """Execute Goal PM planning via NativeToolLoopBackend (native tools or json_actions fallback)."""
     if (os.environ.get("APLIOT_AGENT_MODE") or "").strip().lower() == "local":
         return None
     if (os.environ.get("APLIOT_HARNESS_ENGINE") or "").strip().lower() == "legacy":
         return None
-    if not brain_harness.provider_supports_native_tools(prov) or ctx_bundle.get("media"):
+    has_native = brain_harness.provider_supports_native_tools(prov)
+    if (not has_native and text_invoke is None) or ctx_bundle.get("media"):
         return None
 
     rt = GoalHarnessRuntime(ctx_bundle, ctx_payload)
     router = brain_harness.ToolRouter(GOAL_TOOL_SPECS, max_blocked_retries=1)
-    backend = brain_harness.NativeToolLoopBackend(provider_cfg=prov)
+    if has_native:
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=prov)
+    else:
+        assert text_invoke is not None
+
+        def _cli_fallback(messages: list[dict[str, Any]], _timeout_sec: int) -> tuple[str, dict[str, Any]]:
+            sys_txt, user_txt = brain_harness.format_messages_for_cli(messages)
+            raw = str(text_invoke(sys_txt, user_txt) or "")
+            if not raw.strip():
+                raise RuntimeError("cli_empty")
+            return raw, {}
+
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=_cli_fallback)
     budget = brain_harness.TurnBudget(
         max_steps=7,
         deadline_seconds=55.0,
         per_call_timeout=26.0,
-        effort=str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
+        effort=str((prov or {}).get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
     )
     user_payload = "Goal Context JSON:\n" + json.dumps(ctx_payload, ensure_ascii=False)
     loop_res = backend.run(
@@ -377,5 +400,7 @@ def plan_with_harness(
             "milestones": parsed.get("milestones") or [],
             "criteria": parsed.get("criteria") or (ctx_bundle.get("goal_detail") or {}).get("criteria") or [],
         }
-        ctx_bundle["verifier_result"] = run_parallel_goal_verifier(prov, ctx_bundle, cand_plan)
+        ctx_bundle["verifier_result"] = run_parallel_goal_verifier(
+            prov, ctx_bundle, cand_plan, text_invoke=text_invoke
+        )
     return parsed

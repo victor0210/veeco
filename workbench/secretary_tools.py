@@ -840,9 +840,12 @@ def run_secretary_harness_turn(
     audit: dict[str, Any],
     workspace_action: str,
     burst: Any,
-    provider_cfg: dict[str, Any],
+    provider_cfg: dict[str, Any] | None = None,
+    cli_spec: dict[str, Any] | None = None,
 ) -> tuple[Any, list[dict], str, str] | None:
     """Run one production Secretary turn through the unified Codex+RevFactory kernel."""
+    prov = provider_cfg if isinstance(provider_cfg, dict) else {}
+    cli_meta = {"runtime": "", "model": str((cli_spec or {}).get("model") or "")}
     scope = inspection.scope if inspection else None
     clean_text, _material = collab.split_composer_text(text)
     if burst and getattr(burst, "prior_texts", None):
@@ -905,15 +908,39 @@ def run_secretary_harness_turn(
         params=params,
         inherit_project_exec=inherit_project_exec,
         burst=burst,
-        model_label=str(provider_cfg.get("model") or ""),
+        model_label=str(prov.get("model") or cli_meta["model"] or ""),
     )
     router = brain_harness.ToolRouter(SECRETARY_TOOL_SPECS, max_blocked_retries=1)
-    backend = brain_harness.NativeToolLoopBackend(provider_cfg=provider_cfg)
+    if provider_cfg is None and isinstance(cli_spec, dict):
+        def _cli_fallback(messages: list[dict[str, Any]], timeout_sec: int) -> tuple[str, dict[str, Any]]:
+            sys_txt, user_txt = brain_harness.format_messages_for_cli(messages)
+            secretary_pulse.clear_last_call_status()
+            out = secretary_pulse.run_cli_light_qa_turn(
+                store,
+                user_text=user_txt,
+                history=[],
+                cli_agent=engine,
+                model_params=params,
+                system_prompt=sys_txt,
+                timeout_sec=float(timeout_sec),
+            )
+            if not out:
+                if secretary_pulse.consume_last_call_status() == "timeout":
+                    raise TimeoutError("cli timed out")
+                raise RuntimeError("cli_empty")
+            cli_meta["runtime"] = str(out[1] or "")
+            if out[2]:
+                cli_meta["model"] = str(out[2])
+            return str(out[0] or ""), {}
+
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=None, fallback_invoke=_cli_fallback)
+    else:
+        backend = brain_harness.NativeToolLoopBackend(provider_cfg=provider_cfg)
     budget = brain_harness.TurnBudget(
         max_steps=5,
         deadline_seconds=55.0,
         per_call_timeout=28.0,
-        effort=str(provider_cfg.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
+        effort=str(prov.get("effort") or os.environ.get("APLIOT_HARNESS_EFFORT") or "low"),
     )
     loop_res = backend.run(
         system_prompt=SECRETARY_SYSTEM_PROMPT,
@@ -940,16 +967,16 @@ def run_secretary_harness_turn(
         },
         "parse_errors": loop_res.budget.parse_errors,
     }
+    runtime_used = (cli_meta["runtime"] if provider_cfg is None else "provider-direct") or "provider-direct"
+    model_used = loop_res.model or (cli_meta["model"] if provider_cfg is None else "") or str(prov.get("model") or "")
     if loop_res.timed_out:
         audit["result"] = "timeout"
-        return "所选模型响应超时，本次未执行任何改动；请稍后重试。", [], "provider-direct", str(provider_cfg.get("model") or "")
+        return "所选模型响应超时，本次未执行任何改动；请稍后重试。", [], runtime_used, model_used
     if loop_res.error and not loop_res.tool_events and not loop_res.answer:
         audit["result"] = "error"
         return None
 
     rt.commit_pending_feedback()
-    model_used = loop_res.model or str(provider_cfg.get("model") or "")
-    runtime_used = "provider-direct"
 
     if rt.result_obj is not None:
         audit["intent"] = rt.actual_intent or "execute"

@@ -369,6 +369,76 @@ class SecretaryToolsIntegrationTest(unittest.TestCase):
             cand = db.execute("SELECT flow, status, title FROM candidates WHERE id=?", (cards[0]["id"],)).fetchone()
             self.assertEqual((cand["flow"], cand["status"], cand["title"]), ("build", "pending", "修复导出空白页"))
 
+    def test_cli_json_actions_parity_toggle(self):
+        cli_spec = {"kind": "cli", "cli_id": "antigravity", "agent": "antigravity", "model": "gemini-4-neon-high"}
+        calls = {"n": 0}
+
+        def fake_cli_turn(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    '{"tool_calls": [{"name": "query_workbench", "arguments": {"slots": ["projects"]}}], "final_answer": ""}',
+                    "cli-light:antigravity",
+                    "gemini-4-neon-high",
+                )
+            return (
+                '{"tool_calls": [], "final_answer": "当前共有 Alpha 等项目。"}',
+                "cli-light:antigravity",
+                "gemini-4-neon-high",
+            )
+
+        aud_on = {}
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
+            with patch("workbench.line_routing._resolve_routing_engine", return_value=cli_spec):
+                with patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_turn):
+                    res = harness.turn(
+                        self.store,
+                        text="看看我有哪些项目",
+                        history=[],
+                        line="",
+                        engine="antigravity",
+                        params={},
+                        attachments=[],
+                        executor="antigravity",
+                        audit=aud_on,
+                    )
+        self.assertEqual(aud_on.get("harness_engine"), "hybrid_v2")
+        self.assertEqual((aud_on.get("trace_detail") or {}).get("transport"), "json_actions")
+        self.assertIn("Alpha", res[0])
+        self.assertEqual(res[2], "cli-light:antigravity")
+        self.assertEqual(res[3], "gemini-4-neon-high")
+        self.assertEqual(calls["n"], 2)
+
+        # With APLIOT_HARNESS_CLI unset, CLI engine stays on existing legacy path.
+        aud_off = {}
+        legacy_calls = {"n": 0}
+
+        def fake_legacy_turn(*args, **kwargs):
+            legacy_calls["n"] += 1
+            return (
+                '{"intent": "chat", "answer": "legacy cli ok"}',
+                "cli-light:antigravity",
+                "gemini-4-neon-high",
+            )
+
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": ""}):
+            with patch("workbench.line_routing._resolve_routing_engine", return_value=cli_spec):
+                with patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_legacy_turn):
+                    res_off = harness.turn(
+                        self.store,
+                        text="看看我有哪些项目",
+                        history=[],
+                        line="",
+                        engine="antigravity",
+                        params={},
+                        attachments=[],
+                        executor="antigravity",
+                        audit=aud_off,
+                    )
+        self.assertNotEqual(aud_off.get("harness_engine"), "hybrid_v2")
+        self.assertGreaterEqual(legacy_calls["n"], 1)
+        self.assertTrue(res_off[0])
+
 
 if __name__ == "__main__":
     unittest.main()

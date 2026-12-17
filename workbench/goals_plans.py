@@ -5783,17 +5783,24 @@ def compute_goal_pm_chat_turn(ctx_bundle: dict) -> dict:
         goal = ctx_bundle["goal_detail"]
         plan = {k: goal[k] for k in ("title","milestones","summary","due","criteria")}
         prov = ctx_bundle.get("fast_provider_cfg")
+        from . import brain_harness
+        use_cli = not isinstance(prov, dict) and bool(ctx_bundle.get("cli_routing_spec")) and brain_harness.cli_harness_enabled()
         if (
             not ctx_bundle.get("replay")
             and not ctx_bundle.get("verifier_result")
-            and isinstance(prov, dict)
+            and (isinstance(prov, dict) or use_cli)
             and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() != "local"
             and (os.getenv("APLIOT_HARNESS_ENGINE") or "").strip().lower() != "legacy"
         ):
             from . import goal_harness
             ctx_bundle = dict(
                 ctx_bundle,
-                verifier_result=goal_harness.run_parallel_goal_verifier(prov, ctx_bundle, plan),
+                verifier_result=goal_harness.run_parallel_goal_verifier(
+                    prov,
+                    ctx_bundle,
+                    plan,
+                    text_invoke=(None if isinstance(prov, dict) else (lambda s, u: _goal_model_text(ctx_bundle, s, u))),
+                ),
             )
         result = {"_review": design_review.run(ctx_bundle, plan, None, _invoke_goal_review)}
     else:
@@ -6146,9 +6153,16 @@ Use the full plan for structural or strategic changes. Do not use task_edits for
     phase = {"answer_plan": "adjust", "clarify_plan": "clarify", "draft_plan": "draft"}.get(ctx_bundle.get("action"), "reply")
     live.report(ctx_bundle, phase)
     parsed = None
-    if prov and not ctx_bundle.get("replay"):
+    from . import brain_harness
+    use_cli = not prov and bool(ctx_bundle.get("cli_routing_spec")) and brain_harness.cli_harness_enabled()
+    if (prov or use_cli) and not ctx_bundle.get("replay"):
         from . import goal_harness
-        parsed = goal_harness.plan_with_harness(ctx_bundle, ctx_payload, prov=prov)
+        parsed = goal_harness.plan_with_harness(
+            ctx_bundle,
+            ctx_payload,
+            prov=prov,
+            text_invoke=(None if prov else (lambda s, u: _goal_model_text(ctx_bundle, s, u))),
+        )
     if parsed is None:
         raw_txt = _goal_model_text(ctx_bundle, sys_prompt, user_ctx_str)
         parsed = _extract_json_block(_strip_model_markup(raw_txt)) if raw_txt else None

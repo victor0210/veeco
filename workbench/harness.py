@@ -1174,7 +1174,8 @@ def turn(
         and not is_pure_light_qa
     ):
         tool_prov = brain_harness.resolve_tool_provider(store, engine, params)
-        if tool_prov is not None:
+        cli_spec = None if tool_prov is not None else brain_harness.resolve_cli_tool_spec(store, engine, params)
+        if tool_prov is not None or cli_spec is not None:
             tool_res = secretary_tools.run_secretary_harness_turn(
                 store,
                 text=text,
@@ -1194,6 +1195,7 @@ def turn(
                 workspace_action=workspace_action,
                 burst=burst,
                 provider_cfg=tool_prov,
+                cli_spec=cli_spec,
             )
             if tool_res is not None:
                 return tool_res
