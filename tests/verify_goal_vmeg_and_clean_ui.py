@@ -154,28 +154,26 @@ def verify():
                 with patch.object(gp, "compute_goal_pm_chat_turn", side_effect=_synthetic_turn):
                     p.fill("#agentInput", "先出一版 12 项执行方案")
                     p.locator("#agentInput").press("Enter")
-                    expect(p.locator(".gchat-ready")).to_be_visible()
-                    expect(p.locator(".gchat-criteria-bar")).to_contain_text("10 万")
+                    expect(p.locator(".gchat-status-strip [data-key=checks]")).to_be_visible()
+                    expect(p.locator(".gchat-status-strip [data-key=criteria]")).to_contain_text("验收")
 
                 # Expand task graph (`查看任务`) -> see both missing suggested dashed edges M9->M11, M10->M11!
                 p.locator(".gchat-switch:visible").first.click()
                 expect(p.locator(".gchat-suggested")).to_have_count(2)
 
-                # Confirm criterion (always visible in criteria bar) + expand readiness bar & add missing M11 links!
-                p.locator('.gchat-criteria-bar [data-cmd="botgoalcanvas"][data-act="confirmCriterion"]:visible').first.click()
+                # Confirm criterion in focused criteria drawer, then open checks drawer & add missing M11 links!
+                p.locator('.gchat-status-strip [data-key=criteria]:visible').first.click()
+                expect(p.locator('#botTaskPanel .gchat-ctx-list')).to_contain_text("10 万")
+                p.locator('#botTaskPanel [data-cmd="botgoalcanvas"][data-act="confirmCriterion"]:visible').first.click()
                 expect(p.locator('[data-cmd="botgoalcanvas"][data-act="confirmCriterion"]')).to_have_count(0)
-                if not p.locator('.gchat-ready [data-act="addDep"]:visible').count():
-                    p.locator(".gchat-ready summary:visible").first.click()
-                p.locator('.gchat-ready [data-act="addDep"]:visible').first.click()
-                # Wait for first addDep to apply (either 1 remaining or collapsed map refresh -> re-expand if needed)
+                p.locator('.gchat-status-strip [data-key=checks]:visible').first.click()
+                p.locator('#botTaskPanel [data-act="addDep"]:visible').first.click()
                 p.wait_for_timeout(400)
                 if p.locator(".gchat-switch:visible").count() and "查看任务" in p.locator(".gchat-switch:visible").first.inner_text():
                     p.locator(".gchat-switch:visible").first.click()
-                if p.locator('.gchat-ready [data-act="addDep"]').count():
+                if p.locator('#botTaskPanel [data-act="addDep"]').count():
                     expect(p.locator(".gchat-suggested")).to_have_count(1)
-                    if not p.locator('.gchat-ready [data-act="addDep"]:visible').count():
-                        p.locator(".gchat-ready summary:visible").first.click()
-                    p.locator('.gchat-ready [data-act="addDep"]:visible').first.click()
+                    p.locator('#botTaskPanel [data-act="addDep"]:visible').first.click()
                 expect(p.locator(".gchat-suggested")).to_have_count(0)
 
                 # Switch to canvas -> verify cadence badges (`按批` x2, `每日` x1) -> launch review -> finalize!

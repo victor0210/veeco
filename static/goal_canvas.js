@@ -923,10 +923,12 @@ const VeecoCanvas = (() => {
     const chat=GoalChat.isChat(s);
     const tab=botGoalsState.rpTab==='feed'?'guide':botGoalsState.rpTab;
     if(chat&&!_isBotRightPanelOpen())return '';
-    // In conversation the global task button opens only the requested content.
-    const stageBody=chat&&tab==='phase'?GoalChat.phasePanel(g,s):'';
-    if(chat&&(['guide','tasks'].includes(tab)||(tab==='phase'&&!stageBody)))body=tasks(g,s,approvals);
-    if(stageBody)body=stageBody;
+    // In conversation the requested inspector context renders cleanly in a single-context drawer.
+    const ctxBody=chat&&['criteria','checks','reviewCtx'].includes(tab)?GoalChat.contextPanel(g,s,tab):'';
+    const stageBody=chat&&['taskFocus','phase'].includes(tab)?GoalChat.phasePanel(g,s):'';
+    if(chat&&(['guide','tasks'].includes(tab)||(['taskFocus','phase'].includes(tab)&&!stageBody)))body=tasks(g,s,approvals);
+    if(ctxBody)body=ctxBody;
+    else if(stageBody)body=stageBody;
     const stats=renderA2uiSurface({type:'a2ui',component:'veeco.metric_grid',props:{items:[
       {label:lang('已交付任务','Delivered'),value:nodes.filter(n=>status(g,n)==='done').length+'/'+nodes.length},
       {label:lang('执行中','Running'),value:nodes.filter(n=>status(g,n)==='running').length},
@@ -934,7 +936,7 @@ const VeecoCanvas = (() => {
     ]}});
     if(!chat&&tab==='guide')body=GoalJourney.advice(g,s,status,button,native,approvals);
     if(!chat&&tab==='tasks')body=tasks(g,s);
-    if(tab==='criteria' && g.canvas && !['review','blocked','done'].includes(g.status)){
+    if(!chat&&tab==='criteria' && g.canvas && !['review','blocked','done'].includes(g.status)){
       body=`<div class="bgt-rp-stream gc-review">${stats}<strong>${lang('验收标准','Success criteria')}</strong>
         ${(g.criteria||[]).map(c=>'<div>'+h(c.text)+'</div>').join('')||h(g.metric)}
         <p>${lang('所有任务交付后可核验。','Review after all tasks deliver.')}</p></div>`;
@@ -948,7 +950,7 @@ const VeecoCanvas = (() => {
     const tabs=[['guide',lang('建议','Guide')],['tasks',lang('任务','Tasks')+' '+nodes.filter(n=>status(g,n)!=='done').length],['criteria',lang('验收','Review')]];
     if(proposal)tabs.push(['changes',lang('变更','Changes')]);
     return `<aside id="botTaskPanel" class="${cls} gc-rail" aria-label="${lang('专项任务与讨论','Goal tasks and discussion')}">
-      ${chat?`<div class="gc-context-head"><strong>${(stageBody?lang('环节方案','Stage plan'):({check:lang('核对启动范围','Review launch'),changes:lang('方案变更','Changes'),finish:lang('验收专项','Review goal')})[tab])||lang('专项任务','Goal tasks')}</strong>
+      ${chat?`<div class="gc-context-head"><strong>${(ctxBody?({criteria:lang('验收标准','Criteria'),checks:lang('启动前检查','Launch checks'),reviewCtx:lang('方案复核与思路','Review & approach')})[tab]:stageBody?lang('任务详情','Task detail'):({check:lang('核对启动范围','Review launch'),changes:lang('方案变更','Changes'),finish:lang('验收专项','Review goal')})[tab])||lang('专项任务','Goal tasks')}</strong>
         ${button('overview','×','','bot-icon-btn','aria-label="'+lang('关闭','Close')+'"')}</div>`:`<div class="bgt-rail-tabs">${tabs.map(([k,label])=>button('tab',label,k,'bgt-rail-tab'+(tab===k?' is-active':''))).join('')}
         <span class="gc-flex"></span>${native('botmobrailclose','×',g.id,'','bot-icon-btn mobile-only gc-dismiss')}</div>`}
       ${body}
@@ -974,7 +976,7 @@ const VeecoCanvas = (() => {
     if(el.dataset.act==='forget'){await GoalChat.forget(g,key);return true;}
     if(el.dataset.act==='more'){openGoalTools(g,el);return true;}
     if(['tree','journey'].includes(el.dataset.act)&&(state(g).edit||state(g).wire)){toast(lang('请先保存或取消编辑','Save or cancel your edits first'));return true;}
-    if(['quote','unquote','phaseInfo','phaseTask','graph'].includes(el.dataset.act)){
+    if(['quote','unquote','phaseInfo','phaseTask','graph','drawerCtx'].includes(el.dataset.act)){
       if(el.dataset.act==='unquote'&&!state(g).home){state(g).focus='';state(g).task='';}
       GoalChat.select(g,state(g),el.dataset.act,key,el);return true;
     }

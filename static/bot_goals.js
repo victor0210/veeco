@@ -80,6 +80,10 @@ function _bgtSyncElapsedTimer() {
           const sec = Math.max(1, Math.round((Date.now() - botGoalsState.pmBusySince) / 1000));
           el.textContent = `${sec}s`;
         }
+        document.querySelectorAll('[data-gchat-step-elapsed]').forEach((stepEl) => {
+          const since = Number(stepEl.dataset.gchatStepElapsed || 0);
+          if (since > 0) stepEl.textContent = `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
+        });
       }, 500);
     }
   } else if (_bgtElapsedTimer) {

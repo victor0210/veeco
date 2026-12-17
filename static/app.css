@@ -51450,19 +51450,62 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-answers{display:grid;gap:14px;margin:3px 1px;line-height:1.55;text-align:start;white-space:normal;overflow-wrap:anywhere}
 .gchat-answers dt{color:var(--ink-2);font-size:13px}
 .gchat-answers dd{margin:3px 0 0;color:var(--ink);font-size:15px;font-weight:500}
-.gchat-work{display:grid;grid-template-columns:20px minmax(0,auto);justify-content:start;row-gap:2px;max-width:100%;width:fit-content;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.6;animation:gchatAppear .2s ease-out}
-.gchat-line{display:flex;align-items:baseline;gap:8px}
-.gchat-work small{grid-column:2/-1;color:var(--ink-3);font-size:12px;line-height:1.55}
-.gchat-work small:empty{display:none}
+.gchat-work{display:grid;grid-template-columns:20px minmax(0,1fr);justify-content:start;row-gap:6px;max-width:520px;width:100%;min-height:30px;color:var(--ink-2);font-size:14px;line-height:1.55;animation:gchatAppear .2s ease-out}
+.gchat-line{display:flex;align-items:baseline;gap:8px;min-width:0}
+.gchat-current{min-width:0;color:var(--ink-2);font-weight:500}
+.gchat-work-note{grid-column:2/-1;color:var(--ink-3);font-size:12px;line-height:1.5}
+.gchat-work-note:empty{display:none}
 .gchat-work time{color:var(--ink-3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gchat-work .a2ui-think-glyph{width:20px;height:20px;color:var(--ink-2);--a2ui-glyph-accent:var(--ink-3)}
+.gchat-steps-wrap{grid-column:2/-1;min-width:0}
+.gchat-steps-wrap:empty{display:none}
+.gchat-steps{list-style:none;margin:2px 0 0 2px;padding:2px 0 2px 12px;display:flex;flex-direction:column;gap:4px;border-left:1.5px solid rgba(0,0,0,.08);min-width:0}
+html[data-theme="dark"] .gchat-steps,.skin-codex .gchat-steps{border-left-color:rgba(255,255,255,.11)}
+.gchat-step{display:flex;align-items:center;gap:7px;min-height:22px;font-size:12.5px;line-height:1.45;color:var(--ink-3);min-width:0}
+.gchat-step.is-running{color:var(--ink-2);font-weight:480}
+.gchat-step-ico{flex:none;width:13px;height:13px;display:inline-flex;align-items:center;justify-content:center}
+.gchat-step-ico.is-done{color:#10B981;opacity:.84}
+.gchat-step-check{width:12px;height:12px}
+.gchat-step-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gchat-step-meta{color:var(--ink-3);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46%}
+.gchat-step-dur{margin-left:auto;flex:none;color:var(--ink-3);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gchat-status-strip{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:9px;min-width:0}
+.gchat-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--ink-2);font:inherit;font-size:12px;line-height:1;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+.gchat-pill:hover,.gchat-pill:focus-visible{background:var(--bg-hover);border-color:var(--border-strong);color:var(--ink)}
+.gchat-sdot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink-3)}
+.gchat-sdot.is-warn{background:var(--warn-ink)}
+.gchat-sdot.is-live{background:var(--ink-2);animation:a2ui-step-pulse 1.45s ease-in-out infinite}
+.gchat-task-focus,.gchat-ctx-list{padding:14px 16px 20px;display:flex;flex-direction:column;gap:14px;overflow-x:hidden;min-width:0}
+.gchat-tf-crumb{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+.gchat-tf-crumb>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gchat-tf-pager{display:inline-flex;align-items:center;gap:4px;flex:none;font-variant-numeric:tabular-nums}
+.gchat-tf-pager button{min-width:24px;height:24px;padding:0 4px}
+.gchat-tf-pager button:disabled{opacity:.35;cursor:default}
+.gchat-tf-title{display:flex;flex-direction:column;gap:6px;padding-bottom:10px;border-bottom:1px solid var(--border)}
+.gchat-tf-title h3{margin:0;font-size:15px;font-weight:600;line-height:1.45;color:var(--ink);overflow-wrap:anywhere}
+.gchat-tf-badges{display:flex;flex-wrap:wrap;gap:6px}
+.gchat-tf-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:5px;font-size:11px;line-height:1.5;font-weight:500;background:var(--bg-inset);color:var(--ink-2);white-space:nowrap}
+.gchat-tf-grid{display:grid;grid-template-columns:minmax(52px,auto) minmax(0,1fr);gap:10px 12px;margin:0;font-size:13px;line-height:1.6}
+.gchat-tf-grid dt{color:var(--ink-3);white-space:nowrap}
+.gchat-tf-grid dd{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
+.gchat-tf-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border)}
+.gchat-ctx-scale{margin:0;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);font-size:12px;line-height:1.55;color:var(--ink-2)}
+.gchat-ctx-scale b{color:var(--ink);margin-right:6px}
+.gchat-ctx-item{display:flex;flex-direction:column;gap:5px;padding-top:10px;border-top:1px solid var(--border);font-size:13px;line-height:1.55}
+.gchat-ctx-item:first-child{padding-top:0;border-top:0}
+.gchat-ctx-item p{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
+.gchat-ctx-item-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.gchat-ctx-tag{font-size:11.5px;font-weight:500;color:var(--ink-3)}
+.gchat-ctx-tag.is-warn{color:var(--warn-ink)}
+.gchat-ctx-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.gchat-ctx-empty{margin:0;font-size:13px;color:var(--ink-3)}
 .gchat-more[aria-expanded=true]{background:var(--bg-hover);color:var(--ink)}
 .ap-popover.gchat-menu{min-width:176px;gap:2px;overflow-y:auto}
 .gchat-menu .ap-org-menu-item{flex-shrink:0;min-height:34px;color:inherit}
 .gchat-menu .ap-org-menu-item:focus-visible{background:var(--bg-hover);outline-offset:-2px}
 @keyframes gchatAppear{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce),(forced-colors:active){
-  .gchat-work,.gchat-work .a2ui-think-glyph *,.gchat-focus,.ap-popover.gchat-menu{animation:none}
+  .gchat-work,.gchat-work .a2ui-think-glyph *,.gchat-work .a2ui-tool-live-dot,.gchat-sdot.is-live,.gchat-focus,.ap-popover.gchat-menu{animation:none}
   .gchat-work .tg-ring{opacity:0}
   .gchat-task{transition:none}
 }
@@ -51517,6 +51560,8 @@ html[data-theme="dark"] .bgt-modal.bgt-editor .bgt-field .bgt-seg-btn.is-active,
 .gchat-brief-row:hover{background:var(--bg-hover)}
 .gchat-brief-row.picked{background:var(--accent-soft);color:var(--accent-soft-ink)}
 .gchat-brief-row.picked .gchat-brief-idx,.gchat-brief-row.picked .gchat-brief-owner{color:var(--accent-soft-ink)}
+.gchat-brief-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 4px 5px;font-size:12px;color:var(--ink-3)}
+.gchat-brief-head>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gchat-brief-idx{flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--ink-3)}
 .gchat-brief-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gchat-brief-owner{flex:none;font-size:11.5px;color:var(--ink-3);white-space:nowrap}
