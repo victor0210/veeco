@@ -29,6 +29,7 @@ def _client():
         store = Store(root)
         token = uid()
         with store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (digest(token), now()+86400, uid(), "回放"))
             db.execute("INSERT INTO lines(id,name) VALUES('demo','演示项目')")
             master = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]

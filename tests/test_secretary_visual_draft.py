@@ -46,6 +46,7 @@ class VisualDraftTests(unittest.TestCase):
         self.store = Store(home)
         self.projects = {name: f"p{index}" for index, name in enumerate(("Alpha", "Bravo", *SIBLINGS))}
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.thread = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             for name, line in self.projects.items():
                 db.execute("INSERT INTO lines(id,name) VALUES(?,?)", (line, name))

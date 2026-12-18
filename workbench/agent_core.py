@@ -1410,6 +1410,7 @@ def chat_turn(
     attachment_ids: list | None = None,
     focused_context: dict | None = None,
     referenced_task_ids: list | None = None,
+    approval_mode: str | None = None,
     include_state: bool = True,
     remember_selection: bool = True,
     allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None,
@@ -1430,6 +1431,12 @@ def chat_turn(
         from . import bot_hub
         is_registered_bot = bot_hub.is_bot_thread(db, thread_id)
         is_bot_th = str(page_context or "").strip().lower() == "bot" or is_registered_bot
+        explicit_approval = approval_mode is not None and str(approval_mode).strip() != ""
+        effective_approval_mode = (
+            bot_hub.normalize_approval_mode(approval_mode)
+            if explicit_approval
+            else (bot_hub.get_config(db)["approval_mode"] if is_bot_th else bot_hub.DEFAULT_APPROVAL_MODE)
+        )
         use_thread_selection = remember_selection or not is_bot_th
         if not use_thread_selection:
             saved_exec_agent, saved_exec_params = "", {}
@@ -1697,6 +1704,7 @@ def chat_turn(
             references=referenced_tasks, executor=executor, reference_ids=ref_items_chat,
             inherit_project_exec=inherit_project_exec, inspection=inspection, user_authored=bool(raw_clean),
             audit=intent_trace, workspace_action=workspace_action, burst=burst_env,
+            approval_mode=effective_approval_mode,
         )
         if routed is None:
             if engine in ("local", "none", "chat"):
@@ -1841,35 +1849,20 @@ def chat_turn(
         elif isinstance(reply_text, harness.Draft):
             draft_obj = reply_text
             draft_line = str(draft_obj.data.get("line") or decision_line or "").strip()
-            has_foreign_context = bool(
-                intent_trace.get("private")
-                or intent_trace.get("reference_only")
-                or any(a.get("source_line") not in ("", "personal", draft_line) for a in resolved_atts)
-                or any(r.get("line") not in ("", draft_line) for r in referenced_tasks)
-                or (
-                    model_focus
-                    and model_focus.get("line") not in ("", "personal", draft_line)
-                )
-            )
-            allow_auto_start = False
-            if (
-                is_bot_th
+            allow_auto_start = bool(
+                effective_approval_mode in ("turbo", "sandbox")
+                and is_bot_th
                 and allowed_lines is None
                 and live_verified
                 and raw_clean
-                and not has_foreign_context
+                and not intent_trace.get("private")
                 and draft_obj.auto_start_eligible
-            ):
-                try:
-                    from . import bot_hub as _bh_as
-                    cfg_as = _bh_as.get_config(db)
-                    allow_auto_start = (
-                        cfg_as.get("auto_start_low_risk", True) is True
-                        and (not intent_trace.get("preparing") or cfg_as.get("auto_start_feedback") is True)
-                    )
-                except Exception:
-                    allow_auto_start = False
-            reply_text, cards = draft_obj.persist(db, thread_id, user_msg_id, auto_start=allow_auto_start)
+            )
+            reply_text, cards = draft_obj.persist(
+                db, thread_id, user_msg_id,
+                auto_start=allow_auto_start,
+                approval_mode=effective_approval_mode,
+            )
             if not cards:
                 intent_trace.update(result="draft_failed", intent="clarify")
             else:
@@ -1892,13 +1885,6 @@ def chat_turn(
             batch_lines: list[str] = []
             batch_metas: list[dict] = []
             any_auto_started = False
-            cfg_as_b = None
-            if is_bot_th and allowed_lines is None and live_verified and raw_clean:
-                try:
-                    from . import bot_hub as _bh_as_b
-                    cfg_as_b = _bh_as_b.get_config(db)
-                except Exception:
-                    cfg_as_b = None
             for idx_b, d_obj in enumerate(reply_text.drafts):
                 d_line = str(d_obj.data.get("line") or "").strip()
                 if scope and d_line:
@@ -1911,14 +1897,21 @@ def chat_turn(
                     or (model_focus and model_focus.get("line") not in ("", "personal", d_line))
                 )
                 allow_as_b = bool(
-                    cfg_as_b is not None
+                    effective_approval_mode in ("turbo", "sandbox")
+                    and is_bot_th
+                    and allowed_lines is None
+                    and live_verified
+                    and raw_clean
                     and not has_foreign_b
                     and d_obj.auto_start_eligible
-                    and cfg_as_b.get("auto_start_low_risk", True) is True
-                    and (not intent_trace.get("preparing") or cfg_as_b.get("auto_start_feedback") is True)
                 )
                 ext_sfx = "" if idx_b == 0 else f":{idx_b + 1}"
-                txt_b, cards_b = d_obj.persist(db, thread_id, user_msg_id, auto_start=allow_as_b, external_suffix=ext_sfx)
+                txt_b, cards_b = d_obj.persist(
+                    db, thread_id, user_msg_id,
+                    auto_start=allow_as_b,
+                    external_suffix=ext_sfx,
+                    approval_mode=effective_approval_mode,
+                )
                 if cards_b:
                     c0 = dict(cards_b[0])
                     if d_line:
@@ -1976,9 +1969,23 @@ def chat_turn(
             target = reply_text
             focus = {"line":target.line, "linked_task_id":target.task_id, "revision":target.revision}
             current = _locked_task(db, thread_id, focus, target.line)
+            cont_approval = (
+                effective_approval_mode
+                if explicit_approval
+                else bot_hub.get_config(db)["approval_mode"]
+            )
+            cont_mode_row = (
+                db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + target.task_id,)).fetchone()
+                if cont_approval == "sandbox" else None
+            )
+            cont_mode_blocked = (
+                cont_approval == "sandbox"
+                and str((cont_mode_row[0] if cont_mode_row else "full") or "full").strip().lower() != "sandbox"
+            )
             if (not current or not scope or not live_verified or not raw_clean or attachment_ids
                     or referenced_task_ids or allowed_lines is not None or task_target or node_target
-                    or not bot_hub.get_config(db)["auto_start_low_risk"]
+                    or cont_approval == "review"
+                    or cont_mode_blocked
                     or not task_recall.current(db, scope, history, target)):
                 intent_trace.update(intent="clarify", result="stale")
                 reply_text = "任务或设置已变化，没有追加指令。请核对最新状态。"

@@ -78,6 +78,7 @@ class SecretaryVisualHostUiAndDirectInspectTests(unittest.TestCase):
             if with_veeco_profile else ""
         )
         with store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             thread = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
             db.execute("INSERT INTO lines(id,name) VALUES('veeco','veeco')")
             db.execute("INSERT INTO lines(id,name) VALUES('vmeg-core','vmeg-core')")

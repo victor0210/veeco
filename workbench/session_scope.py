@@ -303,6 +303,8 @@ def enforce_scoped_endpoint_access(
                     _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM candidates WHERE id=?", (str(rtid).strip(),)), allowed)
             if not allow_exec:
                 payload["exec_mode"] = "sandbox"
+                if str(payload.get("approval_mode") or "").strip().lower() != "review":
+                    payload["approval_mode"] = "sandbox"
             return
 
         if path == "/api/agent/thread":

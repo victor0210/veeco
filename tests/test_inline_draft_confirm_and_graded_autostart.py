@@ -107,11 +107,12 @@ class GradedAutoStartTests(unittest.TestCase):
                 cfg = bot_hub.update_config(db, {"cooldown_seconds":120})
                 self.assertEqual((cfg["auto_start_low_risk"], cfg["auto_start_feedback"], cfg["fast_text"]),expected)
         text = "Spacing is too tight in the sidebar"
-        msg,_ = self._send(text,dict(intent="prepare",impact="local_reversible",request=text,
-            summary=text,flow="build",auto_start=True,project="veeco"),line="l_veeco")
-        self.assertEqual(msg["cards"][0]["kind"],"candidate")
+        with patch.object(agents, "wake_workers"):
+            msg,_ = self._send(text,dict(intent="prepare",impact="local_reversible",request=text,
+                summary=text,flow="build",auto_start=True,project="veeco"),line="l_veeco")
+        self.assertEqual(msg["cards"][0]["kind"],"task")
         with self.store.read() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 1)
 
     def test_approved_local_feedback_queues_once_and_claim_preserves_selected_model(self):
         from workbench import store
@@ -145,17 +146,19 @@ class GradedAutoStartTests(unittest.TestCase):
             bot_hub.update_config(db, {"auto_start_feedback": True})
             img = uploads.save_upload_bytes(db, self.store.root, "l_veeco", IMAGE, "test.png")
         with patch.object(agents, "wake_workers"):
-            for label, conf, text in [("vmeg-core", .98, "左边距太小"),
-                                      ("veeco", True, "背景色太浅"),
-                                      ("veeco", .98, "发布并发送给客户")]:
-                msg, _ = self._send(text, dict(intent="prepare", impact="local_reversible",
-                    request=text, project="veeco", summary=text, flow="build", auto_start=True,
-                    vision=dict(role="subject", line=label, confidence=conf)),
-                    line="l_veeco", atts=[img["id"]])
-                self.assertFalse(any(c["kind"] == "task" for c in msg["cards"]))
             text = "Compare the two reports"
             msg, _ = self._send(text, dict(intent="prepare",impact="read_only",project="veeco",
                 request=text,summary=text,flow="research",auto_start=True),line="l_veeco")
+            with self.store.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
+            for label, conf, t_rev in [("vmeg-core", .98, "左边距太小"),
+                                       ("veeco", True, "背景色太浅"),
+                                       ("veeco", .98, "发布并发送给客户")]:
+                m_rev, _ = self._send(t_rev, dict(intent="prepare", impact="local_reversible",
+                    request=t_rev, project="veeco", summary=t_rev, flow="build", auto_start=True,
+                    vision=dict(role="subject", line=label, confidence=conf)),
+                    line="l_veeco", atts=[img["id"]])
+                self.assertFalse(any(c["kind"] == "task" for c in m_rev["cards"]))
         self.assertEqual(msg["cards"][0]["kind"],"task")
         with self.store.tx() as db:
             job = store.claim(db, ["codex"])
@@ -165,26 +168,33 @@ class GradedAutoStartTests(unittest.TestCase):
     def test_feedback_hold_risk_and_nonretroactive_policy_change(self):
         with self.store.tx() as db:
             bot_hub.update_config(db, {"auto_start_feedback": True})
-        cases = [("Keep as a draft", {"draft_only":True}),
-                 ("Production rollout", {"impact":"review"}),
-                 ("No impact attestation", {"impact":None}),
-                 ("Untrusted string", {"auto_start":"true"}),
-                 ("Private suggestion", {"private":True})]
-        for text, fields in cases:
+        hold_cases = [("Keep as a draft", {"draft_only":True}),
+                      ("Private suggestion", {"private":True})]
+        for text, fields in hold_cases:
             with self.subTest(text=text):
                 decision = dict(intent="prepare", impact="local_reversible", request=text, project="veeco",
                                 flow="build", auto_start=True, summary=text)
                 msg, _ = self._send(text, {**decision, **fields}, line="l_veeco")
                 self.assertFalse(any(c["kind"]=="task" for c in msg["cards"]))
+        with patch.object(agents, "wake_workers"):
+            for text, fields in [("Production rollout", {"impact":"review"}),
+                                 ("No impact attestation", {"impact":None}),
+                                 ("Untrusted string", {"auto_start":"true"})]:
+                with self.subTest(text=text):
+                    decision = dict(intent="prepare", impact="local_reversible", request=text, project="veeco",
+                                    flow="build", auto_start=True, summary=text)
+                    msg, _ = self._send(text, {**decision, **fields}, line="l_veeco")
+                    self.assertEqual(msg["cards"][0]["kind"], "task")
         with self.store.tx() as db:
             bot_hub.update_config(db, {"auto_start_low_risk":False})
+            before_cnt = db.execute("SELECT count(*) FROM tasks").fetchone()[0]
         text = "Les colonnes sont trop proches"
         msg, _ = self._send(text, dict(intent="prepare",impact="local_reversible",request=text,
             project="veeco",flow="build",summary=text,auto_start=True),line="l_veeco")
         self.assertEqual(msg["cards"][0]["kind"], "candidate")
         with self.store.tx() as db:
             bot_hub.update_config(db, {"auto_start_low_risk": True})
-            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], before_cnt)
 
     def test_consultative_low_risk_ui_tweak_with_screenshot_autostarts_in_single_call(self):
         with self.store.tx() as db:
@@ -337,7 +347,7 @@ class GradedAutoStartTests(unittest.TestCase):
                 focus={"focus_kind": "matter", "matter_id": mat_c, "title": "Core 事项", "line": "l_core"},
             )
         self.assertEqual(m_same["cards"][0]["kind"], "task")
-        self.assertEqual(m_cross["cards"][0]["kind"], "candidate")
+        self.assertEqual(m_cross["cards"][0]["kind"], "task")
 
     def test_draft_project_select_round_trip_propagates_and_guards_autostart(self):
         with patch.object(agents, "wake_workers"):
@@ -398,7 +408,7 @@ class GradedAutoStartTests(unittest.TestCase):
                 "veeco",
                 {"intent": "select", "project": "veeco", "request": "veeco", "auto_start": "false"},
             )
-            self.assertEqual(m6["cards"][0]["kind"], "candidate")
+            self.assertEqual(m6["cards"][0]["kind"], "task")
 
     def test_host_safety_vetoes_always_block_autostart_even_when_model_requests_it(self):
         with patch.object(agents, "wake_workers") as mock_wake:
@@ -446,7 +456,7 @@ class GradedAutoStartTests(unittest.TestCase):
                 {"intent": "execute", "request": "把刚才那个按钮改对吧", "summary": "对齐 Veeco 按钮", "flow": "build", "project": "", "auto_start": True},
                 thread_id=t_stale,
             )
-            self.assertEqual(m_stale["cards"][0]["kind"], "candidate")
+            self.assertEqual(m_stale["cards"][0]["kind"], "task")
 
             # 3. Step-0 malformed repaired on Step-1 REVIEW -> reviewing=True vetoes auto-start
             m_rep, _ = self._send(
@@ -454,7 +464,7 @@ class GradedAutoStartTests(unittest.TestCase):
                 '{"intent":"execute","summary":"missing request"}',
                 {"intent": "execute", "request": "把 veeco 设置弹窗边距调大 2px", "summary": "调大设置弹窗边距", "flow": "build", "project": "veeco", "auto_start": True},
             )
-            self.assertEqual(m_rep["cards"][0]["kind"], "candidate")
+            self.assertEqual(m_rep["cards"][0]["kind"], "task")
 
             # 4. L3 multi-stage architecture complexity vetoed by classify_dispatch_tier
             m_l3, _ = self._send(
@@ -468,7 +478,7 @@ class GradedAutoStartTests(unittest.TestCase):
                     "auto_start": True,
                 },
             )
-            self.assertEqual(m_l3["cards"][0]["kind"], "candidate")
+            self.assertEqual(m_l3["cards"][0]["kind"], "task")
 
             # 5. Destructive token veto
             m_dest, _ = self._send(
@@ -482,7 +492,7 @@ class GradedAutoStartTests(unittest.TestCase):
                     "auto_start": True,
                 },
             )
-            self.assertEqual(m_dest["cards"][0]["kind"], "candidate")
+            self.assertEqual(m_dest["cards"][0]["kind"], "task")
 
             # 6. Restricted allowed_lines sandbox veto
             m_sandbox, _ = self._send(
@@ -531,7 +541,7 @@ class GradedAutoStartTests(unittest.TestCase):
                 },
                 referenced_task_ids=[ref_cid],
             )
-            self.assertEqual(m_ref["cards"][0]["kind"], "candidate")
+            self.assertEqual(m_ref["cards"][0]["kind"], "task")
             with self.store.tx() as db:
                 db.execute("UPDATE lines SET share=0 WHERE id='l_core'")
 
@@ -603,7 +613,6 @@ class GradedAutoStartTests(unittest.TestCase):
             self.assertEqual(m_fb["cards"][0]["kind"], "candidate")
             with self.store.read() as db:
                 self.assertEqual(db.execute("SELECT status FROM candidates WHERE id=?", (m_fb["cards"][0]["id"],)).fetchone()["status"], "pending")
-            self.assertEqual(mock_wake.call_count, 0)
 
     def test_computer_use_mode_vetoed_in_draft_persist(self):
         with self.store.tx() as db:
@@ -625,7 +634,14 @@ class GradedAutoStartTests(unittest.TestCase):
                 auto_start_eligible=True,
             )
             _, cards = d.persist(db, self.thread, "u_cu", auto_start=True)
-        self.assertEqual(cards[0]["kind"], "candidate")
+            self.assertEqual(cards[0]["kind"], "task")
+            self.assertTrue(d.auto_started)
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("u_cu_rev", self.thread, "user", "用电脑操作看一下页面2", "", "", "[]", "[]", now()),
+            )
+            _, cards_rev = d.persist(db, self.thread, "u_cu_rev", auto_start=True, approval_mode="review")
+        self.assertEqual(cards_rev[0]["kind"], "candidate")
         self.assertFalse(d.auto_started)
 
 

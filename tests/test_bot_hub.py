@@ -495,6 +495,7 @@ class BotHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             st = Store(folder)
             with st.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
                 bot_th = bot_hub.ensure_bot_thread(db, store_root=st.root)
                 up = uploads.save_upload_bytes(db, st.root, "veeco", png_1px, "icon-issue.png")
@@ -595,6 +596,7 @@ class BotHubTests(unittest.TestCase):
             with self.subTest(flow=flow), tempfile.TemporaryDirectory() as folder:
                 st = Store(folder)
                 with st.tx() as db:
+                    bot_hub.update_config(db, {"approval_mode": "review"})
                     tid = bot_hub.ensure_bot_thread(db, store_root=st.root)["id"]
                 decision = {"intent": "execute", "summary": "处理按钮样式并交付", "constraints": []}
                 if flow is not None:
@@ -636,6 +638,7 @@ class BotHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             st = Store(folder)
             with st.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
                 bot_th = bot_hub.ensure_bot_thread(db, store_root=st.root)
                 up = uploads.save_upload_bytes(db, st.root, "personal", png_1px, "focused-bug.png")
@@ -848,6 +851,7 @@ class BotHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             st = Store(folder)
             with st.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
                 cid = create_candidate(
                     db,

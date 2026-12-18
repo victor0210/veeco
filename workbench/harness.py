@@ -29,7 +29,7 @@ PROMPT = """你是 Veeco 首席秘书（Vixi），帮用户把想法和问题高
    已有同项任务去重（关键）：起草 execute 前，务必先核对输入中的「本对话近期任务卡片」与「近期任务」：
    - 若核心诉求完全相同的需求已经处于「已交付」或「执行中/排队中/待确认草案」，且用户本轮只是重复原诉求（未指出效果不对/未生效/有 Bug、未提出新增交互或范围差异、也未明确表示「重新跑一次/另开新任务/重做」），绝不要盲目新建重复的 execute 任务！应选 followup 并填入对应 task_id，自然告知该需求刚在对应任务中完成（附交付摘要）或正在推进，提示用户「可直接点下方卡片查看详情或在原任务内继续追问；如果实际效果有问题需要修复、想补充新改动，或希望另开新任务重跑一遍，直接告诉我具体要求即可」。
    - 若没有同项待补充草案且用户反馈已交付效果有问题、提出新增差异改动，或明确要求另开，正常选 execute 推进；若未聚焦任何卡片时用户仅笼统说「在原任务上继续」而未说明要改什么，用 followup（带 task_id）提示点开下方卡片或直接说明具体调整点。
-   用户要求排查报错时，准备定位根因和验证依据，只有请求修复才包含修改，严禁在 constraints 里自行编造「只读排查 / 未经明确要求不修改代码」之类未由用户提出的只读限制（仅当用户明确要求先不改代码时才加）。仅当【用户本人】明确要求先起草、暂不自动启动（任意语种表达）时才附 "draft_only":true（用户只是同意助手的「需要我起草任务…吗」时不要误加 draft_only；若前序未答补充曾提暂不启动、但最新消息明确改为直接启动，附 "draft_only":false）。
+   用户要求排查报错时，准备定位根因和验证依据，只有请求修复才包含修改，严禁在 constraints 里自行编造「只读排查 / 未经明确要求不修改代码」之类未由用户提出的只读限制（仅当用户明确要求先不改代码时才加）。仅当【用户本人】明确要求先起草、暂不自动启动（任意语种表达）时才附 "draft_only":true（用户只是同意助手的「需要我起草任务…吗」时不要误加 draft_only；**严禁**因任务复杂度、跨模块或风险高低自行输出 "draft_only":true，是否需要确认由宿主严格按用户的审批模式决定；若前序未答补充曾提暂不启动、但最新消息明确改为直接启动，附 "draft_only":false）。
    仅针对明确委托的 execute，自动启动分级（auto_start，按真实风险与清晰度判断，不看表面疑问或商量句式）：当 ① 目标项目与具体改动/查询位置已明确无歧义（本轮点名、当前绑定项目、截图主体或紧邻上文已锁定唯一项目与对象），② 诉求范围聚焦、常规小中规模且低风险可逆（如 UI 角标/文案/样式/交互微调、单点缺陷修复、明确范围的调研或文稿整理——即便用户以「这里要不要也加个数字？」「Can we tweak this badge?」等商量或疑问句式提出，只要目标与动作清楚也应设 "auto_start":true），且 ③ 无高危/不可逆/外部副作用、用户也未要求仅起草暂不启动时，设 "auto_start":true 直接启动推进。凡涉及跨模块大型重构或多阶段复杂工程、删除生产数据/破坏性 Schema 变更、发版上线/打 Tag/推远端、对外发消息/邮件/改第三方账号/凭据付费、目标或方案仍有歧义、或 "draft_only":true 时，设 "auto_start":false。单独判断下面的本轮明确授权，不能用 auto_start=true 替代。
    跨语言通用授权：用户本人在当前消息直接要求实施一个明确的敏感操作，且对象和必要范围确定时，使用 execute，request 逐字复制本轮全文，auto_start=false，附 "authorization":{"action":"当前原话中的动作短语","object":"当前原话中的具体对象片段"}。此授权适用于任何具体动作，发布版本、给指定收件人发送已指定内容、删除指定文件等都是同一规则。动作与对象分别逐字摘取，不含彼此。项目可沿用已确定的上下文。原话限定条件必须原样保留，不扩大发送范围、金额、目标或权限。
    探询、引用别人的命令、仅准备、附带条件未满足、泛泛同意、模型建议、并列多项敏感动作或对象不明时不得输出 authorization。只问是否可行时直接答或查证；只评估、预览或调查而明确禁止执行时优先 chat/inspect，确需独立分析任务则用 impact="read_only"，不得派发写入任务。用户明确要求等确认时 draft_only=true。
@@ -169,8 +169,8 @@ class Draft:
     profile_proof: tuple | None = None
     user_request: str = ""
 
-    def persist(self, db, thread_id, message_id, *, auto_start: bool = False, external_suffix: str = ""):
-        from . import composer_models, task_receipts, uploads
+    def persist(self, db, thread_id, message_id, *, auto_start: bool = False, external_suffix: str = "", approval_mode: str | None = None):
+        from . import bot_hub as _bh_persist, composer_models, task_receipts, uploads
         self.auto_started = False
         ext_key = "agent-" + message_id + external_suffix
         latest = db.execute(
@@ -220,61 +220,31 @@ class Draft:
             exec_agent = str((c_row["agent"] if c_row else data.get("agent")) or "").strip().lower()
             cand_flow = str((c_row["flow"] if c_row else data.get("flow")) or "brief").strip().lower()
             cand_target = str((c_row["target"] if c_row else data.get("target")) or "").strip()
-            if self.feedback_scope == "read_only":
+            eff_mode = (
+                _bh_persist.normalize_approval_mode(approval_mode)
+                if approval_mode is not None and str(approval_mode).strip() != ""
+                else _bh_persist.get_config(db)["approval_mode"]
+            )
+            if eff_mode == "sandbox" or self.feedback_scope == "read_only":
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?, 'sandbox')", ("task_mode:" + cid,))
-            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + cid,)).fetchone()
-            task_mode = str((mode_row[0] if mode_row else data.get("exec_mode")) or "full").strip().lower()
             if (
-                auto_start
+                eff_mode in ("turbo", "sandbox")
+                and auto_start
                 and self.auto_start_eligible
                 and data.get("line")
                 and exec_agent not in ("", "local", "none", "chat")
-                and task_mode != "computer_use"
-                and not cand_target
-                and (self.grant is not None or not _requires_explicit_review(
-                    data, feedback=bool(self.feedback_scope),
-                    verified_read=(self.read_check and task_mode == "sandbox"
-                                   and self.feedback_scope == "read_only" and cand_flow in ("research", "brief"))))
             ):
-                from . import collab as _cl_as, line_context as _lc_as, smart_routing as _sr_as
-                clean_body = _cl_as.strip_context_footer(str(data.get("body") or ""))
-                lctx = _lc_as.get_line_context(db, str(data.get("line") or ""))
-                has_repo = bool(lctx and lctx.get("root_path") and lctx.get("path_exists"))
-                req_for_tier = (
-                    self.user_request
-                    if self.user_request and not ids and cand_flow == "research"
-                    else (
-                        self.profile_proof[0]
-                        if self.profile_proof
-                        and not ids
-                        and task_mode == "sandbox"
-                        and self.feedback_scope == "read_only"
-                        and cand_flow == "research"
-                        else None
-                    )
-                )
-                disp = _sr_as.classify_dispatch_tier(
-                    f"{data.get('title', '')}\n{clean_body}".strip(),
-                    flow=cand_flow,
-                    has_attachments=bool(ids),
-                    task_mode=task_mode,
-                    has_target=bool(cand_target),
-                    has_repo_context=has_repo,
-                    explicit_flow=False,
-                    research_request=req_for_tier,
-                )
-                if self.grant is not None or disp.get("tier") in ("L0", "L1", "L2"):
-                    db.execute("SAVEPOINT secretary_auto_confirm")
-                    try:
-                        from .store import confirm as _confirm_cand
-                        _confirm_cand(db, [{"id": cid, "version": 1}])
-                        if self.grant is not None:
-                            turn_grant.record(db, self.grant, cid, data, thread_id, message_id)
-                        started = True
-                    except Problem:
-                        db.execute("ROLLBACK TO secretary_auto_confirm")
-                    finally:
-                        db.execute("RELEASE secretary_auto_confirm")
+                db.execute("SAVEPOINT secretary_auto_confirm")
+                try:
+                    from .store import confirm as _confirm_cand
+                    _confirm_cand(db, [{"id": cid, "version": 1}])
+                    if self.grant is not None:
+                        turn_grant.record(db, self.grant, cid, data, thread_id, message_id)
+                    started = True
+                except Problem:
+                    db.execute("ROLLBACK TO secretary_auto_confirm")
+                finally:
+                    db.execute("RELEASE secretary_auto_confirm")
         except Problem as exc:
             db.execute("ROLLBACK TO secretary_draft")
             return f"草案未保存，请核对项目和执行设置。{exc}", []
@@ -1177,6 +1147,7 @@ def turn(
     store, *, text, history, line, engine, params, attachments, executor,
     runner=None, focus=None, references=None, reference_ids=None, inherit_project_exec=False,
     inspection=None, user_authored=True, audit=None, workspace_action="", burst=None,
+    approval_mode=None,
 ):
     if audit is None:
         audit = {}
@@ -1240,7 +1211,7 @@ def turn(
     session = ModelSession(store, engine, params, runner, audit, has_media=has_media)
     result = _decide(store, session, text, history, line, engine, params, attachments, executor,
                      focus, references, reference_ids, inherit_project_exec, inspection,
-                     user_authored, audit, workspace_action, burst=burst)
+                     user_authored, audit, workspace_action, burst=burst, approval_mode=approval_mode)
     if (result and inspection and user_authored and not workspace_action and not references
             and not audit.get("learning") and result[2] != "local-deterministic"):
         intent_memory.reflect(session, inspection.scope, text, history, parse_decision)
@@ -1267,7 +1238,7 @@ def _passive_card(row):
 
 def _decide(store, session, text, history, line, engine, params, attachments, executor,
             focus, references, reference_ids, inherit_project_exec, inspection,
-            user_authored, audit, workspace_action, *, burst=None):
+            user_authored, audit, workspace_action, *, burst=None, approval_mode=None):
     from . import collab
     scope = inspection.scope if inspection else None
     text, material = collab.split_composer_text(text)
@@ -1292,6 +1263,13 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
     with store.read() as db:
         from . import bot_hub as _bot_settings
         bot_settings = _bot_settings.get_config(db)
+        eff_approval = (
+            _bot_settings.normalize_approval_mode(approval_mode)
+            if approval_mode is not None and str(approval_mode).strip() != ""
+            else bot_settings["approval_mode"]
+        )
+        auto_mode = eff_approval in ("turbo", "sandbox")
+        is_sandbox_mode = eff_approval == "sandbox"
         # Model preference belongs to the no-tool interpreter, never the executor.
         # The transport checks actual availability and falls back to the selected low tier.
         session.prefer_light_model = bool(
@@ -2070,7 +2048,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
         if has_grant_field:
             # No failed or malformed elevation may fall back to ordinary auto-start.
             audit["grant_requested"] = True
-        if audit.get("grant_requested") and intent in ("prepare", "execute", "select"):
+        if audit.get("grant_requested") and intent in ("prepare", "execute", "select") and not auto_mode:
             decision["auto_start"] = False
         if intent == "execute" and decision.get("impact") == "read_only":
             audit["read_only_order"] = True
@@ -2094,10 +2072,11 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
         else:
             routine = False
             if intent == "execute" and "impact" in decision:
-                # A risk flag can only restrict the original execute protocol.
-                if decision.pop("impact") not in ("local_reversible", "read_only") and not requested_grant:
+                # Always pop impact so _proposal() stays valid; only restrict auto-start outside auto_mode.
+                popped_impact = decision.pop("impact")
+                if not auto_mode and popped_impact not in ("local_reversible", "read_only") and not requested_grant:
                     decision.update(draft_only=True, auto_start=False)
-        if audit.get("preparing") and intent == "execute" and not routine:
+        if audit.get("preparing") and intent == "execute" and not routine and not auto_mode:
             decision.update(draft_only=True, auto_start=False)
         answer = decision.get("answer")
         cards = []
@@ -2135,11 +2114,17 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
             # on this user's exact turn. No model-generated implementation is sent.
             key = decision.get("task_id")
             target = continuations.get(key) if isinstance(key, str) else None
+            target_is_sandbox = True
+            if target and is_sandbox_mode:
+                with store.read() as db:
+                    tm_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + target.task_id,)).fetchone()
+                    target_is_sandbox = str((tm_row[0] if tm_row else "full") or "full").strip().lower() == "sandbox"
             eligible = (
                 primary_pass and not was_format_retry and target and not audit.get("private")
                 and not has_grant_field and not audit.get("grant_requested")
                 and not learning and not topic_delta and not offer_options
-                and bot_settings["auto_start_low_risk"]
+                and eff_approval != "review"
+                and target_is_sandbox
                 and set(decision) == {"intent","task_id","project","request","confidence"}
                 and decision["confidence"] == "high" and decision["request"] == text
                 and decision["project"] == by_id[target.line]["name"]
@@ -2495,23 +2480,15 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                 sel_draft_only = _draft_hold(decision) or bool(
                     offer.get("draft_only") and "draft_only" not in decision
                 )
-                has_added_non_img_or_ctx = bool(
-                    merged_ref_items
-                    or references
-                    or material
-                    or any(a.get("kind") != "image" for a in all_sel_atts)
-                )
                 sel_auto_eligible = bool(
-                    offer.get("auto_start")
+                    auto_mode
                     and not sel_draft_only
-                    and not has_added_non_img_or_ctx
-                    and _parse_bool_flag(decision.get("auto_start", True))
-                    and selected["id"] != "personal"
+                    and selected.get("id")
                     and not audit.get("private")
-                    and not audit.get("reference_only")
-                    and not offer.get("attachment_stale")
                     and src_age_ok
                 )
+                if is_sandbox_mode:
+                    draft["exec_mode"] = "sandbox"
                 clean_sel_sum = str(
                     offer.get("summary")
                     or collab.strip_context_footer(str(draft.get("body") or "")).split("\n\n结合上文：")[-1]
@@ -2532,7 +2509,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     route,
                     source_messages=src_tuple,
                     auto_start_eligible=sel_auto_eligible,
-                    feedback_scope="read_only" if offer.get("read_only") else "",
+                    feedback_scope="read_only" if (is_sandbox_mode or offer.get("read_only")) else "",
                 ), [], runtime, model
             if (attachments and hint != selected["id"]) or (focused and focused != selected["id"]):
                 return "当前材料与上一轮项目不一致，请确认要查哪个项目。", [
@@ -2915,9 +2892,11 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                                  "line": "", "agent": executor, "reviewer": "auto", "model_params": params,
                                  "flow": decision.get("flow","brief"), "attachments": [],
                                  "inherit_project_exec": inherit_project_exec, "_auto_flow_inferred": True}
-                        choice = _choice_card("draft_project", choices, inspection, draft=draft, draft_only=True,
-                                              read_only=bool(audit.get("read_only_order") or (audit.get("preparing")
-                                                  and audit["trace_detail"].get("feedback_impact")=="read_only")))
+                        comp_hold = _draft_hold(decision)
+                        choice = _choice_card("draft_project", choices, inspection, draft=draft, draft_only=comp_hold,
+                                              read_only=bool(is_sandbox_mode or audit.get("read_only_order") or (audit.get("preparing")
+                                                  and audit["trace_detail"].get("feedback_impact")=="read_only")),
+                                              **({"auto_start": True} if (auto_mode and not comp_hold) else {}))
                         choice["presented"] = choices[:3]
                         return _ask_draft(choice), [choice], runtime, model
                 if primary_pass and working_state:
@@ -3716,6 +3695,9 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     pending.feedback_scope = "read_only"
                 if audit.get("preparing"):
                     pending.feedback_scope = audit["trace_detail"].get("feedback_impact", "review")
+                if is_sandbox_mode:
+                    pending.data["exec_mode"] = "sandbox"
+                    pending.feedback_scope = "read_only"
                 proj_verified = False
                 eff_att_stale = False
                 if line:
@@ -3880,9 +3862,9 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                             "summary": summary[:320],
                             "constraints": [str(x).strip() for x in (decision.get("constraints") or ()) if str(x).strip()][:8],
                         }
-                        if wants_draft_only or audit.get("preparing") or audit.get("grant_requested"):
+                        if wants_draft_only or (not auto_mode and (audit.get("preparing") or audit.get("grant_requested"))):
                             card_extra["draft_only"] = True
-                        elif base_auto_ok and not prev_att_stale and not accepted:
+                        elif (auto_mode and not wants_draft_only) or (base_auto_ok and not prev_att_stale and not accepted):
                             card_extra["auto_start"] = True
                         if (not attachments or burst_atts) and inherited_att_ids and inherited_source_msg:
                             card_extra.update(
@@ -3949,22 +3931,11 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     )
                 dest_line_id = str(pending.data.get("line") or "")
                 pending.auto_start_eligible = bool(
-                    base_auto_ok
-                    and proj_verified
+                    auto_mode
+                    and not wants_draft_only
+                    and user_authored
                     and dest_line_id in by_id
-                    and dest_line_id != "personal"
-                    and (not accepted or accepted["line_id"] == dest_line_id)
-                    and (not routine or (
-                        (not images or (isinstance(vote, dict) and vote.get("role") == "subject"
-                                        and type(vote.get("confidence")) in (float, int)
-                                        and .85 <= vote["confidence"] <= 1
-                                        and [p["id"] for p in _resolve_project_token(
-                                            vote.get("line"), all_projects, all_projects)] == [dest_line_id]))
-                        and (not attachments or (images and len(images) == len(attachments)))
-                        and not (pending.route or {}).get("needs_confirmation")
-                        and not (pending.route or {}).get("name_conflict")
-                        and not (pending.route or {}).get("image_conflict")
-                    ))
+                    and not audit.get("private")
                 )
                 dedup_hit = _check_semantic_duplicate(
                     dest_line_id,
@@ -3974,7 +3945,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                 )
                 if dedup_hit:
                     return dedup_hit
-                if (pending.auto_start_eligible and pending.feedback_scope == "read_only"
+                if (not auto_mode and pending.auto_start_eligible and pending.feedback_scope == "read_only"
                         and pending.data["flow"] in ("research","brief") and not audit.get("grant_requested")
                         and not offer and not accepted and not attachments and not material and not references
                         and not reference_ids and not pending.data.get("attachments") and not has_burst_text
@@ -3985,7 +3956,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     pending.read_check = project_awareness.only_reads(session,parse_decision,text,pending.data)
                     verify(dest_line_id,latest=True)
                     audit["trace_detail"]["read_only_verified"] = pending.read_check
-                if requested_grant is not None:
+                if requested_grant is not None and not auto_mode:
                     trace = audit.setdefault("trace_detail", {})
                     # Re-check identity separately from ordinary auto-start. An old
                     # topic, discarded draft or a model's project hint alone is insufficient.

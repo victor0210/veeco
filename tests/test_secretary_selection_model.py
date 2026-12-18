@@ -42,6 +42,7 @@ class SecretarySelectionModelTests(unittest.TestCase):
             quick = config("codex", "new-reply")
             execute = config("claude", "project-work")
             with store.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
                 member = bot_group.ensure_master_member(db, store_root=store.root)
                 composer_models.save_bot(db, member["id"], quick)
                 composer_models.save_project(db, "personal", "execute", execute)

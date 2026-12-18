@@ -219,10 +219,11 @@ def run(out_dir_str: str = "") -> None:
                 expect(rules).to_contain_text("每日巡检日报")
                 expect(page.locator("#appTitlebar #botCooldownPicker")).to_have_count(0)
                 expect(rules.locator("#botCooldownPicker")).to_have_count(1)
-                expect(rules.locator("#botStartPolicyPicker")).to_have_value("routine")
+                expect(rules.locator("#botStartPolicyPicker")).to_have_value("turbo")
                 expect(rules).to_contain_text("对话与意图识别")
                 expect(rules.locator("#botTextPolicyPicker")).to_have_value("light")
-                for picker, value in (("botStartPolicyPicker","manual"), ("botStartPolicyPicker","routine"),
+                for picker, value in (("botStartPolicyPicker","review"), ("botStartPolicyPicker","sandbox"),
+                                      ("botStartPolicyPicker","turbo"),
                                       ("botTextPolicyPicker","same"),
                                       ("botTextPolicyPicker","light")):
                     with page.expect_response(lambda r: r.url.endswith("/api/bot/config") and r.request.method == "POST") as saved:
@@ -232,7 +233,9 @@ def run(out_dir_str: str = "") -> None:
                         }""", [picker,value])
                     assert saved.value.ok
                     cfg = saved.value.json()["config"]
-                    assert (cfg["auto_start_feedback"], cfg["auto_start_low_risk"]) == ((False, False) if value == "manual" else (True, True))
+                    assert (cfg["auto_start_feedback"], cfg["auto_start_low_risk"]) == ((False, False) if value == "review" else (True, True))
+                    if picker == "botStartPolicyPicker":
+                        assert cfg["approval_mode"] == value
                     assert cfg["fast_text"] == (value != "same")
                     expect(rules.locator("#"+picker)).to_have_value(value)
                     expect(page.locator("#toast:popover-open")).to_have_count(0, timeout=6000)

@@ -13,6 +13,7 @@ class SecretaryHarnessTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.store = Store(Path(temp.name))
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.thread = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
         self.prompts = []
 

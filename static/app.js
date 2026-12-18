@@ -4660,6 +4660,7 @@ async function sendAgentMessage(text,opts={}){
   const sendingMatterId=sendingIsMatterChat?String(botState.activeDetail?.matter?.id||''):'';
   const sendingDispatchLine=isBotMode?String(botState?.dispatchLine||''):'';
   const sendingBotExec=isBotMode?(opts.botExec||resolveBotComposerExec(document.getElementById('agentForm')?.dataset.botExecKey)):null;
+  const sendingBotApprovalMode=(isBotMode&&typeof hasResolvedBotApprovalMode==='function'&&hasResolvedBotApprovalMode()&&typeof getBotApprovalMode==='function')?getBotApprovalMode():'';
   const sendingMatterFocusedCtx=(!pinnedTask&&isBotMode&&typeof buildBotFocusedContextPayload==='function')?buildBotFocusedContextPayload():null;
   const _isStillOnSendingBotView=()=>Boolean(
     isBotMode&&typeof botState!=='undefined'&&(page==='bot'||page==='today')
@@ -4810,7 +4811,7 @@ async function sendAgentMessage(text,opts={}){
       ...(creatingNew?{create_new:true}:{}),
       ...(workspaceAction?{workspace_action:workspaceAction}:{}),
       ...(pinnedTask?{bot_member_id:sendingBotId}:{}),
-      ...(isBotMode?{page_context:'bot',remember_selection:false,inherit_project_exec:!(botExec?.turn || botExec?.quickRule)}:{}),
+      ...(isBotMode?{page_context:'bot',remember_selection:false,inherit_project_exec:!(botExec?.turn || botExec?.quickRule),...(sendingBotApprovalMode?{approval_mode:sendingBotApprovalMode}:{})}:{}),
       ...(focusedCtx?{focused_context:focusedCtx}:{}),...(providerId?{provider_id:providerId}:{}),...(cliAgentForChat?{cli_agent:cliAgentForChat}:{}),
       ...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{}),
       ...(refTaskIds.length?{referenced_task_ids:refTaskIds}:{}),
@@ -7414,7 +7415,7 @@ async function refresh(quiet=false,opts={}){
       ||(!canPatchSessionInPlace&&isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
       ||(quiet&&activeIsEditable&&!forceRender)
       ||(!canPatchSessionInPlace&&['sessionActiveAgent','sessionActiveMode','sessionActiveModelRuntime','sessionFollowupAgent','sessionFollowupMode','sessionFollowupModelRuntime'].includes(activeId))
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','agentModelRuntime','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','rpmDispatchSkill','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','botApprovalMode','agentModelRuntime','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','rpmDispatchSkill','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
       ||Boolean(activeEl?.closest?.('#mwInspectorBody,#routingProfileModalBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if((sseHandledQuietly||sessionStableQuietly)&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
@@ -15697,6 +15698,10 @@ document.addEventListener('change',async e=>{
     }
     render();
     toast(nextAc==='on'?'已开启 Agent Core 调度':'已切换为模型直连对话');
+    return;
+  }
+  if(sel?.id==='botApprovalMode'){
+    if(typeof setBotApprovalMode==='function')setBotApprovalMode(sel.value||'turbo');
     return;
   }
   if(sel?.id==='agentExecMode'){

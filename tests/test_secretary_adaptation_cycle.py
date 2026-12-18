@@ -30,6 +30,7 @@ class AdaptationCycle(TestCase):
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("process")))
         with self.store.tx() as db:
             db.execute("INSERT INTO lines(id,name) VALUES('other','另一个项目')")
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.thread = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
 
     def send(self, text, decision, *, feedback=None, line="personal", past=None, stop_vote=None):

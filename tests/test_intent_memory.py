@@ -176,6 +176,7 @@ class IntentFeedbackIntegrationTests(unittest.TestCase):
               patch.object(secretary_pulse, "run_cli_light_qa_turn") as model):
             store = Store(root)
             with store.tx() as db:
+                bot_hub.update_config(db, {"approval_mode": "review"})
                 thread = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
 
             def send(text, decision):

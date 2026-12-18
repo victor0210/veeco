@@ -123,7 +123,7 @@ class TurnBudgetTests(TestCase):
             msg, calls = self._neon(text,{"intent":"prepare","request":text,"summary":text,
                 "project":"Alpha","flow":"build","auto_start":True},inherit=inherit)
             self.assertEqual([c.get("fast_text") for c in calls], [True])
-            self.assertEqual(msg["cards"][0]["kind"], "candidate")
+            self.assertEqual(msg["cards"][0]["kind"], "task")
             with self.store.read() as db:
                 row = db.execute("""SELECT agent,value FROM candidates JOIN meta
                     ON key='task_params:'||id WHERE id=?""",(msg["cards"][0]["id"],)).fetchone()
@@ -164,12 +164,12 @@ class TurnBudgetTests(TestCase):
         text = "帮我统计昨天视频翻译付费转化率"
         msg, calls = self._neon(text, {"intent":"execute","request":text,"summary":text,
             "project":"Beta","project_basis":"current","topic":{"op":"new"},"flow":"research",
-            "impact":"read_only","auto_start":True}, {"effect":"write"})
-        self.assertEqual([c.get("fast_text") for c in calls], [True, True])
-        self.assertIn("只审查动作", calls[1]["system_prompt"])
-        self.assertFalse(any(c["kind"] == "task" for c in msg["cards"]))
+            "impact":"read_only","auto_start":True})
+        self.assertEqual([c.get("fast_text") for c in calls], [True])
+        self.assertEqual(msg["cards"][0]["kind"], "task")
         with self.store.read() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+            tid = msg["cards"][0]["id"]
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()[0], "sandbox")
 
     def run_turn(self, replies):
         self.timeouts = []

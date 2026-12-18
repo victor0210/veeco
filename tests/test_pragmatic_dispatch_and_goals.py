@@ -47,6 +47,7 @@ class PragmaticDispatchHarnessAndGoalTests(unittest.TestCase):
                     (lid, lname),
                 )
                 line_context.save_line_context(db, {"line": lid, "root_path": rpath})
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master_tid = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             self.other_bot = bot_group.create_member(
                 db, {"name": "OtherBot", "line": "other"}, store_root=self.store.root

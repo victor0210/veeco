@@ -28,6 +28,7 @@ class Chat:
     def __init__(self, root):
         self.store = Store(root)
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.thread = bot_hub.ensure_bot_thread(db, store_root=root)["id"]
             for key, name in (("a", "Alpha"), ("b", "Bravo")):
                 db.execute("INSERT INTO lines(id,name) VALUES(?,?)", (key, name))

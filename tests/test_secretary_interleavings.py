@@ -39,6 +39,7 @@ class SecretaryInterleavings(unittest.TestCase):
         self.directory.mkdir()
         (self.directory / "panel.js").write_text("function renderMessage() {} // MARK_alpha")
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             db.execute("INSERT INTO lines(id,name,share,learn) VALUES('alpha','甲组',0,1)")
             line_context.save_line_context(db, {"line": "alpha", "root_path": str(self.directory)})

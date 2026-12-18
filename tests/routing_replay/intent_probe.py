@@ -114,6 +114,7 @@ def probe(call):
             for number, (text, expected) in enumerate(CASES, 1):
                 store = Store(Path(root) / str(number))
                 with store.tx() as db:
+                    bot_hub.update_config(db, {"approval_mode": "review"})
                     tid = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
                     db.executemany("INSERT INTO lines(id,name) VALUES(?,?)", [("a", "Alpha"), ("b", "Bravo")])
                     image = uploads.save_upload_bytes(db, store.root, "personal", IMAGE, "screen.png")

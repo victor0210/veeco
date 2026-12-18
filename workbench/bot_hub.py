@@ -115,9 +115,24 @@ DEFAULT_VERIFY_POLICY: dict[str, Any] = {
     "max_recent_items": RECENT_DONE_MAX_ITEMS,
 }
 
+APPROVAL_MODES = ("turbo", "sandbox", "review")
+DEFAULT_APPROVAL_MODE = "turbo"
+
+
+def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE, strict: bool = False) -> str:
+    """Normalize Bot approval mode (`turbo` | `sandbox` | `review`)."""
+    val = str(raw or "").strip().lower()
+    if val in APPROVAL_MODES:
+        return val
+    if strict:
+        raise Problem("无效的执行审批模式")
+    return default
+
+
 DEFAULT_BOT_CONFIG: dict[str, Any] = {
     "autonomy_level": "A1",
     "single_entry": True,
+    "approval_mode": DEFAULT_APPROVAL_MODE,
     "auto_start_low_risk": True,
     "auto_start_feedback": True,
     "fast_text": True,
@@ -463,6 +478,7 @@ def get_config(db) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "autonomy_level": DEFAULT_BOT_CONFIG["autonomy_level"],
         "single_entry": DEFAULT_BOT_CONFIG["single_entry"],
+        "approval_mode": DEFAULT_BOT_CONFIG["approval_mode"],
         "auto_start_low_risk": DEFAULT_BOT_CONFIG["auto_start_low_risk"],
         "auto_start_feedback": DEFAULT_BOT_CONFIG["auto_start_feedback"],
         "fast_text": DEFAULT_BOT_CONFIG["fast_text"],
@@ -490,6 +506,11 @@ def get_config(db) -> dict[str, Any]:
                     cfg[flag] = saved[flag] is True
             if "auto_start_low_risk" in saved:
                 cfg["auto_start_low_risk"] = saved["auto_start_low_risk"] is True
+            raw_am = str(saved.get("approval_mode") or "").strip().lower()
+            if raw_am in APPROVAL_MODES:
+                cfg["approval_mode"] = raw_am
+            elif "auto_start_low_risk" in saved and not cfg["auto_start_low_risk"]:
+                cfg["approval_mode"] = "review"
             raw_tp = str(saved.get("troubleshooting_policy") or "").strip().lower()
             if raw_tp in TROUBLESHOOTING_POLICIES:
                 cfg["troubleshooting_policy"] = raw_tp
@@ -533,6 +554,7 @@ def _persist_config(db, next_cfg: dict[str, Any]) -> dict[str, Any]:
     stored = {
         "autonomy_level": next_cfg["autonomy_level"],
         "single_entry": bool(next_cfg["single_entry"]),
+        "approval_mode": normalize_approval_mode(next_cfg.get("approval_mode")),
         "auto_start_low_risk": next_cfg.get("auto_start_low_risk", True) is True,
         "auto_start_feedback": next_cfg.get("auto_start_feedback", DEFAULT_BOT_CONFIG["auto_start_feedback"]) is True,
         "fast_text": next_cfg.get("fast_text", DEFAULT_BOT_CONFIG["fast_text"]) is True,
@@ -572,6 +594,7 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
     next_cfg = {
         "autonomy_level": cur["autonomy_level"],
         "single_entry": cur["single_entry"],
+        "approval_mode": normalize_approval_mode(cur.get("approval_mode")),
         "auto_start_low_risk": cur.get("auto_start_low_risk", True) is True,
         "auto_start_feedback": cur.get("auto_start_feedback", DEFAULT_BOT_CONFIG["auto_start_feedback"]) is True,
         "fast_text": cur.get("fast_text", DEFAULT_BOT_CONFIG["fast_text"]) is True,
@@ -604,6 +627,15 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
             next_cfg[flag] = patch[flag]
     if "auto_start_low_risk" in patch:
         next_cfg["auto_start_low_risk"] = patch["auto_start_low_risk"] is True
+        if not next_cfg["auto_start_low_risk"]:
+            next_cfg["approval_mode"] = "review"
+        elif next_cfg["approval_mode"] == "review":
+            next_cfg["approval_mode"] = DEFAULT_APPROVAL_MODE
+    if "approval_mode" in patch:
+        mode = normalize_approval_mode(patch.get("approval_mode"), strict=True)
+        next_cfg["approval_mode"] = mode
+        next_cfg["auto_start_low_risk"] = mode != "review"
+        next_cfg["auto_start_feedback"] = mode != "review"
     if "troubleshooting_policy" in patch:
         tp_val = str(patch.get("troubleshooting_policy") or "").strip().lower()
         if tp_val not in TROUBLESHOOTING_POLICIES:

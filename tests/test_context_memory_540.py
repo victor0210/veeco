@@ -142,6 +142,7 @@ class ContextMemoryBenchmark543Tests(unittest.TestCase):
                     (lid, lname),
                 )
                 line_context.save_line_context(db, {"line": lid, "root_path": cls._repo_paths[lid]})
+            bot_hub.update_config(db, {"approval_mode": "review"})
             cls._base_master_tid = bot_hub.ensure_bot_thread(db, store_root=tmpl_store.root)["id"]
             for bkey, bline in (("veeco_bot", "veeco"), ("vmeg_bot", "vmeg-core"), ("other_bot", "other")):
                 mem = bot_group.create_member(
@@ -3166,6 +3167,7 @@ class AcceptanceAgentP0P1RegressionTests(unittest.TestCase):
             line_context.save_line_context(db, {"line": "veeco", "root_path": str(self.veeco_dir)})
             line_context.save_line_context(db, {"line": "vmeg-core", "root_path": str(self.vmeg_dir)})
             bot_hub.update_config(db, {"auto_start_clear_intent": True})
+            bot_hub.update_config(db, {"approval_mode": "review"})
             th = bot_hub.ensure_bot_thread(db, store_root=self.store.root)
             self.master_tid = th["id"]
             bot_group.ensure_master_member(db, store_root=self.store.root)

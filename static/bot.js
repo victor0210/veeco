@@ -1436,6 +1436,97 @@ function _botSyncDataSummary() {
   };
 }
 
+const _BOT_APPROVAL_MODES = ['turbo', 'sandbox', 'review'];
+let _botApprovalSaveSeq = 0;
+let _botApprovalPending = 0;
+let _botApprovalUserTouched = false;
+
+function _normBotApprovalMode(raw, fallback = 'turbo') {
+  const v = String(raw || '').trim().toLowerCase();
+  return _BOT_APPROVAL_MODES.includes(v) ? v : fallback;
+}
+
+function getBotApprovalMode() {
+  const cfg = botState.workspace?.config;
+  if (cfg && typeof cfg === 'object') {
+    const raw = String(cfg.approval_mode || '').trim().toLowerCase();
+    if (_BOT_APPROVAL_MODES.includes(raw)) return raw;
+    if (cfg.auto_start_low_risk === false) return 'review';
+  }
+  return 'turbo';
+}
+
+function hasResolvedBotApprovalMode() {
+  if (_botApprovalUserTouched) return true;
+  const cfg = botState.workspace?.config;
+  return Boolean(botState.loaded && cfg && typeof cfg === 'object' && ('approval_mode' in cfg || 'auto_start_low_risk' in cfg));
+}
+
+function _syncBotApprovalPickersDom(mode) {
+  if (typeof document === 'undefined') return;
+  const eff = _normBotApprovalMode(mode, getBotApprovalMode());
+  for (const id of ['botApprovalMode', 'botStartPolicyPicker']) {
+    const sel = document.getElementById(id);
+    if (!sel) continue;
+    if (sel.value !== eff) sel.value = eff;
+    const wrap = sel.closest('.select-pill');
+    if (wrap && wrap.classList.contains('select-pill-mode')) {
+      wrap.classList.remove('mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
+      wrap.classList.add('mode-' + eff);
+    }
+    const btn = wrap?.querySelector('.ap-picker-btn');
+    if (btn && (wrap?.classList.contains('select-pill-mode') || btn.classList.contains('composer-ghost-picker'))) {
+      btn.classList.remove('mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
+      btn.classList.add('mode-' + eff);
+    }
+    if (typeof syncApPickerButton === 'function') syncApPickerButton(sel);
+  }
+}
+
+async function setBotApprovalMode(nextRaw) {
+  const nextMode = _normBotApprovalMode(nextRaw, '');
+  if (!nextMode) return;
+  if (typeof data !== 'undefined' && data?.access_scope === 'lines') {
+    _syncBotApprovalPickersDom(getBotApprovalMode());
+    return;
+  }
+  const prevCfg = botState.workspace?.config ? { ...botState.workspace.config } : null;
+  const prevMode = getBotApprovalMode();
+  if (nextMode === prevMode && hasResolvedBotApprovalMode() && _botApprovalPending === 0) {
+    _syncBotApprovalPickersDom(nextMode);
+    return;
+  }
+  _botApprovalUserTouched = true;
+  const seq = ++_botApprovalSaveSeq;
+  _botApprovalPending += 1;
+  const optimisticCfg = {
+    ...(prevCfg || {}),
+    approval_mode: nextMode,
+    auto_start_low_risk: nextMode !== 'review',
+    auto_start_feedback: nextMode !== 'review',
+  };
+  botState.workspace = { ...(botState.workspace || {}), config: optimisticCfg };
+  _syncBotApprovalPickersDom(nextMode);
+  if (typeof render === 'function') render({ afterInteraction: true });
+  try {
+    const result = await api('/api/bot/config', { approval_mode: nextMode });
+    if (seq === _botApprovalSaveSeq && result?.config) {
+      botState.workspace = { ...(botState.workspace || {}), config: result.config };
+      _syncBotApprovalPickersDom(getBotApprovalMode());
+    }
+  } catch (err) {
+    if (seq === _botApprovalSaveSeq) {
+      if (prevCfg) botState.workspace = { ...(botState.workspace || {}), config: prevCfg };
+      else if (botState.workspace) delete botState.workspace.config;
+      _syncBotApprovalPickersDom(getBotApprovalMode());
+      if (typeof toast === 'function') toast(err?.message || '审批模式保存失败，已还原');
+      if (typeof render === 'function') render({ afterInteraction: true });
+    }
+  } finally {
+    _botApprovalPending = Math.max(0, _botApprovalPending - 1);
+  }
+}
+
 function setBotConversationExec(scope, selection) {
   if (selection) botState.conversationExec.set(scope, selection);
   else botState.conversationExec.delete(scope);
@@ -1715,12 +1806,31 @@ async function loadBotWorkspace(force = false, opts = {}) {
       const previousBinding = _botRailBoundLine(_getActiveBotMember());
       const nextFp = _botPayloadFingerprint(res);
       const dataChanged = !wasLoaded || !prevFp || !nextFp || nextFp !== prevFp;
+      const prevApproval = getBotApprovalMode();
+      const pendingApprovalCfg = (_botApprovalPending > 0 && botState.workspace?.config)
+        ? {
+          approval_mode: botState.workspace.config.approval_mode,
+          auto_start_low_risk: botState.workspace.config.auto_start_low_risk,
+          auto_start_feedback: botState.workspace.config.auto_start_feedback,
+        }
+        : null;
       botState.workspace = res || botState.workspace;
+      if (pendingApprovalCfg && botState.workspace) {
+        botState.workspace = {
+          ...botState.workspace,
+          config: { ...(botState.workspace.config || {}), ...pendingApprovalCfg },
+        };
+      }
       if (Array.isArray(botState.workspace?.bot_group?.members) && botState.workspace.bot_group.members.length) {
         _writeBotRosterCache(botState.workspace.bot_group.members);
       }
       if (nextFp) _botWsLastFp = nextFp;
       botState.loaded = true;
+      const nextApproval = getBotApprovalMode();
+      if (nextApproval !== prevApproval) {
+        shouldRender = true;
+        _syncBotApprovalPickersDom(nextApproval);
+      }
       const curActiveBot = _getActiveBotMember();
       const nextBinding = _botRailBoundLine(curActiveBot);
       if (previousBinding !== nextBinding && reqLine !== nextBinding) {
@@ -8184,13 +8294,23 @@ function _renderRulesRightHtml() {
     id, name: id, title, ariaLabel: title, layout: 'compact', extraClass: 'bot-rules-picker',
     btnClass: 'bot-btn-ghost', options,
   }) : '';
-  const routine = cfg.auto_start_feedback !== false;
-  const manual = cfg.auto_start_low_risk === false;
-  const startPicker = policyPicker('botStartPolicyPicker', '新任务启动方式', [
-    {value:'routine', label:'日常任务自动启动，敏感操作确认（默认）', shortLabel:'日常自动', selected: !manual && routine},
-    {value:'direct', label:'明确委托自动启动，反馈先起草', shortLabel:'明确委托自动', selected: !manual && !routine},
-    {value:'manual', label:'所有新任务先确认', shortLabel:'全部确认', selected: manual},
-  ]);
+  const curApprovalMode = getBotApprovalMode();
+  const isLineScopedCfg = typeof data !== 'undefined' && data?.access_scope === 'lines';
+  const cuCapsCfg = typeof computerUseCaps === 'function' ? computerUseCaps() : { enabled: false };
+  const startPicker = typeof richPicker === 'function' ? richPicker({
+    id: 'botStartPolicyPicker', name: 'approval_mode', title: '审批模式', ariaLabel: '审批模式',
+    layout: 'detailed', align: 'right',
+    extraClass: `bot-rules-picker select-pill-mode mode-${_botEsc(curApprovalMode)}`,
+    btnClass: `bot-btn-ghost mode-${_botEsc(curApprovalMode)}`,
+    disabled: isLineScopedCfg,
+    options: typeof officeModeOptions === 'function'
+      ? officeModeOptions(cuCapsCfg.enabled, true, curApprovalMode)
+      : [
+        { value: 'review', label: '每次审批', selected: curApprovalMode === 'review' },
+        { value: 'sandbox', label: '仅只读', selected: curApprovalMode === 'sandbox' },
+        { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
+      ],
+  }) : '';
   const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [
     {value:'light', label:botUiText('优先用同一 CLI 的轻量模型（默认）'), shortLabel:botUiText('轻量优先'), selected: cfg.fast_text !== false},
     {value:'same', label:botUiText('沿用所选模型的低推理档'), shortLabel:botUiText('同模型低档'), selected: cfg.fast_text === false},
@@ -8397,7 +8517,7 @@ function _renderRulesRightHtml() {
     tabBodyHtml = `<section class="bot-rules-sec bot-rules-settings" aria-label="全局控制">
         <div class="bot-rule-row">
           <div class="bot-rule-title">${botUiText('新任务')}</div>
-          <span class="bot-rules-meta">仅限明确、可逆的工作</span>
+          <span class="bot-rules-meta">与 Bot 对话框底部审批模式同步</span>
           <div class="bot-rule-acts">${startPicker}</div>
         </div>
         <div class="bot-rule-row">
@@ -9193,7 +9313,7 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
           _botSyncAttrsCalm(curActions, nextActions);
           _botPatchChildrenInPlace(curActions, nextActions, ctx);
         }
-        curEl._botDockTemplateHtml = nextHtml;
+        if (!hasOpenPop) curEl._botDockTemplateHtml = nextHtml;
         ctx.composerPreserved = true;
         return curEl;
       }
@@ -10307,9 +10427,11 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
     if (!picker || picker.dataset.botBound) continue;
     picker.dataset.botBound = '1';
     picker.addEventListener('change', async () => {
-      const patch = id === 'botStartPolicyPicker'
-        ? {auto_start_low_risk: picker.value !== 'manual', auto_start_feedback: picker.value === 'routine'}
-        : {fast_text: picker.value === 'light'};
+      if (id === 'botStartPolicyPicker') {
+        await setBotApprovalMode(picker.value);
+        return;
+      }
+      const patch = {fast_text: picker.value === 'light'};
       try {
         const result = await api('/api/bot/config', patch);
         botState.workspace = {...botState.workspace, config: result.config};

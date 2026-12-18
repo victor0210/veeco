@@ -5762,6 +5762,12 @@ def handler(store, secure=False, *, local_desktop=False):
                     (sinfo_chat.get("allowed_lines") or [])
                     if session_scope.is_line_scoped(sinfo_chat) else None
                 )
+                raw_approval_mode = data.get("approval_mode")
+                req_approval_mode = None
+                if raw_approval_mode is not None and str(raw_approval_mode).strip() != "":
+                    req_approval_mode = bot_hub.normalize_approval_mode(raw_approval_mode, strict=True)
+                if not sinfo_chat.get("allow_host_exec") and req_approval_mode != "review":
+                    req_approval_mode = "sandbox"
                 result = agent_core.chat_turn(
                     store,
                     tid,
@@ -5780,6 +5786,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     attachment_ids=raw_att_ids or None,
                     focused_context=data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None,
                     referenced_task_ids=data.get("referenced_task_ids") if isinstance(data.get("referenced_task_ids"), list) else None,
+                    approval_mode=req_approval_mode,
                     remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                     allowed_lines=chat_allowed_lines,

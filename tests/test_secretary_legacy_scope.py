@@ -30,6 +30,8 @@ class LegacyDispatchScope(unittest.TestCase):
         self.model = self.enterContext(patch.object(secretary_pulse, "run_cli_light_qa_turn", return_value=CHAT))
         self.store = Store(root)
         with self.store.tx() as db:
+            from workbench import bot_hub
+            bot_hub.update_config(db, {"approval_mode": "review"})
             db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (digest("fixture"), now()+3600, "id", "本机桌面"))
             db.execute("INSERT INTO lines(id,name) VALUES('alpha','甲组'),('beta','乙组')")
             self.bot = bot_group.create_member(db, {"name": "助手", "line": "alpha"}, store_root=self.store.root)

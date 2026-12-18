@@ -1428,6 +1428,7 @@ class LineRoutingEngineTest(unittest.TestCase):
 
         # 3. /api/bot/dispatch supports image-only submissions AND semantic suggested_flow="build" on short text
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-disp-mm"), now() + 900))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.store))
         port = httpd.server_address[1]

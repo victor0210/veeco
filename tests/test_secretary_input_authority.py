@@ -48,6 +48,7 @@ class SecretaryInputAuthorityTests(unittest.TestCase):
     def seed(self):
         self.store = Store(self.enterContext(tempfile.TemporaryDirectory()))
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             for lid, name in (("alpha", "甲组"), ("beta", "乙组")):
                 db.execute("INSERT INTO lines(id,name) VALUES(?,?)", (lid, name))

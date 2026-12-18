@@ -34,6 +34,7 @@ class SecretaryContextSources(unittest.TestCase):
         self.members = {}
         self.tasks = {}
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             for line, name in (("alpha", "甲组"), ("beta", "乙组")):
                 db.execute("INSERT INTO lines(id,name,learn,share) VALUES(?,?,1,0)", (line, name))

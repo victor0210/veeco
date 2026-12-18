@@ -70,6 +70,7 @@ class SecretaryMultiImageAndSelectContinuityTests(unittest.TestCase):
             "vcrib": "l_vcrib",
         }
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             for name, lid in self.projects.items():
                 db.execute("INSERT INTO lines(id,name,share,learn) VALUES(?,?,0,1)", (lid, name))

@@ -36,6 +36,7 @@ class MultiBotContextAndIsolationTests(unittest.TestCase):
         self.store = Store(self.root_path / "data")
         self.repos: dict[str, Path] = {}
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master_tid = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             bot_group.ensure_master_member(db, store_root=self.store.root)
             for lid, lname in (

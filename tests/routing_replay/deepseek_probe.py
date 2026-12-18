@@ -95,6 +95,7 @@ def probe(call):
           })):
         store = Store(root)
         with store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             tid = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
             for key, name, margin in (("a", "Alpha", 12), ("b", "Bravo", 89)):
                 db.execute("INSERT INTO lines(id,name) VALUES(?,?)", (key, name))

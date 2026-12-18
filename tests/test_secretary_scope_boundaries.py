@@ -45,6 +45,7 @@ class SecretaryScopeBoundaries(unittest.TestCase):
         self.enterContext(patch.object(line_routing, "_resolve_routing_engine", return_value=None))
         self.store = Store(root)
         with self.store.tx() as db:
+            bot_hub.update_config(db, {"approval_mode": "review"})
             self.master = bot_hub.ensure_bot_thread(db, store_root=self.store.root)["id"]
             for lid, name in (("alpha", "A组"), ("beta", "B组")):
                 db.execute("INSERT INTO lines(id,name,share,learn) VALUES(?,?,0,1)", (lid, name))
