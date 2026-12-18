@@ -164,7 +164,7 @@ def main() -> None:
                 page.wait_for_selector("#apPopover.is-detailed", timeout=5000)
                 time.sleep(0.2)
                 mode_vals = page.evaluate("""() => Array.from(document.querySelectorAll('#apPopover .ap-popover-opt')).map(b => b.dataset.value)""")
-                assert mode_vals == ["review", "sandbox", "turbo"], f"Expected 3-tier approval modes, got {mode_vals}"
+                assert mode_vals == ["turbo", "review", "sandbox"], f"Expected 3-tier approval modes, got {mode_vals}"
                 page.screenshot(path=str(SHOT_DIR / "04_desktop_dark_mode_popover.png"))
                 page.keyboard.press("Escape")
                 time.sleep(0.15)

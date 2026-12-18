@@ -889,7 +889,7 @@ function renderStandardAgentComposerHtml(opts = {}){
               ${botExecKey?execSelectorHtml:''}
             </div>
             <div class="composer-actions">
-              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,botApprovalMode)}):''}
+              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,botApprovalMode)}):''}
               ${(!goalAttrs&&isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
                 ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
                 :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading||opts.sending?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${opts.goalStart?ICONS.arrowRight:ICONS.send}</button>`}

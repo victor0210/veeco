@@ -4052,7 +4052,26 @@ html[data-theme="dark"] .cf-term-out,.skin-codex .cf-term-out{color:#C8CDD8}
 .ap-popover-scope-btn.is-active{background:rgba(255,255,255,0.12);color:#F4F4F5;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.22)}
 .ap-popover.is-light .ap-popover-scope-btn.is-active{background:#FFFFFF;color:#171717;box-shadow:0 1px 2px rgba(0,0,0,0.08)}
 .ap-popover[data-for-select="botV4LinePicker"]{max-width:min(280px,calc(100vw - 24px))}
-.ap-popover.is-detailed:is([data-for-select="botApprovalMode"],[data-for-select="botStartPolicyPicker"],[data-for-select="agentExecMode"],[data-for-select="sessionFollowupMode"],[data-for-select="sessionActiveMode"],[data-for-select="officeOmniMode"],[data-for-select="briefingReplyMode"]){max-width:min(460px,calc(100vw - 24px))}
+.ap-popover.is-detailed.is-approval-mode{min-width:268px;max-width:min(336px,calc(100vw - 24px));border-radius:14px;padding:6px}
+.ap-popover.is-detailed.is-approval-mode .ap-popover-head{border-bottom:0;margin-bottom:2px;padding:4px 10px 5px;font-size:11px;font-weight:560}
+.ap-popover.is-detailed.is-approval-mode .ap-popover-list{gap:2px;padding:0}
+.ap-popover.is-detailed.is-approval-mode .ap-popover-opt{gap:10px;padding:7px 10px;border-radius:8px}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-lead{width:18px;height:18px}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-lead .icon{width:15px;height:15px;stroke-width:1.8}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-main{gap:1px}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-top{gap:6px}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-title{font-size:13px;font-weight:520;line-height:1.3}
+.ap-popover.is-detailed.is-approval-mode .ap-popover-opt.is-selected .ap-opt-title{font-weight:580}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-desc{font-size:11.5px;line-height:1.38}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-badge{border:0;background:transparent;padding:0;border-radius:0;font-size:11px;font-weight:480;line-height:1.3}
+.ap-popover.is-detailed.is-approval-mode.is-dark .ap-opt-badge{color:#8E8E93}
+.ap-popover.is-detailed.is-approval-mode.is-light .ap-opt-badge{color:#737373}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-check{width:14px;height:14px;margin-left:4px}
+.ap-popover.is-detailed.is-approval-mode .ap-opt-check .icon{width:13px;height:13px}
+.ap-popover.is-detailed.is-approval-mode.is-dark .ap-popover-opt.is-selected{background:rgba(255,255,255,0.05)}
+.ap-popover.is-detailed.is-approval-mode.is-light .ap-popover-opt.is-selected{background:rgba(0,0,0,0.035)}
+.ap-popover.is-detailed.is-approval-mode.is-dark .ap-popover-opt:hover:not(:disabled),.ap-popover.is-detailed.is-approval-mode.is-dark .ap-popover-opt.is-highlighted:not(:disabled){background:rgba(255,255,255,0.095)}
+.ap-popover.is-detailed.is-approval-mode.is-light .ap-popover-opt:hover:not(:disabled),.ap-popover.is-detailed.is-approval-mode.is-light .ap-popover-opt.is-highlighted:not(:disabled){background:rgba(0,0,0,0.072)}
 @media(prefers-reduced-motion:reduce){.ap-popover{animation:none!important}}
 
 /* Custom Floating Date Picker (richDatePicker + #apPopover.is-date-picker) */

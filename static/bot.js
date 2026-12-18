@@ -8406,9 +8406,9 @@ function _renderRulesRightHtml() {
     options: typeof officeModeOptions === 'function'
       ? officeModeOptions(cuCapsCfg.enabled, true, curApprovalMode)
       : [
+        { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
         { value: 'review', label: '每次审批', selected: curApprovalMode === 'review' },
         { value: 'sandbox', label: '仅只读', selected: curApprovalMode === 'sandbox' },
-        { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
       ],
   }) : '';
   const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [

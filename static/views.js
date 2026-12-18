@@ -717,13 +717,14 @@ function modelRuntimeModeOptions(agentCoreOn=false){
     {value:'core',label:'Agent Core',icon:'spark',desc:'开启本地读写、MCP 工具与多步复杂任务调度',selected:sel==='core'},
   ];
 }
+const _AP_APPROVAL_PICKER_IDS=new Set(['botApprovalMode','botStartPolicyPicker','agentExecMode','sessionFollowupMode','sessionActiveMode','officeOmniMode','briefingReplyMode']);
 function officeModeOptions(cuEnabled,allowCu=true,selected='turbo'){
   const normSel=(selected==='computer_use'||selected==='plan'||!selected)?'turbo':selected;
-  const cuTip=cuEnabled?'（含已授权本机能力）':'';
+  const turboDesc=cuEnabled?'可读写与联网（含已授权本机能力）':'无需确认，可读写本机与联网';
   return [
-    {value:'review',label:viewUiText('每次审批'),icon:'hand',desc:'先进入待审批清单，拍板后再开始执行与改动。',selected:normSel==='review'},
-    {value:'sandbox',label:viewUiText('仅只读'),icon:'shield',desc:'仅只读分析与回答，不改动文件、桌面或外部系统。',selected:normSel==='sandbox'},
-    {value:'turbo',label:viewUiText('自动推进'),badge:viewUiText('默认'),icon:'shieldAlert',optTone:'warn',desc:`直接自动推进并可读写本机与联网${cuTip}。`,selected:normSel==='turbo'},
+    {value:'turbo',label:viewUiText('自动推进'),badge:viewUiText('默认'),icon:'shieldAlert',desc:viewUiText(turboDesc),selected:normSel==='turbo'},
+    {value:'review',label:viewUiText('每次审批'),icon:'hand',desc:viewUiText('先入待审清单，拍板后再执行'),selected:normSel==='review'},
+    {value:'sandbox',label:viewUiText('仅只读'),icon:'shield',desc:viewUiText('只读分析，不改文件与外部系统'),selected:normSel==='sandbox'},
   ];
 }
 function officeFlowOptions(curFlow='brief',isCu=false){
@@ -954,7 +955,8 @@ function openApPicker(trigger){
   const dark=isPickerDarkContext(trigger);
   const pop=document.createElement('div');
   pop.id='apPopover';
-  pop.className=`ap-popover ${dark?'is-dark':'is-light'} is-${layout}`;
+  const isApprovalMode=_AP_APPROVAL_PICKER_IDS.has(selectEl.id||'');
+  pop.className=`ap-popover ${dark?'is-dark':'is-light'} is-${layout}${isApprovalMode?' is-approval-mode':''}`;
   pop.setAttribute('role','listbox');
   if(title)pop.setAttribute('aria-label',title);
   pop.dataset.forSelect=selectEl.id||'';
