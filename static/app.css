@@ -3963,10 +3963,10 @@ html[data-theme="dark"] .cf-term-out,.skin-codex .cf-term-out{color:#C8CDD8}
 .ap-popover.is-detailed.is-light .ap-popover-head{color:#737373}
 .ap-popover-list{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:2px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 2px}
 .ap-popover.is-detailed .ap-popover-list{gap:3px}
-.ap-popover-opt{flex:0 0 auto;flex-shrink:0;display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background-color .1s ease,color .1s ease}
+.ap-popover-opt,.ap-popover-action{flex:0 0 auto;flex-shrink:0;display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:inherit;text-align:left;cursor:pointer;font-family:inherit;outline:none;transition:background-color .1s ease,color .1s ease}
 .ap-popover.is-detailed .ap-popover-opt{align-items:center;gap:12px;padding:10px 12px;border-radius:10px}
-.ap-popover.is-dark .ap-popover-opt:hover:not(:disabled),.ap-popover.is-dark .ap-popover-opt.is-highlighted:not(:disabled){background:rgba(255,255,255,0.075)}
-.ap-popover.is-light .ap-popover-opt:hover:not(:disabled),.ap-popover.is-light .ap-popover-opt.is-highlighted:not(:disabled){background:rgba(0,0,0,0.045)}
+.ap-popover.is-dark .ap-popover-opt:hover:not(:disabled),.ap-popover.is-dark .ap-popover-opt.is-highlighted:not(:disabled),.ap-popover.is-dark .ap-popover-action:hover:not(:disabled),.ap-popover.is-dark .ap-popover-action.is-highlighted:not(:disabled){background:rgba(255,255,255,0.075)}
+.ap-popover.is-light .ap-popover-opt:hover:not(:disabled),.ap-popover.is-light .ap-popover-opt.is-highlighted:not(:disabled),.ap-popover.is-light .ap-popover-action:hover:not(:disabled),.ap-popover.is-light .ap-popover-action.is-highlighted:not(:disabled){background:rgba(0,0,0,0.045)}
 .ap-popover.is-dark .ap-popover-opt.is-selected{background:rgba(255,255,255,0.06)}
 .ap-popover.is-light .ap-popover-opt.is-selected{background:rgba(0,0,0,0.045)}
 .ap-popover-opt:disabled,.ap-popover-opt.is-disabled{opacity:.42;cursor:not-allowed}
@@ -4037,6 +4037,7 @@ html[data-theme="dark"] .cf-term-out,.skin-codex .cf-term-out{color:#C8CDD8}
 .ap-opt-check .icon{width:14px;height:14px;stroke-width:2.2}
 .ap-popover-sep{flex:0 0 auto;flex-shrink:0;height:1px;margin:4px 8px;background:rgba(255,255,255,0.08)}
 .ap-popover.is-light .ap-popover-sep{background:rgba(0,0,0,0.07)}
+.ap-popover-action-foot{flex:0 0 auto;flex-shrink:0;padding:0 2px}
 .ap-popover-scope-foot{flex-shrink:0;display:flex;flex-direction:column;gap:6px;padding:6px 8px 4px}
 .ap-popover-scope-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px}
 .ap-popover-scope-title{font-size:11px;font-weight:560;letter-spacing:.01em;color:#8E8E93;flex-shrink:0}

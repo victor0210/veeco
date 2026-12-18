@@ -86,6 +86,8 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         focus: dict | None = None,
         attachment_ids: list[str] | None = None,
         referenced_task_ids: list[str] | None = None,
+        cli_agent: str | None = None,
+        provider_id: str | None = "gemini",
     ) -> dict:
         env = {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}
         with (
@@ -102,7 +104,8 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
                 text,
                 line_override=line,
                 page_context="bot",
-                provider_id="gemini",
+                cli_agent=cli_agent,
+                provider_id=None if cli_agent else provider_id,
                 model_params={"model": "gemini-2.5-flash", "effort": "high"},
                 focused_context=focus,
                 attachment_ids=attachment_ids or [],
@@ -987,6 +990,760 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         self.assertEqual(wire_step["n"], 2)
         self.assertEqual(mal_msg["content"], "目前工作台一切正常，没有阻塞任务。")
         self.assertNotIn("DSML", mal_msg["content"])
+
+    def test_adaptive_l1_l2_l3_tier_routing_and_safety_floors(self):
+        from workbench import line_routing, smart_routing, task_todolist
+        from workbench.store import continue_task, task_phases
+
+        # 1) Exact real user small task (`cli_agent='antigravity'`, non-direct-model!) -> L1 1-stage + shadow todolist!
+        m_l1 = self._turn(
+            "最新版的视图里左边没有入口了吧，然后新建我没找到，最好在下拉里直接有个入口",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "在工作线切换下拉菜单中增加新建/导入项目入口",
+                        "summary": "在切换工作线下拉菜单底部增加新建/导入项目快捷入口",
+                        "flow": "build",
+                        "tier": "L1",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l1 = m_l1["cards"][0]["id"]
+        with self.store.read() as db:
+            c_l1 = db.execute("SELECT flow, agent FROM candidates WHERE id=?", (tid_l1,)).fetchone()
+            self.assertEqual((c_l1["flow"], c_l1["agent"]), ("build", "antigravity"))
+            self.assertEqual(task_phases(db, tid_l1, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l1)["tier"], "L1")
+            self.assertEqual(task_todolist.get_todolist(db, tid_l1)["mode"], "shadow")
+
+        # 2) >600-char localized stack-trace fix with tier='L1' overrides len>=600 L3 heuristic!
+        long_trace = "Traceback line: TypeError in formatLabel\n" * 18
+        m_long_l1 = self._turn(
+            f"帮我修一下 veeco 这个小空指针报错：\n{long_trace}",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "修复 formatLabel 空指针",
+                        "summary": f"判空保护：\n{long_trace}",
+                        "flow": "fix",
+                        "tier": "L1",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_long_l1 = m_long_l1["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_long_l1, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_long_l1)["tier"], "L1")
+
+        # 3) Non-tautological regex-free L2 (`build` & `ops`->`brief` on concrete CLI `antigravity`)
+        m_l2_build = self._turn(
+            "Sync cursor pagination state between list and detail views in veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Sync cursor pagination state across views",
+                        "summary": "Keep list and detail pagination cursors consistent across tab switches",
+                        "flow": "build",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l2_b = m_l2_build["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l2_b, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l2_b)["tier"], "L2")
+
+        m_l2_ops = self._turn(
+            "Check veeco local daemon log rotation retention window and summarize active files",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Check daemon log rotation retention",
+                        "summary": "Inspect local log rotation settings and active files",
+                        "flow": "ops",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l2_ops = m_l2_ops["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l2_ops, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l2_ops)["tier"], "L2")
+
+        # 4) Non-tautological short regex-free L3 (`build` & `ask`->`brief`) + Round-2 continue_task resets stale L3!
+        m_l3 = self._turn(
+            "Build unified plugin runtime sandbox in veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Build unified plugin runtime sandbox",
+                        "summary": "Create plugin host lifecycle, manifest loader, and isolation runtime",
+                        "flow": "build",
+                        "tier": "L3",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l3 = m_l3["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l3, "build"), ["调研", "设计", "研发", "测试与验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3)["tier"], "L3")
+
+        with self.store.tx() as db:
+            db.execute("UPDATE tasks SET status='done', stage=3, lease='' WHERE id=?", (tid_l3,))
+            continue_task(db, tid_l3, {"prompt": "顺便把按钮字号改成 13px"})
+            self.assertEqual(task_phases(db, tid_l3, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3)["tier"], "L1")
+
+        m_l3_brief = self._turn(
+            "Write quarterly product positioning narrative for veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Write quarterly product positioning narrative",
+                        "summary": "Draft positioning narrative and rollout messaging",
+                        "flow": "ask",
+                        "tier": "L3",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l3_br = m_l3_brief["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l3_br, "brief"), ["思考规划", "交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3_br)["tier"], "L3")
+
+        # 5) Ambiguous `draft_project` -> `select_pending_choice` strips internal `_*` keys from LLM context and preserves L2!
+        self._turn(
+            "Sync pagination cursor state across views",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "",
+                        "candidate_projects": ["vcrib", "veeco"],
+                        "title": "Sync pagination cursor state",
+                        "summary": "Keep pagination cursor synced across views",
+                        "flow": "build",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        seen_offer_draft: list[dict] = []
+
+        def resp_sel_l2(_p, body, timeout=30):
+            ctx_j = json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1])
+            seen_offer_draft.append(ctx_j["pending_choice_offer"]["draft"])
+            return self._tool_resp(("select_pending_choice", {"choice_index": 2, "project": "veeco"}))
+
+        m_sel_l2 = self._turn("2", resp_sel_l2, cli_agent="antigravity")
+        self.assertFalse(any(str(k).startswith("_") for k in seen_offer_draft[0].keys()))
+        tid_sel_l2 = m_sel_l2["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_sel_l2, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_sel_l2)["tier"], "L2")
+
+        # 6) High-risk L2 safety floor across: (a) model passing tier='L1' + reassign_task_line, (b) omitted tier + flow='ops',
+        #    and (c) post-draft refine_pending_draft injecting rm -rf into an L1 draft!
+        m_hi_a = self._turn(
+            "去 veeco 执行 rm -rf /var/tmp/veeco_old_snapshots 清理旧快照",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "清理旧快照目录",
+                        "summary": "执行 rm -rf /var/tmp/veeco_old_snapshots",
+                        "flow": "build",
+                        "tier": "L1",
+                        "risk": "high",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        self.assertEqual(m_hi_a["cards"][0]["kind"], "candidate")
+        cid_hi_a = m_hi_a["cards"][0]["id"]
+        with self.store.tx() as db:
+            line_routing.reassign_task_line(db, cid_hi_a, "p_vmeg_core", record_learning=False)
+            confirm(db, [{"id": cid_hi_a, "version": 2}])
+            self.assertEqual(task_phases(db, cid_hi_a, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_a)["tier"], "L2")
+
+        m_hi_b = self._turn(
+            "在 veeco 执行 DROP TABLE temp_import_batches",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "清理临时导入批次表",
+                        "summary": "执行 DROP TABLE temp_import_batches",
+                        "flow": "ops",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        cid_hi_b = m_hi_b["cards"][0]["id"]
+        with self.store.tx() as db:
+            confirm(db, [{"id": cid_hi_b, "version": 1}])
+            self.assertEqual(task_phases(db, cid_hi_b, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_b)["tier"], "L2")
+
+        m_hi_c = self._turn(
+            "先在 veeco 起草一个改日志路径的草稿，先不启动",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "调整本地日志输出路径",
+                        "summary": "修改日志目录配置",
+                        "flow": "build",
+                        "tier": "L1",
+                        "draft_only": True,
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        cid_hi_c = m_hi_c["cards"][0]["id"]
+        self._turn(
+            "顺便在草稿里加上执行 rm -rf /var/tmp/old_logs 清理旧目录",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("refine_pending_draft", {"candidate_id": cid_hi_c, "supplement": "执行 rm -rf /var/tmp/old_logs", "summary": "补充清理命令"})
+            ),
+            cli_agent="antigravity",
+        )
+        with self.store.tx() as db:
+            v_c = int(db.execute("SELECT version FROM candidates WHERE id=?", (cid_hi_c,)).fetchone()[0])
+            confirm(db, [{"id": cid_hi_c, "version": v_c}])
+            self.assertEqual(task_phases(db, cid_hi_c, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_c)["tier"], "L2")
+
+        # 7) Omitted `tier` + omitted `flow` (and CLI synonym `flow='code'`) degrade cleanly -> `build` + `L1`!
+        m_omit = self._turn(
+            "把 veeco 顶部标题栏按钮样式改柔和一点",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整顶部标题栏按钮样式", "summary": "把悬停按钮背景调柔和一点"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_omit = m_omit["cards"][0]["id"]
+        with self.store.read() as db:
+            c_omit = db.execute("SELECT flow FROM candidates WHERE id=?", (tid_omit,)).fetchone()
+            self.assertEqual(c_omit["flow"], "build")
+            self.assertEqual(task_phases(db, tid_omit, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_omit)["tier"], "L1")
+
+        m_syn = self._turn(
+            "Add tooltip text to veeco header",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "Add tooltip text to header", "summary": "Render title tooltip", "flow": "code"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_syn = m_syn["cards"][0]["id"]
+        with self.store.read() as db:
+            c_syn = db.execute("SELECT flow FROM candidates WHERE id=?", (tid_syn,)).fetchone()
+            self.assertEqual(c_syn["flow"], "build")
+            self.assertEqual(task_phases(db, tid_syn, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_syn)["tier"], "L1")
+
+        # 8) P1-1: `domain == 'quick'` heuristics (`怎么` / `直出`) MUST NOT override explicit semantic `tier='L2'`!
+        m_adv1 = self._turn(
+            "检查网关限流怎么配置的，核对完做一次验收",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "检查网关限流怎么配置的", "summary": "逐项核对限流阈值与生效状态", "flow": "ops", "tier": "L2"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_adv1 = m_adv1["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_adv1, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_adv1)["tier"], "L2")
+
+        m_adv2 = self._turn(
+            "优化直出模式气泡间距与焦点切换",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "优化直出模式气泡间距与焦点切换", "summary": "统一容器内边距与键盘焦点环", "flow": "build", "tier": "L2"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_adv2 = m_adv2["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_adv2, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_adv2)["tier"], "L2")
+
+        # 9) P1-2: `refine_pending_draft` (both with explicit `tier='L2'` and omitted `tier` + verification text) upgrades stale Turn-1 `L1`!
+        m_adv3 = self._turn(
+            "先在 veeco 起草一个调整分页游标的草稿，先别跑",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整分页游标", "summary": "修改列表分页游标", "flow": "build", "tier": "L1", "draft_only": True})
+            ),
+            cli_agent="antigravity",
+        )
+        cid_adv3 = m_adv3["cards"][0]["id"]
+        self._turn(
+            "在刚才草稿里补一条：改完必须补单元测试并做独立交叉验收",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("refine_pending_draft", {"candidate_id": cid_adv3, "supplement": "改完必须补单元测试并做独立交叉验收", "summary": "补充独立验收要求"})
+            ),
+            cli_agent="antigravity",
+        )
+        with self.store.tx() as db:
+            v_adv3 = int(db.execute("SELECT version FROM candidates WHERE id=?", (cid_adv3,)).fetchone()[0])
+            confirm(db, [{"id": cid_adv3, "version": v_adv3}])
+            self.assertEqual(task_phases(db, cid_adv3, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_adv3)["tier"], "L2")
+
+        # 10) Screenshot multi-step read-only `inspect_project_source` runs with ZERO GuardianReview overhead,
+        #     `cli-light:antigravity` passes `fast_text=True` for Gemini (and `False` for Claude) while keeping heavy task executor,
+        #     and TurnBudget uses 180s/90s timeouts!
+        with self.store.tx() as db:
+            img_insp = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "pipeline_cards.png")
+        cli_calls_seen: list[dict] = []
+        cli_seq = [
+            json.dumps(
+                {
+                    "tool_calls": [{"name": "inspect_project_source", "arguments": {"project": "veeco", "terms": ["README"]}}],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "tool_calls": [
+                        {"name": "inspect_project_source", "arguments": {"project": "veeco", "path": "README.md", "terms": ["veeco"]}},
+                        {"name": "query_workbench", "arguments": {"slots": ["running"], "project": "veeco"}},
+                    ],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps({"tool_calls": [], "final_answer": "当前流水线状态渲染正常，运行中与待命按节点状态区分。"}, ensure_ascii=False),
+        ]
+
+        def fake_cli_qa(_store, **kwargs):
+            idx_c = len(cli_calls_seen)
+            cli_calls_seen.append(kwargs)
+            return cli_seq[min(idx_c, len(cli_seq) - 1)], "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "APLIOT_AGENT_MODE": "auto",
+                    "APLIOT_HARNESS_ENGINE": "hybrid_cli",
+                    "APLIOT_HARNESS_SECRETARY": "1",
+                    "APLIOT_HARNESS_CLI": "1",
+                },
+            ),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_qa),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "流水线卡片 运行中 运行中 运行中"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            insp_reply = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "然后现在整个流水线的卡片基本上都是运行中，状态和展示是对的吗？日常运行又是如何区分状态的呢？",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                attachment_ids=[img_insp["id"]],
+                include_state=False,
+            )["assistant_message"]
+        # 2 tool steps + 1 synthesis = 3 calls total (ZERO extra Guardian calls on 3 read-only tool invocations!)
+        self.assertEqual(len(cli_calls_seen), 3)
+        self.assertTrue(all(c.get("fast_text") is True for c in cli_calls_seen))
+        self.assertTrue(all(float(c.get("timeout_sec") or 0) >= 85.0 for c in cli_calls_seen))
+        self.assertIn("流水线状态渲染正常", insp_reply["content"])
+
+        # Claude model on Antigravity MUST NOT set fast_text=True!
+        claude_calls_seen: list[dict] = []
+
+        def fake_cli_claude(_store, **kwargs):
+            claude_calls_seen.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "收到。"}, ensure_ascii=False), "cli-light:antigravity", "claude-sonnet-4-6"
+
+        with (
+            patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "hybrid_cli", "APLIOT_HARNESS_SECRETARY": "1", "APLIOT_HARNESS_CLI": "1"}),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "claude-sonnet-4-6"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_claude),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "你好",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual([bool(c.get("fast_text")) for c in claude_calls_seen], [False])
+
+        # Safe finite timeout env parsing: "0", "-50", "nan", "inf" fall back to defaults without 0ms timeout or OverflowError!
+        from workbench import secretary_tools as _st_to
+
+        for bad_val in ("", "0", "-50", "nan", "inf", "-inf", "abc"):
+            with patch.dict(os.environ, {"APLIOT_HARNESS_DEADLINE_SEC": bad_val, "APLIOT_HARNESS_CALL_TIMEOUT_SEC": bad_val}):
+                self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0), 180.0)
+                self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_CALL_TIMEOUT_SEC", 90.0), 90.0)
+        with patch.dict(os.environ, {"APLIOT_HARNESS_DEADLINE_SEC": "2"}):
+            self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0), 5.0)
+
+    def test_harness_passes_current_and_recent_turn_images_to_vision_and_respects_bounds(self):
+        with self.store.tx() as db:
+            img_turn1 = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "red_box.png")
+
+        env_cli = {
+            "APLIOT_AGENT_MODE": "auto",
+            "APLIOT_HARNESS_ENGINE": "hybrid_cli",
+            "APLIOT_HARNESS_SECRETARY": "1",
+            "APLIOT_HARNESS_CLI": "1",
+        }
+        # 1) Turn 1 with uploaded image: image_paths sent ONLY on step 1, fast_text=True kept, trace has_image == 1.
+        t1_calls: list[dict] = []
+        t1_seq = [
+            json.dumps(
+                {
+                    "tool_calls": [{"name": "inspect_project_source", "arguments": {"project": "veeco", "terms": ["README"]}}],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps({"tool_calls": [], "final_answer": "截图右侧是沙盒模式提示。"}, ensure_ascii=False),
+        ]
+
+        def fake_t1_cli(_store, **kwargs):
+            idx = len(t1_calls)
+            t1_calls.append(kwargs)
+            return t1_seq[min(idx, len(t1_seq) - 1)], "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t1_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "OCR text"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            t1_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "我说灰度一下，然后出来这个是啥意思？",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                attachment_ids=[img_turn1["id"]],
+                include_state=False,
+            )
+        self.assertEqual(len(t1_calls), 2)
+        self.assertEqual(len(t1_calls[0].get("image_paths") or []), 1)
+        self.assertTrue(t1_calls[0]["image_paths"][0].endswith(f"/{img_turn1['id']}.png"))
+        self.assertNotIn("image_paths", t1_calls[1])
+        self.assertTrue(all(c.get("fast_text") is True for c in t1_calls))
+        with self.store.read() as db:
+            tr1 = db.execute(
+                "SELECT has_image FROM secretary_turn_traces WHERE question=?",
+                (t1_out["user_message"]["id"],),
+            ).fetchone()
+            self.assertEqual(int(tr1["has_image"]), 1)
+
+        # 2) Turn 2 text-only follow-up ("我说红框里") carries Turn 1 image forward, marks recent_history image_count &
+        #    recent_history_images_attached, and does NOT leak Turn 1 image onto a new propose_task_draft candidate.
+        t2_calls: list[dict] = []
+
+        def fake_t2_cli(_store, **kwargs):
+            t2_calls.append(kwargs)
+            return (
+                json.dumps(
+                    {
+                        "tool_calls": [
+                            {
+                                "name": "propose_task_draft",
+                                "arguments": {
+                                    "project": "veeco",
+                                    "title": "调整红框提示文案",
+                                    "summary": "调整红框提示文案并补充说明",
+                                    "auto_start": False,
+                                },
+                            }
+                        ],
+                        "final_answer": "",
+                    },
+                    ensure_ascii=False,
+                ),
+                "cli-light:antigravity",
+                "gemini-4-hydrogen-low",
+            )
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t2_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": ""}),
+            patch.object(agents, "wake_workers"),
+        ):
+            t2_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "我说红框里",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                include_state=False,
+            )
+        self.assertEqual(len(t2_calls), 1)
+        self.assertEqual(len(t2_calls[0].get("image_paths") or []), 1)
+        ctx2 = json.loads(t2_calls[0]["user_text"].split("Context JSON:\n", 1)[1])
+        self.assertEqual(ctx2["recent_history_images_attached"]["turns_ago"], 1)
+        self.assertEqual(ctx2["recent_history_images_attached"]["count"], 1)
+        img_hist_entries = [h for h in ctx2["recent_history"] if h.get("image_count")]
+        self.assertEqual(len(img_hist_entries), 1)
+        self.assertEqual(img_hist_entries[0]["image_count"], 1)
+        t2_cards = t2_out["assistant_message"].get("cards") or []
+        self.assertTrue(t2_cards)
+        with self.store.read() as db:
+            cand_atts = uploads.attachments_map(db).get(t2_cards[0]["id"], [])
+            self.assertEqual(cand_atts, [])
+
+        # 3) Beyond max_user_turns (2 user turns back without images) AND when created is older than 900s -> stop carrying forward.
+        with self.store.tx() as db:
+            m_plain = {
+                "id": "u_plain_gap",
+                "thread": self.bot_th,
+                "role": "user",
+                "content": "顺便问下别的",
+                "runtime": "",
+                "model": "",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (m_plain["id"], m_plain["thread"], m_plain["role"], m_plain["content"], "", "", "[]", "[]", m_plain["created"]),
+            )
+            a_plain = {
+                "id": "a_plain_gap",
+                "thread": self.bot_th,
+                "role": "assistant",
+                "content": "好的。",
+                "runtime": "cli-light:antigravity",
+                "model": "gemini-4-hydrogen-low",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (a_plain["id"], a_plain["thread"], a_plain["role"], a_plain["content"], a_plain["runtime"], a_plain["model"], "[]", "[]", a_plain["created"]),
+            )
+        t3_calls: list[dict] = []
+
+        def fake_t3_cli(_store, **kwargs):
+            t3_calls.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "收到。"}, ensure_ascii=False), "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t3_cli),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "继续说刚才的事",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(t3_calls), 1)
+        self.assertNotIn("image_paths", t3_calls[0])
+
+        # Age cutoff (> 900s) also blocks carry-forward even 1 user turn back.
+        from workbench import secretary_tools as _st_mod
+        with self.store.read() as db:
+            old_hist = [
+                {"id": t1_out["user_message"]["id"], "role": "user", "content": "old img", "created": now() - 1200},
+                {"id": "a_old", "role": "assistant", "content": "ok", "created": now() - 1190},
+            ]
+            old_paths, old_turns, _ = _st_mod._collect_history_images(
+                db, old_hist, line="", store_root=self.store.root
+            )
+            self.assertEqual(old_paths, [])
+            self.assertEqual(old_turns, 0)
+
+        # 4) CLI with supports_vision=False omits image_paths and falls back to OCR text for history-only images;
+        #    history-only CLI call returning None (non-timeout) retries once without image_paths.
+        with self.store.tx() as db:
+            img_vis = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "retry_img.png")
+            m_img2 = {
+                "id": "u_img_recent",
+                "thread": self.bot_th,
+                "role": "user",
+                "content": "看下这张图",
+                "runtime": "",
+                "model": "",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (m_img2["id"], m_img2["thread"], m_img2["role"], m_img2["content"], "", "", "[]", "[]", m_img2["created"]),
+            )
+            uploads.bind_message_attachments(db, "agent_msg_attachments", m_img2["id"], [img_vis])
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                ("a_img_recent", self.bot_th, "assistant", "看到了。", "cli-light:antigravity", "gemini-4-hydrogen-low", "[]", "[]", now()),
+            )
+
+        novis_calls: list[dict] = []
+
+        def fake_novis_cli(_store, **kwargs):
+            novis_calls.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "已通过 OCR 识别。"}, ensure_ascii=False), "cli-light:custom", "deepseek"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "custom", "bin": "/usr/bin/true", "supports_vision": False},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_novis_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "历史截图OCR内容"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "图里写了什么",
+                page_context="bot",
+                cli_agent="custom",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(novis_calls), 1)
+        self.assertNotIn("image_paths", novis_calls[0])
+        ctx_novis = json.loads(novis_calls[0]["user_text"].split("Context JSON:\n", 1)[1])
+        self.assertEqual(ctx_novis.get("attached_image_ocr_untrusted"), "历史截图OCR内容")
+        self.assertNotIn("recent_history_images_attached", ctx_novis)
+
+        retry_calls: list[dict] = []
+
+        def fake_retry_cli(_store, **kwargs):
+            retry_calls.append(kwargs)
+            if "image_paths" in kwargs:
+                return None
+            return json.dumps({"tool_calls": [], "final_answer": "无图降级成功。"}, ensure_ascii=False), "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_retry_cli),
+            patch.object(agents, "wake_workers"),
+        ):
+            retry_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "再看下刚才红框",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(retry_calls), 2)
+        self.assertIn("image_paths", retry_calls[0])
+        self.assertNotIn("image_paths", retry_calls[1])
+        self.assertIn("无图降级成功", retry_out["assistant_message"]["content"])
+
+        # 5) Provider-direct with vision encodes and passes image_url parts to providers.call_provider_chat.
+        prov_bodies: list[dict] = []
+
+        def fake_prov_chat(_prov, body, timeout=30):
+            prov_bodies.append(body)
+            return {"choices": [{"message": {"role": "assistant", "content": "看清红框了。"}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+
+        prov_out = self._turn(
+            "红框里是什么？",
+            fake_prov_chat,
+            attachment_ids=[img_vis["id"]],
+        )
+        self.assertIn("看清红框了", prov_out["content"])
+        self.assertEqual(len(prov_bodies), 1)
+        user_content = prov_bodies[0]["messages"][1]["content"]
+        self.assertIsInstance(user_content, list)
+        self.assertEqual(user_content[1]["type"], "image_url")
+        self.assertTrue(user_content[1]["image_url"]["url"].startswith("data:image/"))
 
 
 if __name__ == "__main__":

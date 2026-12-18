@@ -372,7 +372,7 @@ def _sync_task_phases_for_confirm(
 ) -> None:
     if db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone():
         return
-    c = db.execute("SELECT title,body,target,agent,reviewer,line FROM candidates WHERE id=?", (tid,)).fetchone()
+    c = db.execute("SELECT title,body,criteria,target,agent,reviewer,line FROM candidates WHERE id=?", (tid,)).fetchone()
     from . import line_context, providers, smart_routing, uploads
     all_atts = uploads.resolved_attachments(db, tid)
     cur_atts, _ = _current_round_attachments_and_materials(db, tid, all_atts, include_materials=False)
@@ -428,6 +428,15 @@ def _sync_task_phases_for_confirm(
         return
 
     same_engine = bool(c and (c["reviewer"] in ("auto", c["agent"])))
+    if same_engine and c:
+        from . import composer_models as _cm_disp
+        t_rules = _cm_disp.task_rules(db, tid)
+        rev_rule = t_rules.get("review")
+        exec_rule = t_rules.get("execute")
+        eff_exec_ag = str((exec_rule or {}).get("agent") or c["agent"] or "auto").strip()
+        eff_rev_ag = str((rev_rule or {}).get("agent") or "").strip()
+        if eff_rev_ag and eff_rev_ag not in ("auto", eff_exec_ag):
+            same_engine = False
     distinct_role_rev = bool(
         routing.get("mode") == "role"
         and routing.get("reviewer")
@@ -441,7 +450,7 @@ def _sync_task_phases_for_confirm(
         rt_sug_tier = ""
         rt_sug_reason = ""
         rt_sug_domain = ""
-        if isinstance(rt_dec, dict) and (rt_dec.get("vision_used") or rt_dec.get("semantic_used")):
+        if dispatch_text is None and isinstance(rt_dec, dict) and (rt_dec.get("vision_used") or rt_dec.get("semantic_used")):
             rt_sug_tier = str(rt_dec.get("suggested_tier") or "").strip().upper()
             rt_sug_reason = str(rt_dec.get("flow_reason") or "").strip()
             rt_sug_domain = str(rt_dec.get("suggested_domain") or "").strip().lower()
@@ -459,6 +468,27 @@ def _sync_task_phases_for_confirm(
             suggested_domain=rt_sug_domain,
         )
         tier = disp["tier"]
+        if tier in ("L0", "L1") and c:
+            from . import harness as _hr_floor
+            if _hr_floor._requires_explicit_review(
+                {"title": c["title"], "body": text, "criteria": c["criteria"]},
+                feedback=False,
+                verified_read=(task_mode == "sandbox"),
+            ):
+                tier = "L2"
+                rec_hr = (
+                    ["研发与实现", "独立验收"]
+                    if flow == "build"
+                    else (["调研", "独立验收"] if flow == "research" else ["交付草稿", "验收"])
+                )
+                disp = {
+                    **disp,
+                    "tier": "L2",
+                    "label": "双步闭环",
+                    "short_label": "L2 双步",
+                    "phases": rec_hr,
+                    "cross_review": True,
+                }
         if flow == "build":
             if tier in ("L0", "L1") and same_engine and not has_target and not distinct_role_rev:
                 db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
@@ -483,12 +513,28 @@ def _sync_task_phases_for_confirm(
             smart_routing.save_task_dispatch(db, tid, disp_b)
             return
         if flow == "brief":
-            if tier == "L2" and (has_target or distinct_role_rev or not same_engine or _is_routing_agent(agent)):
+            if tier == "L3":
+                rec_br3 = list(disp["phases"]) if len(disp.get("phases") or ()) >= 3 else list(BRIEF_PLANNED_PHASES)
                 db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
-                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(disp["phases"], ensure_ascii=False)))
-                smart_routing.save_task_dispatch(db, tid, {**disp, "agent": agent})
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(rec_br3, ensure_ascii=False)))
+                smart_routing.save_task_dispatch(
+                    db,
+                    tid,
+                    {**disp, "tier": "L3", "label": "完整编排", "short_label": "L3 编排", "phases": rec_br3, "cross_review": True, "agent": agent},
+                )
                 return
-            if os.getenv("APLIOT_BRIEF_SELF_REVIEW", "0").strip().lower() not in ("1", "true", "on"):
+            if tier == "L2" or (tier in ("L0", "L1") and (has_target or distinct_role_rev or not same_engine)):
+                rec_br2 = list(disp["phases"]) if (tier == "L2" and len(disp.get("phases") or ()) == 2) else ["交付草稿", "验收"]
+                disp_br2 = (
+                    {**disp, "phases": rec_br2, "agent": agent}
+                    if tier == "L2"
+                    else {**disp, "tier": "L2", "label": "双步闭环", "short_label": "L2 双步", "phases": rec_br2, "cross_review": True, "agent": agent}
+                )
+                db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(rec_br2, ensure_ascii=False)))
+                smart_routing.save_task_dispatch(db, tid, disp_br2)
+                return
+            if tier in ("L0", "L1") and os.getenv("APLIOT_BRIEF_SELF_REVIEW", "0").strip().lower() not in ("1", "true", "on"):
                 if not has_target and same_engine and not distinct_role_rev:
                     db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
                     db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
@@ -512,6 +558,14 @@ def _sync_task_phases_for_confirm(
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(rec_r, ensure_ascii=False)))
                 smart_routing.save_task_dispatch(db, tid, disp_r)
                 return
+            db.execute("DELETE FROM meta WHERE key IN (?,?)", ("task_phases:" + tid, "task_stage_specs:" + tid))
+            eff_r3 = list(FLOWS["research"])
+            smart_routing.save_task_dispatch(
+                db,
+                tid,
+                {**disp, "tier": "L3", "label": "完整编排", "short_label": "L3 编排", "phases": eff_r3, "cross_review": True, "agent": agent},
+            )
+            return
 
     db.execute("DELETE FROM meta WHERE key IN (?,?)", ("task_phases:" + tid, "task_stage_specs:" + tid))
     eff_phases = list(FLOWS.get(flow, FLOWS["brief"]))
@@ -1779,8 +1833,8 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
             db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
             db.execute(
-                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?)",
-                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}", f"bot:task_owner:{clean_id}", _manual_title_key("task", clean_id)),
+                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}", f"auto_flow_inferred:{clean_id}", f"task_line_routing:{clean_id}", f"bot:task_owner:{clean_id}", _manual_title_key("task", clean_id)),
             )
             db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
             from . import work_tracks
@@ -1842,6 +1896,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
         f"ack:done:{clean_id}",
         f"verify:source:{clean_id}",
         f"auto_flow_inferred:{clean_id}",
+        f"task_line_routing:{clean_id}",
         f"archive:task:{clean_id}",
         f"archive:candidate:{clean_id}",
         f"pin:task:{clean_id}",
@@ -2921,6 +2976,16 @@ def continue_task(db, tid, data):
         "DELETE FROM meta WHERE key IN (?,?,?,?,?,?,?,?)",
         ("ack:task:" + tid, "ack:done:" + tid, "verify:source:" + tid, "archive:task:" + tid, "takeover:" + tid, "followup_hint:" + tid, "task_question:" + tid, "task_steer:" + tid),
     )
+    rt_prev_ct = db.execute("SELECT value FROM meta WHERE key=?", ("task_line_routing:" + tid,)).fetchone()
+    if rt_prev_ct and rt_prev_ct["value"]:
+        try:
+            rt_obj_ct = json.loads(rt_prev_ct["value"])
+            if isinstance(rt_obj_ct, dict) and rt_obj_ct.get("suggested_tier"):
+                rt_obj_ct["suggested_tier"] = ""
+                rt_obj_ct["flow_reason"] = ""
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("task_line_routing:" + tid, pack(rt_obj_ct)))
+        except Exception:
+            pass
     try:
         from . import secretary_prep as _sp_ct
         if _sp_ct.has_explicit_verify_request(prompt):

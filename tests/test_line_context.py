@@ -435,6 +435,81 @@ class LineContextTests(unittest.TestCase):
             self.assertTrue(del_res["ok"])
             self.assertIsNone(db.execute("SELECT id FROM lines WHERE id=?", (imp_id,)).fetchone())
 
+    def test_discover_external_projects_antigravity_recency_and_limit(self):
+        import sqlite3
+        from workbench import line_context
+
+        fake_home_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(fake_home_tmp.cleanup)
+        fake_home = Path(fake_home_tmp.name) / "fake_home"
+        fake_home.mkdir()
+
+        agy_newest = fake_home / "code" / "agy-newest"
+        agy_bad_ts = fake_home / "code" / "agy-bad-ts"
+        codex_older = fake_home / "code" / "codex-older"
+        multi_nots = fake_home / "code" / "multi-nots"
+        imported_proj = fake_home / "code" / "already-imported"
+        cfg_projects = [fake_home / "code" / f"codex-cfg-{i:02d}" for i in range(35)]
+        for p in [agy_newest, agy_bad_ts, codex_older, multi_nots, imported_proj, *cfg_projects]:
+            p.mkdir(parents=True)
+
+        agy_dir = fake_home / ".gemini" / "antigravity"
+        agy_dir.mkdir(parents=True)
+        con = sqlite3.connect(agy_dir / "conversation_summaries.db")
+        con.execute("CREATE TABLE conversation_summaries(conversation_id text, workspace_uris text, last_modified_time text)")
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES(?,?,?)",
+            ("c_new", json.dumps([f"file://{agy_newest}"]), "2026-12-18 06:48:45.60244+00:00"),
+        )
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES(?,?,?)",
+            ("c_bad", json.dumps([f"file://{agy_bad_ts}"]), "not-a-timestamp"),
+        )
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES(?,?,?)",
+            ("c_imp", json.dumps([f"file://{imported_proj}"]), "2026-12-19 00:00:00+00:00"),
+        )
+        con.commit()
+        con.close()
+
+        (fake_home / ".codex").mkdir()
+        (fake_home / ".codex" / ".codex-global-state.json").write_text(
+            json.dumps({
+                "local-projects": {
+                    "id_old": {"name": "codex-older", "rootPaths": [str(codex_older)], "updatedAt": 1760000000000},
+                },
+            }),
+            encoding="utf-8",
+        )
+        toml_lines = ["[projects]"]
+        for p in [multi_nots, *cfg_projects]:
+            toml_lines.append(f'"{p}" = {{ trust_level = "trusted" }}')
+        (fake_home / ".codex" / "config.toml").write_text("\n".join(toml_lines) + "\n", encoding="utf-8")
+
+        (fake_home / ".claude.json").write_text(
+            json.dumps({"projects": {str(multi_nots): {}, str(imported_proj): {}}}),
+            encoding="utf-8",
+        )
+
+        with self.store.tx() as db:
+            db.execute("INSERT INTO lines(id, name) VALUES('imp_line', 'ImportedProj')")
+            db.execute(
+                "INSERT INTO line_contexts(line, root_path, git_mode, instructions, auto_docs, updated) "
+                "VALUES('imp_line', ?, 'direct', '', 1, 1)",
+                (str(imported_proj.resolve()),),
+            )
+            found = line_context.discover_external_projects(db, store_root=self.store.root, home_dir=fake_home)
+
+        self.assertGreater(len(found), 30)
+        paths = [it["root_path"] for it in found]
+        self.assertEqual(paths[0], str(agy_newest.resolve()))
+        self.assertLess(paths.index(str(codex_older.resolve())), paths.index(str(multi_nots.resolve())))
+        self.assertLess(paths.index(str(multi_nots.resolve())), paths.index(str(cfg_projects[0].resolve())))
+        self.assertIn(str(agy_bad_ts.resolve()), paths)
+        self.assertLess(paths.index(str(codex_older.resolve())), paths.index(str(agy_bad_ts.resolve())))
+        self.assertEqual(paths[-1], str(imported_proj.resolve()))
+        self.assertTrue(found[-1]["already_imported"])
+
     def test_delete_item_and_force_delete_line_with_active_and_fk_rows(self):
         from workbench import store, agent_core
         with self.store.tx() as db:

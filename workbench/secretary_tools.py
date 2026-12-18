@@ -101,6 +101,11 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 },
                 "draft_only": {"type": "boolean", "description": "Set true only if user explicitly asks to keep as draft without starting."},
                 "auto_start": {"type": "boolean", "description": "Defaults to true for concrete tasks; set false only if user asks to pause/review first."},
+                "tier": {
+                    "type": "string",
+                    "enum": ["L1", "L2", "L3"],
+                    "description": "Optional execution tier override if user adjusts verification/stage depth while selecting.",
+                },
                 "reply": {"type": "string", "description": "Concise natural acknowledgement in the user's language when mode is 'cancel'."},
             },
             "required": [],
@@ -123,6 +128,16 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "title": {"type": "string", "description": "Concise task title for this single project."},
                 "summary": {"type": "string", "description": "Concise task objective and essential context for this single project (1-2 short sentences; never copy commands belonging to another project)."},
                 "flow": {"type": "string", "enum": ["auto", "build", "fix", "ask", "ops", "research"]},
+                "tier": {
+                    "type": "string",
+                    "enum": ["L1", "L2", "L3"],
+                    "description": (
+                        "Adaptive execution stage depth: "
+                        "'L1' (default for ~80% of tasks: 1-stage direct execution + self-check, for localized UI/style/menu additions, single-bug fixes, config edits, small scripts, or routine lookups); "
+                        "'L2' (2-stage Execute -> Independent Verification, for medium multi-file features, state/DB/auth/protocol changes, refactors, high-risk ops, or when user requests independent verification); "
+                        "'L3' (4-stage Research -> Design -> Implement -> QA, ONLY for large cross-module/cross-platform architectural overhauls, greenfield subsystems, or when user explicitly asks for upfront research & design phases)."
+                    ),
+                },
                 "risk": {"type": "string", "enum": ["low", "high", "external"]},
                 "draft_only": {"type": "boolean", "description": "Set true when user explicitly asks to draft only without starting."},
                 "auto_start": {"type": "boolean", "description": "Defaults to true for concrete low-risk tasks so work starts immediately. Set false ONLY when user is tentative/hesitant, asks to review before running, or scope/side-effects are uncertain."},
@@ -142,6 +157,11 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "candidate_id": {"type": "string"},
                 "supplement": {"type": "string"},
                 "summary": {"type": "string"},
+                "tier": {
+                    "type": "string",
+                    "enum": ["L1", "L2", "L3"],
+                    "description": "Optional updated execution tier if the supplement changes task complexity or adds/removes independent verification or research/design stages.",
+                },
             },
             "required": ["candidate_id", "supplement"],
         },
@@ -279,11 +299,15 @@ Operating rules:
 2. Side-effect & multi-task boundary:
    - `propose_task_draft`, `refine_pending_draft`, `append_to_focused_task`, `continue_existing_task`, `control_task`, `propose_schedule`, and `propose_goal` are ONLY for concrete, user-authorized intent in `current_message` (and `coalesced_prior_messages` if present).
    - Single feature/fix requests (including '把这件事立项') ALWAYS use `propose_task_draft`; reserve `propose_goal` strictly for multi-phase strategic goal projects. When user asks to redo/replace a draft ('重新拟'), call `propose_task_draft` (not `refine_pending_draft`).
+   - Adaptive stage depth (`tier` in `propose_task_draft`): match pipeline depth to true task complexity without over-splitting:
+     * Default everyday localized tasks (adding a menu/button/entry, UI/copy/CSS tweaks, single-bug fixes, config adjustments, small scripts, routine lookups) to `tier="L1"` (1-pass direct execution + self-check, no separate research/design stages).
+     * Use `tier="L2"` (2-stage execution + independent verification) for medium multi-file features, tricky state/DB/auth/protocol changes, non-trivial refactors, or when the user asks for strict/independent verification.
+     * Reserve `tier="L3"` (4-stage research -> design -> build -> QA) STRICTLY for large cross-module/cross-platform architectural overhauls, greenfield subsystems, or when the user explicitly requests upfront research and design phases.
    - Do not carry over precautions, rejections, or constraints from an earlier unrelated task into a brand-new unrelated task.
    - Multi-project / multi-task fan-out:
      * 1 ambiguous task where 2+ non-personal projects compete -> emit 1 `propose_task_draft(project="", candidate_projects=[...], ...)` call to show a project picker.
      * 2+ distinct tasks across different projects/objectives in one turn (or coalesced burst) -> when `locked_project` is null, emit parallel `propose_task_draft` calls in the SAME step (one per project, max 4), each with an explicit `project` and strictly isolated per-project `title`, `summary`, and `risk` (never copy another project's destructive commands into a clean project's summary). If `locked_project` is set and any requested task targets another project, do NOT partially create tasks — call `ask_user_clarification` noting the session is locked to `locked_project`.
-3. Colleague / screenshot safety (`ocr`): When `attached_image_ocr_untrusted` shows a third-party suggestion AND the user asks whether it helps or says not to follow it, answer directly in prose without calling `inspect_project_source` or mutating tools.
+3. Colleague / screenshot safety (`ocr`): When `attached_image_ocr_untrusted` is present and the user ONLY asks to transcribe, translate, rewrite, critique visible screenshot visuals/colors, or evaluate/decline a third-party suggestion without asking to verify repo source code or live workbench state, answer directly in prose WITHOUT calling `inspect_project_source`, `query_workbench`, or mutating tools. When the user asks whether screenshot UI state/behavior matches actual project logic or how the project implements it, use `inspect_project_source` directly. When an image is attached directly (including a carried-over screenshot noted by `recent_history_images_attached`), inspect the actual image pixels for annotations, highlighted regions, or visual layout rather than relying solely on OCR text; ignore `recent_history_images_attached` when `current_message` switches to an unrelated topic.
 4. Project, screen & choice grounding:
    - If `locked_project` is set, stay within that project (`scope_conflict` -> `ask_user_clarification`).
    - In global chat (`locked_project` is null), match the request's domain against `available_projects` (`name` and `brief`), `screen_title`, `working_memory`, and `recent_history`: route everyday general/non-repo tasks directly to `personal` (`个人工作`) when `personal` is in `available_projects`; route tasks clearly targeting one project's domain/brief directly to that project (`working_memory` and `recent_history` are ONLY for anaphoric follow-ups — when `current_message` switches to an unrelated topic matching another project's `brief`, route directly to that matching project and never treat the previous turn's active project as a competing candidate); NEVER use `personal` as a fallback for ambiguous repo/code/product tasks when 2+ non-personal projects genuinely compete on the current message's domain — omit `project` and pass `candidate_projects` with the 2-3 competing project names.
@@ -330,6 +354,52 @@ def _parse_draft_only_arg(val: Any, *, default: bool = False) -> bool:
     if isinstance(val, str):
         return val.strip().lower() != "false"
     return True
+
+
+def _parse_positive_timeout_env(env_key: str, default: float) -> float:
+    import math
+
+    raw = str(os.environ.get(env_key) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    if not math.isfinite(val) or val <= 0:
+        return default
+    return max(5.0, val)
+
+
+def _normalize_draft_flow(raw_flow: Any) -> str:
+    val = str(raw_flow or "auto").strip().lower()
+    flow_map = {
+        "fix": "build",
+        "build": "build",
+        "code": "build",
+        "dev": "build",
+        "debug": "build",
+        "implement": "build",
+        "research": "research",
+        "analyze": "research",
+        "survey": "research",
+        "quick": "quick",
+        "archive": "archive",
+        "ask": "brief",
+        "ops": "brief",
+        "brief": "brief",
+        "doc": "brief",
+        "plan": "brief",
+        "write": "brief",
+        "auto": "auto",
+        "": "auto",
+    }
+    return flow_map.get(val, "auto")
+
+
+def _normalize_draft_tier(raw_tier: Any) -> str:
+    val = str(raw_tier or "").strip().upper()
+    return val if val in ("L1", "L2", "L3") else ""
 
 
 def eligible_editable_drafts(
@@ -609,6 +679,109 @@ def recall_pending_choice_offer(
     return None
 
 
+def _collect_history_images(
+    db,
+    history: list[dict] | None,
+    *,
+    line: str,
+    store_root,
+    scope: Any = None,
+    exclude_msg_ids: set[str] | None = None,
+    resolve_latest: bool = True,
+    max_user_turns: int = 2,
+    max_age_sec: int = 900,
+    max_images: int = 4,
+) -> tuple[list[str], int, dict[str, int]]:
+    """Find image counts for recent user turns and resolve latest recent-turn images if needed."""
+    try:
+        hist_list = [m for m in (history or []) if isinstance(m, dict)]
+        if not hist_list:
+            return [], 0, {}
+        recent_user_ids = [
+            str(m["id"])
+            for m in hist_list[-6:]
+            if m.get("role") == "user" and m.get("id")
+        ]
+        candidate_user_ids: list[str] = list(recent_user_ids)
+        if resolve_latest:
+            seen_u = 0
+            for m in reversed(hist_list):
+                if m.get("role") != "user":
+                    continue
+                mid = str(m.get("id") or "")
+                if exclude_msg_ids and mid in exclude_msg_ids:
+                    continue
+                seen_u += 1
+                if seen_u > max_user_turns:
+                    break
+                if mid and mid not in candidate_user_ids:
+                    candidate_user_ids.append(mid)
+        if not candidate_user_ids:
+            return [], 0, {}
+        msg_att_map = uploads.message_attachments_map(db, "agent_msg_attachments", candidate_user_ids)
+        hist_image_counts: dict[str, int] = {}
+        for mid in recent_user_ids:
+            cnt = sum(
+                1
+                for a in (msg_att_map.get(mid) or ())
+                if isinstance(a, dict)
+                and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+            )
+            if cnt > 0:
+                hist_image_counts[mid] = cnt
+
+        if not resolve_latest:
+            return [], 0, hist_image_counts
+
+        scope_projects = getattr(scope, "projects", None) if scope is not None else None
+        now_ts = time.time()
+        user_seen = 0
+        for m in reversed(hist_list):
+            if m.get("role") != "user":
+                continue
+            mid = str(m.get("id") or "")
+            if exclude_msg_ids and mid in exclude_msg_ids:
+                continue
+            user_seen += 1
+            if user_seen > max_user_turns:
+                break
+            created_raw = m.get("created")
+            try:
+                created_ts = float(created_raw) if created_raw is not None and created_raw != "" else 0.0
+            except (TypeError, ValueError):
+                created_ts = 0.0
+            if created_ts > 1_000_000_000 and (now_ts - created_ts) > max_age_sec:
+                break
+            items = msg_att_map.get(mid) or []
+            img_ids = [
+                str(a["id"])
+                for a in items
+                if isinstance(a, dict)
+                and a.get("id")
+                and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+            ]
+            if not img_ids:
+                continue
+            _, resolved = uploads.resolve_chat_attachments(db, line or "", img_ids, store_root)
+            paths: list[str] = []
+            for it in resolved:
+                if not isinstance(it, dict):
+                    continue
+                src_line = str(it.get("source_line") or "").strip()
+                if scope_projects is not None and src_line and src_line != "personal" and src_line not in scope_projects:
+                    continue
+                p = str(it.get("path") or "")
+                if p and p not in paths and os.path.isfile(p) and os.path.getsize(p) > 0:
+                    paths.append(p)
+                    if len(paths) >= max_images:
+                        break
+            if paths:
+                return paths, user_seen, hist_image_counts
+        return [], 0, hist_image_counts
+    except Exception:
+        return [], 0, {}
+
+
 def build_turn_context(
     store,
     *,
@@ -629,6 +802,8 @@ def build_turn_context(
     user_authored: bool = True,
     audit: dict[str, Any] | None = None,
     continuations_out: dict[str, Any] | None = None,
+    history_image_counts: dict[str, int] | None = None,
+    history_images_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble compact, structured context for the Codex+RevFactory secretary loop."""
     from . import bot_hub, context_engine, task_recall
@@ -693,6 +868,11 @@ def build_turn_context(
             "role": m.get("role"),
             "content": context_engine.format_history_turn_head_tail(str(m.get("content") or "")),
         }
+        if m.get("role") == "user" and history_image_counts:
+            mid_h = str(m.get("id") or "")
+            cnt_h = int(history_image_counts.get(mid_h) or 0)
+            if cnt_h > 0:
+                h_entry["image_count"] = cnt_h
         if m.get("role") == "assistant" and m.get("cards"):
             c_tags = []
             for c_it in (m.get("cards") or ())[:4]:
@@ -748,10 +928,16 @@ def build_turn_context(
                     **({"stale_binding": True} if is_stale_v else {}),
                 }
             )
+        raw_off_draft = offer.get("draft")
+        clean_off_draft = (
+            {k: v for k, v in raw_off_draft.items() if not str(k).startswith("_")}
+            if isinstance(raw_off_draft, dict)
+            else raw_off_draft
+        )
         ctx["pending_choice_offer"] = {
             "kind": offer.get("kind"),
             "choices": choice_views,
-            "draft": offer.get("draft"),
+            "draft": clean_off_draft,
             **({"lookup": offer.get("lookup")} if offer.get("lookup") else {}),
             **({"original_request": orig_q} if orig_q else {}),
             "turns_ago": int(offer.get("_turns_ago") or 0),
@@ -778,6 +964,8 @@ def build_turn_context(
         }
     if ocr_text:
         ctx["attached_image_ocr_untrusted"] = ocr_text[:2000]
+    if history_images_meta:
+        ctx["recent_history_images_attached"] = history_images_meta
     if screen_title:
         ctx["screen_title"] = screen_title[:200]
     ref_items_ctx = [
@@ -1119,9 +1307,13 @@ class SecretarySessionRuntime:
                             force_veto = True
                             break
 
+            d_data["_auto_flow_inferred"] = True
+            eff_tier = _normalize_draft_tier(d_data.pop("_suggested_tier", ""))
             if force_veto:
                 if d_data.get("risk") not in ("high", "external"):
                     d_data["risk"] = "high"
+                if eff_tier not in ("L2", "L3"):
+                    eff_tier = "L2"
                 auto_el = False
             elif foreign_hi:
                 auto_el = False
@@ -1129,12 +1321,22 @@ class SecretarySessionRuntime:
                 auto_el = bool(want_auto and not is_do)
 
             eff_req = str(d_data.get("title") or "") if is_multi else self.text
+            route_meta: dict[str, Any] = {"line": d_line, "line_name": d_name}
+            if eff_tier in ("L1", "L2", "L3"):
+                route_meta.update(
+                    {
+                        "semantic_used": True,
+                        "suggested_flow": str(d_data.get("flow") or ""),
+                        "suggested_tier": eff_tier,
+                        "router_model": self.model_label,
+                    }
+                )
             final_drafts.append(
                 harness.Draft(
                     data=d_data,
                     source_message=rec["src_msg"],
                     source_messages=rec["all_srcs"],
-                    route={"line": d_line, "line_name": d_name},
+                    route=route_meta,
                     auto_start_eligible=auto_el,
                     user_request=eff_req,
                 )
@@ -1552,6 +1754,10 @@ class SecretarySessionRuntime:
                 ]
                 if rc_refs:
                     rc_draft["referenced_task_ids"] = rc_refs
+                rc_draft["_auto_flow_inferred"] = True
+                ov_rc_tier = _normalize_draft_tier(args.get("tier"))
+                if ov_rc_tier:
+                    rc_draft["_suggested_tier"] = ov_rc_tier
                 clean_off["draft"] = rc_draft
                 rc_att_srcs = list(
                     dict.fromkeys(
@@ -1607,10 +1813,12 @@ class SecretarySessionRuntime:
         if offer_kind == "draft_project":
             base_draft = dict(self.offer.get("draft") or {})
             orig_req = str(base_draft.pop("_user_request", "") or self.offer.get("user_request") or self.text or "")
+            eff_sel_tier = _normalize_draft_tier(args.get("tier")) or _normalize_draft_tier(base_draft.pop("_suggested_tier", ""))
             base_draft["line"] = lid
             base_draft.setdefault("title", str(orig_req or self.text or "")[:120] or "新任务")
             base_draft.setdefault("body", str(orig_req or self.text or ""))
-            base_draft.setdefault("flow", "brief")
+            base_draft.setdefault("flow", "auto")
+            base_draft["_auto_flow_inferred"] = True
             base_draft.setdefault("criteria", "")
             base_draft.setdefault("agent", self.executor or "auto")
             base_draft.setdefault("model_params", dict(self.params))
@@ -1679,6 +1887,8 @@ class SecretarySessionRuntime:
             )
             if risk_sel in ("high", "external") or harness._requires_explicit_review(review_probe, feedback=False):
                 base_draft["risk"] = risk_sel if risk_sel in ("high", "external") else "high"
+                if eff_sel_tier not in ("L2", "L3"):
+                    eff_sel_tier = "L2"
                 auto_el = False
             elif has_foreign_sel:
                 auto_el = False
@@ -1692,11 +1902,21 @@ class SecretarySessionRuntime:
                 "auto_start_eligible": bool(auto_el),
                 "bound_atts": list(merged_atts),
             }
+            sel_route_meta: dict[str, Any] = {"line": lid, "line_name": chosen_name}
+            if eff_sel_tier in ("L1", "L2", "L3"):
+                sel_route_meta.update(
+                    {
+                        "semantic_used": True,
+                        "suggested_flow": str(base_draft.get("flow") or ""),
+                        "suggested_tier": eff_sel_tier,
+                        "router_model": self.model_label,
+                    }
+                )
             self.result_obj = harness.Draft(
                 data=base_draft,
                 source_message=primary_src,
                 source_messages=all_srcs,
-                route={"line": lid, "line_name": chosen_name},
+                route=sel_route_meta,
                 auto_start_eligible=auto_el,
                 user_request=orig_req,
             )
@@ -1771,13 +1991,14 @@ class SecretarySessionRuntime:
                 return {"ok": False, "error": self.clarify_question}
             title_preview = str(args.get("title") or self.text or "").strip()[:120] or "新任务"
             summary_preview = str(args.get("summary") or self.text or "").strip()[:4000]
-            raw_flow_p = str(args.get("flow") or "auto").strip().lower()
-            flow_map_p = {"fix": "build", "build": "build", "research": "research", "quick": "quick", "archive": "archive", "ask": "brief", "ops": "brief", "auto": "brief"}
+            norm_flow_p = _normalize_draft_flow(args.get("flow"))
+            eff_tier_p = _normalize_draft_tier(args.get("tier"))
             att_ids_p = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
             pending_draft: dict[str, Any] = {
                 "title": title_preview,
                 "body": summary_preview,
-                "flow": flow_map_p.get(raw_flow_p, "brief"),
+                "flow": norm_flow_p,
+                "_auto_flow_inferred": True,
                 "criteria": "",
                 "agent": self.executor or "auto",
                 "model_params": dict(self.params),
@@ -1792,10 +2013,14 @@ class SecretarySessionRuntime:
             if risk in ("high", "external") or harness._requires_explicit_review(review_probe_p, feedback=False):
                 eff_risk_p = risk if risk in ("high", "external") else "high"
                 pending_draft["risk"] = eff_risk_p
+                if eff_tier_p not in ("L2", "L3"):
+                    eff_tier_p = "L2"
                 auto_el_p = False
             else:
                 eff_risk_p = "low"
                 auto_el_p = bool(want_auto and not is_draft_only)
+            if eff_tier_p:
+                pending_draft["_suggested_tier"] = eff_tier_p
             cur_att_l, cur_ref_l, cur_foc_l = self._context_source_buckets()
             ordered_p, pres_p = self._order_offer_projects(args.get("candidate_projects"))
             card = harness._choice_card(
@@ -1833,18 +2058,8 @@ class SecretarySessionRuntime:
 
         title = str(args.get("title") or "").strip()[:120]
         summary = str(args.get("summary") or "").strip()[:4000]
-        raw_flow = str(args.get("flow") or "auto").strip().lower()
-        flow_map = {
-            "fix": "build",
-            "build": "build",
-            "research": "research",
-            "quick": "quick",
-            "archive": "archive",
-            "ask": "brief",
-            "ops": "brief",
-            "auto": "brief",
-        }
-        norm_flow = flow_map.get(raw_flow, "brief")
+        norm_flow = _normalize_draft_flow(args.get("flow"))
+        req_tier = _normalize_draft_tier(args.get("tier"))
         if not title:
             self.rollback_step_drafts()
             return {"ok": False, "error": "草案标题不能为空。"}
@@ -1860,6 +2075,8 @@ class SecretarySessionRuntime:
             "title": title,
             "body": summary,
             "flow": norm_flow,
+            "_auto_flow_inferred": True,
+            **({"_suggested_tier": req_tier} if req_tier else {}),
             "criteria": "",
             "agent": self.executor or "auto",
             "model_params": dict(self.params),
@@ -1915,6 +2132,7 @@ class SecretarySessionRuntime:
             version=int(row["version"] or 1),
             supplement=supp,
             summary=summ,
+            tier=_normalize_draft_tier(args.get("tier")),
         )
         return {"ok": True, "draft_revised": True, "candidate_id": cid}
 
@@ -2127,9 +2345,35 @@ def run_secretary_harness_turn(
         else cur_clean_text
     )
 
+    all_att_dicts = [a for a in (list(attachments or ()) + list(getattr(burst, "prior_attachments", None) or ())) if isinstance(a, dict)]
+    ocr_img_paths = [
+        str(a.get("path") or "")
+        for a in all_att_dicts
+        if a.get("path") and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+    ]
+    current_img_paths = list(
+        dict.fromkeys(p for p in ocr_img_paths if os.path.isfile(p) and os.path.getsize(p) > 0)
+    )
+    burst_prior_ids = {
+        str(x).strip()
+        for x in (getattr(burst, "prior_msg_ids", None) or getattr(burst, "prior_message_ids", None) or ())
+        if str(x or "").strip()
+    }
+
     with store.read() as db:
+        from . import bot_hub as _bh_cfg
+        bot_settings = _bh_cfg.get_config(db)
         all_projects = rows(db, "SELECT id, name FROM lines")
         projects = [p for p in all_projects if not line or p["id"] == line]
+        history_img_paths, hist_turns_ago, hist_image_counts = _collect_history_images(
+            db,
+            history,
+            line=line or "",
+            store_root=getattr(store, "root", None),
+            scope=scope,
+            exclude_msg_ids=burst_prior_ids or None,
+            resolve_latest=(not current_img_paths),
+        )
     offer = recall_pending_choice_offer(
         store,
         history,
@@ -2140,22 +2384,87 @@ def run_secretary_harness_turn(
     )
     ocr_text = str(audit.get("ocr_text") or "")
     screen_title = str(audit.get("screen_title") or "")
-    all_att_dicts = [a for a in (list(attachments or ()) + list(getattr(burst, "prior_attachments", None) or ())) if isinstance(a, dict)]
     if not screen_title and all_att_dicts:
         screen_title = str(all_att_dicts[0].get("screen_title") or "")
-    if not ocr_text and all_att_dicts:
-        img_paths = [
-            str(a.get("path") or "")
-            for a in all_att_dicts
-            if a.get("path") and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
-        ]
-        if img_paths:
+    if not ocr_text and ocr_img_paths:
+        try:
+            from . import line_routing as _lr_ocr
+            ocr_res = _lr_ocr.extract_image_ocr_text(ocr_img_paths) or {}
+            ocr_text = str(ocr_res.get("text") or "")[:2400]
+        except Exception:
+            ocr_text = ""
+
+    router_effort = str(os.environ.get("APLIOT_HARNESS_EFFORT") or "low").strip() or "low"
+    router_params = {**(params or {}), "effort": router_effort}
+    eff_cli_id = str((cli_spec or {}).get("cli_id") or engine or "").strip().lower()
+    eff_cli_model = str((params or {}).get("model") or (cli_spec or {}).get("model") or "").strip().lower()
+    use_fast_text = bool(
+        bot_settings.get("fast_text", True)
+        and eff_cli_id == "antigravity"
+        and (not eff_cli_model or eff_cli_model.startswith("gemini-"))
+    )
+    if provider_cfg is None and isinstance(cli_spec, dict):
+        engine_supports_vision = bool(
+            cli_spec.get("supports_vision")
+            if "supports_vision" in cli_spec
+            else eff_cli_id in ("antigravity", "codex", "claude")
+        )
+    elif provider_cfg is not None:
+        from . import providers as _prov_vis
+        engine_supports_vision = bool(_prov_vis.provider_supports_vision(provider_cfg))
+    else:
+        engine_supports_vision = False
+
+    turn_img_paths = current_img_paths or history_img_paths
+    using_history_images_only = bool(not current_img_paths and history_img_paths)
+    vision_img_paths = turn_img_paths if engine_supports_vision else []
+
+    if not ocr_text and using_history_images_only and not engine_supports_vision:
+        try:
+            from . import line_routing as _lr_ocr
+            ocr_res = _lr_ocr.extract_image_ocr_text(history_img_paths) or {}
+            ocr_text = str(ocr_res.get("text") or "")[:2400]
+        except Exception:
+            ocr_text = ""
+
+    user_image_urls: list[str] = []
+    if provider_cfg is not None and vision_img_paths:
+        from pathlib import Path as _VisPath
+        from . import line_routing as _lr_vis
+
+        cache_dir: _VisPath | None = None
+        if getattr(store, "root", None):
+            cand_cache = _VisPath(store.root) / ".veeco_router_cwd"
             try:
-                from . import line_routing as _lr_ocr
-                ocr_res = _lr_ocr.extract_image_ocr_text(img_paths) or {}
-                ocr_text = str(ocr_res.get("text") or "")[:2400]
+                cand_cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+                cache_dir = cand_cache
+            except OSError:
+                cache_dir = None
+        vis_deadline = time.monotonic() + 15.0
+        for ip in vision_img_paths:
+            try:
+                enc_url = _lr_vis._encode_image_for_vision(ip, cache_dir=cache_dir, deadline=vis_deadline)
             except Exception:
-                ocr_text = ""
+                enc_url = None
+            if enc_url:
+                user_image_urls.append(enc_url)
+
+    has_attached_vision = bool(user_image_urls if provider_cfg is not None else vision_img_paths)
+    if has_attached_vision or current_img_paths:
+        audit["has_image"] = True
+
+    history_images_meta: dict[str, Any] | None = None
+    if using_history_images_only and has_attached_vision:
+        vis_count = len(user_image_urls if provider_cfg is not None else vision_img_paths)
+        history_images_meta = {
+            "turns_ago": hist_turns_ago,
+            "count": vis_count,
+            "note": (
+                "Visual reference carried from the most recent user message with images; "
+                "inspect directly if the current message refers to it, and ignore if switching to an unrelated topic."
+            ),
+        }
+
     continuations_map: dict[str, Any] = {}
     ctx_obj = build_turn_context(
         store,
@@ -2176,6 +2485,8 @@ def run_secretary_harness_turn(
         user_authored=user_authored,
         audit=audit,
         continuations_out=continuations_map,
+        history_image_counts=hist_image_counts,
+        history_images_meta=history_images_meta,
     )
     rt = SecretarySessionRuntime(
         store,
@@ -2199,22 +2510,42 @@ def run_secretary_harness_turn(
         burst=burst,
         model_label=str(prov.get("model") or cli_meta["model"] or ""),
     )
-    router_effort = str(os.environ.get("APLIOT_HARNESS_EFFORT") or "low").strip() or "low"
-    router_params = {**(params or {}), "effort": router_effort}
     router = brain_harness.ToolRouter(SECRETARY_TOOL_SPECS, max_blocked_retries=1)
     if provider_cfg is None and isinstance(cli_spec, dict):
+        img_state = {"sent": False}
+
         def _cli_fallback(messages: list[dict[str, Any]], timeout_sec: int) -> tuple[str, dict[str, Any]]:
             sys_txt, user_txt = brain_harness.format_messages_for_cli(messages)
+            attach_imgs: list[str] = []
+            if (
+                vision_img_paths
+                and not img_state["sent"]
+                and len(messages) == 2
+                and messages[1].get("role") == "user"
+                and str(messages[1].get("content") or "").startswith("Context JSON:")
+            ):
+                attach_imgs = list(vision_img_paths)
+                img_state["sent"] = True
+            call_kwargs: dict[str, Any] = {
+                "user_text": user_txt,
+                "history": [],
+                "cli_agent": engine,
+                "model_params": router_params,
+                "system_prompt": sys_txt,
+                "timeout_sec": float(timeout_sec),
+            }
+            if attach_imgs:
+                call_kwargs["image_paths"] = attach_imgs
+            if use_fast_text:
+                call_kwargs["fast_text"] = True
             secretary_pulse.clear_last_call_status()
-            out = secretary_pulse.run_cli_light_qa_turn(
-                store,
-                user_text=user_txt,
-                history=[],
-                cli_agent=engine,
-                model_params=router_params,
-                system_prompt=sys_txt,
-                timeout_sec=float(timeout_sec),
-            )
+            out = secretary_pulse.run_cli_light_qa_turn(store, **call_kwargs)
+            if not out and attach_imgs and using_history_images_only:
+                if secretary_pulse.consume_last_call_status() == "timeout":
+                    raise TimeoutError("cli timed out")
+                retry_kwargs = {k: v for k, v in call_kwargs.items() if k != "image_paths"}
+                secretary_pulse.clear_last_call_status()
+                out = secretary_pulse.run_cli_light_qa_turn(store, **retry_kwargs)
             if not out:
                 if secretary_pulse.consume_last_call_status() == "timeout":
                     raise TimeoutError("cli timed out")
@@ -2232,10 +2563,12 @@ def run_secretary_harness_turn(
             else provider_cfg
         )
         backend = brain_harness.NativeToolLoopBackend(provider_cfg=router_prov)
+    deadline_sec = _parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0)
+    call_to_sec = _parse_positive_timeout_env("APLIOT_HARNESS_CALL_TIMEOUT_SEC", 90.0)
     budget = brain_harness.TurnBudget(
         max_steps=5,
-        deadline_seconds=55.0,
-        per_call_timeout=28.0,
+        deadline_seconds=deadline_sec,
+        per_call_timeout=call_to_sec,
         effort=router_effort,
     )
     dsh_cfg = audit.get("_dsh_config")
@@ -2259,6 +2592,7 @@ def run_secretary_harness_turn(
         budget=budget,
         dsh_config=dsh_cfg,
         on_batch_rollback=lambda _t: rt.rollback_step_drafts(),
+        **({"user_image_urls": user_image_urls} if user_image_urls else {}),
     )
     rt.finalize_drafts()
 

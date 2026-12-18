@@ -30,8 +30,9 @@
 /workbench/relay_push.py @victor0210
 /remote_access.py @victor0210
 /cf_tunnel.py @victor0210
-/.github/ @victor0210
-/.githooks/ @victor0210
-/scripts/ @victor0210
+/.github/ @victor0210 @Dingyi-Lai
+/.githooks/ @victor0210 @Dingyi-Lai
+/scripts/ @victor0210 @Dingyi-Lai
 /.agents/skills/ @victor0210
-/VERSION @victor0210
+/VERSION @victor0210 @Dingyi-Lai
+/CHANGELOG.md @victor0210 @Dingyi-Lai

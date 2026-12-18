@@ -1358,24 +1358,25 @@ if(typeof document!=='undefined'&&!globalThis.__apPickerBound){
       const t=_apOpenTrigger;closeApPicker();t?.focus({preventScroll:true});return;
     }
     if(e.key==='Tab'){closeApPicker();return;}
-    const enabled=Array.from(pop.querySelectorAll('.ap-popover-opt:not(:disabled)'));
+    const enabled=Array.from(pop.querySelectorAll('.ap-popover-opt:not(:disabled), .ap-popover-action:not(:disabled)'));
     if(!enabled.length)return;
-    let cur=pop.querySelector('.ap-popover-opt.is-highlighted');
+    let cur=pop.querySelector('.ap-popover-opt.is-highlighted, .ap-popover-action.is-highlighted');
     let idx=enabled.indexOf(cur);
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
       e.preventDefault();e.stopImmediatePropagation();
       const step=e.key==='ArrowDown'?1:-1;
-      const next=enabled[(idx+step+enabled.length)%enabled.length];
+      const nextIdx=idx<0?(step>0?0:enabled.length-1):(idx+step+enabled.length)%enabled.length;
+      const next=enabled[nextIdx];
       if(cur)cur.classList.remove('is-highlighted');
       next.classList.add('is-highlighted');
       next.scrollIntoView({block:'nearest'});
       return;
     }
     if(e.key==='Enter'||e.key===' '){
-      if(e.target?.closest?.('.ap-popover-scope-foot'))return;
+      if(e.target?.closest?.('.ap-popover-scope-foot, .ap-popover-action'))return;
       if(cur){
         e.preventDefault();e.stopImmediatePropagation();
-        if(pop.dataset.botV4Filter==='1'){cur.click();return;}
+        if(pop.dataset.botV4Filter==='1'||cur.classList.contains('ap-popover-action')){cur.click();return;}
         commitApPickerChoice(cur);
       }
     }

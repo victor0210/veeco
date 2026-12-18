@@ -499,7 +499,7 @@ def classify_task_features(
     if has_analysis:
         signals.append("分析/长文信号")
 
-    if flow == "quick" or _QUICK_RE.match(clean) or (_SIMPLE_QA_RE.search(clean) and not has_code and not has_browser):
+    if flow == "quick" or _QUICK_RE.match(clean) or (_SIMPLE_QA_RE.search(clean) and flow != "build" and not has_code and not has_browser):
         signals.append("轻量直出")
         return {"domain": "quick", "complexity": "quick", "signals": signals}
     clean_sug_dom = str(suggested_domain or "").strip().lower()
@@ -534,7 +534,7 @@ def classify_task_features(
     if has_analysis or flow in ("build", "research", "writing"):
         comp = "deep" if (flow in ("build", "research") or len(clean) > 80) else "standard"
         return {"domain": "analysis", "complexity": comp, "signals": signals}
-    if is_short and "?" in clean or "？" in clean or "是什么" in clean or "怎么" in clean:
+    if is_short and ("?" in clean or "？" in clean or "是什么" in clean or "怎么" in clean):
         signals.append("短句问答")
         return {"domain": "quick", "complexity": "quick", "signals": signals}
     return {"domain": "analysis", "complexity": "standard", "signals": signals or ["通用任务"]}
@@ -631,10 +631,18 @@ def classify_dispatch_tier(
             reason="原文归档 · 逐字校验",
         )
 
+    clean_sug_tier = str(suggested_tier or "").strip().upper()
     if (
         clean_flow == "quick"
         or is_direct_model
-        or (domain == "quick" and not has_attachments and not has_target and not explicit_flow and task_mode != "computer_use")
+        or (
+            domain == "quick"
+            and clean_sug_tier not in ("L1", "L2", "L3")
+            and not has_attachments
+            and not has_target
+            and not explicit_flow
+            and task_mode != "computer_use"
+        )
     ):
         return _pack(
             "L0",
@@ -664,7 +672,6 @@ def classify_dispatch_tier(
         )
 
     # Honor lightweight multimodal/semantic router tier recommendation when provided on auto-flow tasks
-    clean_sug_tier = str(suggested_tier or "").strip().upper()
     if not explicit_flow and clean_sug_tier in ("L1", "L2", "L3"):
         sug_note = str(suggested_reason or "").strip()
         if clean_sug_tier == "L3":
@@ -695,7 +702,7 @@ def classify_dispatch_tier(
                 cross_review=True,
                 reason=f"{domain_label} · {sug_note or '执行 + 独立交叉验收'}",
             )
-        if clean_sug_tier == "L1" and not has_target:
+        if clean_sug_tier == "L1":
             signals.append("图文模型判为单体直跑")
             return _pack(
                 "L1",

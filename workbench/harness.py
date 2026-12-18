@@ -270,11 +270,12 @@ class DraftRevision:
     version: int
     supplement: str
     summary: str
+    tier: str = ""
 
     def persist(self, db):
         from . import collab
         row = db.execute(
-            """SELECT body FROM candidates c WHERE c.id=? AND c.line=? AND c.version=?
+            """SELECT title, body, criteria, flow FROM candidates c WHERE c.id=? AND c.line=? AND c.version=?
                AND c.status='pending' AND c.source='Agent 起草'
                AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=c.id)
                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='archive:candidate:'||c.id)""",
@@ -299,6 +300,31 @@ class DraftRevision:
         )
         if updated.rowcount != 1:
             return stale, []
+        clean_t = str(self.tier or "").strip().upper()
+        prev_rt = line_routing.get_task_routing_decision(db, self.cid) or {}
+        if clean_t in ("L1", "L2", "L3"):
+            if clean_t == "L1" and _requires_explicit_review(
+                {"title": row["title"], "body": body, "criteria": row["criteria"]},
+                feedback=False,
+            ):
+                clean_t = "L2"
+            line_routing.save_task_routing_decision(
+                db,
+                self.cid,
+                {
+                    **prev_rt,
+                    "line": self.line,
+                    "semantic_used": True,
+                    "suggested_flow": str(prev_rt.get("suggested_flow") or row["flow"] or ""),
+                    "suggested_tier": clean_t,
+                },
+            )
+        elif prev_rt.get("suggested_tier"):
+            line_routing.save_task_routing_decision(
+                db,
+                self.cid,
+                {**prev_rt, "suggested_tier": "", "flow_reason": ""},
+            )
         return f"已更新原草案。{self.summary}", cards
 
 
