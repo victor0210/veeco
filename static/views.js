@@ -8871,7 +8871,8 @@ function renderArtifactStrip(task,detail,opts={}){
 
   const thumbsHtml=previewImages.length
     ?`<div class="cf-art-thumbs">${previewImages.map(img=>{
-      const imgUrl=img.raw_url||img.download_url||'';
+      const rawImgUrl=img.raw_url||img.download_url||'';
+      const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawImgUrl):rawImgUrl;
       const imgName=String(img.name||'').trim();
       const caption=imgName||viewUiText('图片预览');
       const tip=imgName?`${imgName} · ${viewUiText('点击查看大图')}`:viewUiText('点击查看大图');
@@ -9123,20 +9124,22 @@ function renderCfAttachments(atts){
     ?' is-ultra-dense is-max-dense'
     :(mediaCount>=7?' is-ultra-dense':(mediaCount>=5?' is-dense':(mediaCount>=4?' is-row-4':'')));
   return `<div class="cf-user-atts${densityCls}">${list.map(a=>{
+    const aUrl=typeof peerAssetUrl==='function'?peerAssetUrl(a.url):a.url;
+    const pUrl=a.poster_url?(typeof peerAssetUrl==='function'?peerAssetUrl(a.poster_url):a.poster_url):'';
     if(isVideoAttachment(a)){
       const dur=formatVideoDuration(a.duration);
       const sz=formatAttSize(a.size);
       const badgeTxt=dur||sz;
-      const thumbHtml=a.poster_url
-        ?`<img class="office-att-thumb" src="${esc(a.poster_url)}" alt="${esc(a.filename||'视频')}" decoding="async">`
+      const thumbHtml=pUrl
+        ?`<img class="office-att-thumb" src="${esc(pUrl)}" alt="${esc(a.filename||'视频')}" decoding="async">`
         :`<span class="att-video-fallback is-cf">${ICONS.video}<span class="truncate">${esc(a.filename||'视频')}</span></span>`;
-      return `<button type="button" class="cf-user-att is-video" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'视频')}" data-poster="${esc(a.poster_url||'')}" title="点击播放视频：${esc(a.filename||'视频')}">${thumbHtml}<span class="att-video-play is-lg" aria-hidden="true">${ICONS.play}</span>${badgeTxt?`<span class="att-video-dur">${esc(badgeTxt)}</span>`:''}</button>`;
+      return `<button type="button" class="cf-user-att is-video" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||'视频')}" data-poster="${esc(pUrl)}" title="点击播放视频：${esc(a.filename||'视频')}">${thumbHtml}<span class="att-video-play is-lg" aria-hidden="true">${ICONS.play}</span>${badgeTxt?`<span class="att-video-dur">${esc(badgeTxt)}</span>`:''}</button>`;
     }
     if(isImageAttachment(a)){
-      return withImageCopy(`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="${viewUiText('点击查看大图')}"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||viewUiText('图片'))}" decoding="async"></button>`);
+      return withImageCopy(`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename||viewUiText('图片'))}" title="${viewUiText('点击查看大图')}"><img class="office-att-thumb" src="${esc(aUrl)}" alt="${esc(a.filename||viewUiText('图片'))}" decoding="async"></button>`);
     }
     const sz=formatAttSize(a.size);
-    return `<a class="cf-user-file" href="${esc(a.url)}" download="${esc(a.filename||'file')}" title="${esc(a.filename||viewUiText('附件'))}${sz?` (${sz})`:''}">${ICONS.fileText}<span class="truncate">${esc(a.filename||viewUiText('文件'))}</span>${sz?`<small>${esc(sz)}</small>`:''}</a>`;
+    return `<a class="cf-user-file" href="${esc(aUrl)}" download="${esc(a.filename||'file')}" title="${esc(a.filename||viewUiText('附件'))}${sz?` (${sz})`:''}">${ICONS.fileText}<span class="truncate">${esc(a.filename||viewUiText('文件'))}</span>${sz?`<small>${esc(sz)}</small>`:''}</a>`;
   }).join('')}</div>`;
 }
 function _cleanUiAnnClassName(cls){
@@ -13266,10 +13269,13 @@ function renderContextSideDynamicHtml(ctxLine){
     ?visibleTasks.map(item=>`<button type="button" class="ctx-task-row" data-cmd="session" data-key="${item.kind}:${esc(item.id)}"><span class="ctx-task-dot is-${item.dot}"></span><span class="ctx-task-title truncate">${esc(item.title)}</span><small>${esc(item.statusLabel)}</small></button>`).join('')
       +(combinedTasks.length>5&&!q?`<button type="button" class="ctx-expand-btn" data-ctx-expand="tasks">${ctxTasksExpanded?viewUiText('收起'):viewUiText('查看全部') + " "+combinedTasks.length+' 条'}</button>`:'')
     :`<p class="hint ctx-empty-hint">${q?'没有匹配的进行中任务':'当前项目暂无进行中或待确认任务'}</p>`;
-  const renderArtActions=it=>`<div class="ctx-art-acts">`+
-    `<a class="icon-btn" href="${esc(it.download_url)}" download="${esc(it.name)}" title="${viewUiText('下载')}" aria-label="${viewUiText('下载')}">${ICONS.download}</a>`+
+  const renderArtActions=it=>{
+    const dlUrl=typeof peerAssetUrl==='function'?peerAssetUrl(it.download_url):it.download_url;
+    return `<div class="ctx-art-acts">`+
+    `<a class="icon-btn" href="${esc(dlUrl)}" download="${esc(it.name)}" title="${viewUiText('下载')}" aria-label="${viewUiText('下载')}">${ICONS.download}</a>`+
     (isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="Finder ${viewUiText('显示')}" aria-label="Finder ${viewUiText('显示')}">${ICONS.external}</button>`:'')+
   `</div>`;
+  };
   const renderTypedArtifactsHtml=()=>{
     if(typeof artLibLoading!=='undefined'&&artLibLoading&&!scopedArts.length){
       return '<p class="hint ctx-empty-hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载文件产物…</span></p>';
@@ -13311,7 +13317,7 @@ function renderContextSideDynamicHtml(ctxLine){
         <div class="ctx-art-group-label">图片截图 <em>${images.length}</em></div>
         <div class="ctx-art-img-grid">${visImgs.map(it=>`<div class="ctx-art-row is-img-card${isActiveId(it.id)?' is-selected':''}">
           <button type="button" class="ctx-art-img-btn" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}" title="${esc(it.rel_path||it.name)}">
-            <span class="ctx-art-img-frame"><img src="${esc(it.raw_url||it.download_url)}" alt="${esc(it.name)}" loading="lazy"></span>
+            <span class="ctx-art-img-frame"><img src="${esc(typeof peerAssetUrl==='function'?peerAssetUrl(it.raw_url||it.download_url):(it.raw_url||it.download_url))}" alt="${esc(it.name)}" loading="lazy"></span>
             <span class="ctx-art-img-meta"><strong class="truncate">${esc(it.name)}</strong><small>${esc(formatBytes(it.size))}</small></span>
           </button>
           ${renderArtActions(it)}

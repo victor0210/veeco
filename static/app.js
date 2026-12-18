@@ -1801,7 +1801,8 @@ if(typeof window!=='undefined'){
   window.onNativeCloseSurface=handleNativeCloseSurface;
 }
 function renderZoomableImageStageHtml(url,label){
-  return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(url)+'" alt="'+esc(label)+'" draggable="false"></div>';
+  const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
+  return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(resolvedUrl)+'" alt="'+esc(label)+'" draggable="false"></div>';
 }
 function renderImageZoomBarHtml(){
   return '<div class="img-lb-zoom-bar" role="toolbar" aria-label="图片缩放控制">'+
@@ -2076,13 +2077,15 @@ const _LB_COLORS={red:'#EF4444',amber:'#F59E0B',blue:'#3B82F6',green:'#10B981',w
 const _LB_WIDTHS={sm:2.5,md:4.5,lg:8};
 
 function _collectLightboxGallery(url,caption,triggerEl){
-  const cleanUrl=String(url||'').trim();
+  const rawClean=String(url||'').trim();
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const label=String(caption||'图片预览').trim()||'图片预览';
   const scope=triggerEl?.closest?.('.session-workspace,.agent-stage,.bot-v4-stream,#officeBriefingBubble,#contextSidePanel')||document;
   const seen=new Set();
   const items=[];
   for(const el of scope.querySelectorAll('[data-cmd="imgpreview"]')){
-    const u=String(el.dataset.key||'').trim();
+    const rawU=String(el.dataset.key||'').trim();
+    const u=typeof peerAssetUrl==='function'?peerAssetUrl(rawU):rawU;
     if(!u||seen.has(u))continue;
     seen.add(u);
     items.push({url:u,caption:String(el.dataset.caption||el.querySelector('img')?.alt||'图片预览').trim()||'图片预览'});
@@ -2145,10 +2148,12 @@ async function openImageInSidePanel(url,caption='图片预览'){
 }
 
 function openVideoLightbox(url,caption='视频预览',posterUrl=''){
-  const cleanUrl=String(url||'').trim();
-  if(!cleanUrl)return;
+  const rawClean=String(url||'').trim();
+  if(!rawClean)return;
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const cleanCaption=String(caption||'视频预览').trim()||'视频预览';
-  const cleanPoster=String(posterUrl||'').trim();
+  const rawPoster=String(posterUrl||'').trim();
+  const cleanPoster=rawPoster?(typeof peerAssetUrl==='function'?peerAssetUrl(rawPoster):rawPoster):'';
   const safeDlName=String(cleanCaption||'video').replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g,'_')||'video';
   const studioHtml=`<div class="vid-lb-studio">
     <header class="img-lb-topbar">
@@ -2263,8 +2268,9 @@ document.addEventListener('contextmenu',ev=>{
 });
 
 function openImageLightbox(url,caption='图片预览',triggerEl=null){
-  const cleanUrl=String(url||'').trim();
-  if(!cleanUrl)return;
+  const rawClean=String(url||'').trim();
+  if(!rawClean)return;
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const gallery=_collectLightboxGallery(cleanUrl,caption,triggerEl);
   const first=gallery.items[gallery.index]||{url:cleanUrl,caption:caption||appUiText('图片预览')};
   const safeName=n=>String(n||'image').replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g,'_')||'image';
@@ -5601,8 +5607,9 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
       +truncHint;
   }
   if(res.kind==='image'){
-    if(opts?.inModal)return renderZoomableImageStageHtml(res.url,m.name||'图片预览');
-    return `<div class="art-img-wrap"><button type="button" class="md-img-trigger art-img-trigger" data-cmd="imgpreview" data-key="${esc(res.url)}" data-caption="${esc(m.name||'图片预览')}" title="点击放大缩放预览"><img class="art-preview-img" src="${esc(res.url)}" alt="${esc(m.name||'')}"></button></div>`;
+    const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(res.url):res.url;
+    if(opts?.inModal)return renderZoomableImageStageHtml(imgUrl,m.name||'图片预览');
+    return `<div class="art-img-wrap"><button type="button" class="md-img-trigger art-img-trigger" data-cmd="imgpreview" data-key="${esc(imgUrl)}" data-caption="${esc(m.name||'图片预览')}" title="点击放大缩放预览"><img class="art-preview-img" src="${esc(imgUrl)}" alt="${esc(m.name||'')}"></button></div>`;
   }
   return `<div class="art-bin-card"><strong>${esc(m.name||'二进制文件')}</strong><p class="hint">${esc(m.mime||'application/octet-stream')} · ${esc(formatBytes(m.size))}</p></div>`;
 }
@@ -9237,10 +9244,11 @@ function openScheduleModal(opts={}){
     options:pairs.map(([v,t])=>({value:String(v),label:String(t)})),
   });
 
+  const sLinkLabel=sKind==='goal'?'所属专项':(sKind==='workflow'?'关联流程':'关联会话');
   const linkedBanner=(sKind&&sId)
     ?`<div class="sched-linked-banner" data-sched-linked="1">
         <span class="sched-linked-ico" aria-hidden="true">${ICONS.link}</span>
-        <span class="sched-linked-text truncate">关联会话 · ${esc(sTitle||sId)}</span>
+        <span class="sched-linked-text truncate">${sLinkLabel} · ${esc(sTitle||sId)}</span>
         <button type="button" class="btn-ghost btn-sm" data-cmd="schedunlink">取消关联</button>
       </div>`
     :'';
@@ -9304,7 +9312,8 @@ function openScheduleModal(opts={}){
   f.dataset.request=crypto.randomUUID();
   f.dataset.sessionKind=sKind;
   f.dataset.sessionId=sId;
-  f.dataset.fromSession=(opts.fromSession||page==='session'||page==='agent')?'1':'';
+  const inGoalDetail=Boolean(typeof botState!=='undefined'&&botState.rightMode==='goal'&&(page==='bot'||page==='today'));
+  f.dataset.fromSession=(opts.fromSession||page==='session'||page==='agent'||inGoalDetail)?'1':'';
 
   setVal('repeat_kind',initRepeat);
   setVal('interval_hours',initInterval);
@@ -10634,6 +10643,10 @@ async function command(cmd,key,triggerEl=null){
         sTitle=tObj?.title||'任务会话';
         sLine=tObj?.line||sLine;
         sAgent=tObj?.agent||'auto';
+      }else if(sKind==='goal'&&sId){
+        const gObj=(typeof _bgtGetGoal==='function'?_bgtGetGoal(sId):null)||(data?.goals||[]).find(x=>x.id===sId);
+        sTitle=gObj?.title||'专项';
+        sLine=gObj?.line||sLine;
       }else if(sKind==='thread'&&sId){
         const thObj=(data?.agent_threads||[]).find(x=>x.id===sId)||(activeThread?.id===sId?activeThread:null);
         sTitle=thObj?.title||'对话会话';
@@ -15436,10 +15449,14 @@ document.addEventListener('submit',async e=>{
       };
       const saved=await api('/api/schedule/'+(isEdit?'edit':'create'),payload);
       data=await api('/api/state');
-      const stayInSession=Boolean(f.dataset.fromSession==='1'&&(page==='session'||page==='agent'));
+      const inGoalDetail=Boolean(typeof botState!=='undefined'&&botState.rightMode==='goal'&&(page==='bot'||page==='today'));
+      const stayInSession=Boolean(f.dataset.fromSession==='1'&&(page==='session'||page==='agent'||inGoalDetail));
       close();
       if(stayInSession){
         render();
+        if(inGoalDetail&&typeof loadBotGoalDetail==='function'&&typeof botGoalsState!=='undefined'&&botGoalsState.activeGoalId){
+          loadBotGoalDetail(botGoalsState.activeGoalId,{silent:true});
+        }
       }else{
         selectedScheduleId=saved.id||f.dataset.key||selectedScheduleId;
         leaveDetail();

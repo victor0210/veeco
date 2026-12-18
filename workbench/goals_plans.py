@@ -1554,18 +1554,76 @@ def _dispatch_milestone_task(
         goal_canvas.require_ready_inputs(milestones, m, spec)
         inputs, upstream = goal_canvas.direct_inputs(db, goal_row, milestones, m)
         prev_task_id, prev_excerpt = "", ""
+    def _reuse_live_candidate(cand_id: str) -> str:
+        if not cand_id:
+            return ""
+        cand_row = db.execute(
+            "SELECT id, status, version FROM candidates WHERE id=? AND line=?",
+            (cand_id, goal_row["line"]),
+        ).fetchone()
+        if not cand_row:
+            return ""
+        cst = str(cand_row["status"] or "").lower()
+        if cst == "pending":
+            if auto_confirm:
+                confirm(db, [{"id": cand_id, "version": int(cand_row["version"] or 1)}])
+                for source in inputs:
+                    collab.create_link(db, goal_row["line"], cand_id, source, "context_ref", score=1.0,
+                                       reason="专项 · 已确认的直接前置交付")
+                if prev_task_id:
+                    try:
+                        collab.create_link(
+                            db,
+                            goal_row["line"],
+                            cand_id,
+                            prev_task_id,
+                            "context_ref",
+                            score=0.9,
+                            reason="同长期目标上一里程碑交付上下文",
+                        )
+                    except Exception:
+                        pass
+                m["status"] = "running"
+            elif m.get("status") not in ("pending", "running", "done"):
+                m["status"] = "pending"
+            m["task_id"] = cand_id
+            milestones[m_idx] = m
+            db.execute(
+                "UPDATE goal_specs SET milestones_json=?,current_milestone=?,updated=? WHERE goal=?",
+                (pack(milestones), m_idx, now(), gid),
+            )
+            return cand_id
+        if cst == "confirmed":
+            t_row = db.execute("SELECT status FROM tasks WHERE id=?", (cand_id,)).fetchone()
+            if not t_row or str(t_row["status"] or "").lower() not in ("cancelled", "failed", "discarded"):
+                if m.get("task_id") != cand_id:
+                    m["task_id"] = cand_id
+                    milestones[m_idx] = m
+                    db.execute(
+                        "UPDATE goal_specs SET milestones_json=?,current_milestone=?,updated=? WHERE goal=?",
+                        (pack(milestones), m_idx, now(), gid),
+                    )
+                return cand_id
+        return ""
+
+    reused_tid = _reuse_live_candidate(str(m.get("task_id") or "").strip())
+    if reused_tid:
+        return reused_tid
     rework_seq = int(m.get("rework_seq") or 0)
-    ext_key = (
-        f"goal:{gid}:m:{m['id']}:{uid()[:6]}"
-        if m.get("task_id")
-        else (f"goal:{gid}:m:{m['id']}:r{rework_seq}" if rework_seq else f"goal:{gid}:m:{m['id']}")
-    )
-    existing = db.execute(
-        "SELECT id FROM candidates WHERE line=? AND source=? AND external=?",
-        (goal_row["line"], "目标:" + gid, ext_key),
+    base_ext_key = f"goal:{gid}:m:{m['id']}:r{rework_seq}" if rework_seq else f"goal:{gid}:m:{m['id']}"
+    existing_by_key = db.execute(
+        "SELECT id FROM candidates WHERE line=? AND source=? AND external=? ORDER BY rowid DESC LIMIT 1",
+        (goal_row["line"], "目标:" + gid, base_ext_key),
     ).fetchone()
-    if existing:
-        return existing["id"]
+    if existing_by_key:
+        reused_tid = _reuse_live_candidate(str(existing_by_key["id"]))
+        if reused_tid:
+            return reused_tid
+    ext_key = (
+        f"{base_ext_key}:{uid()[:6]}"
+        if (m.get("task_id") or existing_by_key)
+        else base_ext_key
+    )
     body = _build_milestone_task_body(goal_row, spec, m, prev_excerpt=prev_excerpt)
     cycle = db.execute("SELECT note FROM goal_runs WHERE child=? AND root<>child",(gid,)).fetchone()
     if cycle:
@@ -3217,6 +3275,7 @@ def get_goal_detail(db, gid: str, *, store_root=None) -> dict:
                 if isinstance(rep, dict) and rep.get("state") and (not enriched.get("draft_review") or enriched["draft_review"].get("state") == "pending"):
                     enriched["draft_review"] = rep
     enriched["repeat"] = goal_repeat.detail(db,gid)
+    enriched["schedules"] = schedules.for_session(db, "goal", gid)
     hint = db.execute("SELECT value FROM meta WHERE key=?",("goal_repeat_hint:"+gid,)).fetchone()
     if hint and not enriched["repeat"]:
         enriched["repeat_hint"] = _safe_json_loads(hint[0],{})
@@ -3826,6 +3885,8 @@ def on_goal_task_finished(db, tid: str) -> None:
     if goal_reuse.is_stale_task_completion(m_cur, tid):
         return
     if spec.get("canvas") and m_cur.get("status") in ("done", "pending", "paused"):
+        return
+    if m_cur.get("status") == "done":
         return
     done_node_title = ""
     if matched_idx >= 0:

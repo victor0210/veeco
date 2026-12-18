@@ -732,6 +732,69 @@ class GoalsPlansTests(unittest.TestCase):
             secretary_prep.build_workspace(db, store_root=self.store.root, tab="all", sync=True)
             self.assertEqual(goals_plans.get_goal_detail(db, gid4)["status"], "done")
 
+    def test_dispatch_milestone_task_is_idempotent_and_ignores_repeat_done(self):
+        from workbench.store import confirm, now
+
+        with self.store.tx() as db:
+            launched = mutate(
+                db,
+                "/api/goal/launch",
+                {
+                    "line": "personal",
+                    "scope": "personal",
+                    "title": "里程碑幂等派发回归",
+                    "autonomy": "checkpoint",
+                    "launch_first": False,
+                    "phases": [{"id": "p1", "title": "阶段 1"}],
+                    "milestones": [
+                        {"id": "m1", "phase_id": "p1", "title": "第一步", "owner_type": "agent", "owner_label": "本地 Agent"},
+                        {"id": "m2", "phase_id": "p1", "title": "第二步", "owner_type": "agent", "owner_label": "本地 Agent", "deps": ["m1"]},
+                    ],
+                    "request_id": "milestone-idempotent-1",
+                },
+            )
+            gid = launched["id"]
+            db.execute("UPDATE goal_specs SET status='active' WHERE goal=?", (gid,))
+
+            # 1. Repeated pending dispatches reuse the same candidate instead of minting uid suffixes
+            t1_a = goals_plans._dispatch_milestone_task(db, gid, 0, auto_confirm=False)
+            t1_b = goals_plans._dispatch_milestone_task(db, gid, 0, auto_confirm=False)
+            self.assertEqual(t1_a, t1_b)
+            cnt = db.execute("SELECT COUNT(*) FROM candidates WHERE goal=?", (gid,)).fetchone()[0]
+            self.assertEqual(cnt, 1)
+
+            # 2. Promoting to auto_confirm=True confirms the existing pending candidate in place (no orphan)
+            t1_c = goals_plans._dispatch_milestone_task(db, gid, 0, auto_confirm=True)
+            self.assertEqual(t1_c, t1_a)
+            self.assertEqual(db.execute("SELECT status FROM candidates WHERE id=?", (t1_a,)).fetchone()[0], "confirmed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates WHERE goal=?", (gid,)).fetchone()[0], 1)
+            ms = json.loads(db.execute("SELECT milestones_json FROM goal_specs WHERE goal=?", (gid,)).fetchone()[0])
+            self.assertEqual(ms[0]["status"], "running")
+
+            # 3. Repeated dispatch while confirmed/running still returns the same task_id
+            self.assertEqual(goals_plans._dispatch_milestone_task(db, gid, 0, auto_confirm=True), t1_a)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates WHERE goal=?", (gid,)).fetchone()[0], 1)
+
+            # 4. Completing m1 queues m2 as pending; repeat completion (e.g. followup round) is a no-op
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now(), t1_a))
+            goals_plans.on_goal_task_finished(db, t1_a)
+            m2_rows = db.execute("SELECT id, status FROM candidates WHERE goal=? AND id<>?", (gid, t1_a)).fetchall()
+            self.assertEqual(len(m2_rows), 1)
+            self.assertEqual(m2_rows[0]["status"], "pending")
+            t2_a = m2_rows[0]["id"]
+
+            db.execute("UPDATE goal_specs SET status='active' WHERE goal=?", (gid,))
+            goals_plans.on_goal_task_finished(db, t1_a)
+            self.assertEqual(db.execute("SELECT status FROM goal_specs WHERE goal=?", (gid,)).fetchone()[0], "active")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates WHERE goal=?", (gid,)).fetchone()[0], 2)
+
+            # 5. Once a task is cancelled, re-dispatching m2 creates a fresh replacement candidate
+            confirm(db, [{"id": t2_a, "version": 1}])
+            db.execute("UPDATE tasks SET status='cancelled', updated=? WHERE id=?", (now(), t2_a))
+            t2_b = goals_plans._dispatch_milestone_task(db, gid, 1, auto_confirm=False)
+            self.assertNotEqual(t2_b, t2_a)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates WHERE goal=?", (gid,)).fetchone()[0], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
