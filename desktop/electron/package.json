@@ -1,7 +1,7 @@
 {
   "name": "veeco-desktop",
   "productName": "Veeco",
-  "version": "0.6.0-dev.1",
+  "version": "0.6.0",
   "private": true,
   "license": "MIT",
   "author": "victor0210 <305945915@qq.com>",

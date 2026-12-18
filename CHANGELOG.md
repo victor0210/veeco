@@ -4,17 +4,25 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
-## [v0.6.0-dev.1] - Unreleased
+## [v0.6.0] - 2026-12-17
 
 ### Highlights (English)
 
-- Local development build. Plan a personal goal on a canvas, inspect dependencies, and start approved work from the goal panel. Ready branches queue independently.
-- Goal discussions use rich text and read-only A2UI cards. Existing tree goals keep their workflow.
+- **Goal canvas and staged execution**: Start a goal plan from a message or image with Vixi, inspect and edit task handoffs on a 2D columnar canvas, review stage details in a side panel, and run isolated trial checks before launching. Plans now scale up to 200 nodes with automatic DAG repair, readiness checks, per-node batch and daily-window runs (with cross-batch deduplication), redo/rework, and weekly repetition. Goal discussions support rich text and read-only A2UI cards, while existing tree goals keep their workflow.
+- **Native harness runtime and verification**: Replaced single-shot JSON planning with a native tool-grounded harness kernel featuring multi-CLI action parity, parallel verification, and SHA-256 invalidation so only affected steps are re-reviewed. Added OpenCode v2 CLI discovery and probes, plus inline DeepSeek DSML tool-call parsing and `max_tokens` clamping.
+- **Approval modes and immediate task steer**: Auto-start now follows the chosen approval mode (`turbo`, `sandbox`, or `review`), with a compact synchronized picker directly in the Bot composer and Settings. Follow-up instructions sent to a running task steer immediately by default using lease-safe cancellation and stage preservation; prefix with `/queue` to wait for the current turn.
+- **Multimodal routing and multi-turn recall**: Added Claude multimodal vision support in routing and removed the 2–3 image truncation caps across routing and OCR layers (bounded by the normal attachment limit). Added multi-project draft batches, context task continuation, and 10-turn choice offer recall with distance-aware reconfirmation.
+- **Reliability, pairing, and mobile polish**: Deduplicated paired sessions with repeat-submit guards and cleanup modes, synced the matter graph on task updates and confirmations, and moved the running indicator onto individual task rows. Updated the iOS board with grouped rounded cards, full-card left swipe, and an aligned chat composer, and synced Android with immediate-steer/queue behavior.
+- **Cross-platform version alignment**: Display versions across desktop, iOS, Android, and the Chrome extension are aligned to `0.6.0` (store build numbers are preserved). GitHub Release publishes the macOS (Apple Silicon and Intel) and Linux desktop installers.
 
 ### 更新摘要（简体中文）
 
-- 本地开发版新增个人专项画布，支持按事项查看任务、讨论依赖、确认后并行排队、暂停单个事项和核对交付。
-- 旧版树图和新画布的推进记录支持富文本和只读 A2UI 卡片。已有专项保留原流程。
+- **专项画布与按批/周期执行**：支持通过首条消息或图片直接与 Vixi 起草专项，在二维列式画布上查看与编辑任务交接依赖、在侧边栏核对阶段详情，并在正式启动前进行隔离试跑与就绪检查。支持扩展至 200 个节点与 DAG 自动修复，新增单节点按批执行与每日汇总窗口（含跨批去重台账）、重做/返工及每周重复。专项讨论支持富文本与只读 A2UI 卡片，既有树图专项保留原流程。
+- **原生 Harness 内核与并行验收**：引入基于工具调用的原生 Harness 内核，支持多 CLI 动作协议对等、并行验收与 SHA-256 增量失效（仅复核受影响步骤）。新增 OpenCode v2 CLI 自动发现与探测，补齐 DeepSeek 内联 DSML 工具调用解析与 `max_tokens` 钳制。
+- **审批模式直启与默认立即插队**：任务自动启动改为按所选审批模式执行（支持「自动推进 / 沙盒 / 逐项确认」），并在 Bot 输入框与设置页提供双向同步的紧凑切换器。向运行中任务追加指令默认立即插队注入（带租约安全取消与阶段保留）；如需等待当前轮完成，使用 `/queue` 显式排队。
+- **多模态路由与跨轮记忆**：路由层补齐 Claude 多模态看图，并移除路由与 OCR 层的 2–3 张图片数量截断上限（仍受常规附件上限约束）。支持多项目批量草案、上下文任务续接与 10 轮选项提议召回（按轮次距离重新确认）。
+- **稳定性、配对与移动端优化**：配对会话新增去重、防重复提交与清理模式；任务更新、回答提问和确认计划时同步更新事项图谱；运行中加载图标移至具体任务行。iOS 看板升级为分组圆角卡片、整卡左滑操作与对齐输入框，Android 同步支持立即插队与排队控制。
+- **跨端版本对齐**：桌面端、iOS、Android 与 Chrome 扩展显示版本统一对齐至 `0.6.0`（保留各商店构建号）。本次 GitHub Release 继续发布 macOS（Apple Silicon / Intel）与 Linux 桌面安装包。
 
 ---
 
