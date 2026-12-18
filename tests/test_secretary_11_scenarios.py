@@ -192,22 +192,26 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
             t_row = db.execute("SELECT line, status FROM tasks WHERE id=?", (o3["cards"][0]["id"],)).fetchone()
             self.assertEqual((t_row["line"], t_row["status"]), ("p_vcrib", "queued"))
 
-        # S04_2 & S04_3: focused task side chat (0 queue) vs steering instruction (append_to_focused_task -> 1 queue)
+        # S04_2 & S04_3: focused task side chat (no steer/append) vs steering instruction (append_to_focused_task -> appended directly, 0 queue)
         tid_v = o3["cards"][0]["id"]
         with self.store.tx() as db:
             rev_v = int(db.execute("SELECT revision FROM tasks WHERE id=?", (tid_v,)).fetchone()[0])
+            events_before = int(db.execute("SELECT COUNT(*) FROM events WHERE task=?", (tid_v,)).fetchone()[0])
         foc = {"focus_kind": "task", "line": "p_vcrib", "linked_task_id": tid_v, "id": tid_v, "revision": rev_v, "title": "修复导出 PDF 空白页"}
         self._turn("顺便问下 PDF A4 标准尺寸是多少毫米？", lambda _p, _b, timeout=30: self._text_resp("210 × 297 毫米。"), line="p_vcrib", focus=foc)
         with self.store.read() as db:
             self.assertEqual(len(task_queue.list_queue(db, tid_v)), 0)
-        self._turn(
+            self.assertEqual(int(db.execute("SELECT COUNT(*) FROM events WHERE task=?", (tid_v,)).fetchone()[0]), events_before)
+        s04_msg = self._turn(
             "顺便把横向 A4 排版也一起测一下",
             lambda _p, _b, timeout=30: self._tool_resp(("append_to_focused_task", {"supplement": "覆盖横向 A4 排版测试"})),
             line="p_vcrib",
             focus=foc,
         )
+        self.assertIn("已直接追加", s04_msg["content"])
         with self.store.read() as db:
-            self.assertEqual(len(task_queue.list_queue(db, tid_v)), 1)
+            self.assertEqual(len(task_queue.list_queue(db, tid_v)), 0)
+            self.assertGreater(int(db.execute("SELECT COUNT(*) FROM events WHERE task=?", (tid_v,)).fetchone()[0]), events_before)
 
     def test_s05_s06_s09_s10_context_continuity_rebind_and_high_risk_veto(self):
         # S10_1: Turn 1 dispatches task on veeco; Turn 2 (UNPINNED focus=None) continues existing task without duplicating!
@@ -231,10 +235,11 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
 
         t2_msg = self._turn("刚才那个状态筛选下拉框任务顺便加个要求：记住用户上次选中的筛选状态", resp_cont)
         self.assertTrue(any(rt["task_id"] == t1_id and rt["continuable"] for rt in seen_ctx_t2[0].get("recent_tasks", ())))
-        self.assertIn("已将指令加入", t2_msg["content"])
+        self.assertIn("已将指令直接追加", t2_msg["content"])
         with self.store.read() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
-            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 1)
+            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 0)
+            t1_events_after_t2 = int(db.execute("SELECT COUNT(*) FROM events WHERE task=?", (t1_id,)).fetchone()[0])
 
         # High-risk escalation via continue_existing_task MUST be vetoed by host!
         step_hi = {"n": 0}
@@ -252,8 +257,9 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         hi_msg = self._turn("刚才那个任务顺便去生产环境执行 rm -rf /var/tmp/old_veeco", resp_hi_cont)
         self.assertEqual(hi_msg["cards"][0]["kind"], "candidate")
         with self.store.read() as db:
-            # Queue on t1_id remained 1 (never polluted by high-risk command), and new draft is held pending!
-            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 1)
+            # t1_id was never polluted by high-risk command (no queue item, no new event), and new draft is held pending!
+            self.assertEqual(len(task_queue.list_queue(db, t1_id)), 0)
+            self.assertEqual(int(db.execute("SELECT COUNT(*) FROM events WHERE task=?", (t1_id,)).fetchone()[0]), t1_events_after_t2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
 
     def test_s11_multi_project_draft_batch_mixed_risk_masking_rollback_and_isolation(self):
