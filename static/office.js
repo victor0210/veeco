@@ -504,15 +504,17 @@ function officeScopeLineLabel() {
 function renderOfficeAttachments(list) {
   if (!Array.isArray(list) || !list.length) return '';
   return `<div class="office-att-strip">${list.map(a => {
+    const aUrl = typeof peerAssetUrl === 'function' ? peerAssetUrl(a.url) : a.url;
+    const pUrl = a.poster_url ? (typeof peerAssetUrl === 'function' ? peerAssetUrl(a.poster_url) : a.poster_url) : '';
     const isVid = typeof isVideoAttachment === 'function'
       ? isVideoAttachment(a)
       : String(a?.mime || '').toLowerCase().startsWith('video/');
     if (isVid) {
       const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
-      const thumb = a.poster_url
-        ? `<img class="office-att-thumb" src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频附件')}">`
+      const thumb = pUrl
+        ? `<img class="office-att-thumb" src="${esc(pUrl)}" alt="${esc(a.filename || '视频附件')}">`
         : `<span class="office-att-vid-ico">${ICONS.video}</span>`;
-      return `<button type="button" class="office-att-link is-video" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频附件')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频">
+      return `<button type="button" class="office-att-link is-video" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename || '视频附件')}" data-poster="${esc(pUrl)}" title="点击播放视频">
         ${thumb}
         <span>${esc(a.filename || '视频')}${dur ? ` (${esc(dur)})` : ''}</span>
       </button>`;
@@ -521,13 +523,13 @@ function renderOfficeAttachments(list) {
       ? isImageAttachment(a)
       : String(a?.mime || '').toLowerCase().startsWith('image/');
     if (isImg) {
-      return withImageCopy(`<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="${officeUiText('点击查看大图')}">
-        <img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename || '图片附件')}">
+      return withImageCopy(`<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename || '图片附件')}" title="${officeUiText('点击查看大图')}">
+        <img class="office-att-thumb" src="${esc(aUrl)}" alt="${esc(a.filename || '图片附件')}">
         <span>${esc(a.filename || '图片')}</span>
       </button>`);
     }
     const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
-    return `<a class="office-att-link is-file" href="${esc(a.url)}" download="${esc(a.filename || 'file')}" title="${esc(a.filename || '文件附件')}${sz ? ` (${sz})` : ''}">
+    return `<a class="office-att-link is-file" href="${esc(aUrl)}" download="${esc(a.filename || 'file')}" title="${esc(a.filename || '文件附件')}${sz ? ` (${sz})` : ''}">
       ${ICONS.fileText}
       <span>${esc(a.filename || '文件')}</span>
     </a>`;
@@ -8046,17 +8048,19 @@ function renderOfficeOmniDock(avail) {
           const vidCount = atts.filter(a => typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false).length;
           return `<div class="omni-att-strip">
             ${atts.map(a => {
+              const aUrl = typeof peerAssetUrl === 'function' ? peerAssetUrl(a.url) : a.url;
+              const pUrl = a.poster_url ? (typeof peerAssetUrl === 'function' ? peerAssetUrl(a.poster_url) : a.poster_url) : '';
               const isVid = typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false;
               if (isVid) {
                 const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
-                const thumbHtml = a.poster_url
-                  ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+                const thumbHtml = pUrl
+                  ? `<img src="${esc(pUrl)}" alt="${esc(a.filename || '视频')}">`
                   : `<span class="att-video-fallback is-omni">${ICONS.video}</span>`;
-                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(pUrl)}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
               }
               const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
               if (isImg) {
-                return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+                return `<div class="omni-att-item"><img src="${esc(aUrl)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
               }
               const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
               return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-omni-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
@@ -8390,17 +8394,19 @@ function renderOfficeBriefingBubble(g, avail) {
           if (!bAtts.length && !officeState.briefingUploading && !bCtxHtml) return '';
           return `<div class="briefing-att-strip">
             ${bAtts.map(a => {
+              const aUrl = typeof peerAssetUrl === 'function' ? peerAssetUrl(a.url) : a.url;
+              const pUrl = a.poster_url ? (typeof peerAssetUrl === 'function' ? peerAssetUrl(a.poster_url) : a.poster_url) : '';
               const isVid = typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false;
               if (isVid) {
                 const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
-                const thumbHtml = a.poster_url
-                  ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+                const thumbHtml = pUrl
+                  ? `<img src="${esc(pUrl)}" alt="${esc(a.filename || '视频')}">`
                   : `<span class="att-video-fallback is-omni">${ICONS.video}</span>`;
-                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(pUrl)}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
               }
               const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
               if (isImg) {
-                return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+                return `<div class="omni-att-item"><img src="${esc(aUrl)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
               }
               const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
               return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;

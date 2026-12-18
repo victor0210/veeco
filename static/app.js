@@ -1801,7 +1801,8 @@ if(typeof window!=='undefined'){
   window.onNativeCloseSurface=handleNativeCloseSurface;
 }
 function renderZoomableImageStageHtml(url,label){
-  return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(url)+'" alt="'+esc(label)+'" draggable="false"></div>';
+  const resolvedUrl=typeof peerAssetUrl==='function'?peerAssetUrl(url):url;
+  return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(resolvedUrl)+'" alt="'+esc(label)+'" draggable="false"></div>';
 }
 function renderImageZoomBarHtml(){
   return '<div class="img-lb-zoom-bar" role="toolbar" aria-label="图片缩放控制">'+
@@ -2076,13 +2077,15 @@ const _LB_COLORS={red:'#EF4444',amber:'#F59E0B',blue:'#3B82F6',green:'#10B981',w
 const _LB_WIDTHS={sm:2.5,md:4.5,lg:8};
 
 function _collectLightboxGallery(url,caption,triggerEl){
-  const cleanUrl=String(url||'').trim();
+  const rawClean=String(url||'').trim();
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const label=String(caption||'图片预览').trim()||'图片预览';
   const scope=triggerEl?.closest?.('.session-workspace,.agent-stage,.bot-v4-stream,#officeBriefingBubble,#contextSidePanel')||document;
   const seen=new Set();
   const items=[];
   for(const el of scope.querySelectorAll('[data-cmd="imgpreview"]')){
-    const u=String(el.dataset.key||'').trim();
+    const rawU=String(el.dataset.key||'').trim();
+    const u=typeof peerAssetUrl==='function'?peerAssetUrl(rawU):rawU;
     if(!u||seen.has(u))continue;
     seen.add(u);
     items.push({url:u,caption:String(el.dataset.caption||el.querySelector('img')?.alt||'图片预览').trim()||'图片预览'});
@@ -2145,10 +2148,12 @@ async function openImageInSidePanel(url,caption='图片预览'){
 }
 
 function openVideoLightbox(url,caption='视频预览',posterUrl=''){
-  const cleanUrl=String(url||'').trim();
-  if(!cleanUrl)return;
+  const rawClean=String(url||'').trim();
+  if(!rawClean)return;
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const cleanCaption=String(caption||'视频预览').trim()||'视频预览';
-  const cleanPoster=String(posterUrl||'').trim();
+  const rawPoster=String(posterUrl||'').trim();
+  const cleanPoster=rawPoster?(typeof peerAssetUrl==='function'?peerAssetUrl(rawPoster):rawPoster):'';
   const safeDlName=String(cleanCaption||'video').replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g,'_')||'video';
   const studioHtml=`<div class="vid-lb-studio">
     <header class="img-lb-topbar">
@@ -2263,8 +2268,9 @@ document.addEventListener('contextmenu',ev=>{
 });
 
 function openImageLightbox(url,caption='图片预览',triggerEl=null){
-  const cleanUrl=String(url||'').trim();
-  if(!cleanUrl)return;
+  const rawClean=String(url||'').trim();
+  if(!rawClean)return;
+  const cleanUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawClean):rawClean;
   const gallery=_collectLightboxGallery(cleanUrl,caption,triggerEl);
   const first=gallery.items[gallery.index]||{url:cleanUrl,caption:caption||appUiText('图片预览')};
   const safeName=n=>String(n||'image').replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g,'_')||'image';
@@ -5601,8 +5607,9 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
       +truncHint;
   }
   if(res.kind==='image'){
-    if(opts?.inModal)return renderZoomableImageStageHtml(res.url,m.name||'图片预览');
-    return `<div class="art-img-wrap"><button type="button" class="md-img-trigger art-img-trigger" data-cmd="imgpreview" data-key="${esc(res.url)}" data-caption="${esc(m.name||'图片预览')}" title="点击放大缩放预览"><img class="art-preview-img" src="${esc(res.url)}" alt="${esc(m.name||'')}"></button></div>`;
+    const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(res.url):res.url;
+    if(opts?.inModal)return renderZoomableImageStageHtml(imgUrl,m.name||'图片预览');
+    return `<div class="art-img-wrap"><button type="button" class="md-img-trigger art-img-trigger" data-cmd="imgpreview" data-key="${esc(imgUrl)}" data-caption="${esc(m.name||'图片预览')}" title="点击放大缩放预览"><img class="art-preview-img" src="${esc(imgUrl)}" alt="${esc(m.name||'')}"></button></div>`;
   }
   return `<div class="art-bin-card"><strong>${esc(m.name||'二进制文件')}</strong><p class="hint">${esc(m.mime||'application/octet-stream')} · ${esc(formatBytes(m.size))}</p></div>`;
 }
