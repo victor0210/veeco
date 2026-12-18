@@ -117,9 +117,13 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
+      cursor: grab;
       transition:
         padding var(--dur-collapse) var(--ease-collapse),
         gap var(--dur-collapse) var(--ease-collapse);
+    }
+    .island.is-dragging .bar {
+      cursor: grabbing;
     }
     .island.is-expanded .bar {
       padding: 0 13px;
@@ -1498,6 +1502,7 @@
     }
 
     function handlePointerInside(immediate = false) {
+      if (isDragging || dragPointerId !== null) return;
       if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150 && !isPointerInside) return;
       reportInteractive(true);
       if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150) return;
@@ -1520,6 +1525,7 @@
     }
 
     function handlePointerOutside(graceMs = COLLAPSE_GRACE_MS, fromLeaveEvent = false) {
+      if (isDragging || dragPointerId !== null) return;
       const wasInside = isPointerInside;
       isPointerInside = false;
       if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
@@ -1768,7 +1774,66 @@
       });
     }
 
+    const DRAG_THRESHOLD_PX = 4;
+    let dragPointerId = null;
+    let dragStartClientX = 0;
+    let isDragging = false;
+    let suppressClickUntil = 0;
+
+    function finishDrag(e) {
+      if (dragPointerId === null && !isDragging) return;
+      if (e && typeof e.pointerId === 'number' && dragPointerId !== null && e.pointerId !== dragPointerId) return;
+      const pid = dragPointerId;
+      const wasDragging = isDragging;
+      dragPointerId = null;
+      isDragging = false;
+      if (pid !== null) {
+        try {
+          if (bar.hasPointerCapture(pid)) bar.releasePointerCapture(pid);
+        } catch {}
+      }
+      if (wasDragging) {
+        suppressClickUntil = Date.now() + 250;
+        suppressHoverExpandUntil = Date.now() + 300;
+        island.classList.remove('is-dragging');
+        window.veecoNotch?.endDrag?.();
+      }
+    }
+
+    bar.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('button')) return;
+      if (dragPointerId !== null || isDragging) finishDrag();
+      dragPointerId = e.pointerId;
+      dragStartClientX = e.clientX;
+      isDragging = false;
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      try { bar.setPointerCapture(e.pointerId); } catch {}
+    });
+    bar.addEventListener('pointermove', e => {
+      if (dragPointerId === null || e.pointerId !== dragPointerId) return;
+      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+        finishDrag(e);
+        return;
+      }
+      const dx = e.clientX - dragStartClientX;
+      if (!isDragging && Math.abs(dx) >= DRAG_THRESHOLD_PX) {
+        isDragging = true;
+        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        island.classList.add('is-dragging');
+        window.veecoNotch?.startDrag?.(Math.round(dx));
+      }
+      if (isDragging) {
+        window.veecoNotch?.moveDrag?.();
+      }
+    });
+    bar.addEventListener('pointerup', finishDrag);
+    bar.addEventListener('pointercancel', finishDrag);
+    bar.addEventListener('lostpointercapture', finishDrag);
+    window.addEventListener('blur', () => finishDrag());
+
     document.addEventListener('mousemove', e => {
+      if (isDragging || dragPointerId !== null) return;
       if (isPointInIsland(e.clientX, e.clientY)) {
         handlePointerInside(false);
       } else if (isPointerInside || interactiveState) {
@@ -1787,7 +1852,11 @@
       }
       handlePointerOutside(COLLAPSE_GRACE_MS, true);
     });
-    bar.addEventListener('click', () => {
+    bar.addEventListener('click', e => {
+      if (Date.now() < suppressClickUntil) {
+        e.stopPropagation();
+        return;
+      }
       if (expanded) {
         collapseFromAction(650);
       } else {

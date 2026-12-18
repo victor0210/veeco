@@ -26,6 +26,12 @@ const path = require('path');
 const { fileURLToPath } = require('url');
 const { ANNOTATOR_CSS, buildAnnotatorScript, buildDestroyScript } = require('./annotator_inject');
 const {
+  clampNotchOffsetX,
+  computeStageX,
+  readNotchPrefs,
+  writeNotchPrefs,
+} = require('./notch_position');
+const {
   isSafeExternalUrl,
   isSafeEmbeddedBrowserUrl,
   classifyMainWindowOpen,
@@ -112,6 +118,7 @@ const PROFILE_DIR = path.join(POOL_ROOT, 'electron-profile');
 const STATE_DIR = path.join(POOL_ROOT, 'state');
 const SHARED_STATE_FILE = path.join(STATE_DIR, 'shared.json');
 const WINDOW_PREFS_FILE = path.join(PROFILE_DIR, 'veeco-window-prefs.json');
+const NOTCH_PREFS_FILE = path.join(PROFILE_DIR, 'veeco-notch-prefs.json');
 
 fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -1114,6 +1121,10 @@ let notchInteractive = false;
 let notchLastIslandRect = null;
 let notchPointerWatchdog = null;
 let notchCollapseResizeTimer = null;
+let notchOffsetX = readNotchPrefs(NOTCH_PREFS_FILE).offsetX;
+let notchDragging = false;
+let notchDragStartCursorX = 0;
+let notchDragStartOffsetX = 0;
 
 let cachedSwiftNotchRunning = false;
 let swiftNotchCheckedAt = 0;
@@ -1233,7 +1244,20 @@ function computeNotchGeometry(forceRefresh = false) {
   const maxContentHeight = Math.max(240, Math.min(NOTCH_STAGE_MAX_CONTENT_H, b.height - NOTCH_STAGE_PAD_BOTTOM - 24));
   const stageWidth = Math.min(b.width, expandedWidth + NOTCH_STAGE_PAD_X * 2);
   const stageHeight = Math.min(b.height, maxContentHeight + NOTCH_STAGE_PAD_BOTTOM);
-  const stageX = Math.max(b.x, Math.min(b.x + b.width - stageWidth, Math.round(centerScreenX - stageWidth / 2)));
+  notchOffsetX = clampNotchOffsetX({
+    offsetX: notchOffsetX,
+    centerScreenX,
+    stageWidth,
+    boundsX: b.x,
+    boundsWidth: b.width,
+  });
+  const stageX = computeStageX({
+    centerScreenX,
+    offsetX: notchOffsetX,
+    stageWidth,
+    boundsX: b.x,
+    boundsWidth: b.width,
+  });
   const stageY = b.y;
 
   cachedNotchGeo = {
@@ -1327,6 +1351,7 @@ function setNotchInteractive(interactive, rect = null) {
     };
   }
   const next = Boolean(interactive);
+  if (notchDragging && !next) return;
   if (!USE_FIXED_NOTCH_STAGE || !notchWin || notchWin.isDestroyed()) {
     notchInteractive = next;
     return;
@@ -1342,6 +1367,7 @@ function setNotchInteractive(interactive, rect = null) {
             stopNotchPointerWatchdog();
             return;
           }
+          if (notchDragging) return;
           if (!isCursorInsideNotchIsland()) {
             setNotchInteractive(false);
             try { notchWin.webContents.send('veeco:notch-pointer-leave'); } catch {}
@@ -1353,6 +1379,76 @@ function setNotchInteractive(interactive, rect = null) {
       notchWin.setIgnoreMouseEvents(true, { forward: true });
     }
   } catch {}
+}
+
+function startNotchDrag(initialDeltaX = 0) {
+  if (!notchWin || notchWin.isDestroyed()) return;
+  try {
+    const delta = Number.isFinite(Number(initialDeltaX)) ? Math.round(Number(initialDeltaX)) : 0;
+    notchDragging = true;
+    notchDragStartCursorX = screen.getCursorScreenPoint().x - delta;
+    notchDragStartOffsetX = notchOffsetX;
+    stopNotchPointerWatchdog();
+    notchInteractive = true;
+    if (USE_FIXED_NOTCH_STAGE) {
+      notchWin.setIgnoreMouseEvents(false);
+    }
+  } catch {}
+}
+
+function moveNotchDrag() {
+  if (!notchDragging || !notchWin || notchWin.isDestroyed()) return;
+  try {
+    const geo = computeNotchGeometry(false);
+    const curX = screen.getCursorScreenPoint().x;
+    const nextOffset = clampNotchOffsetX({
+      offsetX: notchDragStartOffsetX + (curX - notchDragStartCursorX),
+      centerScreenX: geo.centerScreenX,
+      stageWidth: geo.stageWidth,
+      boundsX: geo.bounds.x,
+      boundsWidth: geo.bounds.width,
+    });
+    if (nextOffset === notchOffsetX) return;
+    notchOffsetX = nextOffset;
+    const stageX = computeStageX({
+      centerScreenX: geo.centerScreenX,
+      offsetX: notchOffsetX,
+      stageWidth: geo.stageWidth,
+      boundsX: geo.bounds.x,
+      boundsWidth: geo.bounds.width,
+    });
+    geo.stageX = stageX;
+    if (USE_FIXED_NOTCH_STAGE) {
+      notchWin.setBounds({ x: stageX, y: geo.stageY, width: geo.stageWidth, height: geo.stageHeight }, false);
+    } else {
+      applyNotchBoundsNow(notchExpanded, false);
+    }
+  } catch {}
+}
+
+function endNotchDrag() {
+  if (!notchDragging) return;
+  notchDragging = false;
+  writeNotchPrefs(NOTCH_PREFS_FILE, { offsetX: notchOffsetX });
+  refreshTrayMenu();
+  if (USE_FIXED_NOTCH_STAGE && notchWin && !notchWin.isDestroyed()) {
+    if (isCursorInsideNotchIsland()) {
+      notchInteractive = false;
+      setNotchInteractive(true);
+    } else {
+      setNotchInteractive(false);
+      try { notchWin.webContents.send('veeco:notch-pointer-leave'); } catch {}
+    }
+  }
+}
+
+function resetNotchPosition() {
+  notchDragging = false;
+  notchOffsetX = 0;
+  writeNotchPrefs(NOTCH_PREFS_FILE, { offsetX: 0 });
+  computeNotchGeometry(true);
+  positionNotchWindow(notchExpanded, true);
+  refreshTrayMenu();
 }
 
 function applyNotchBoundsNow(expanded, forceRefresh = false) {
@@ -1380,7 +1476,7 @@ function applyNotchBoundsNow(expanded, forceRefresh = false) {
   const h = expanded ? Math.min(maxWinH, Math.max(geo.barHeight + 92, rawExpH + padBottom)) : geo.barHeight;
   const minX = b.x;
   const maxX = b.x + b.width - w;
-  const x = Math.max(minX, Math.min(maxX, Math.round(geo.centerScreenX - w / 2)));
+  const x = Math.max(minX, Math.min(maxX, Math.round(geo.centerScreenX + notchOffsetX - w / 2)));
   const y = b.y;
   notchWin.setBounds({ x, y, width: w, height: h }, false);
 }
@@ -1481,6 +1577,7 @@ function createNotchWindow() {
       notchCollapseResizeTimer = null;
     }
     notchInteractive = false;
+    notchDragging = false;
     notchLastIslandRect = null;
     notchCollapsedWidthOverride = 0;
     notchWin = null;
@@ -1491,6 +1588,7 @@ function ensureNotchWindowReady() {
   if (isQuitting) return false;
   const yieldToSwift = hasNativeSwiftNotchHost();
   if (!notchEnabled || yieldToSwift) {
+    notchDragging = false;
     if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) {
       setNotchInteractive(false);
       notchWin.hide();
@@ -1505,7 +1603,9 @@ function ensureNotchWindowReady() {
     createNotchWindow();
   }
   if (notchWin && !notchWin.isDestroyed()) {
-    positionNotchWindow(notchExpanded, true);
+    if (!notchDragging) {
+      positionNotchWindow(notchExpanded, true);
+    }
     if (!notchWin.isVisible()) notchWin.showInactive();
     return true;
   }
@@ -1518,6 +1618,7 @@ function setNotchEnabled(enabled) {
   if (notchEnabled && !yieldToSwift) {
     ensureNotchWindowReady();
   } else if (notchWin && !notchWin.isDestroyed()) {
+    notchDragging = false;
     setNotchInteractive(false);
     notchWin.hide();
   }
@@ -2253,6 +2354,11 @@ function refreshTrayMenu() {
       enabled: notchEnabled,
       click: () => { updateNotchConfig({ auto_expand: !notchAutoExpand }).catch(() => {}); },
     },
+    {
+      label: '重置灵宠位置',
+      enabled: notchEnabled && notchOffsetX !== 0,
+      click: () => resetNotchPosition(),
+    },
     { type: 'separator' },
     {
       label: `复制共享 CDP (127.0.0.1:${CDP_PORT})`,
@@ -2317,6 +2423,9 @@ function registerIpcHandlers() {
   ipcMain.on('veeco:notch-set-auto-expand', (_ev, autoExpand) => {
     updateNotchConfig({ auto_expand: Boolean(autoExpand) }).catch(() => {});
   });
+  ipcMain.on('veeco:notch-drag-start', (_ev, initialDeltaX) => startNotchDrag(initialDeltaX));
+  ipcMain.on('veeco:notch-drag-move', () => moveNotchDrag());
+  ipcMain.on('veeco:notch-drag-end', () => endNotchDrag());
   ipcMain.on('veeco:notch-open-task', (_ev, payload) => {
     notchExpanded = false;
     setNotchInteractive(false);
