@@ -1373,17 +1373,19 @@ function mobileComposeView() {
       `<form id="mcComposeForm" class="mc-compose-card">`+
         (atts.length || cmp.uploading ? `<div class="mc-att-strip">`+
           atts.map(a => {
+            const aUrl = typeof peerAssetUrl === 'function' ? peerAssetUrl(a.url) : a.url;
+            const pUrl = a.poster_url ? (typeof peerAssetUrl === 'function' ? peerAssetUrl(a.poster_url) : a.poster_url) : '';
             if (typeof isVideoAttachment === 'function' && isVideoAttachment(a)) {
               const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
-              const thumb = a.poster_url
-                ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+              const thumb = pUrl
+                ? `<img src="${esc(pUrl)}" alt="${esc(a.filename || '视频')}">`
                 : `<span class="att-video-fallback">${ICONS.video}</span>`;
-              return `<div class="mc-att-item is-video"><button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频">${thumb}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur">${esc(dur)}</span>` : ''}</button><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+              return `<div class="mc-att-item is-video"><button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(aUrl)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(pUrl)}" title="点击播放视频">${thumb}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur">${esc(dur)}</span>` : ''}</button><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
             }
             if (typeof isImageAttachment === 'function' && !isImageAttachment(a)) {
               return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || mobileUiText('文件'))}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || mobileUiText('文件'))}</span><button type="button" class="composer-ctx-chip-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
             }
-            return `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || mobileUiText('图片'))}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+            return `<div class="mc-att-item"><img src="${esc(aUrl)}" alt="${esc(a.filename || mobileUiText('图片'))}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
           }).join('')+
           (cmp.uploading ? '<span class="mc-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传中…</span></span>' : '')+
         `</div>` : '')+

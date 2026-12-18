@@ -260,3 +260,105 @@ class ScheduleTests(unittest.TestCase):
             delete_line(db, "other")
             self.assertEqual(db.execute("SELECT count(*) FROM schedules WHERE line='other'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM schedule_runs WHERE schedule_id=?", (sid_other,)).fetchone()[0], 0)
+
+    def test_goal_linked_schedule_backfills_candidate_goal_and_exposes_in_detail(self):
+        from workbench import goals_plans
+
+        t0 = self._ts(2026, 3, 15, 8, 0)
+        due_ts = self._ts(2026, 3, 15, 9, 0)
+        with self.store.tx() as db:
+            db.execute("INSERT INTO lines(id,name) VALUES('other','其他项目')")
+            db.execute(
+                "INSERT INTO goals(id,line,title,metric,due) VALUES('goal-demo-1','personal','示例专项','完成验收','2026-04-01')"
+            )
+            db.execute(
+                "INSERT INTO goals(id,line,title,metric,due) VALUES('goal-demo-2','personal','其他专项','完成验收','2026-04-01')"
+            )
+            db.execute(
+                "INSERT INTO goals(id,line,title,metric,due) VALUES('goal-other','other','跨线专项','完成验收','2026-04-01')"
+            )
+
+            # Cross-line goal link is rejected
+            with self.assertRaises(Problem):
+                schedules.mutate(db, "create", {
+                    "line": "personal",
+                    "instructions": "跨线复盘",
+                    "session_kind": "goal",
+                    "session_id": "goal-other",
+                }, now_ts=t0)
+
+            auto_sid = schedules.mutate(db, "create", {
+                "line": "personal",
+                "title": "专项自动巡检",
+                "instructions": "检查专项进度",
+                "repeat_kind": "daily",
+                "time_of_day": "09:00",
+                "timezone": "Asia/Shanghai",
+                "confirm_mode": "auto",
+                "session_kind": "goal",
+                "session_id": "goal-demo-1",
+            }, now_ts=t0)["id"]
+
+            pend_sid = schedules.mutate(db, "create", {
+                "line": "personal",
+                "title": "专项待确认汇总",
+                "instructions": "生成待确认周报",
+                "repeat_kind": "once",
+                "once_date": "2026-03-15",
+                "once_time": "09:00",
+                "timezone": "Asia/Shanghai",
+                "confirm_mode": "pending",
+                "session_kind": "goal",
+                "session_id": "goal-demo-1",
+            }, now_ts=t0)["id"]
+
+            # Legacy goal_due_<gid> row with empty session_kind/session_id
+            legacy_sid = schedules.mutate(db, "create", {
+                "line": "personal",
+                "title": "目标到期复盘",
+                "instructions": "到期复盘说明",
+                "repeat_kind": "once",
+                "once_date": "2026-03-15",
+                "once_time": "09:00",
+                "timezone": "Asia/Shanghai",
+                "confirm_mode": "auto",
+                "request_id": "goal_due_goal-demo-1",
+            }, now_ts=t0)["id"]
+
+            other_goal_sid = schedules.mutate(db, "create", {
+                "line": "personal",
+                "title": "其他专项定时",
+                "instructions": "检查其他专项",
+                "repeat_kind": "daily",
+                "time_of_day": "10:00",
+                "timezone": "Asia/Shanghai",
+                "session_kind": "goal",
+                "session_id": "goal-demo-2",
+            }, now_ts=t0)["id"]
+
+        self.assertEqual(schedules.tick_due(self.store, now_ts=due_ts), 3)
+
+        with self.store.tx() as db:
+            auto_tid = one(db, "SELECT last_task_id FROM schedules WHERE id=?", (auto_sid,))["last_task_id"]
+            pend_cid = one(db, "SELECT last_task_id FROM schedules WHERE id=?", (pend_sid,))["last_task_id"]
+            legacy_tid = one(db, "SELECT last_task_id FROM schedules WHERE id=?", (legacy_sid,))["last_task_id"]
+
+            self.assertEqual(one(db, "SELECT goal FROM candidates WHERE id=?", (auto_tid,))["goal"], "goal-demo-1")
+            self.assertEqual(one(db, "SELECT goal FROM candidates WHERE id=?", (pend_cid,))["goal"], "goal-demo-1")
+            self.assertEqual(one(db, "SELECT goal FROM candidates WHERE id=?", (legacy_tid,))["goal"], "goal-demo-1")
+
+            detail = goals_plans.get_goal_detail(db, "goal-demo-1")
+            self.assertEqual({t["id"] for t in detail["tasks"]}, {auto_tid, legacy_tid})
+            self.assertEqual({c["id"] for c in detail["pending_candidates"]}, {pend_cid})
+            detail_sched_ids = {s["id"] for s in detail["schedules"]}
+            self.assertEqual(detail_sched_ids, {auto_sid, pend_sid, legacy_sid})
+            self.assertNotIn(other_goal_sid, detail_sched_ids)
+
+            # Manual run_now also backfills goal
+            manual_tid = schedules.mutate(db, "run_now", {"id": auto_sid}, now_ts=due_ts + 60)["task_id"]
+            self.assertEqual(one(db, "SELECT goal FROM candidates WHERE id=?", (manual_tid,))["goal"], "goal-demo-1")
+
+            # Deleting linked goal falls back gracefully to standalone candidate (goal IS NULL)
+            db.execute("DELETE FROM goals WHERE id='goal-demo-2'")
+            fallback_tid = schedules.mutate(db, "run_now", {"id": other_goal_sid}, now_ts=due_ts + 120)["task_id"]
+            self.assertIsNone(one(db, "SELECT goal FROM candidates WHERE id=?", (fallback_tid,))["goal"])

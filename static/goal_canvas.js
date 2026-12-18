@@ -1017,6 +1017,7 @@ const VeecoCanvas = (() => {
       ${!isPlan(g)?`<div class="gr-scope-progress">${lane||focus?lang('当前范围','Selection'):lang('专项进度','Goal progress')}${GoalReporting.rollup(items)}</div>`:''}
       ${!isPlan(g)?`<div class="gc-filters">${[['all',lang('全部','All')],...options].filter(([k])=>k==='all'||s.filter===k||items.some(n=>status(g,n)===k)).map(([k,label])=>button('filter',label,k,'gc-filter'+(s.filter===k?' on':''))).join('')}</div>`:''}
       ${blocks||'<p class="gc-sub">'+lang('没有匹配的任务','No matching tasks')+'</p>'}
+      ${(!lane&&!focus&&typeof renderGoalSchedulesSectionHtml==='function')?renderGoalSchedulesSectionHtml(g,{hideWhenEmpty:true}):''}
       ${isPlan(g)?native('botgoaladdnodeopen',lang('＋ 添加任务','＋ Add task'),g.id):''}
     </div>`;
   }
