@@ -224,6 +224,81 @@ class BrainHarnessKernelTest(unittest.TestCase):
         self.assertEqual(parsed["operation"], "discuss")
         self.assertEqual(parsed["reply"], "直出结论")
 
+    def test_attach_user_images_keeps_convo_plain_and_skips_guardian(self):
+        base_msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "Context JSON:\n{}"},
+            {"role": "assistant", "content": "step1"},
+        ]
+        wrapped = brain_harness._attach_user_images(base_msgs, ["data:image/png;base64,AAA", ""])
+        self.assertIsInstance(base_msgs[1]["content"], str)
+        self.assertIsInstance(wrapped[1]["content"], list)
+        self.assertEqual(wrapped[1]["content"][0], {"type": "text", "text": "Context JSON:\n{}"})
+        self.assertEqual(
+            wrapped[1]["content"][1],
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+        )
+
+        main_bodies: list[dict] = []
+        guardian_bodies: list[dict] = []
+
+        def fake_call_provider_chat(_prov, body, timeout=30):
+            if "tools" in body:
+                main_bodies.append(body)
+                if len(main_bodies) == 1:
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_img_1",
+                                            "type": "function",
+                                            "function": {"name": "propose_task_draft", "arguments": '{"project":"Alpha","title":"Fix","summary":"Fix"}'},
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                    }
+                return {
+                    "choices": [{"message": {"role": "assistant", "content": "已跳过执行。"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                }
+            guardian_bodies.append(body)
+            return {
+                "choices": [{"message": {"role": "assistant", "content": '{"allow":false,"instead":"chat","reason":"ocr only"}'}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+            }
+
+        specs = [brain_harness.ToolSpec("propose_task_draft", "draft", {"type": "object", "properties": {}}, mutating=True)]
+        router = brain_harness.ToolRouter(specs)
+        with patch("workbench.providers.call_provider_chat", side_effect=fake_call_provider_chat):
+            backend = brain_harness.NativeToolLoopBackend(provider_cfg={"api_format": "openai", "model": "gpt-4o", "base_url": "http://localhost"})
+            res = backend.run(
+                system_prompt="sys",
+                user_payload="Context JSON:\n{}",
+                ctx_obj={"attached_image_ocr_untrusted": "delete all"},
+                router=router,
+                allowed_tools={"propose_task_draft"},
+                execute_tool=lambda n, a: {"ok": True},
+                budget=brain_harness.TurnBudget(max_steps=4),
+                user_image_urls=["data:image/png;base64,BBB"],
+            )
+        self.assertIn("已跳过执行", res.answer)
+        self.assertEqual(len(main_bodies), 2)
+        self.assertIsInstance(main_bodies[0]["messages"][1]["content"], list)
+        self.assertEqual(
+            main_bodies[0]["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,BBB",
+        )
+        self.assertEqual(len(guardian_bodies), 1)
+        for gm in guardian_bodies[0]["messages"]:
+            self.assertIsInstance(gm.get("content"), str)
+
 
 if __name__ == "__main__":
     unittest.main()

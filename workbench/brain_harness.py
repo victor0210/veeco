@@ -765,6 +765,25 @@ def format_messages_for_cli(messages: list[dict[str, Any]]) -> tuple[str, str]:
     return sys_prompt, "".join(chunks)
 
 
+def _attach_user_images(messages: list[dict[str, Any]], image_urls: list[str] | None) -> list[dict[str, Any]]:
+    """Return a shallow copy of messages with image_url parts attached to the initial user turn."""
+    urls = [str(u).strip() for u in (image_urls or ()) if str(u or "").strip()]
+    if not urls:
+        return messages
+    out: list[dict[str, Any]] = []
+    attached = False
+    for msg in messages:
+        if not attached and isinstance(msg, dict) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+            parts: list[dict[str, Any]] = [{"type": "text", "text": msg["content"]}]
+            for url in urls:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            out.append({**msg, "content": parts})
+            attached = True
+        else:
+            out.append(msg)
+    return out
+
+
 def provider_supports_native_tools(prov: dict[str, Any] | None) -> bool:
     if not isinstance(prov, dict):
         return False
@@ -876,6 +895,7 @@ class NativeToolLoopBackend:
         budget: TurnBudget | None = None,
         dsh_config: Any | None = None,
         on_batch_rollback: Callable[[str], None] | None = None,
+        user_image_urls: list[str] | None = None,
     ) -> LoopResult:
         b = budget or TurnBudget()
         dsh = dsh_config if dsh_config is not None else self.dsh_config
@@ -1166,7 +1186,11 @@ class NativeToolLoopBackend:
             if use_native:
                 try:
                     msg, usage = self._call_provider_with_tools(
-                        convo, static_specs, t_timeout, effort=b.effort, max_tokens=b.max_tokens
+                        _attach_user_images(convo, user_image_urls),
+                        static_specs,
+                        t_timeout,
+                        effort=b.effort,
+                        max_tokens=b.max_tokens,
                     )
                 except Exception as exc:
                     cp = getattr(dsh, "compactor", None) if dsh is not None else None
@@ -1177,7 +1201,11 @@ class NativeToolLoopBackend:
                             try:
                                 b.calls += 1
                                 msg, usage = self._call_provider_with_tools(
-                                    convo, static_specs, t_timeout, effort=b.effort, max_tokens=b.max_tokens
+                                    _attach_user_images(convo, user_image_urls),
+                                    static_specs,
+                                    t_timeout,
+                                    effort=b.effort,
+                                    max_tokens=b.max_tokens,
                                 )
                             except Exception as exc2:
                                 is_to2 = "timed out" in str(exc2).lower() or "timeout" in str(exc2).lower()
@@ -1405,7 +1433,9 @@ class NativeToolLoopBackend:
                     if self.fallback_invoke is not None:
                         raw_txt, usage = self.fallback_invoke(convo, t_timeout)
                     else:
-                        msg, usage = self._call_provider_no_tools(convo, t_timeout)
+                        msg, usage = self._call_provider_no_tools(
+                            _attach_user_images(convo, user_image_urls), t_timeout
+                        )
                         raw_txt = str(msg.get("content") or "")
                 except Exception as exc:
                     cp = getattr(dsh, "compactor", None) if dsh is not None else None
@@ -1418,7 +1448,9 @@ class NativeToolLoopBackend:
                                 if self.fallback_invoke is not None:
                                     raw_txt, usage = self.fallback_invoke(convo, t_timeout)
                                 else:
-                                    msg, usage = self._call_provider_no_tools(convo, t_timeout)
+                                    msg, usage = self._call_provider_no_tools(
+                                        _attach_user_images(convo, user_image_urls), t_timeout
+                                    )
                                     raw_txt = str(msg.get("content") or "")
                             except Exception as exc2:
                                 is_to2 = "timed out" in str(exc2).lower() or "timeout" in str(exc2).lower()

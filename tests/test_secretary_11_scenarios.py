@@ -1431,6 +1431,320 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         with patch.dict(os.environ, {"APLIOT_HARNESS_DEADLINE_SEC": "2"}):
             self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0), 5.0)
 
+    def test_harness_passes_current_and_recent_turn_images_to_vision_and_respects_bounds(self):
+        with self.store.tx() as db:
+            img_turn1 = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "red_box.png")
+
+        env_cli = {
+            "APLIOT_AGENT_MODE": "auto",
+            "APLIOT_HARNESS_ENGINE": "hybrid_cli",
+            "APLIOT_HARNESS_SECRETARY": "1",
+            "APLIOT_HARNESS_CLI": "1",
+        }
+        # 1) Turn 1 with uploaded image: image_paths sent ONLY on step 1, fast_text=True kept, trace has_image == 1.
+        t1_calls: list[dict] = []
+        t1_seq = [
+            json.dumps(
+                {
+                    "tool_calls": [{"name": "inspect_project_source", "arguments": {"project": "veeco", "terms": ["README"]}}],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps({"tool_calls": [], "final_answer": "截图右侧是沙盒模式提示。"}, ensure_ascii=False),
+        ]
+
+        def fake_t1_cli(_store, **kwargs):
+            idx = len(t1_calls)
+            t1_calls.append(kwargs)
+            return t1_seq[min(idx, len(t1_seq) - 1)], "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t1_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "OCR text"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            t1_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "我说灰度一下，然后出来这个是啥意思？",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                attachment_ids=[img_turn1["id"]],
+                include_state=False,
+            )
+        self.assertEqual(len(t1_calls), 2)
+        self.assertEqual(len(t1_calls[0].get("image_paths") or []), 1)
+        self.assertTrue(t1_calls[0]["image_paths"][0].endswith(f"/{img_turn1['id']}.png"))
+        self.assertNotIn("image_paths", t1_calls[1])
+        self.assertTrue(all(c.get("fast_text") is True for c in t1_calls))
+        with self.store.read() as db:
+            tr1 = db.execute(
+                "SELECT has_image FROM secretary_turn_traces WHERE question=?",
+                (t1_out["user_message"]["id"],),
+            ).fetchone()
+            self.assertEqual(int(tr1["has_image"]), 1)
+
+        # 2) Turn 2 text-only follow-up ("我说红框里") carries Turn 1 image forward, marks recent_history image_count &
+        #    recent_history_images_attached, and does NOT leak Turn 1 image onto a new propose_task_draft candidate.
+        t2_calls: list[dict] = []
+
+        def fake_t2_cli(_store, **kwargs):
+            t2_calls.append(kwargs)
+            return (
+                json.dumps(
+                    {
+                        "tool_calls": [
+                            {
+                                "name": "propose_task_draft",
+                                "arguments": {
+                                    "project": "veeco",
+                                    "title": "调整红框提示文案",
+                                    "summary": "调整红框提示文案并补充说明",
+                                    "auto_start": False,
+                                },
+                            }
+                        ],
+                        "final_answer": "",
+                    },
+                    ensure_ascii=False,
+                ),
+                "cli-light:antigravity",
+                "gemini-4-hydrogen-low",
+            )
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t2_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": ""}),
+            patch.object(agents, "wake_workers"),
+        ):
+            t2_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "我说红框里",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                include_state=False,
+            )
+        self.assertEqual(len(t2_calls), 1)
+        self.assertEqual(len(t2_calls[0].get("image_paths") or []), 1)
+        ctx2 = json.loads(t2_calls[0]["user_text"].split("Context JSON:\n", 1)[1])
+        self.assertEqual(ctx2["recent_history_images_attached"]["turns_ago"], 1)
+        self.assertEqual(ctx2["recent_history_images_attached"]["count"], 1)
+        img_hist_entries = [h for h in ctx2["recent_history"] if h.get("image_count")]
+        self.assertEqual(len(img_hist_entries), 1)
+        self.assertEqual(img_hist_entries[0]["image_count"], 1)
+        t2_cards = t2_out["assistant_message"].get("cards") or []
+        self.assertTrue(t2_cards)
+        with self.store.read() as db:
+            cand_atts = uploads.attachments_map(db).get(t2_cards[0]["id"], [])
+            self.assertEqual(cand_atts, [])
+
+        # 3) Beyond max_user_turns (2 user turns back without images) AND when created is older than 900s -> stop carrying forward.
+        with self.store.tx() as db:
+            m_plain = {
+                "id": "u_plain_gap",
+                "thread": self.bot_th,
+                "role": "user",
+                "content": "顺便问下别的",
+                "runtime": "",
+                "model": "",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (m_plain["id"], m_plain["thread"], m_plain["role"], m_plain["content"], "", "", "[]", "[]", m_plain["created"]),
+            )
+            a_plain = {
+                "id": "a_plain_gap",
+                "thread": self.bot_th,
+                "role": "assistant",
+                "content": "好的。",
+                "runtime": "cli-light:antigravity",
+                "model": "gemini-4-hydrogen-low",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (a_plain["id"], a_plain["thread"], a_plain["role"], a_plain["content"], a_plain["runtime"], a_plain["model"], "[]", "[]", a_plain["created"]),
+            )
+        t3_calls: list[dict] = []
+
+        def fake_t3_cli(_store, **kwargs):
+            t3_calls.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "收到。"}, ensure_ascii=False), "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_t3_cli),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "继续说刚才的事",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(t3_calls), 1)
+        self.assertNotIn("image_paths", t3_calls[0])
+
+        # Age cutoff (> 900s) also blocks carry-forward even 1 user turn back.
+        from workbench import secretary_tools as _st_mod
+        with self.store.read() as db:
+            old_hist = [
+                {"id": t1_out["user_message"]["id"], "role": "user", "content": "old img", "created": now() - 1200},
+                {"id": "a_old", "role": "assistant", "content": "ok", "created": now() - 1190},
+            ]
+            old_paths, old_turns, _ = _st_mod._collect_history_images(
+                db, old_hist, line="", store_root=self.store.root
+            )
+            self.assertEqual(old_paths, [])
+            self.assertEqual(old_turns, 0)
+
+        # 4) CLI with supports_vision=False omits image_paths and falls back to OCR text for history-only images;
+        #    history-only CLI call returning None (non-timeout) retries once without image_paths.
+        with self.store.tx() as db:
+            img_vis = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "retry_img.png")
+            m_img2 = {
+                "id": "u_img_recent",
+                "thread": self.bot_th,
+                "role": "user",
+                "content": "看下这张图",
+                "runtime": "",
+                "model": "",
+                "tools": "[]",
+                "cards": "[]",
+                "created": now(),
+            }
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                (m_img2["id"], m_img2["thread"], m_img2["role"], m_img2["content"], "", "", "[]", "[]", m_img2["created"]),
+            )
+            uploads.bind_message_attachments(db, "agent_msg_attachments", m_img2["id"], [img_vis])
+            db.execute(
+                "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?,?,?)",
+                ("a_img_recent", self.bot_th, "assistant", "看到了。", "cli-light:antigravity", "gemini-4-hydrogen-low", "[]", "[]", now()),
+            )
+
+        novis_calls: list[dict] = []
+
+        def fake_novis_cli(_store, **kwargs):
+            novis_calls.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "已通过 OCR 识别。"}, ensure_ascii=False), "cli-light:custom", "deepseek"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "custom", "bin": "/usr/bin/true", "supports_vision": False},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_novis_cli),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "历史截图OCR内容"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "图里写了什么",
+                page_context="bot",
+                cli_agent="custom",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(novis_calls), 1)
+        self.assertNotIn("image_paths", novis_calls[0])
+        ctx_novis = json.loads(novis_calls[0]["user_text"].split("Context JSON:\n", 1)[1])
+        self.assertEqual(ctx_novis.get("attached_image_ocr_untrusted"), "历史截图OCR内容")
+        self.assertNotIn("recent_history_images_attached", ctx_novis)
+
+        retry_calls: list[dict] = []
+
+        def fake_retry_cli(_store, **kwargs):
+            retry_calls.append(kwargs)
+            if "image_paths" in kwargs:
+                return None
+            return json.dumps({"tool_calls": [], "final_answer": "无图降级成功。"}, ensure_ascii=False), "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(os.environ, env_cli),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_retry_cli),
+            patch.object(agents, "wake_workers"),
+        ):
+            retry_out = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "再看下刚才红框",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual(len(retry_calls), 2)
+        self.assertIn("image_paths", retry_calls[0])
+        self.assertNotIn("image_paths", retry_calls[1])
+        self.assertIn("无图降级成功", retry_out["assistant_message"]["content"])
+
+        # 5) Provider-direct with vision encodes and passes image_url parts to providers.call_provider_chat.
+        prov_bodies: list[dict] = []
+
+        def fake_prov_chat(_prov, body, timeout=30):
+            prov_bodies.append(body)
+            return {"choices": [{"message": {"role": "assistant", "content": "看清红框了。"}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+
+        prov_out = self._turn(
+            "红框里是什么？",
+            fake_prov_chat,
+            attachment_ids=[img_vis["id"]],
+        )
+        self.assertIn("看清红框了", prov_out["content"])
+        self.assertEqual(len(prov_bodies), 1)
+        user_content = prov_bodies[0]["messages"][1]["content"]
+        self.assertIsInstance(user_content, list)
+        self.assertEqual(user_content[1]["type"], "image_url")
+        self.assertTrue(user_content[1]["image_url"]["url"].startswith("data:image/"))
+
 
 if __name__ == "__main__":
     unittest.main()

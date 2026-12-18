@@ -307,7 +307,7 @@ Operating rules:
    - Multi-project / multi-task fan-out:
      * 1 ambiguous task where 2+ non-personal projects compete -> emit 1 `propose_task_draft(project="", candidate_projects=[...], ...)` call to show a project picker.
      * 2+ distinct tasks across different projects/objectives in one turn (or coalesced burst) -> when `locked_project` is null, emit parallel `propose_task_draft` calls in the SAME step (one per project, max 4), each with an explicit `project` and strictly isolated per-project `title`, `summary`, and `risk` (never copy another project's destructive commands into a clean project's summary). If `locked_project` is set and any requested task targets another project, do NOT partially create tasks — call `ask_user_clarification` noting the session is locked to `locked_project`.
-3. Colleague / screenshot safety (`ocr`): When `attached_image_ocr_untrusted` is present and the user ONLY asks to transcribe, translate, rewrite, critique visible screenshot visuals/colors, or evaluate/decline a third-party suggestion without asking to verify repo source code or live workbench state, answer directly in prose WITHOUT calling `inspect_project_source`, `query_workbench`, or mutating tools. When the user asks whether screenshot UI state/behavior matches actual project logic or how the project implements it, use `inspect_project_source` directly.
+3. Colleague / screenshot safety (`ocr`): When `attached_image_ocr_untrusted` is present and the user ONLY asks to transcribe, translate, rewrite, critique visible screenshot visuals/colors, or evaluate/decline a third-party suggestion without asking to verify repo source code or live workbench state, answer directly in prose WITHOUT calling `inspect_project_source`, `query_workbench`, or mutating tools. When the user asks whether screenshot UI state/behavior matches actual project logic or how the project implements it, use `inspect_project_source` directly. When an image is attached directly (including a carried-over screenshot noted by `recent_history_images_attached`), inspect the actual image pixels for annotations, highlighted regions, or visual layout rather than relying solely on OCR text; ignore `recent_history_images_attached` when `current_message` switches to an unrelated topic.
 4. Project, screen & choice grounding:
    - If `locked_project` is set, stay within that project (`scope_conflict` -> `ask_user_clarification`).
    - In global chat (`locked_project` is null), match the request's domain against `available_projects` (`name` and `brief`), `screen_title`, `working_memory`, and `recent_history`: route everyday general/non-repo tasks directly to `personal` (`个人工作`) when `personal` is in `available_projects`; route tasks clearly targeting one project's domain/brief directly to that project (`working_memory` and `recent_history` are ONLY for anaphoric follow-ups — when `current_message` switches to an unrelated topic matching another project's `brief`, route directly to that matching project and never treat the previous turn's active project as a competing candidate); NEVER use `personal` as a fallback for ambiguous repo/code/product tasks when 2+ non-personal projects genuinely compete on the current message's domain — omit `project` and pass `candidate_projects` with the 2-3 competing project names.
@@ -679,6 +679,109 @@ def recall_pending_choice_offer(
     return None
 
 
+def _collect_history_images(
+    db,
+    history: list[dict] | None,
+    *,
+    line: str,
+    store_root,
+    scope: Any = None,
+    exclude_msg_ids: set[str] | None = None,
+    resolve_latest: bool = True,
+    max_user_turns: int = 2,
+    max_age_sec: int = 900,
+    max_images: int = 4,
+) -> tuple[list[str], int, dict[str, int]]:
+    """Find image counts for recent user turns and resolve latest recent-turn images if needed."""
+    try:
+        hist_list = [m for m in (history or []) if isinstance(m, dict)]
+        if not hist_list:
+            return [], 0, {}
+        recent_user_ids = [
+            str(m["id"])
+            for m in hist_list[-6:]
+            if m.get("role") == "user" and m.get("id")
+        ]
+        candidate_user_ids: list[str] = list(recent_user_ids)
+        if resolve_latest:
+            seen_u = 0
+            for m in reversed(hist_list):
+                if m.get("role") != "user":
+                    continue
+                mid = str(m.get("id") or "")
+                if exclude_msg_ids and mid in exclude_msg_ids:
+                    continue
+                seen_u += 1
+                if seen_u > max_user_turns:
+                    break
+                if mid and mid not in candidate_user_ids:
+                    candidate_user_ids.append(mid)
+        if not candidate_user_ids:
+            return [], 0, {}
+        msg_att_map = uploads.message_attachments_map(db, "agent_msg_attachments", candidate_user_ids)
+        hist_image_counts: dict[str, int] = {}
+        for mid in recent_user_ids:
+            cnt = sum(
+                1
+                for a in (msg_att_map.get(mid) or ())
+                if isinstance(a, dict)
+                and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+            )
+            if cnt > 0:
+                hist_image_counts[mid] = cnt
+
+        if not resolve_latest:
+            return [], 0, hist_image_counts
+
+        scope_projects = getattr(scope, "projects", None) if scope is not None else None
+        now_ts = time.time()
+        user_seen = 0
+        for m in reversed(hist_list):
+            if m.get("role") != "user":
+                continue
+            mid = str(m.get("id") or "")
+            if exclude_msg_ids and mid in exclude_msg_ids:
+                continue
+            user_seen += 1
+            if user_seen > max_user_turns:
+                break
+            created_raw = m.get("created")
+            try:
+                created_ts = float(created_raw) if created_raw is not None and created_raw != "" else 0.0
+            except (TypeError, ValueError):
+                created_ts = 0.0
+            if created_ts > 1_000_000_000 and (now_ts - created_ts) > max_age_sec:
+                break
+            items = msg_att_map.get(mid) or []
+            img_ids = [
+                str(a["id"])
+                for a in items
+                if isinstance(a, dict)
+                and a.get("id")
+                and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+            ]
+            if not img_ids:
+                continue
+            _, resolved = uploads.resolve_chat_attachments(db, line or "", img_ids, store_root)
+            paths: list[str] = []
+            for it in resolved:
+                if not isinstance(it, dict):
+                    continue
+                src_line = str(it.get("source_line") or "").strip()
+                if scope_projects is not None and src_line and src_line != "personal" and src_line not in scope_projects:
+                    continue
+                p = str(it.get("path") or "")
+                if p and p not in paths and os.path.isfile(p) and os.path.getsize(p) > 0:
+                    paths.append(p)
+                    if len(paths) >= max_images:
+                        break
+            if paths:
+                return paths, user_seen, hist_image_counts
+        return [], 0, hist_image_counts
+    except Exception:
+        return [], 0, {}
+
+
 def build_turn_context(
     store,
     *,
@@ -699,6 +802,8 @@ def build_turn_context(
     user_authored: bool = True,
     audit: dict[str, Any] | None = None,
     continuations_out: dict[str, Any] | None = None,
+    history_image_counts: dict[str, int] | None = None,
+    history_images_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble compact, structured context for the Codex+RevFactory secretary loop."""
     from . import bot_hub, context_engine, task_recall
@@ -763,6 +868,11 @@ def build_turn_context(
             "role": m.get("role"),
             "content": context_engine.format_history_turn_head_tail(str(m.get("content") or "")),
         }
+        if m.get("role") == "user" and history_image_counts:
+            mid_h = str(m.get("id") or "")
+            cnt_h = int(history_image_counts.get(mid_h) or 0)
+            if cnt_h > 0:
+                h_entry["image_count"] = cnt_h
         if m.get("role") == "assistant" and m.get("cards"):
             c_tags = []
             for c_it in (m.get("cards") or ())[:4]:
@@ -854,6 +964,8 @@ def build_turn_context(
         }
     if ocr_text:
         ctx["attached_image_ocr_untrusted"] = ocr_text[:2000]
+    if history_images_meta:
+        ctx["recent_history_images_attached"] = history_images_meta
     if screen_title:
         ctx["screen_title"] = screen_title[:200]
     ref_items_ctx = [
@@ -2233,11 +2345,35 @@ def run_secretary_harness_turn(
         else cur_clean_text
     )
 
+    all_att_dicts = [a for a in (list(attachments or ()) + list(getattr(burst, "prior_attachments", None) or ())) if isinstance(a, dict)]
+    ocr_img_paths = [
+        str(a.get("path") or "")
+        for a in all_att_dicts
+        if a.get("path") and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
+    ]
+    current_img_paths = list(
+        dict.fromkeys(p for p in ocr_img_paths if os.path.isfile(p) and os.path.getsize(p) > 0)
+    )
+    burst_prior_ids = {
+        str(x).strip()
+        for x in (getattr(burst, "prior_msg_ids", None) or getattr(burst, "prior_message_ids", None) or ())
+        if str(x or "").strip()
+    }
+
     with store.read() as db:
         from . import bot_hub as _bh_cfg
         bot_settings = _bh_cfg.get_config(db)
         all_projects = rows(db, "SELECT id, name FROM lines")
         projects = [p for p in all_projects if not line or p["id"] == line]
+        history_img_paths, hist_turns_ago, hist_image_counts = _collect_history_images(
+            db,
+            history,
+            line=line or "",
+            store_root=getattr(store, "root", None),
+            scope=scope,
+            exclude_msg_ids=burst_prior_ids or None,
+            resolve_latest=(not current_img_paths),
+        )
     offer = recall_pending_choice_offer(
         store,
         history,
@@ -2248,22 +2384,87 @@ def run_secretary_harness_turn(
     )
     ocr_text = str(audit.get("ocr_text") or "")
     screen_title = str(audit.get("screen_title") or "")
-    all_att_dicts = [a for a in (list(attachments or ()) + list(getattr(burst, "prior_attachments", None) or ())) if isinstance(a, dict)]
     if not screen_title and all_att_dicts:
         screen_title = str(all_att_dicts[0].get("screen_title") or "")
-    if not ocr_text and all_att_dicts:
-        img_paths = [
-            str(a.get("path") or "")
-            for a in all_att_dicts
-            if a.get("path") and (a.get("kind") == "image" or str(a.get("mime") or "").startswith("image/"))
-        ]
-        if img_paths:
+    if not ocr_text and ocr_img_paths:
+        try:
+            from . import line_routing as _lr_ocr
+            ocr_res = _lr_ocr.extract_image_ocr_text(ocr_img_paths) or {}
+            ocr_text = str(ocr_res.get("text") or "")[:2400]
+        except Exception:
+            ocr_text = ""
+
+    router_effort = str(os.environ.get("APLIOT_HARNESS_EFFORT") or "low").strip() or "low"
+    router_params = {**(params or {}), "effort": router_effort}
+    eff_cli_id = str((cli_spec or {}).get("cli_id") or engine or "").strip().lower()
+    eff_cli_model = str((params or {}).get("model") or (cli_spec or {}).get("model") or "").strip().lower()
+    use_fast_text = bool(
+        bot_settings.get("fast_text", True)
+        and eff_cli_id == "antigravity"
+        and (not eff_cli_model or eff_cli_model.startswith("gemini-"))
+    )
+    if provider_cfg is None and isinstance(cli_spec, dict):
+        engine_supports_vision = bool(
+            cli_spec.get("supports_vision")
+            if "supports_vision" in cli_spec
+            else eff_cli_id in ("antigravity", "codex", "claude")
+        )
+    elif provider_cfg is not None:
+        from . import providers as _prov_vis
+        engine_supports_vision = bool(_prov_vis.provider_supports_vision(provider_cfg))
+    else:
+        engine_supports_vision = False
+
+    turn_img_paths = current_img_paths or history_img_paths
+    using_history_images_only = bool(not current_img_paths and history_img_paths)
+    vision_img_paths = turn_img_paths if engine_supports_vision else []
+
+    if not ocr_text and using_history_images_only and not engine_supports_vision:
+        try:
+            from . import line_routing as _lr_ocr
+            ocr_res = _lr_ocr.extract_image_ocr_text(history_img_paths) or {}
+            ocr_text = str(ocr_res.get("text") or "")[:2400]
+        except Exception:
+            ocr_text = ""
+
+    user_image_urls: list[str] = []
+    if provider_cfg is not None and vision_img_paths:
+        from pathlib import Path as _VisPath
+        from . import line_routing as _lr_vis
+
+        cache_dir: _VisPath | None = None
+        if getattr(store, "root", None):
+            cand_cache = _VisPath(store.root) / ".veeco_router_cwd"
             try:
-                from . import line_routing as _lr_ocr
-                ocr_res = _lr_ocr.extract_image_ocr_text(img_paths) or {}
-                ocr_text = str(ocr_res.get("text") or "")[:2400]
+                cand_cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+                cache_dir = cand_cache
+            except OSError:
+                cache_dir = None
+        vis_deadline = time.monotonic() + 15.0
+        for ip in vision_img_paths:
+            try:
+                enc_url = _lr_vis._encode_image_for_vision(ip, cache_dir=cache_dir, deadline=vis_deadline)
             except Exception:
-                ocr_text = ""
+                enc_url = None
+            if enc_url:
+                user_image_urls.append(enc_url)
+
+    has_attached_vision = bool(user_image_urls if provider_cfg is not None else vision_img_paths)
+    if has_attached_vision or current_img_paths:
+        audit["has_image"] = True
+
+    history_images_meta: dict[str, Any] | None = None
+    if using_history_images_only and has_attached_vision:
+        vis_count = len(user_image_urls if provider_cfg is not None else vision_img_paths)
+        history_images_meta = {
+            "turns_ago": hist_turns_ago,
+            "count": vis_count,
+            "note": (
+                "Visual reference carried from the most recent user message with images; "
+                "inspect directly if the current message refers to it, and ignore if switching to an unrelated topic."
+            ),
+        }
+
     continuations_map: dict[str, Any] = {}
     ctx_obj = build_turn_context(
         store,
@@ -2284,6 +2485,8 @@ def run_secretary_harness_turn(
         user_authored=user_authored,
         audit=audit,
         continuations_out=continuations_map,
+        history_image_counts=hist_image_counts,
+        history_images_meta=history_images_meta,
     )
     rt = SecretarySessionRuntime(
         store,
@@ -2307,30 +2510,42 @@ def run_secretary_harness_turn(
         burst=burst,
         model_label=str(prov.get("model") or cli_meta["model"] or ""),
     )
-    router_effort = str(os.environ.get("APLIOT_HARNESS_EFFORT") or "low").strip() or "low"
-    router_params = {**(params or {}), "effort": router_effort}
-    eff_cli_id = str((cli_spec or {}).get("cli_id") or engine or "").strip().lower()
-    eff_cli_model = str((params or {}).get("model") or (cli_spec or {}).get("model") or "").strip().lower()
-    use_fast_text = bool(
-        bot_settings.get("fast_text", True)
-        and eff_cli_id == "antigravity"
-        and (not eff_cli_model or eff_cli_model.startswith("gemini-"))
-    )
     router = brain_harness.ToolRouter(SECRETARY_TOOL_SPECS, max_blocked_retries=1)
     if provider_cfg is None and isinstance(cli_spec, dict):
+        img_state = {"sent": False}
+
         def _cli_fallback(messages: list[dict[str, Any]], timeout_sec: int) -> tuple[str, dict[str, Any]]:
             sys_txt, user_txt = brain_harness.format_messages_for_cli(messages)
+            attach_imgs: list[str] = []
+            if (
+                vision_img_paths
+                and not img_state["sent"]
+                and len(messages) == 2
+                and messages[1].get("role") == "user"
+                and str(messages[1].get("content") or "").startswith("Context JSON:")
+            ):
+                attach_imgs = list(vision_img_paths)
+                img_state["sent"] = True
+            call_kwargs: dict[str, Any] = {
+                "user_text": user_txt,
+                "history": [],
+                "cli_agent": engine,
+                "model_params": router_params,
+                "system_prompt": sys_txt,
+                "timeout_sec": float(timeout_sec),
+            }
+            if attach_imgs:
+                call_kwargs["image_paths"] = attach_imgs
+            if use_fast_text:
+                call_kwargs["fast_text"] = True
             secretary_pulse.clear_last_call_status()
-            out = secretary_pulse.run_cli_light_qa_turn(
-                store,
-                user_text=user_txt,
-                history=[],
-                cli_agent=engine,
-                model_params=router_params,
-                system_prompt=sys_txt,
-                timeout_sec=float(timeout_sec),
-                **({"fast_text": True} if use_fast_text else {}),
-            )
+            out = secretary_pulse.run_cli_light_qa_turn(store, **call_kwargs)
+            if not out and attach_imgs and using_history_images_only:
+                if secretary_pulse.consume_last_call_status() == "timeout":
+                    raise TimeoutError("cli timed out")
+                retry_kwargs = {k: v for k, v in call_kwargs.items() if k != "image_paths"}
+                secretary_pulse.clear_last_call_status()
+                out = secretary_pulse.run_cli_light_qa_turn(store, **retry_kwargs)
             if not out:
                 if secretary_pulse.consume_last_call_status() == "timeout":
                     raise TimeoutError("cli timed out")
@@ -2377,6 +2592,7 @@ def run_secretary_harness_turn(
         budget=budget,
         dsh_config=dsh_cfg,
         on_batch_rollback=lambda _t: rt.rollback_step_drafts(),
+        **({"user_image_urls": user_image_urls} if user_image_urls else {}),
     )
     rt.finalize_drafts()
 
