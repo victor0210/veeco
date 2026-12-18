@@ -4,6 +4,26 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.6.1] - 2026-12-18
+
+### Highlights (English)
+
+- **Secretary multimodal vision & recent-turn image carry-forward**: Current-turn images and recent-turn screenshots (up to 2 recent user turns within 15 minutes) are now passed directly to vision-capable CLI and provider-direct models alongside `has_image` telemetry and `recent_history` indicators, without leaking prior screenshots into unrelated task drafts.
+- **Secretary adaptive routing & latency**: Added semantic `L1`/`L2`/`L3` adaptive task stage tiering, enabled `fast_text` CLI routing for compatible Antigravity Gemini models, skipped Guardian overhead on pure read-only OCR tools, and relaxed harness turn timeouts.
+- **Remote preview, schedules & goal tracking**: Chat attachments, lightboxes, and artifact previews now resolve URLs via `peerAssetUrl` when viewing remote peers; schedule-triggered tasks link directly to their parent goal and appear in the goal panel, while milestone dispatch reuses live candidates and ignores repeat completions.
+- **Project picker & discovery**: Added a direct new/import project action to the Bot workline picker, unified external project recency timestamps, and raised external project discovery limits.
+- **Release governance**: Added `@Dingyi-Lai` to release-related paths in `.github/CODEOWNERS` and aligned follow-up hint tests with L2 review stages.
+
+### 更新摘要（简体中文）
+
+- **秘书多模态看图与跨轮截图延续**：将当前轮图片及近期轮次截图（最近 2 轮用户消息且 15 分钟内）直接透传给支持视觉的 CLI 与直连模型，补齐 `has_image` 埋点与 `recent_history` 图片标记，并隔离历史图片避免串入新任务草案。
+- **秘书语义分级与响应提速**：引入 `L1`/`L2`/`L3` 语义自适应阶段分级，为兼容的 Antigravity Gemini 模型启用 CLI `fast_text` 路由，跳过纯只读 OCR 工具的 Guardian 额外开销，并放宽单轮超时上限。
+- **远端预览、定时任务与专项联动**：查看远端节点时对话附件、灯箱与产出物预览统一走 `peerAssetUrl` 代理；定时触发任务自动关联所属专项并在专项面板展示，里程碑派发复用活跃草案并忽略重复完成信号。
+- **项目选择器与自动发现**：Bot 项目线选择器新增「新建/导入项目」入口，统一外部项目最近活跃时间戳并提高发现数量上限。
+- **发版协作治理**：在 `.github/CODEOWNERS` 发版相关路径补充 `@Dingyi-Lai`，并将后续提示单测对齐 L2 双步验收阶段流转。
+
+---
+
 ## [v0.6.0] - 2026-12-17
 
 ### Highlights (English)
