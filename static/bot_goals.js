@@ -815,6 +815,100 @@ function renderTaskGoalLinkBarHtml(task) {
 
 // ── Scene 2: Vixi Chat Mini-Tree Proposal Card ───────────────────────────────
 
+function _bgtGoalSchedules(g) {
+  if (!g || !g.id) return [];
+  const gid = String(g.id);
+  const raw = (typeof data !== 'undefined' && Array.isArray(data?.schedules))
+    ? data.schedules
+    : (Array.isArray(g.schedules) ? g.schedules : []);
+  if (!raw.length) return [];
+  const taskIds = new Set();
+  for (const t of (Array.isArray(g.tasks) ? g.tasks : [])) {
+    if (t && t.id) taskIds.add(String(t.id));
+  }
+  for (const c of (Array.isArray(g.pending_candidates) ? g.pending_candidates : [])) {
+    if (c && c.id) taskIds.add(String(c.id));
+  }
+  for (const n of (Array.isArray(g.nodes) ? g.nodes : [])) {
+    if (n && n.task_id) taskIds.add(String(n.task_id));
+    for (const r of (Array.isArray(n?.runs) ? n.runs : [])) {
+      if (r && r.task_id) taskIds.add(String(r.task_id));
+    }
+  }
+  if (typeof data !== 'undefined') {
+    for (const t of (Array.isArray(data?.tasks) ? data.tasks : [])) {
+      if (t && t.id && String(t.goal || '') === gid) taskIds.add(String(t.id));
+    }
+    for (const c of (Array.isArray(data?.candidates) ? data.candidates : [])) {
+      if (c && c.id && String(c.goal || '') === gid) taskIds.add(String(c.id));
+    }
+  }
+  const seen = new Set();
+  const matched = [];
+  const legacyKey = 'goal_due_' + gid;
+  for (const s of raw) {
+    if (!s || !s.id || seen.has(s.id)) continue;
+    const sk = String(s.session_kind || '');
+    const sid = String(s.session_id || '');
+    const isDirect = (sk === 'goal' && sid === gid) || (!sk && String(s.request_key || '') === legacyKey);
+    const isViaTask = sk === 'task' && Boolean(sid) && taskIds.has(sid);
+    if (!isDirect && !isViaTask) continue;
+    seen.add(s.id);
+    matched.push(s);
+  }
+  const rank = st => (st === 'active' ? 0 : (st === 'paused' ? 1 : 2));
+  matched.sort((a, b) => {
+    const rd = rank(a.status) - rank(b.status);
+    if (rd !== 0) return rd;
+    const na = Number(a.next_run_at || 0) || 9999999999;
+    const nb = Number(b.next_run_at || 0) || 9999999999;
+    if (na !== nb) return na - nb;
+    return Number(b.updated || 0) - Number(a.updated || 0);
+  });
+  return matched;
+}
+
+function renderGoalSchedulesSectionHtml(g, opts = {}) {
+  if (!g || !g.id) return '';
+  const items = _bgtGoalSchedules(g);
+  if (!items.length && opts.hideWhenEmpty) return '';
+  const gid = _bgtEsc(g.id);
+  const canAdd = g.status !== 'archived';
+  const rowsHtml = items.length
+    ? `<div class="bgt-sched-list">${items.map(s => {
+        const dotCls = s.status === 'active' ? 'is-ok' : (s.status === 'paused' ? 'is-warn' : 'is-muted');
+        const rowCls = s.status === 'paused' ? ' is-paused' : (s.status === 'completed' ? ' is-done' : '');
+        const nextTxt = typeof formatScheduleNext === 'function'
+          ? formatScheduleNext(s)
+          : (s.status === 'paused' ? goalUiText('已暂停') : (s.status === 'completed' ? goalUiText('已完成') : ''));
+        const viaTask = s.session_kind === 'task' && s.session_title
+          ? `${goalUiText('来自任务')} · ${s.session_title}`
+          : '';
+        const metaParts = [s.summary || '', nextTxt, viaTask].filter(Boolean);
+        return `<div class="bgt-sched-row${rowCls}" data-bot-key="goal-sched:${_bgtEsc(s.id)}">
+          <div class="bgt-sched-main">
+            <span class="bgt-dot ${dotCls}" aria-hidden="true"></span>
+            <div class="bgt-sched-text">
+              <strong class="bgt-sched-name truncate" title="${_bgtEsc(s.title)}">${_bgtEsc(s.title)}</strong>
+              <small class="bgt-sched-sub truncate" title="${_bgtEsc(metaParts.join(' · '))}">${_bgtEsc(metaParts.join(' · '))}</small>
+            </div>
+          </div>
+          <div class="bgt-sched-acts">
+            <button type="button" class="bgt-sched-btn" data-cmd="schededit" data-key="${_bgtEsc(s.id)}">${goalUiText('编辑')}</button>
+            <button type="button" class="bgt-sched-btn" data-cmd="schedopen" data-key="${_bgtEsc(s.id)}">${goalUiText('详情')}</button>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="bgt-sched-empty">${goalUiText('暂无关联定时任务')}</div>`;
+  return `<section class="bgt-sched-sec" data-bot-key="goal-sched-sec:${gid}" aria-label="${goalUiText('关联定时任务')}">
+    <div class="bgt-sched-head">
+      <span class="bgt-sched-title"><span>${goalUiText('关联定时任务')}</span>${items.length ? `<span class="bgt-sched-count">${items.length}</span>` : ''}</span>
+      ${canAdd ? `<button type="button" class="bgt-sched-add" data-cmd="schedfromsession" data-key="goal:${gid}">＋ ${goalUiText('新建')}</button>` : ''}
+    </div>
+    ${rowsHtml}
+  </section>`;
+}
+
 function renderWeeklyGoalHtml(g) {
   const w = g.weekly;
   const gid = _bgtEsc(g.id);
@@ -832,6 +926,7 @@ function renderWeeklyGoalHtml(g) {
       ${entries.length ? `<details><summary>打卡记录（${entries.length} 天）</summary>${entries.map(([day, count]) =>
         `<div class="bgt-proposal-actions"><span>${_bgtEsc(day)} · ${count} 次</span>${active ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalundo" data-key="${gid}" data-day="${_bgtEsc(day)}" data-revision="${g.revision}">撤销一次</button>` : ''}</div>`).join('')}</details>` : '<span class="bgt-proposal-sub">暂无本人打卡记录</span>'}
     </div>
+    ${renderGoalSchedulesSectionHtml(g, { hideWhenEmpty: true })}
     <div class="bgt-proposal-foot">
       ${active && w.can_complete ? `<button class="bgt-btn-primary" data-cmd="botgoalact" data-act="complete" data-key="${gid}">确认整个目标达成</button>` : ''}
       ${active || g.status === 'paused' ? `<button class="bgt-btn-text" data-cmd="botgoalact" data-act="${active ? 'pause' : 'resume'}" data-key="${gid}">${active ? '暂停记录' : '恢复记录'}</button>` : ''}
@@ -1525,6 +1620,7 @@ function renderBotGoalRightPanelHtml() {
         <div class="bgt-v4-entry-body">${briefingHtml}</div>
       </div>
       ${nextHint && g?.status !== 'planning' && !g?.canvas ? `<div class="bgt-v4-next-hint">${_bgtEsc(nextHint)}</div>` : ''}
+      ${g ? renderGoalSchedulesSectionHtml(g) : ''}
       ${feedItemsHtml}
       ${pendingUserHtml}
       ${thinkingHtml}
@@ -3477,6 +3573,7 @@ if (typeof window !== 'undefined') {
   window.resolveMatterDisplayTitle = resolveMatterDisplayTitle;
   window.renderMatterGoalCapsuleHtml = renderMatterGoalCapsuleHtml;
   window.renderTaskGoalLinkBarHtml = renderTaskGoalLinkBarHtml;
+  window.renderGoalSchedulesSectionHtml = renderGoalSchedulesSectionHtml;
   window.renderBotGoalProposalCardHtml = renderBotGoalProposalCardHtml;
   window.renderBotGoalCenterHtml = renderBotGoalCenterHtml;
   window.renderBotGoalRightPanelHtml = renderBotGoalRightPanelHtml;

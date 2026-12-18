@@ -9244,10 +9244,11 @@ function openScheduleModal(opts={}){
     options:pairs.map(([v,t])=>({value:String(v),label:String(t)})),
   });
 
+  const sLinkLabel=sKind==='goal'?'所属专项':(sKind==='workflow'?'关联流程':'关联会话');
   const linkedBanner=(sKind&&sId)
     ?`<div class="sched-linked-banner" data-sched-linked="1">
         <span class="sched-linked-ico" aria-hidden="true">${ICONS.link}</span>
-        <span class="sched-linked-text truncate">关联会话 · ${esc(sTitle||sId)}</span>
+        <span class="sched-linked-text truncate">${sLinkLabel} · ${esc(sTitle||sId)}</span>
         <button type="button" class="btn-ghost btn-sm" data-cmd="schedunlink">取消关联</button>
       </div>`
     :'';
@@ -9311,7 +9312,8 @@ function openScheduleModal(opts={}){
   f.dataset.request=crypto.randomUUID();
   f.dataset.sessionKind=sKind;
   f.dataset.sessionId=sId;
-  f.dataset.fromSession=(opts.fromSession||page==='session'||page==='agent')?'1':'';
+  const inGoalDetail=Boolean(typeof botState!=='undefined'&&botState.rightMode==='goal'&&(page==='bot'||page==='today'));
+  f.dataset.fromSession=(opts.fromSession||page==='session'||page==='agent'||inGoalDetail)?'1':'';
 
   setVal('repeat_kind',initRepeat);
   setVal('interval_hours',initInterval);
@@ -10641,6 +10643,10 @@ async function command(cmd,key,triggerEl=null){
         sTitle=tObj?.title||'任务会话';
         sLine=tObj?.line||sLine;
         sAgent=tObj?.agent||'auto';
+      }else if(sKind==='goal'&&sId){
+        const gObj=(typeof _bgtGetGoal==='function'?_bgtGetGoal(sId):null)||(data?.goals||[]).find(x=>x.id===sId);
+        sTitle=gObj?.title||'专项';
+        sLine=gObj?.line||sLine;
       }else if(sKind==='thread'&&sId){
         const thObj=(data?.agent_threads||[]).find(x=>x.id===sId)||(activeThread?.id===sId?activeThread:null);
         sTitle=thObj?.title||'对话会话';
@@ -15436,10 +15442,14 @@ document.addEventListener('submit',async e=>{
       };
       const saved=await api('/api/schedule/'+(isEdit?'edit':'create'),payload);
       data=await api('/api/state');
-      const stayInSession=Boolean(f.dataset.fromSession==='1'&&(page==='session'||page==='agent'));
+      const inGoalDetail=Boolean(typeof botState!=='undefined'&&botState.rightMode==='goal'&&(page==='bot'||page==='today'));
+      const stayInSession=Boolean(f.dataset.fromSession==='1'&&(page==='session'||page==='agent'||inGoalDetail));
       close();
       if(stayInSession){
         render();
+        if(inGoalDetail&&typeof loadBotGoalDetail==='function'&&typeof botGoalsState!=='undefined'&&botGoalsState.activeGoalId){
+          loadBotGoalDetail(botGoalsState.activeGoalId,{silent:true});
+        }
       }else{
         selectedScheduleId=saved.id||f.dataset.key||selectedScheduleId;
         leaveDetail();

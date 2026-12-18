@@ -3217,6 +3217,7 @@ def get_goal_detail(db, gid: str, *, store_root=None) -> dict:
                 if isinstance(rep, dict) and rep.get("state") and (not enriched.get("draft_review") or enriched["draft_review"].get("state") == "pending"):
                     enriched["draft_review"] = rep
     enriched["repeat"] = goal_repeat.detail(db,gid)
+    enriched["schedules"] = schedules.for_session(db, "goal", gid)
     hint = db.execute("SELECT value FROM meta WHERE key=?",("goal_repeat_hint:"+gid,)).fetchone()
     if hint and not enriched["repeat"]:
         enriched["repeat_hint"] = _safe_json_loads(hint[0],{})

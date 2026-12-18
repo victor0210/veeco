@@ -237,6 +237,7 @@ const GoalJourney=(()=>{
     return `<div class="bgt-rp-stream gj-side" data-scroll-scope="gj-side-${h(g.id)}">${approvals}<small>${tr('Vixi 的建议','Vixi suggests')}</small>
       <h3>${h(title)}</h3><p>${h(desc)}</p>${more}<div class="gj-actions">${actions}</div>
       ${g.repeat?.error?note(tr('周期暂停','Cycle paused'),g.repeat.error,true):''}
+      ${typeof renderGoalSchedulesSectionHtml==='function'?renderGoalSchedulesSectionHtml(g):''}
       ${g.nodes.length?'<div class="gj-bottom">'+GoalReporting.repeatButton(g)+link('goal',tr('查看原始目标','Original goal'))+'</div>':''}
       </div>`;
   }

@@ -291,6 +291,18 @@ def format_summary(row: dict) -> str:
     return kind
 
 
+def _linked_goal_id(row: dict) -> str:
+    sk = str(row.get("session_kind") or "").strip()
+    sid = str(row.get("session_id") or "").strip()
+    if sk == "goal" and sid:
+        return sid
+    if not sk:
+        req_k = str(row.get("request_key") or "")
+        if req_k.startswith("goal_due_"):
+            return req_k.removeprefix("goal_due_").strip()
+    return ""
+
+
 def _enrich_rows(db, items: list[dict], *, include_runs: bool = True) -> list[dict]:
     if not items:
         return []
@@ -395,14 +407,26 @@ def listing(db) -> list[dict]:
 
 
 def for_session(db, session_kind: str, session_id: str) -> list[dict]:
-    items = rows(
-        db,
-        """SELECT * FROM schedules
-           WHERE session_kind=? AND session_id=?
-           ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
-                    updated DESC, rowid DESC""",
-        (session_kind, session_id),
-    )
+    if session_kind == "goal":
+        items = rows(
+            db,
+            """SELECT * FROM schedules
+               WHERE (session_kind='goal' AND session_id=?)
+                  OR (session_kind='' AND request_key=?)
+               ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
+                        CASE WHEN next_run_at > 0 THEN next_run_at ELSE 9999999999 END ASC,
+                        updated DESC, rowid DESC""",
+            (session_id, f"goal_due_{session_id}"),
+        )
+    else:
+        items = rows(
+            db,
+            """SELECT * FROM schedules
+               WHERE session_kind=? AND session_id=?
+               ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
+                        updated DESC, rowid DESC""",
+            (session_kind, session_id),
+        )
     return _enrich_rows(db, items, include_runs=False)
 
 
@@ -505,7 +529,9 @@ def _normalize_spec(db, data: dict, *, existing: dict | None = None) -> dict:
         my_workflows.ensure_schema(db)
         one(db, "SELECT id FROM my_workflows WHERE id=? AND archived=0", (session_id,))
     elif session_kind == "goal":
-        one(db, "SELECT id FROM goals WHERE id=?", (session_id,))
+        g_row = one(db, "SELECT id, line FROM goals WHERE id=?", (session_id,))
+        if g_row["line"] != line:
+            raise Problem("关联专项与所属项目不一致")
 
     session_mode = str(data.get("session_mode") if data.get("session_mode") is not None else (existing["session_mode"] if existing else "followup")).strip().lower() or "followup"
     if session_mode not in SESSION_MODES:
@@ -651,19 +677,28 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=N
                 if th and th["title"]:
                     body = f"[关联会话：{th['title']}]\n\n{body}"
             flow = s.get("flow") if s.get("flow") in FLOWS else infer_flow(title, body, agent=s["agent"], exec_mode=s.get("exec_mode") or "full")
+            raw_goal_id = _linked_goal_id(s)
+            goal_id = ""
+            if raw_goal_id:
+                g_row = db.execute("SELECT id FROM goals WHERE id=? AND line=?", (raw_goal_id, s["line"])).fetchone()
+                if g_row:
+                    goal_id = str(g_row["id"])
+            cand_payload = {
+                "line": s["line"],
+                "title": title[:180],
+                "body": body[:40000],
+                "flow": flow,
+                "criteria": _default_criteria(flow),
+                "agent": s["agent"],
+                "reviewer": "auto",
+                "target": "",
+                "exec_mode": s.get("exec_mode") or "full",
+            }
+            if goal_id:
+                cand_payload["goal"] = goal_id
             cid = create_candidate(
                 db,
-                {
-                    "line": s["line"],
-                    "title": title[:180],
-                    "body": body[:40000],
-                    "flow": flow,
-                    "criteria": _default_criteria(flow),
-                    "agent": s["agent"],
-                    "reviewer": "auto",
-                    "target": "",
-                    "exec_mode": s.get("exec_mode") or "full",
-                },
+                cand_payload,
                 source=f"schedule:{s['id']}",
                 external=f"{s['id']}:{scheduled_for}",
             )
