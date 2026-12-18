@@ -370,6 +370,43 @@ def publish_graph_event(matter_id: str, event: dict[str, Any]) -> None:
                 pass
 
 
+def notify_task_graph_change(db, task_id: str, *, reason: str = "") -> None:
+    """Schedule a post-commit `node_update` SSE signal for subscribed matters linked to `task_id`."""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return
+    with _GRAPH_LOCK:
+        active_subs = set(_GRAPH_SUBS.keys())
+    if not active_subs:
+        return
+    mids: set[str] = set()
+    try:
+        for r in db.execute(
+            "SELECT DISTINCT matter_id FROM bot_task_nodes WHERE linked_task_id=?",
+            (tid,),
+        ).fetchall():
+            mid = str(r[0] or "").strip()
+            if mid in active_subs:
+                mids.add(mid)
+        for r in db.execute(
+            "SELECT DISTINCT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?",
+            (tid,),
+        ).fetchall():
+            mid = str(r[0] or "").strip()
+            if mid in active_subs:
+                mids.add(mid)
+    except Exception:
+        return
+    if not mids:
+        return
+    stamp = now()
+    clean_reason = str(reason or "")[:64]
+    from .store import after_commit
+    for mid in sorted(mids):
+        payload = {"type": "node_update", "matter_id": mid, "task_id": tid, "reason": clean_reason, "ts": stamp}
+        after_commit(lambda m=mid, p=payload: publish_graph_event(m, p))
+
+
 # ── DAG Write / Projection ───────────────────────────────────────────────────
 
 def _map_task_status_to_node(task_status: str, reason: str = "") -> str:
@@ -1363,11 +1400,11 @@ def _project_external_sources_into_graph(db, matter: dict[str, Any]) -> None:
             if not trow:
                 continue
             mapped = _map_task_status_to_node(str(trow["status"] or ""), str(trow["reason"] or ""))
-            if mapped != nd["status"]:
-                err = str(trow["reason"] or "") if mapped == "blocked" else str(nd["error_summary"] or "")
+            err = (str(trow["reason"] or "") if mapped in ("blocked", "failed") else "")[:240]
+            if mapped != nd["status"] or err != str(nd["error_summary"] or ""):
                 db.execute(
                     "UPDATE bot_task_nodes SET status=?, error_summary=?, updated_at=? WHERE id=?",
-                    (mapped, err[:240], int(trow["updated"] or stamp), nd["id"]),
+                    (mapped, err, int(trow["updated"] or stamp), nd["id"]),
                 )
         return
 

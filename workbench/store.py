@@ -2351,6 +2351,11 @@ def _auto_sync_track(db, entity_kind: str, entity_id: str) -> None:
             bot_hub.notify_bot_thread_task_attention(db, entity_id)
         except Exception:
             pass
+        try:
+            from . import secretary_graph
+            secretary_graph.notify_task_graph_change(db, entity_id, reason="task_sync")
+        except Exception:
+            pass
 
 
 def _parse_json_obj(raw):

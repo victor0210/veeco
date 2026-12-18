@@ -1611,6 +1611,7 @@ let _botWsLastFp = '';
 let _botWsEtag = '';
 let _botWsEtagKey = '';
 let _botDetailLastFp = '';
+let _botGraphDriftTriedKey = '';
 let _botGraphUpdateTimer = 0;
 let _botNodeStreamRaf = 0;
 
@@ -2275,6 +2276,7 @@ async function loadBotMatterDetail(matterId, focusNodeId = '', silent = false, o
       }
       botState.activeDetail = det;
       botState.selectedMatterId = mid;
+      if (prevMid !== mid) _botGraphDriftTriedKey = '';
       const g = det?.graph;
       const nextNid = focusNodeId || g?.default_focus_node_id || '';
       botState.selectedNodeId = nextNid;
@@ -2346,6 +2348,95 @@ async function loadBotMatterDetail(matterId, focusNodeId = '', silent = false, o
   return p;
 }
 
+function _botIsTaskInActiveDetail(tid) {
+  const id = String(tid || '').trim();
+  if (!id) return true;
+  if (getBotEmbeddedTaskId() === id) return true;
+  const det = botState.activeDetail;
+  if (!det) return true;
+  if (String(det.task_live?.task_id || '') === id) return true;
+  if (String(det.focused_node_live?.linked_task_id || '') === id) return true;
+  if (Array.isArray(det.graph?.nodes) && det.graph.nodes.some(n => String(n?.linked_task_id || '') === id)) return true;
+  return String(det.matter?.source_fingerprint || '') === `task:${id}`;
+}
+
+function refreshBotMatterDetailIfActive(taskId = '', { quiet = false, silent = false, refreshWorkspace = false } = {}) {
+  if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') return Promise.resolve(null);
+  if (refreshWorkspace && typeof loadBotWorkspace === 'function') {
+    loadBotWorkspace(true, { keepSelection: true, quiet: true });
+  }
+  const mid = String(botState.selectedMatterId || '').trim();
+  if (!mid || !_botIsTaskInActiveDetail(taskId)) return Promise.resolve(null);
+  return loadBotMatterDetail(mid, botState.selectedNodeId, silent, { quiet });
+}
+
+function _botMapTaskStatusToNode(taskStatus, reason = '') {
+  const st = String(taskStatus || '').trim().toLowerCase();
+  if (st === 'done') return 'done';
+  if (st === 'blocked') return 'blocked';
+  if (st === 'running' || st === 'publishing' || st === 'remote') return 'running';
+  if (st === 'paused') return 'paused';
+  if (st === 'failed') return 'failed';
+  if (st === 'waiting' && (reason === 'plan_confirm' || reason === 'agent_question')) return 'blocked';
+  return 'waiting';
+}
+
+function syncBotGraphDriftFromTasks(tasks) {
+  if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') return false;
+  const mid = String(botState.selectedMatterId || '').trim();
+  const det = botState.activeDetail;
+  if (!mid || !det || det.matter?.id !== mid || !det.graph?.is_multi_task || !Array.isArray(det.graph.nodes)) {
+    return false;
+  }
+  if (!Array.isArray(tasks) || !tasks.length) return false;
+  const byTask = new Map();
+  for (const nd of det.graph.nodes) {
+    const tid = String(nd?.linked_task_id || '').trim();
+    if (!tid) continue;
+    if (!byTask.has(tid)) byTask.set(tid, []);
+    byTask.get(tid).push(nd);
+  }
+  if (!byTask.size) {
+    _botGraphDriftTriedKey = '';
+    return false;
+  }
+  const drifted = [];
+  for (const [tid, tNodes] of byTask.entries()) {
+    const t = tasks.find(x => x && String(x.id) === tid);
+    if (!t) continue;
+    const mapped = _botMapTaskStatusToNode(t.status, String(t.reason || ''));
+    const effMapped = (tNodes.length > 1 && mapped === 'waiting' && String(t.status || '').trim().toLowerCase() === 'queued')
+      ? 'running'
+      : mapped;
+    let isDrift = false;
+    if (tNodes.length === 1) {
+      isDrift = String(tNodes[0].status || '') !== effMapped;
+    } else if (effMapped === 'done') {
+      isDrift = tNodes.some(n => n.status !== 'done');
+    } else if (effMapped === 'blocked' || effMapped === 'failed') {
+      isDrift = !tNodes.some(n => n.status === 'blocked' || n.status === 'failed');
+    } else if (effMapped === 'running') {
+      isDrift = tNodes.some(n => n.status === 'blocked' || n.status === 'failed')
+        || !tNodes.some(n => n.status === 'running');
+    } else {
+      isDrift = tNodes.some(n => n.status === 'blocked' || n.status === 'failed' || n.status === 'running');
+    }
+    if (isDrift) {
+      drifted.push(`${tid}:${t.status || ''}:${Number(t.stage || 0)}:${t.reason || ''}`);
+    }
+  }
+  if (!drifted.length) {
+    _botGraphDriftTriedKey = '';
+    return false;
+  }
+  drifted.sort();
+  const sig = `${mid}|${drifted.join(',')}`;
+  if (sig === _botGraphDriftTriedKey) return false;
+  _botGraphDriftTriedKey = sig;
+  loadBotMatterDetail(mid, botState.selectedNodeId, false, { quiet: true });
+  return true;
+}
+
 function _syncBotStreams() {
   if (typeof EventSource === 'undefined') return;
   if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') {
@@ -2364,18 +2455,18 @@ function _syncBotStreams() {
       try {
         const gsRaw = `/api/bot/matters/${encodeURIComponent(mid)}/graph-stream`;
         const es = new EventSource(typeof peerApiPath === 'function' ? peerApiPath(gsRaw) : gsRaw);
-        es.addEventListener('node_update', () => {
+        const scheduleGraphReload = () => {
           if (_botGraphUpdateTimer) clearTimeout(_botGraphUpdateTimer);
           _botGraphUpdateTimer = setTimeout(() => {
             _botGraphUpdateTimer = 0;
             if (botState.selectedMatterId !== mid) return;
             loadBotMatterDetail(mid, botState.selectedNodeId, false, { quiet: true });
-            loadBotWorkspace(true, { quiet: true });
+            loadBotWorkspace(true, { keepSelection: true, quiet: true });
           }, 80);
-        });
-        es.addEventListener('node_interject', () => {
-          loadBotMatterDetail(mid, botState.selectedNodeId, false, { quiet: true });
-        });
+        };
+        es.addEventListener('node_update', scheduleGraphReload);
+        es.addEventListener('node_interject', scheduleGraphReload);
+        es.addEventListener('graph_snapshot', scheduleGraphReload);
         es.onerror = () => {
           try { es.close(); } catch {}
           if (_botGraphEs === es) {
@@ -9177,6 +9268,17 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
       return curEl;
     }
     if ((dockFocused || hasOpenPop) && sameForm && curHasQa === nextHasQa && ctx.quietPoll) {
+      const curAbove = curEl.querySelector(':scope > .bot-core-composer-above');
+      const nextAbove = nextEl.querySelector(':scope > .bot-core-composer-above');
+      if (!curAbove || !activeEl || !curAbove.contains(activeEl)) {
+        if (curAbove && nextAbove) {
+          if (curAbove.innerHTML !== nextAbove.innerHTML) curAbove.innerHTML = nextAbove.innerHTML;
+        } else if (curAbove && !nextAbove) {
+          curAbove.remove();
+        } else if (!curAbove && nextAbove) {
+          curEl.insertBefore(nextAbove.cloneNode(true), curEl.firstChild);
+        }
+      }
       ctx.composerPreserved = true;
       return curEl;
     }
@@ -13644,6 +13746,8 @@ if (typeof window !== 'undefined') {
   window.renderBotSidebarPinHtml = renderBotSidebarPinHtml;
   window.loadBotOverview = loadBotOverview;
   window.loadBotWorkspace = loadBotWorkspace;
+  window.refreshBotMatterDetailIfActive = refreshBotMatterDetailIfActive;
+  window.syncBotGraphDriftFromTasks = syncBotGraphDriftFromTasks;
   window.ensureBotThread = ensureBotThread;
   window.buildBotFocusedContextPayload = buildBotFocusedContextPayload;
   window.handleBotCommand = handleBotCommand;

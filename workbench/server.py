@@ -2068,7 +2068,11 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
             revision=data.get("revision"),
         )
     if path == "/api/task/plan/confirm":
-        return goals_plans.confirm_task_plan(db, data)
+        res = goals_plans.confirm_task_plan(db, data)
+        tid_pc = str(data.get("id") or "").strip() if isinstance(data, dict) else ""
+        if tid_pc:
+            secretary_graph.notify_task_graph_change(db, tid_pc, reason="plan_confirm")
+        return res
     if path == "/api/session/compact":
         return goals_plans.compact_session(db, str(data.get("kind") or ""), str(data.get("id") or ""))
     if path == "/api/collab/route-preview":
@@ -2737,6 +2741,7 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
                 (now(), tid),
             )
             work_tracks.auto_sync_entity(db, "task", tid)
+            secretary_graph.notify_task_graph_change(db, tid, reason="browser_grant")
             from . import stream_bus
             stream_bus.reset(tid)
         return {"ok": True, "id": tid, "grant": grant, "task": one(db, "SELECT * FROM tasks WHERE id=?", (tid,))}

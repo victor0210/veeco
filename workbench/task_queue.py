@@ -769,6 +769,11 @@ def _sync_work_track(db, tid: str) -> None:
         work_tracks.auto_sync_entity(db, "task", tid)
     except Exception:
         pass
+    try:
+        from . import secretary_graph
+        secretary_graph.notify_task_graph_change(db, tid, reason="question_answer")
+    except Exception:
+        pass
 
 
 _ACCEPT_CURRENT_RESULT_RE = re.compile(

@@ -902,7 +902,12 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
         if (typeof clearWorkStreamOpen === 'function') clearWorkStreamOpen(ctx.followupTaskId);
         _clearComposerInput(ctx);
         data = await api('/api/state');
-        const fresh = await api('/api/task/' + ctx.followupTaskId);
+        const [fresh] = await Promise.all([
+          api('/api/task/' + ctx.followupTaskId),
+          typeof refreshBotMatterDetailIfActive === 'function'
+            ? refreshBotMatterDetailIfActive(ctx.followupTaskId, { quiet: false, silent: true, refreshWorkspace: true })
+            : Promise.resolve(null),
+        ]);
         if (typeof officeState !== 'undefined' && (ctx.source === 'officeBriefing' || officeState.briefingTaskId === ctx.followupTaskId)) {
           officeState.taskDetail = fresh;
           officeState.briefingTaskId = ctx.followupTaskId;
@@ -911,7 +916,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
           sessionTaskDetail = fresh;
           if (typeof sessionTab !== 'undefined') sessionTab = 'process';
         }
-        if ((typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
+        if (typeof refreshBotMatterDetailIfActive !== 'function' && (typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
         if (typeof render === 'function') render();
         if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
         toast(`第 ${res.round} 轮已进入 Plan 只读调研`);
@@ -1406,9 +1411,15 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
           });
           _planDraftStore.delete(key);
           data = await api('/api/state');
-          const fresh = await api('/api/task/' + tid);
+          const [fresh] = await Promise.all([
+            api('/api/task/' + tid),
+            typeof refreshBotMatterDetailIfActive === 'function'
+              ? refreshBotMatterDetailIfActive(tid, { quiet: false, silent: true, refreshWorkspace: true })
+              : Promise.resolve(null),
+          ]);
           if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === tid) officeState.taskDetail = fresh;
           if (typeof sessionTaskDetail !== 'undefined' && sessionTaskDetail?.id === tid) sessionTaskDetail = fresh;
+          if (typeof refreshBotMatterDetailIfActive !== 'function' && (typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
           if (typeof render === 'function') render();
           if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
           toast(decision === 'approve' ? '方案已批准，正在自动推进执行' : (decision === 'revise' ? '已退回重新调研修订方案' : '已取消当前执行方案'));
@@ -2563,11 +2574,16 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
           const ansRes = await api('/api/task/question/answer', payload);
           if (key) _qaWizardStore.delete(key);
           data = await api('/api/state');
-          const fresh = await api('/api/task/' + tid);
+          const [fresh] = await Promise.all([
+            api('/api/task/' + tid),
+            typeof refreshBotMatterDetailIfActive === 'function'
+              ? refreshBotMatterDetailIfActive(tid, { quiet: false, silent: true, refreshWorkspace: true })
+              : Promise.resolve(null),
+          ]);
           if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === tid || sessionTaskDetail?.id === tid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === tid))) sessionTaskDetail = fresh;
           if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === tid) officeState.taskDetail = fresh;
           if (typeof editingTask !== 'undefined' && editingTask?.id === tid) editingTask = fresh;
-          if ((typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
+          if (typeof refreshBotMatterDetailIfActive !== 'function' && (typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
           if (typeof render === 'function') render();
           if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
           const nextStatus = String(ansRes?.task?.status || fresh?.status || '');
