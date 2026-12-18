@@ -127,7 +127,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert dark["blocked"]["head"] == "rgb(248, 113, 113)", dark["blocked"]
                 assert dark["decision"]["head"] == "rgb(251, 191, 36)", dark["decision"]
                 assert dark["recent_done"]["glyph"] == dark["recent_done"]["head"] == "rgb(110, 231, 183)", dark["recent_done"]
-                assert dark["running"]["head"] == dark["running"]["svg"] == dark["running"]["lbl"] == dark["running"]["cnt"], dark["running"]
+                assert dark["running"]["glyph"] == "" and dark["running"]["svg"] == "", dark["running"]
+                assert dark["running"]["head"] == dark["running"]["lbl"] == dark["running"]["cnt"], dark["running"]
                 assert dark["running"]["head"] != dark["completed"]["head"] and dark["running"]["head"] != dark["followup"]["head"], dark
                 assert dark["followup"]["head"] == dark["followup"]["glyph"] and dark["followup"]["head"] != dark["completed"]["head"], dark["followup"]
                 assert dark["waiting_ext"]["head"] == dark["waiting_ext"]["glyph"] and dark["waiting_ext"]["head"] != dark["completed"]["head"], dark["waiting_ext"]
@@ -141,7 +142,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert light["urgent"]["head"] == "rgb(220, 38, 38)", light["urgent"]
                 assert light["decision"]["head"] == "rgb(180, 83, 9)", light["decision"]
                 assert light["recent_done"]["glyph"] == light["recent_done"]["head"] == "rgb(4, 120, 87)", light["recent_done"]
-                assert light["running"]["head"] == "rgb(37, 99, 235)" and light["running"]["svg"] == light["running"]["head"], light["running"]
+                assert light["running"]["glyph"] == "" and light["running"]["svg"] == "", light["running"]
+                assert light["running"]["head"] == "rgb(37, 99, 235)" and light["running"]["lbl"] == light["running"]["cnt"] == light["running"]["head"], light["running"]
                 assert light["followup"]["head"] != light["running"]["head"] and light["followup"]["head"] != light["completed"]["head"], light
                 assert light["waiting_ext"]["head"] != light["decision"]["head"] and light["waiting_ext"]["head"] != light["completed"]["head"], light
                 assert light["completed"]["head"] == "rgb(142, 142, 147)", light["completed"]

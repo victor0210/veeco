@@ -396,10 +396,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                 dag_selector = f'.bot-matter-row.has-tree[data-matter="{dag_id}"]'
                 dag_row = rail.locator(dag_selector)
                 running_group = rail.locator('[data-bot-key="grp:running"]')
-                running_color = running_group.locator(".bot-grp-glyph .bg-st-ico.is-running").evaluate(
+                expect(running_group.locator(".bot-v4-grp-head .bot-grp-glyph")).to_have_count(0)
+                running_color = running_group.locator(".bot-v4-grp-head.is-running").evaluate(
                     "el => getComputedStyle(el).color"
                 )
-                expect(dag_row.locator(".bg-st-ico.is-running")).to_have_count(0)
+                expect(dag_row.locator(".bg-st-ico.is-running")).to_be_visible()
+                expect(dag_row.locator(".bg-st-ico.is-running")).to_have_css("color", running_color)
                 dag_row.hover()
                 dag_row.locator(".bot-row-pin-btn").click()
                 expect(pinned_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")

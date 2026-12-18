@@ -258,6 +258,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const uiKind = uiRow?.querySelector('.bot-row-live-ico svg.a2ui-live-glyph')?.dataset?.glyph || '';
                   const singleKind = singleGlyph?.dataset?.glyph || '';
                   const treeLiveIcoCount = treeRow ? treeRow.querySelectorAll('.bot-row-live-ico').length : -1;
+                  const treeSpinnerCount = treeRow ? treeRow.querySelectorAll('.bot-grp-glyph .bg-st-ico.is-running').length : -1;
+                  const runGrpHeadGlyphCount = runGrpHead ? runGrpHead.querySelectorAll('.bot-grp-glyph').length : -1;
                   const stageRow = document.querySelector('#botTaskPanel .bot-tree-stage-row');
                   const stageGlyph = stageRow?.querySelector('.bot-row-glyph svg.a2ui-live-glyph');
                   const stageKind = stageGlyph?.dataset?.glyph || '';
@@ -274,7 +276,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const tTitle = treeRow?.querySelector('.bot-row-title')?.getBoundingClientRect();
                   const sRect = singleRow?.getBoundingClientRect();
                   const icoRect = singleRow?.querySelector('.bot-row-live-ico')?.getBoundingClientRect();
-                  const caretRect = treeRow?.querySelector('.bot-tree-caret-btn')?.getBoundingClientRect();
+                  const treeSpinRect = treeRow?.querySelector('.bot-grp-glyph')?.getBoundingClientRect();
                   window.__botSingleLiveGlyphRef = singleGlyph || null;
                   window.__botStageLiveGlyphRef = stageGlyph || null;
                   window.__botChildLiveGlyphRef = runningChildGlyph || null;
@@ -301,9 +303,11 @@ def run_verify(out_dir: Path | None = None) -> None:
                     patchKind,
                     buildStageKinds,
                     treeLiveIcoCount,
+                    treeSpinnerCount,
+                    runGrpHeadGlyphCount,
                     singleRowH: sRect ? Math.round(sRect.height * 10) / 10 : 0,
                     titleAlignDelta: (sTitle && tTitle) ? Math.abs(sTitle.left - tTitle.left) : 999,
-                    icoCenterDelta: (icoRect && caretRect) ? Math.abs((icoRect.left + icoRect.width / 2) - (caretRect.left + caretRect.width / 2)) : 999,
+                    icoCenterDelta: (icoRect && treeSpinRect) ? Math.abs((icoRect.left + icoRect.width / 2) - (treeSpinRect.left + treeSpinRect.width / 2)) : 999,
                   };
                 }""")
                 assert track_audit["filterBarCount"] == 0 and track_audit["pulseGrpCount"] == 0, f"Tracking filter must stay flat without level-2 bar or pulse strip: {track_audit}"
@@ -324,10 +328,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert track_audit["runningChildKind"] == "browser", f"UI icon running child should map to browser glyph: {track_audit}"
                 assert track_audit["patchKind"] == "edit", f"Waiting [补改] child should map to static edit glyph: {track_audit}"
                 assert set(track_audit["buildStageKinds"]) >= {"search", "think", "code", "verify"}, f"Build stages should differentiate search/think/code/verify: {track_audit}"
+                assert track_audit["runGrpHeadGlyphCount"] == 0, f"Running group header must not display loading icon: {track_audit}"
                 assert track_audit["treeLiveIcoCount"] == 0, f"Multi-task tree row must keep caret and not duplicate live icon: {track_audit}"
+                assert track_audit["treeSpinnerCount"] == 1, f"Running multi-task tree row must display spinner before title: {track_audit}"
                 assert 24 <= track_audit["singleRowH"] <= 28, f"Single running task row height drifted: {track_audit}"
                 assert track_audit["titleAlignDelta"] <= 1.0, f"Single running task title misaligned with tree row title: {track_audit}"
-                assert track_audit["icoCenterDelta"] <= 1.0, f"Single running task icon misaligned with tree caret center: {track_audit}"
+                assert track_audit["icoCenterDelta"] <= 1.0, f"Single running task icon misaligned with tree spinner center: {track_audit}"
                 if out_dir is not None:
                     page.screenshot(path=str(out_dir / "bot-tree-semantic-icons-dark.png"))
                 # Verify in-place DOM patch preserves single-task, stage, and child animated SVG nodes without resetting CSS animations

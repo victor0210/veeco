@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from playwright.sync_api import sync_playwright
-from workbench import line_context, providers, smart_routing, task_todolist
+from workbench import line_context, providers, smart_routing, task_todolist, work_tracks
 from workbench.server import handler
 from workbench.store import Store, confirm, create_candidate, digest, now
 
@@ -70,6 +70,19 @@ def run_verify(out_dir: Path = OUT_DIR) -> None:
                             {"id": "s2", "title": step_title, "status": "in_progress", "stage": 0},
                         ],
                     })
+            tree_cid = create_candidate(db, {"line": "veeco", "title": "多阶段并行发布流水线", "body": "并行推进构建与灰度验证", "flow": "build", "agent": "codex"})
+            confirm(db, [{"id": tree_cid, "version": 1}])
+            db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (ts - 120, tree_cid))
+            smart_routing.save_task_dispatch(db, tree_cid, {"tier": "L2", "label": "多步协作", "short_label": "L2 多步", "reason": "多子项执行"})
+            work_tracks.enable_track(db, {
+                "entity_kind": "task",
+                "entity_id": tree_cid,
+                "auto_prefill": False,
+                "items": [
+                    {"title": "构建前端静态包", "status": "done"},
+                    {"title": "执行灰度回归校验", "status": "todo"},
+                ],
+            }, store_root=store.root)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
         srv.daemon_threads = True

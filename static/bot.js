@@ -4230,7 +4230,7 @@ function _botGroupGlyphHtml(grpId) {
     return `<span class="bot-grp-glyph is-ok" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
   }
   if (grpId === 'running') {
-    return `<span class="bot-grp-glyph is-active" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('running'))}</span>`;
+    return '';
   }
   if (grpId === 'followup') {
     return `<span class="bot-grp-glyph is-ring" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('waiting'))}</span>`;
@@ -4830,8 +4830,8 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const isRecentSeen = isRecentDone && (isFallbackActive || _isBotMatterSeen(m));
   const isRunning = !isArchived && (m.sub_bucket === 'running' || (grpId === 'running' && !background));
   const hasLiveIco = !hasTree && isRunning;
-  // A pinned tree loses the running section's spinner. Keep its disclosure button independent.
-  const pinnedTreeStatus = hasTree && grpId === 'pinned' && isRunning
+  // Running trees carry their own spinner inside the row; keep their disclosure button independent.
+  const runningTreeStatus = hasTree && isRunning
     ? `<span class="bot-grp-glyph is-active" role="img" aria-label="${botUiText('执行中')}">${_botStatusGlyphHtml('running')}</span>`
     : '';
   const isVerifyRow = !isArchived && (m.sub_bucket === 'verify' || grpId === 'verify');
@@ -4894,7 +4894,7 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const rowElHtml = hasTree
     ? `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
         <button type="button" class="bot-tree-caret-btn${isExpanded ? ' is-open' : ''}" data-cmd="bottogglemattertree" data-key="${_botEsc(m.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? botUiText('收起子任务') : botUiText('展开子任务')}" title="${isExpanded ? botUiText('收起子任务') : botUiText('展开子任务')}">${_botChevronSvg()}</button>
-        <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${pinnedTreeStatus}${rowInnerHtml}</button>
+        <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${runningTreeStatus}${rowInnerHtml}</button>
         ${background ? backgroundButton(background, true) : ''}
         ${pinBtnHtml}
         ${quickVerifyBtnHtml}
