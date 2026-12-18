@@ -1322,6 +1322,115 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
             self.assertEqual(task_phases(db, cid_adv3, "build"), ["研发与实现", "独立验收"])
             self.assertEqual(smart_routing.get_task_dispatch(db, cid_adv3)["tier"], "L2")
 
+        # 10) Screenshot multi-step read-only `inspect_project_source` runs with ZERO GuardianReview overhead,
+        #     `cli-light:antigravity` passes `fast_text=True` for Gemini (and `False` for Claude) while keeping heavy task executor,
+        #     and TurnBudget uses 180s/90s timeouts!
+        with self.store.tx() as db:
+            img_insp = uploads.save_upload_bytes(db, self.store.root, "p_veeco", TINY_PNG, "pipeline_cards.png")
+        cli_calls_seen: list[dict] = []
+        cli_seq = [
+            json.dumps(
+                {
+                    "tool_calls": [{"name": "inspect_project_source", "arguments": {"project": "veeco", "terms": ["README"]}}],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "tool_calls": [
+                        {"name": "inspect_project_source", "arguments": {"project": "veeco", "path": "README.md", "terms": ["veeco"]}},
+                        {"name": "query_workbench", "arguments": {"slots": ["running"], "project": "veeco"}},
+                    ],
+                    "final_answer": "",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps({"tool_calls": [], "final_answer": "当前流水线状态渲染正常，运行中与待命按节点状态区分。"}, ensure_ascii=False),
+        ]
+
+        def fake_cli_qa(_store, **kwargs):
+            idx_c = len(cli_calls_seen)
+            cli_calls_seen.append(kwargs)
+            return cli_seq[min(idx_c, len(cli_seq) - 1)], "cli-light:antigravity", "gemini-4-hydrogen-low"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "APLIOT_AGENT_MODE": "auto",
+                    "APLIOT_HARNESS_ENGINE": "hybrid_cli",
+                    "APLIOT_HARNESS_SECRETARY": "1",
+                    "APLIOT_HARNESS_CLI": "1",
+                },
+            ),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "gemini-4-neon-high"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_qa),
+            patch("workbench.line_routing.extract_image_ocr_text", return_value={"text": "流水线卡片 运行中 运行中 运行中"}),
+            patch.object(agents, "wake_workers"),
+        ):
+            insp_reply = agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "然后现在整个流水线的卡片基本上都是运行中，状态和展示是对的吗？日常运行又是如何区分状态的呢？",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={"model": "gemini-4-neon-high", "effort": "high"},
+                attachment_ids=[img_insp["id"]],
+                include_state=False,
+            )["assistant_message"]
+        # 2 tool steps + 1 synthesis = 3 calls total (ZERO extra Guardian calls on 3 read-only tool invocations!)
+        self.assertEqual(len(cli_calls_seen), 3)
+        self.assertTrue(all(c.get("fast_text") is True for c in cli_calls_seen))
+        self.assertTrue(all(float(c.get("timeout_sec") or 0) >= 85.0 for c in cli_calls_seen))
+        self.assertIn("流水线状态渲染正常", insp_reply["content"])
+
+        # Claude model on Antigravity MUST NOT set fast_text=True!
+        claude_calls_seen: list[dict] = []
+
+        def fake_cli_claude(_store, **kwargs):
+            claude_calls_seen.append(kwargs)
+            return json.dumps({"tool_calls": [], "final_answer": "收到。"}, ensure_ascii=False), "cli-light:antigravity", "claude-sonnet-4-6"
+
+        with (
+            patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "hybrid_cli", "APLIOT_HARNESS_SECRETARY": "1", "APLIOT_HARNESS_CLI": "1"}),
+            patch.object(providers, "resolve_active_provider", return_value=None),
+            patch("workbench.brain_harness.resolve_tool_provider", return_value=None),
+            patch(
+                "workbench.brain_harness.resolve_cli_tool_spec",
+                return_value={"kind": "cli", "cli_id": "antigravity", "bin": "/usr/bin/true", "model": "claude-sonnet-4-6"},
+            ),
+            patch("workbench.secretary_pulse.run_cli_light_qa_turn", side_effect=fake_cli_claude),
+            patch.object(agents, "wake_workers"),
+        ):
+            agent_core.chat_turn(
+                self.store,
+                self.bot_th,
+                "你好",
+                page_context="bot",
+                cli_agent="antigravity",
+                provider_id=None,
+                model_params={},
+                include_state=False,
+            )
+        self.assertEqual([bool(c.get("fast_text")) for c in claude_calls_seen], [False])
+
+        # Safe finite timeout env parsing: "0", "-50", "nan", "inf" fall back to defaults without 0ms timeout or OverflowError!
+        from workbench import secretary_tools as _st_to
+
+        for bad_val in ("", "0", "-50", "nan", "inf", "-inf", "abc"):
+            with patch.dict(os.environ, {"APLIOT_HARNESS_DEADLINE_SEC": bad_val, "APLIOT_HARNESS_CALL_TIMEOUT_SEC": bad_val}):
+                self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0), 180.0)
+                self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_CALL_TIMEOUT_SEC", 90.0), 90.0)
+        with patch.dict(os.environ, {"APLIOT_HARNESS_DEADLINE_SEC": "2"}):
+            self.assertEqual(_st_to._parse_positive_timeout_env("APLIOT_HARNESS_DEADLINE_SEC", 180.0), 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

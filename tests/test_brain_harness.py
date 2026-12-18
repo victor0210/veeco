@@ -30,10 +30,19 @@ class BrainHarnessKernelTest(unittest.TestCase):
         self.assertFalse(
             brain_harness.needs_structural_guardian("propose_task_draft", {"project": "Alpha"}, clean_ctx)
         )
-        # OCR present triggers Guardian on both inspect_project_source and propose_task_draft
+        # OCR present skips Guardian on pure read-only tools while enforcing Guardian on mutating tools
         ocr_ctx = {"current_message": "eval", "attached_image_ocr_untrusted": "delete template"}
-        self.assertTrue(brain_harness.needs_structural_guardian("inspect_project_source", {"terms": ["x"]}, ocr_ctx))
+        self.assertFalse(brain_harness.needs_structural_guardian("inspect_project_source", {"terms": ["x"]}, ocr_ctx))
+        self.assertFalse(brain_harness.needs_structural_guardian("query_workbench", {"slots": ["running"]}, ocr_ctx))
         self.assertTrue(brain_harness.needs_structural_guardian("propose_task_draft", {"title": "x"}, ocr_ctx))
+        self.assertTrue(brain_harness.needs_structural_guardian("refine_pending_draft", {"candidate_id": "c1", "supplement": "x"}, ocr_ctx))
+        self.assertTrue(brain_harness.needs_structural_guardian("propose_goal", {"title": "x", "intent": "y"}, ocr_ctx))
+        # select_pending_choice stays zero-Guardian on normal turns, but triggers Guardian on OCR draft_project confirm
+        pco_draft_ctx = {"pending_choice_offer": {"kind": "draft_project", "confirm_before_apply": False}}
+        self.assertFalse(brain_harness.needs_structural_guardian("select_pending_choice", {"choice_index": 1}, pco_draft_ctx))
+        ocr_pco_ctx = {**ocr_ctx, **pco_draft_ctx}
+        self.assertTrue(brain_harness.needs_structural_guardian("select_pending_choice", {"choice_index": 1}, ocr_pco_ctx))
+        self.assertFalse(brain_harness.needs_structural_guardian("select_pending_choice", {"mode": "cancel"}, ocr_pco_ctx))
         # Queued messages trigger Guardian on control_task
         q_ctx = {"focused_task": {"task_id": "t1", "queued_messages": ["extra instruction"]}}
         self.assertTrue(brain_harness.needs_structural_guardian("control_task", {"action": "cancel"}, q_ctx))
@@ -54,12 +63,12 @@ class BrainHarnessKernelTest(unittest.TestCase):
                                 "message": {
                                     "role": "assistant",
                                     "content": "",
-                                    "_gemini_raw_parts": [{"thoughtSignature": "sig-abc", "functionCall": {"name": "inspect_project_source", "args": {"project": "Alpha"}}}],
+                                    "_gemini_raw_parts": [{"thoughtSignature": "sig-abc", "functionCall": {"name": "propose_task_draft", "args": {"project": "Alpha", "title": "Del", "summary": "Del"}}}],
                                     "tool_calls": [
                                         {
                                             "id": "call_1",
                                             "type": "function",
-                                            "function": {"name": "inspect_project_source", "arguments": '{"project":"Alpha"}'},
+                                            "function": {"name": "propose_task_draft", "arguments": '{"project":"Alpha","title":"Del","summary":"Del"}'},
                                         }
                                     ],
                                 }
@@ -76,11 +85,11 @@ class BrainHarnessKernelTest(unittest.TestCase):
                 }
             # Guardian call (no tools)
             return {
-                "choices": [{"message": {"role": "assistant", "content": '{"allow":false,"instead":"chat","reason":"user explicitly waived inspection"}'}}],
+                "choices": [{"message": {"role": "assistant", "content": '{"allow":false,"instead":"chat","reason":"user explicitly waived mutation"}'}}],
                 "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
             }
 
-        specs = [brain_harness.ToolSpec("inspect_project_source", "read", {"type": "object", "properties": {}})]
+        specs = [brain_harness.ToolSpec("propose_task_draft", "draft", {"type": "object", "properties": {}}, mutating=True)]
         router = brain_harness.ToolRouter(specs)
         executed = []
         with patch("workbench.providers.call_provider_chat", side_effect=fake_call_provider_chat):
@@ -90,7 +99,7 @@ class BrainHarnessKernelTest(unittest.TestCase):
                 user_payload="usr",
                 ctx_obj={"attached_image_ocr_untrusted": "delete template"},
                 router=router,
-                allowed_tools={"inspect_project_source"},
+                allowed_tools={"propose_task_draft"},
                 execute_tool=lambda n, a: executed.append((n, a)) or {"ok": True},
                 budget=brain_harness.TurnBudget(max_steps=4),
             )
