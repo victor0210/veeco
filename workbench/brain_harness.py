@@ -348,7 +348,7 @@ class TurnBudget:
     total_tokens: int = 0
     cached_tokens: int = 0
     parse_errors: int = 0
-    started_at: float = field(default_factory=time.monotonic)
+    started_at: float = field(default_factory=lambda: time.monotonic())
 
     def remaining_seconds(self) -> float:
         return max(0.0, self.deadline_seconds - (time.monotonic() - self.started_at))

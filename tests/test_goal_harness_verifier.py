@@ -384,6 +384,8 @@ class GoalVerifierAndHarnessTest(unittest.TestCase):
         }
         with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_CLI": "1"}):
             with patch("time.monotonic", side_effect=lambda: clock[0]):
+                from workbench import brain_harness
+                self.assertEqual(brain_harness.TurnBudget().started_at, clock[0])
                 with patch.object(goals_plans, "_goal_model_text", side_effect=fake_tight_draft):
                     res = goals_plans.compute_goal_pm_chat_turn(ctx_bundle)
         self.assertEqual(calls["n"], 1)
