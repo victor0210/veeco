@@ -3250,7 +3250,20 @@ if (typeof window !== 'undefined') {
 
 // ── Right-Side Unified Task & Progress Panel (304px, Moved from Left) ────────
 
-function buildBotLinePickerFooterHtml() {
+function _buildBotLinePickerActionHtml() {
+  if (typeof data !== 'undefined' && data?.access_scope === 'lines') return '';
+  const plusIcon = (typeof ICONS !== 'undefined' && ICONS.plus) ? ICONS.plus : '';
+  const label = botUiText('新建或导入项目');
+  return `<div class="ap-popover-sep" role="separator" data-bot-line-action-sep="1"></div>
+    <div class="ap-popover-action-foot" data-bot-line-action-foot="1">
+      <button type="button" class="ap-popover-action" data-cmd="line" data-bot-line-action="new-project">
+        <span class="ap-opt-lead" aria-hidden="true">${plusIcon}</span>
+        <span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${_botEsc(label)}</span></span></span>
+      </button>
+    </div>`;
+}
+
+function _buildBotLinePickerScopeHtml() {
   const subBots = _getBotGroupMembers().filter(b => !b.is_master);
   if (!subBots.length) return '';
   const activeBot = _getActiveBotMember();
@@ -3269,11 +3282,15 @@ function buildBotLinePickerFooterHtml() {
     </div>`;
 }
 
+function buildBotLinePickerFooterHtml() {
+  return _buildBotLinePickerActionHtml() + _buildBotLinePickerScopeHtml();
+}
+
 function _syncBotLinePickerPopoverScope() {
   if (typeof document === 'undefined') return;
   const pop = document.getElementById('apPopover');
   if (!pop || pop.dataset.forSelect !== 'botV4LinePicker') return;
-  const html = buildBotLinePickerFooterHtml();
+  const html = _buildBotLinePickerScopeHtml();
   const oldSep = pop.querySelector('[data-bot-scope-sep="1"]');
   const oldFoot = pop.querySelector('[data-bot-scope-foot="1"]');
   if (!html) {
@@ -3307,6 +3324,53 @@ function _syncBotLinePickerPopoverScope() {
     const anchor = document.querySelector('.bot-v4-line-shell') || document.querySelector('[data-picker-trigger="botV4LinePicker"]');
     if (anchor) positionApPopover(pop, anchor, 'left', true, 560);
   }
+}
+
+function _applyBotLineSelection(nextLine, { reload = true } = {}) {
+  const cleanLine = String(nextLine || '');
+  botState.line = cleanLine;
+  botState.completedShowAll = false;
+  botState.softLinePrefDismissed = false;
+  const curActiveBot = _getActiveBotMember();
+  const curBoundLine = (curActiveBot && !curActiveBot.is_master && curActiveBot.line) ? String(curActiveBot.line).trim() : '';
+  botState.dispatchLine = curBoundLine || cleanLine;
+  _botSaveMemberViewPref(botState.activeBotId);
+  const activeMatLine = String(botState.activeDetail?.matter?.line || '');
+  if (cleanLine && botState.selectedMatterId && activeMatLine && activeMatLine !== cleanLine) {
+    botState.selectedMatterId = '';
+    botState.selectedNodeId = '';
+    botState.activeDetail = null;
+    if (botState.rightMode !== 'chat' && botState.rightMode !== 'rules' && botState.rightMode !== 'task') {
+      botState.rightMode = 'chat';
+    }
+  }
+  const keepSelection = botState.rightMode === 'chat' || botState.rightMode === 'task' || !cleanLine || activeMatLine === cleanLine;
+  if (reload) {
+    loadBotWorkspace(true, { keepSelection });
+  }
+  return keepSelection;
+}
+
+function syncBotAfterLineMutation({ createdLineId = '' } = {}) {
+  const targetId = String(createdLineId || '').trim();
+  const onBotPage = typeof page !== 'undefined' && (page === 'bot' || page === 'today');
+  const activeBot = _getActiveBotMember();
+  const boundLine = _botRailBoundLine(activeBot);
+  let switched = false;
+  let boundLocked = false;
+  let keepSelection = true;
+  if (targetId && onBotPage) {
+    if (boundLine) {
+      boundLocked = true;
+    } else {
+      keepSelection = _applyBotLineSelection(targetId, { reload: false });
+      switched = true;
+    }
+  }
+  if (onBotPage || botState.loaded) {
+    loadBotWorkspace(true, { keepSelection, fresh: true, quiet: !onBotPage });
+  }
+  return { switched, boundLocked };
 }
 
 function _botSearchTerms(query) {
@@ -10516,24 +10580,7 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
   if (lineSel && !lineSel.dataset.botBound) {
     lineSel.dataset.botBound = '1';
     lineSel.addEventListener('change', () => {
-      const nextLine = String(lineSel.value || '');
-      botState.line = nextLine;
-      botState.completedShowAll = false;
-      botState.softLinePrefDismissed = false;
-      const curActiveBot = _getActiveBotMember();
-      const curBoundLine = (curActiveBot && !curActiveBot.is_master && curActiveBot.line) ? String(curActiveBot.line).trim() : '';
-      botState.dispatchLine = curBoundLine || nextLine;
-      _botSaveMemberViewPref(botState.activeBotId);
-      const activeMatLine = String(botState.activeDetail?.matter?.line || '');
-      if (nextLine && botState.selectedMatterId && activeMatLine && activeMatLine !== nextLine) {
-        botState.selectedMatterId = '';
-        botState.selectedNodeId = '';
-        botState.activeDetail = null;
-        if (botState.rightMode !== 'chat' && botState.rightMode !== 'rules' && botState.rightMode !== 'task') {
-          botState.rightMode = 'chat';
-        }
-      }
-      loadBotWorkspace(true, { keepSelection: botState.rightMode === 'chat' || botState.rightMode === 'task' || !nextLine || activeMatLine === nextLine });
+      _applyBotLineSelection(lineSel.value);
     });
   }
   for (const id of ['botStartPolicyPicker', 'botTextPolicyPicker']) {
@@ -13754,6 +13801,7 @@ if (typeof window !== 'undefined') {
   window.postRenderBotWorkspace = postRenderBotWorkspace;
   window.tryPatchBotViewInPlace = tryPatchBotViewInPlace;
   window.buildBotLinePickerFooterHtml = buildBotLinePickerFooterHtml;
+  window.syncBotAfterLineMutation = syncBotAfterLineMutation;
   window.openBotRouteChoice = openBotRouteChoice;
   window.resolveBotRouteChoice = resolveBotRouteChoice;
   window.cancelBotRouteChoice = cancelBotRouteChoice;

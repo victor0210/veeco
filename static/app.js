@@ -10872,7 +10872,7 @@ async function command(cmd,key,triggerEl=null){
       toast(/回执|核实|核对|发布/.test(fresh.reason||'')?'已重新发起回执核对':'已恢复任务执行');
       scheduleNextRefresh();
       break;}
-    case 'line':closeOrgViewMenu();openLineModal(null);break;
+    case 'line':if(typeof closeApPicker==='function')closeApPicker();closeOrgViewMenu();openLineModal(null);break;
     case 'linecfg':{closeOrgMenu();const targetLine=data.lines.find(l=>l.id===key);if(!targetLine)throw Error('项目不存在，请刷新');openLineModal(targetLine);break;}
     case 'clearlinedefault':{
       lineModalState.defaultAgent='';
@@ -11095,13 +11095,20 @@ async function command(cmd,key,triggerEl=null){
       if(!picked.length){toast('请至少选择一个项目');break;}
       const res=await api('/api/line/import',{items:picked});
       data=res.state;
-      if(res.imported?.length){
-        line=res.imported[0].id;
+      const importedCount=res.imported?.length||0;
+      const firstImportedId=res.imported?.[0]?.id||'';
+      if(firstImportedId){
+        line=firstImportedId;
         collapsedOrgs.delete(line);
         if(typeof officeState!=='undefined')officeState.omniLine=line;
       }
+      const botSync=typeof syncBotAfterLineMutation==='function'
+        ?syncBotAfterLineMutation({createdLineId:firstImportedId})
+        :{switched:false,boundLocked:false};
       close();render();
-      toast(`已导入 ${res.imported?.length||0} 个项目`);
+      toast(botSync?.boundLocked
+        ?`已导入 ${importedCount} 个项目 · 当前 Bot 仅显示绑定项目，切到「全部 Bot」或主 Bot 可查看`
+        :`已导入 ${importedCount} 个项目`);
       break;}
     case 'openlinekb':{if(key)line=key;close();page='knowledge';render();resetPageScroll();break;}
     case 'picklinedir':{
@@ -15539,8 +15546,9 @@ document.addEventListener('submit',async e=>{
         default_model_params:cleanDefParams,
       };
       if(d.default_flow!==undefined)payload.default_flow=String(d.default_flow||'').trim();
+      const isEdit=Boolean(f.dataset.lineId);
       let savedLineId='';
-      if(f.dataset.lineId){
+      if(isEdit){
         savedLineId=f.dataset.lineId;
         await api('/api/line/context',{...payload,line:savedLineId});
         ctxLineDetailCache.delete(savedLineId);
@@ -15558,9 +15566,16 @@ document.addEventListener('submit',async e=>{
         if(typeof officeState!=='undefined'){
           officeState.omniLine=created.id;
         }
-        toast('✓ 已创建项目');
       }
       close();await refresh();
+      const botSync=typeof syncBotAfterLineMutation==='function'
+        ?syncBotAfterLineMutation({createdLineId:isEdit?'':savedLineId})
+        :{switched:false,boundLocked:false};
+      if(!isEdit){
+        toast(botSync?.boundLocked
+          ?'✓ 已创建项目 · 当前 Bot 仅显示绑定项目，切到「全部 Bot」或主 Bot 可查看'
+          :'✓ 已创建项目');
+      }
       if(savedLineId){
         const savedDef=getProjectDefaultExec(savedLineId);
         if(activeThread?.isDraft&&(activeThread.line||'')===savedLineId&&!activeThread._modelTouched){
