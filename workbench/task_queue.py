@@ -8,6 +8,7 @@ from typing import Any
 from .store import Problem, event, now, one, pack, uid
 
 QUEUE_META_PREFIX = "task_queue:"
+STEER_META_PREFIX = "task_steer:"
 MERGED_ITEMS_META_PREFIX = "task_merged_items:"
 QUESTION_META_PREFIX = "task_question:"
 MAX_QUEUE_ITEMS = 12
@@ -17,6 +18,10 @@ VALID_INTEGRATION_MODES = ("co_design", "mid_exec", "tail_followup", "parallel_b
 
 def _queue_key(tid: str) -> str:
     return QUEUE_META_PREFIX + str(tid or "")
+
+
+def _steer_key(tid: str) -> str:
+    return STEER_META_PREFIX + str(tid or "")
 
 
 def _merged_items_key(tid: str) -> str:
@@ -233,8 +238,11 @@ def enqueue_message(
     reason: str = "",
 ) -> list[dict]:
     t = one(db, "SELECT id, status FROM tasks WHERE id=?", (tid,))
-    if t["status"] not in ("running", "queued", "waiting", "publishing"):
+    if t["status"] not in ("running", "queued", "waiting", "publishing", "remote"):
         raise Problem("仅运行中、排队中或等待中任务支持队列追加指令，已完成任务请直接追问", 409)
+    from . import turn_grant
+    if db.execute("SELECT 1 FROM meta WHERE key=?", (turn_grant.KEY + str(tid or ""),)).fetchone():
+        raise Problem("该免确认任务正受单轮授权保护，暂不支持中途插队或排队；请等待本轮完成后再发起新对话", 409)
     clean_atts = _clean_attachment_ids(attachment_ids)
     clean_text = str(text or "").strip()
     if not clean_text and clean_atts:
@@ -314,6 +322,87 @@ def delete_queued_message(db, tid: str, msg_id: str) -> list[dict]:
             _save_merged_items(db, tid, next_merged)
     db.execute("UPDATE tasks SET updated=? WHERE id=?", (now(), tid))
     return saved
+
+
+def remove_queued_message_only(db, tid: str, msg_id: str) -> tuple[dict, list[dict]]:
+    """Pop one queued item by ID without deleting any linked `task_merged_items` record."""
+    one(db, "SELECT id FROM tasks WHERE id=?", (tid,))
+    items = list_queue(db, tid)
+    target = next((item for item in items if item.get("id") == msg_id), None)
+    if target is None:
+        raise Problem("该排队指令已不存在", 404)
+    next_items = [item for item in items if item.get("id") != msg_id]
+    saved = _save_queue(db, tid, next_items)
+    db.execute("UPDATE tasks SET updated=? WHERE id=?", (now(), tid))
+    return target, saved
+
+
+def set_steer_feedback(
+    db,
+    tid: str,
+    *,
+    state: str,
+    text: str = "",
+    source: str = "",
+    stage: int = 0,
+    revision: int = 0,
+) -> dict:
+    clean_tid = str(tid or "").strip()
+    st = str(state or "").strip().lower()
+    if st not in ("restarting", "injected", "appended"):
+        st = "restarting"
+    preview = " ".join(str(text or "").strip().split())[:80]
+    entry: dict[str, Any] = {
+        "state": st,
+        "text": preview,
+        "source": str(source or "").strip()[:32],
+        "stage": max(0, int(stage or 0)),
+        "revision": max(0, int(revision or 0)),
+        "at": now(),
+    }
+    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (_steer_key(clean_tid), pack(entry)))
+    return entry
+
+
+def get_steer_feedback(db, tid: str) -> dict | None:
+    clean_tid = str(tid or "").strip()
+    if not clean_tid:
+        return None
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_steer_key(clean_tid),)).fetchone()
+    if not row or not row["value"]:
+        return None
+    try:
+        obj = json.loads(row["value"])
+        if isinstance(obj, dict) and str(obj.get("state") or "") in ("restarting", "injected", "appended"):
+            return obj
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def list_steer_map(db) -> dict[str, dict]:
+    """Batch-load all active steer feedback entries in a single query."""
+    from .store import meta_prefix_rows
+
+    out: dict[str, dict] = {}
+    for row in meta_prefix_rows(db, STEER_META_PREFIX):
+        key = str(row["key"] or "")
+        tid = key[len(STEER_META_PREFIX):].strip()
+        if not tid or not row["value"]:
+            continue
+        try:
+            obj = json.loads(row["value"])
+            if isinstance(obj, dict) and str(obj.get("state") or "") in ("restarting", "injected", "appended"):
+                out[tid] = obj
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def clear_steer_feedback(db, tid: str) -> None:
+    clean_tid = str(tid or "").strip()
+    if clean_tid:
+        db.execute("DELETE FROM meta WHERE key=?", (_steer_key(clean_tid),))
 
 
 def pop_all_queued(db, tid: str) -> list[dict]:

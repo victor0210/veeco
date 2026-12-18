@@ -26,7 +26,7 @@ from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub
                work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
 from .bot_avatar_assets import CLOSEUP_ASSET_PATHS
-from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
+from .agents import (available, cancel_and_reset_interrupted, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
                      live_activity_version,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
@@ -321,6 +321,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     plan_map = goals_plans.task_plans_map(db)
     todo_map = task_todolist.todolists_map(db)
     queues_map = task_queue.list_queues_map(db)
+    steer_map = task_queue.list_steer_map(db)
     questions_map = task_queue.pending_questions_map(db)
     tracks_map = work_tracks.tracks_summary_map(db)
     peer_inq_map = team.active_task_inquiries_map(db)
@@ -425,6 +426,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         t["pinned_at"] = pins.get(("task", t["id"]), 0)
         t["acked_at"] = acks.get(t["id"], 0)
         t["queued_messages"] = queues_map.get(t["id"], [])
+        if t["id"] in steer_map:
+            t["steer_feedback"] = steer_map[t["id"]]
         t["pending_question"] = questions_map.get(t["id"])
         t["track"] = tracks_map.get(("task", t["id"]))
         if t["id"] in peer_inq_map:
@@ -546,6 +549,7 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False, background=None)
     }
     plan_map = goals_plans.task_plans_map(db)
     queues_map = task_queue.list_queues_map(db)
+    steer_map = task_queue.list_steer_map(db)
     questions_map = task_queue.pending_questions_map(db)
     tracks_map = work_tracks.tracks_summary_map(db)
     peer_inq_map = team.active_task_inquiries_map(db)
@@ -775,6 +779,9 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False, background=None)
             q_msgs = queues_map.get(tid)
             if q_msgs:
                 entry["queued_messages"] = q_msgs
+            s_fb = steer_map.get(tid)
+            if s_fb:
+                entry["steer_feedback"] = s_fb
         else:
             changed_fc = changes_count_map.get(tid, 0)
             has_tgt = bool(str(t.get("target") or "").strip())
@@ -821,6 +828,7 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False, background=None)
                 "plan_status": plan_info["status"] if plan_info else "",
                 "plan_revision": plan_info["revision"] if plan_info else 0,
                 "queued_messages": queues_map.get(tid, []),
+                **({"steer_feedback": steer_map[tid]} if tid in steer_map else {}),
                 "track": track_val,
             }
         if not lite:
@@ -2630,6 +2638,39 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
         msg_id = field(data, "msg_id", 120)
         items = task_queue.delete_queued_message(db, tid, msg_id)
         return {"id": tid, "queued_messages": items}
+    if path == "/api/task/queue/steer":
+        from .store import steer_task
+        tid = field(data, "id", 120)
+        msg_id = field(data, "msg_id", 120)
+        q_items = task_queue.list_queue(db, tid)
+        q_item = next((it for it in q_items if it.get("id") == msg_id), None)
+        if q_item is None:
+            raise Problem("该排队指令已不存在", 404)
+        raw_rev = data.get("revision")
+        req_rev = int(raw_rev) if isinstance(raw_rev, int) and type(raw_rev) is int else None
+        steer_res = steer_task(
+            db,
+            tid,
+            str(q_item.get("text") or ""),
+            revision=req_rev,
+            attachment_ids=q_item.get("attachment_ids") if isinstance(q_item.get("attachment_ids"), list) else None,
+            source="queue_steer",
+        )
+        _, remaining = task_queue.remove_queued_message_only(db, tid, msg_id)
+        task_queue.mark_merged_items_by_queue_ids(
+            db, tid, [msg_id], "running", stage_idx=steer_res.get("stage")
+        )
+        return {
+            "id": tid,
+            "queued_messages": remaining,
+            "interrupted": bool(steer_res.get("interrupted")),
+            "appended": bool(steer_res.get("appended")),
+            "finalized": bool(steer_res.get("finalized")),
+            "revision": steer_res.get("revision"),
+            "steer_feedback": steer_res.get("steer_feedback"),
+            "cancel_ids": steer_res.get("cancel_ids") or [],
+            "cancel_leases": steer_res.get("cancel_leases") or {},
+        }
     if path == "/api/task/question/answer":
         tid = field(data, "id", 120)
         if answer_approval is not None:
@@ -5951,6 +5992,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     focused_context=data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None,
                     referenced_task_ids=data.get("referenced_task_ids") if isinstance(data.get("referenced_task_ids"), list) else None,
                     approval_mode=req_approval_mode,
+                    delivery_mode=str(data.get("delivery_mode") or "").strip().lower(),
                     remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                     allowed_lines=chat_allowed_lines,
@@ -5962,7 +6004,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 fc_payload = data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None
                 if ((fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node")
-                        or (result.get("followup") or {}).get("mode") in ("queued", "followup")):
+                        or (result.get("followup") or {}).get("mode") in ("queued", "followup", "steered", "material")):
                     wake_workers()
                 state_scope = str(data.get("state_scope") or "").strip().lower()
                 state_lite = bool(data.get("state_lite"))
@@ -7434,6 +7476,9 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["plan"] = goals_plans.get_task_plan(db, tid)
                         result["todolist"] = task_todolist.get_todolist(db, tid)
                         result["queued_messages"] = task_queue.list_queue(db, tid)
+                        steer_fb_one = task_queue.get_steer_feedback(db, tid)
+                        if steer_fb_one:
+                            result["steer_feedback"] = steer_fb_one
                         result["pending_question"] = task_queue.get_effective_pending_question(db, tid, task_row=result)
                         result["track_detail"] = work_tracks.get_track_detail_for_entity(db, "task", tid)
                         if result.get("status") == "done" and result.get("delivery") and result.get("flow") != "archive":
@@ -7581,12 +7626,30 @@ def handler(store, secure=False, *, local_desktop=False):
                                 cancel_ids.append(tid)
                     else:
                         raise Problem("页面不存在",404)
-            for tid in cancel_ids:
-                if tid:
-                    cancel_task_process(tid)
-                    if isinstance(result, dict) and result.get("interrupted"):
-                        from . import stream_bus
-                        stream_bus.start_stage(tid, phase="重新执行")
+            cancel_leases_map: dict[str, str] = {}
+            if isinstance(result, dict) and result.get("cancel_leases"):
+                cl_raw = result.pop("cancel_leases", None)
+                if isinstance(cl_raw, dict):
+                    cancel_leases_map.update({str(k): str(v or "") for k, v in cl_raw.items()})
+            elif isinstance(result, dict) and "cancel_leases" in result:
+                result.pop("cancel_leases", None)
+            if cancel_ids:
+                is_int = bool(isinstance(result, dict) and result.get("interrupted"))
+                for tid in cancel_ids:
+                    if not tid:
+                        continue
+                    exp_lease = cancel_leases_map.get(tid, "")
+                    if exp_lease:
+                        cancel_and_reset_interrupted(
+                            [{"tid": tid, "lease": exp_lease}],
+                            reset_stream=is_int,
+                            phase="已插队 · 重新执行" if is_int else "重新执行",
+                        )
+                    else:
+                        cancel_task_process(tid)
+                        if is_int:
+                            from . import stream_bus
+                            stream_bus.start_stage(tid, phase="已插队 · 重新执行")
             if isinstance(result, dict):
                 if result.pop("wake_team_sync", False):
                     team_client.wake_team_sync()
@@ -7601,11 +7664,12 @@ def handler(store, secure=False, *, local_desktop=False):
             if post and (
                 path in (
                     "/api/candidate/run", "/api/confirm", "/api/task/followup",
-                    "/api/task/action", "/api/task/plan/confirm", "/api/task/question/answer", "/api/task/browser-grant",
+                    "/api/task/action", "/api/task/queue/steer", "/api/task/plan/confirm", "/api/task/question/answer", "/api/task/browser-grant",
                     "/api/goal/launch", "/api/goal/action", "/api/goal/approval", "/api/goal/criterion", "/api/goal/node/create", "/api/goal/node/update", "/api/goal/node/delete", "/api/my-workflows/run",
                     "/api/my-workflows/run/decide", "/api/collab/synthesize", "/api/tracks/item/split", "/api/tracks/review",
                 )
                 or path.startswith("/in/")
+                or bool(cancel_ids)
             ):
                 wake_workers()
             self.reply(200,result,headers=headers)

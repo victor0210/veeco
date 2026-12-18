@@ -229,6 +229,7 @@ def enforce_scoped_endpoint_access(
             "/api/task/queue/add",
             "/api/task/queue/edit",
             "/api/task/queue/delete",
+            "/api/task/queue/steer",
             "/api/task/fork",
         ):
             tid = str(payload.get("id") or payload.get("task_id") or "").strip()

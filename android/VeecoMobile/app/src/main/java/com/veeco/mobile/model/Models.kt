@@ -439,7 +439,7 @@ data class TaskSummary(
 ) {
     val isArchived: Boolean get() = archivedAt > 0
     val isPinned: Boolean get() = pinnedAt > 0
-    val isRunning: Boolean get() = status in setOf("queued", "running", "publishing")
+    val isRunning: Boolean get() = status in setOf("queued", "running", "publishing", "remote")
     val isBlocked: Boolean get() = status == "blocked"
     val isQuestion: Boolean get() = status == "waiting" && reason == "agent_question"
     val isPlanConfirm: Boolean get() = status == "waiting" && reason == "plan_confirm"
@@ -602,7 +602,7 @@ data class TaskDetail(
     @SerialName("queued_messages") val queuedMessages: List<QueuedMessage> = emptyList(),
     @SerialName("live_activity") val liveActivity: LiveActivity? = null
 ) {
-    val isRunning: Boolean get() = status in setOf("queued", "running", "publishing")
+    val isRunning: Boolean get() = status in setOf("queued", "running", "publishing", "remote")
     val isPlanConfirm: Boolean get() = status == "waiting" && reason == "plan_confirm"
     val isQuestion: Boolean get() = status == "waiting" && reason == "agent_question"
     val isUnackedDelivery: Boolean get() = status == "done" && ackedAt == 0L

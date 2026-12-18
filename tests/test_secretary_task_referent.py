@@ -81,16 +81,20 @@ class SecretaryTaskReferentTests(unittest.TestCase):
         result = self.pick(self.target)
         self.assertEqual(self.votes, [False, True])
         self.assertEqual([ctx["上轮方案"] for ctx in self.contexts], [OPTIONS, OPTIONS])
-        self.assertEqual(result["followup"]["mode"], "queued")
+        self.assertEqual(result["followup"]["mode"], "steered")
         with self.store.read() as db:
-            item, = task_queue.list_queue(db, self.target["linked_task_id"])
+            self.assertFalse(task_queue.list_queue(db, self.target["linked_task_id"]))
             self.assertFalse(task_queue.list_queue(db, self.other["linked_task_id"]))
-        authored, material = collab.split_composer_text(item["text"])
+            mat_row, = db.execute(
+                "SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id",
+                (self.target["linked_task_id"],),
+            ).fetchall()
+        authored, material = collab.split_composer_text(mat_row[0])
         self.assertEqual(authored, PICK)
         self.assertTrue(material.startswith("[附带上下文]\n"))
         self.assertIn(json.dumps(OPTIONS, ensure_ascii=False), material)
-        self.assertNotIn("EARLIER_", item["text"])
-        self.assertNotIn("USER_MARK", item["text"])
+        self.assertNotIn("EARLIER_", mat_row[0])
+        self.assertNotIn("USER_MARK", mat_row[0])
         self.assertEqual(result["user_message"]["content"], PICK)
 
     def test_independent_instruction_does_not_import_the_last_answer(self):
@@ -98,8 +102,12 @@ class SecretaryTaskReferentTests(unittest.TestCase):
         text = "另外把列表里的创建时间改成短日期。"
         self.send(self.target, text, interject(text, None), interject(text, None))
         with self.store.read() as db:
-            item, = task_queue.list_queue(db, self.target["linked_task_id"])
-        self.assertEqual(item["text"], text)
+            self.assertFalse(task_queue.list_queue(db, self.target["linked_task_id"]))
+            mat_row, = db.execute(
+                "SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id",
+                (self.target["linked_task_id"],),
+            ).fetchall()
+        self.assertEqual(mat_row[0], text)
 
     def test_both_opinions_must_agree_on_using_the_previous_answer(self):
         for first, second in ((True, False), (False, True), (True, None), (True, 1), ("true", True)):

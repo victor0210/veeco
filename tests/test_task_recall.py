@@ -80,14 +80,34 @@ class TaskRecallTests(unittest.TestCase):
                                                   (self.a,)).fetchone()[0])["prompt"],self.text)
         self.wake.assert_called()
 
-    def test_running_append_without_reset_or_new_task(self):
+    def test_running_append_steers_immediately_and_cancels_before_wake(self):
+        order: list[str] = []
         with self.store.tx() as db:
             db.execute("UPDATE tasks SET status='running',lease='lease1' WHERE id=?", (self.a,))
-        res = self.send(self.text,self.first(),self.second())
-        self.assertEqual(res["followup"]["mode"],"queued")
+        with patch.object(agents, "cancel_task_process", side_effect=lambda tid, **kw: (order.append("cancel"), True)[1]) as mock_cancel:
+            self.wake.side_effect = lambda: order.append("wake")
+            res = self.send(self.text, self.first(), self.second())
+        self.assertEqual(res["followup"]["mode"], "steered")
+        self.assertTrue(res.get("interrupted"))
+        mock_cancel.assert_called_once_with(self.a, expected_lease="lease1")
+        self.assertIn("cancel", order)
+        self.assertIn("wake", order)
+        self.assertLess(order.index("cancel"), order.index("wake"))
         with self.store.read() as db:
-            self.assertEqual(len(task_queue.list_queue(db,self.a)),1)
-            self.assertEqual(db.execute("SELECT lease FROM tasks WHERE id=?", (self.a,)).fetchone()[0],"lease1")
+            self.assertEqual(len(task_queue.list_queue(db, self.a)), 0)
+            self.assertEqual(tuple(db.execute("SELECT status,lease FROM tasks WHERE id=?", (self.a,)).fetchone()),
+                             ("queued", ""))
+
+        # Explicit /queue enqueues without cancelling
+        with self.store.tx() as db:
+            db.execute("UPDATE tasks SET status='running',lease='lease2' WHERE id=?", (self.a,))
+        with patch.object(agents, "cancel_task_process") as mock_cancel_q:
+            res_q = self.send("/queue " + self.text, self.first(), self.second())
+        self.assertEqual(res_q["followup"]["mode"], "queued")
+        mock_cancel_q.assert_not_called()
+        with self.store.read() as db:
+            self.assertEqual(len(task_queue.list_queue(db, self.a)), 1)
+            self.assertEqual(db.execute("SELECT lease FROM tasks WHERE id=?", (self.a,)).fetchone()[0], "lease2")
 
     def test_question_dissent_and_low_confidence_do_not_continue(self):
         res=self.send("How is Outreach going?",{"intent":"followup","task_id":self.a,"answer":"Last delivery."})

@@ -178,17 +178,45 @@ def inspect_result(chat, case, focus, before, decisions, source_names, reply, *,
         if not record:
             return {"id":case["id"],"errors":["missing_receipt"]}
         tasks = {r["id"]:dict(r) for r in db.execute("SELECT * FROM tasks")}
+        is_explicit_queue_case = str(case.get("text") or "").lstrip().lower().startswith("/queue")
         if expected=="append" and focus and focus["linked_task_id"] in tasks:
             tid = focus["linked_task_id"]
             new,old = tasks[tid],before["tasks"][tid]
-            if new["revision"]!=old["revision"]+1 or new["updated"]<old["updated"]:
-                errors.append("task_revision")
-            # A successful queue operation changes only these two fields.
-            tasks[tid] = {**new,"revision":old["revision"],"updated":old["updated"]}
+            if is_explicit_queue_case:
+                if new["revision"]!=old["revision"]+1 or new["updated"]<old["updated"]:
+                    errors.append("task_revision")
+                tasks[tid] = {**new,"revision":old["revision"],"updated":old["updated"]}
+            elif old["status"] in ("running","remote"):
+                if new["revision"]!=old["revision"]+1 or new["updated"]<old["updated"]:
+                    errors.append("task_revision")
+                if new["status"]!="queued" or new["lease"]!="" or new["expires"]!=0 or new["tries"]!=0 or new["wake"]!=0:
+                    errors.append("unexpected_task_change")
+                tasks[tid] = {**new,"status":old["status"],"lease":old["lease"],"expires":old["expires"],
+                              "tries":old["tries"],"reason":old["reason"],"wake":old["wake"],
+                              "revision":old["revision"],"updated":old["updated"]}
+            elif old["status"]=="queued":
+                if new["updated"]<old["updated"]:
+                    errors.append("task_revision")
+                tasks[tid] = {**new,"updated":old["updated"]}
         if tasks != before["tasks"]:
             errors.append("unexpected_task_change")
         existing = {r[0]:tuple(r) for r in db.execute("SELECT * FROM candidates") if r[0] in before["candidates"]}
-        if existing != before["candidates"]:
+        before_cands = dict(before["candidates"])
+        if expected=="append" and not is_explicit_queue_case and focus and focus["linked_task_id"] in existing:
+            ftid = focus["linked_task_id"]
+            if existing[ftid] != before_cands[ftid]:
+                # Immediate steer may escalate target candidate flow/criteria/body/version; line/status/agent must stay intact.
+                cols = [d[0] for d in db.execute("SELECT * FROM candidates LIMIT 0").description]
+                cur_c = dict(zip(cols, existing[ftid]))
+                old_c = dict(zip(cols, before_cands[ftid]))
+                for k in ("id", "line", "status", "agent", "target"):
+                    if cur_c.get(k) != old_c.get(k):
+                        errors.append("modified_previous")
+                        break
+                else:
+                    existing.pop(ftid, None)
+                    before_cands.pop(ftid, None)
+        if existing != before_cands:
             errors.append("modified_previous")
         pending = [r for r in db.execute("SELECT id,line,body,title FROM candidates WHERE status='pending'")
                    if r[0] not in before["candidates"]]
@@ -200,11 +228,27 @@ def inspect_result(chat, case, focus, before, decisions, source_names, reply, *,
             if not queue or queue[0]["text"] != case["queued"]:
                 errors.append("modified_queue")
             queue = queue[1:]
-        if len(queue) != int(expected=="append"):
-            errors.append("queue")
-        if queue:
+        steered_mats = []
+        if focus and focus["linked_task_id"] and not is_explicit_queue_case:
+            steered_mats = [
+                r[0] for r in db.execute(
+                    "SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id",
+                    (focus["linked_task_id"],),
+                ).fetchall()
+            ]
+        if is_explicit_queue_case:
+            if len(queue) != int(expected=="append"):
+                errors.append("queue")
+            appended_texts = [queue[0]["text"]] if queue else []
+        else:
+            if queue:
+                errors.append("queue")
+            if len(steered_mats) != int(expected=="append"):
+                errors.append("queue")
+            appended_texts = steered_mats[-1:] if steered_mats else []
+        if appended_texts:
             from workbench.collab import split_composer_text
-            authored, context = split_composer_text(queue[0]["text"])
+            authored, context = split_composer_text(appended_texts[0])
             if (authored != case["text"] or bool(context) != bool(case.get("referent"))
                     or (case.get("referent") and case["history"][1] not in context)):
                 errors.append("queue_context")
@@ -257,7 +301,7 @@ def inspect_result(chat, case, focus, before, decisions, source_names, reply, *,
             actual = record["result"]
         elif pending:
             actual = "draft"
-        elif queue:
+        elif appended_texts:
             actual = "append"
         elif "draft_project" in cards:
             actual = "offer_draft"

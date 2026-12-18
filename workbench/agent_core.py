@@ -1042,25 +1042,66 @@ def _locked_task(db, thread_id, focus, line):
     return {**dict(row), "owner": (member or {}).get("id") or "master"} if row else None
 
 
-def _continue_locked_task(db, target, focus, text, attachment_ids, referenced_task_ids):
-    """Mirror the queue and follow-up endpoints without rerouting or starting a new task."""
+_EXPLICIT_DELIVERY_RE = re.compile(r"^\s*/(queue|steer)(?:\s+([\s\S]*)|\s*$)", re.IGNORECASE)
+
+
+def _parse_explicit_queue_prefix(text: str) -> tuple[str, str]:
+    """Pure syntax prefix parser for explicit `/queue` or `/steer` commands (zero NL keywords)."""
+    raw = str(text or "")
+    m = _EXPLICIT_DELIVERY_RE.match(raw)
+    if not m:
+        return "default", raw.strip()
+    cmd = m.group(1).lower()
+    body = str(m.group(2) or "").strip()
+    return cmd, body
+
+
+def _continue_locked_task(db, target, focus, text, attachment_ids, referenced_task_ids, *, delivery_mode: str = "steer"):
+    """Mirror the steer/queue and follow-up endpoints without rerouting or starting a new task."""
     from . import collab, task_queue, uploads
-    from .store import continue_task
+    from .store import continue_task, steer_task
 
     tid, line = target["id"], target["line"]
-    if not collab.strip_context_footer(text):
+    if not collab.strip_context_footer(text) and not attachment_ids:
         raise Problem("请补充你希望这项任务继续处理的内容。")
-    if target["status"] in ("running", "queued", "publishing"):
-        # The queue accepts materials for the active run. It must not change that
-        # run's model or permissions, or interrupt the current lease.
-        if attachment_ids:
-            uploads.resolve_chat_attachments(db, line, attachment_ids)
-        items = task_queue.enqueue_message(db, tid, text, attachment_ids=attachment_ids)
-        refs = collab.extract_task_ref_items(text, referenced_task_ids, exclude_task_id=tid)
-        if refs:
-            collab.bind_task_references(db, tid, line, refs)
-        outcome = {"mode": "queued", "task_id": tid, "queue_size": len(items)}
-        note = "已加入队列，沿用当前任务的执行设置"
+    eff_mode = "queue" if str(delivery_mode or "").strip().lower() == "queue" else "steer"
+    cancel_targets: list[dict] = []
+    if target["status"] in ("running", "remote", "queued", "publishing"):
+        if eff_mode == "queue":
+            if attachment_ids:
+                uploads.resolve_chat_attachments(db, line, attachment_ids)
+            items = task_queue.enqueue_message(db, tid, text, attachment_ids=attachment_ids)
+            refs = collab.extract_task_ref_items(text, referenced_task_ids, exclude_task_id=tid)
+            if refs:
+                collab.bind_task_references(db, tid, line, refs)
+            outcome = {"mode": "queued", "task_id": tid, "queue_size": len(items)}
+            note = "已加入队列，沿用当前任务的执行设置"
+        else:
+            if target["status"] == "publishing":
+                raise Problem("外部交付正在进行中，无法立即插队，请使用 /queue 排入下一轮或等待发布完成", 409)
+            if attachment_ids:
+                uploads.resolve_chat_attachments(db, line, attachment_ids)
+            steer_res = steer_task(
+                db,
+                tid,
+                text,
+                revision=target["revision"],
+                attachment_ids=attachment_ids,
+                referenced_task_ids=referenced_task_ids,
+                source="bot_chat",
+            )
+            leases_map = steer_res.get("cancel_leases") if isinstance(steer_res.get("cancel_leases"), dict) else {}
+            for cid in steer_res.get("cancel_ids") or ():
+                cancel_targets.append({"tid": str(cid), "lease": str(leases_map.get(cid) or "")})
+            if steer_res.get("finalized"):
+                outcome = {"mode": "followup", "task_id": tid, "finalized": True, "revision": steer_res.get("revision")}
+                note = "已确认保留当前结果"
+            elif steer_res.get("interrupted"):
+                outcome = {"mode": "steered", "task_id": tid, "interrupted": True, "revision": steer_res.get("revision")}
+                note = "已立即插队注入，正重新执行"
+            else:
+                outcome = {"mode": "material", "task_id": tid, "revision": steer_res.get("revision", target["revision"])}
+                note = "已直接追加至待执行任务"
     else:
         if target["status"] not in ("done", "blocked", "paused", "waiting", "failed") or (
             target["reason"] in ("plan_confirm", "agent_question")
@@ -1085,26 +1126,63 @@ def _continue_locked_task(db, target, focus, text, attachment_ids, referenced_ta
         note = f"已发起第 {result['round']} 轮追问"
     card = {"kind": "bot_task", "id": tid, "line": line, "note": note,
             "followup": True, "followup_mode": outcome["mode"]}
-    return note + "。", [card], outcome
+    return note + "。", [card], outcome, cancel_targets
 
 
-def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids):
+def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids, delivery_mode: str = "steer"):
     """Apply the original instruction to the validated task only. No policy parsing."""
-    from . import collab, secretary_graph, uploads
-    from .store import after_commit, continue_task, event, maybe_escalate_task_to_build, task_phases
+    from . import collab, secretary_graph, task_queue, uploads
+    from .store import continue_task, event, maybe_escalate_task_to_build, steer_task, task_phases
     tid, line, status = target["id"], target["line"], target["status"]
     label, mid, nid = target["label"], target["matter"], target["node"]
-    if status == "publishing" or target["reason"] in ("plan_confirm", "agent_question"):
-        return "该节点需要先核对当前任务状态，请打开任务处理。"
+    eff_mode = "queue" if str(delivery_mode or "").strip().lower() == "queue" else "steer"
+    if target["reason"] in ("plan_confirm", "agent_question"):
+        return "该节点需要先核对当前任务状态，请打开任务处理。", [], None
     stamp = now()
     action = "queued_material"
     phases = []
-    if status == "done":
-        continue_task(db, tid, {"prompt": f"[节点追问 · {label}] {text}", "revision": target["revision"],
+    cancel_targets: list[dict] = []
+    pending_graph_event = None
+    if eff_mode == "queue" and status in ("running", "remote", "queued", "publishing"):
+        if attachment_ids:
+            uploads.resolve_chat_attachments(db, line, attachment_ids)
+        task_queue.enqueue_message(db, tid, f"[节点插话 · {label}] {text}", attachment_ids=attachment_ids)
+        refs = collab.extract_task_ref_items(text, referenced_task_ids, exclude_task_id=tid)
+        if refs:
+            collab.bind_task_references(db, tid, line, refs)
+        action = "queued"
+    elif status == "publishing":
+        return "该节点外部交付正在进行中，无法立即插队；请使用 /queue 排入下一轮或等待发布完成。", [], None
+    elif status == "done":
+        continue_task(db, tid, {"prompt": f"[节点插话 · {label}] {text}", "revision": target["revision"],
                                 "referenced_task_ids": referenced_task_ids, "attachment_ids": attachment_ids})
         if target["flow"] != "build" and one(db, "SELECT flow FROM candidates WHERE id=?", (tid,))["flow"] == "build":
             phases = task_phases(db, tid, "build")
         action = "continued"
+    elif status in ("running", "remote", "queued"):
+        if attachment_ids:
+            uploads.resolve_chat_attachments(db, line, attachment_ids)
+        steer_res = steer_task(
+            db,
+            tid,
+            f"[节点插话 · {label}] {text}",
+            revision=target["revision"],
+            attachment_ids=attachment_ids,
+            referenced_task_ids=referenced_task_ids,
+            source="interject",
+            emit_graph_event=False,
+        )
+        leases_map = steer_res.get("cancel_leases") if isinstance(steer_res.get("cancel_leases"), dict) else {}
+        for cid in steer_res.get("cancel_ids") or ():
+            cancel_targets.append({"tid": str(cid), "lease": str(leases_map.get(cid) or "")})
+        if target["flow"] != "build" and one(db, "SELECT flow FROM candidates WHERE id=?", (tid,))["flow"] == "build":
+            phases = task_phases(db, tid, "build")
+        if steer_res.get("finalized"):
+            action = "continued"
+        elif steer_res.get("interrupted"):
+            action = "steered"
+        else:
+            action = "appended"
     else:
         refs = collab.extract_task_ref_items(text, referenced_task_ids, exclude_task_id=tid)
         if refs:
@@ -1136,17 +1214,24 @@ def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids):
                               WHERE id=? AND bucket='tracking'""",
                            ("blocked" if blocked else "running", f"{done}/{total}", stamp, mid))
         else:
+            prog_prefix = "已排入队列" if action == "queued" else ("已追加指令" if action == "appended" else "已插队注入")
             db.execute("""UPDATE bot_task_nodes SET progress_text=?,updated_at=?
                           WHERE matter_id=? AND id=? AND linked_task_id=?""",
-                       (f"已注入插话：{text[:80]}", stamp, mid, nid, tid))
+                       (f"{prog_prefix}：{text[:80]}", stamp, mid, nid, tid))
         payload = {"type": "node_interject", "node_id": nid, "text": text[:160], "action": action, "ts": stamp}
         if phases:
             payload.update(escalated_flow="build", phases=list(phases))
-        after_commit(lambda: secretary_graph.publish_graph_event(mid, payload))
-    detail = {"unblocked": "并解除阻塞，任务已重新入队", "continued": "并发起续做回合",
-              "queued_material": "，已写入本轮任务材料"}[action]
+        pending_graph_event = (mid, payload)
+    detail = {
+        "unblocked": "并解除阻塞，任务已重新入队",
+        "continued": "并发起续做回合",
+        "queued_material": "，已写入本轮任务材料",
+        "queued": "，已加入执行队列等待当前轮完成后执行",
+        "steered": "，已立即插队注入并重新执行",
+        "appended": "，已直接追加至待执行任务",
+    }[action]
     suffix = f" 已升级为研发实现（{'、'.join(phases)}）。" if phases else ""
-    return f"已将指令直接注入节点 **{label}**{detail}。{suffix}"
+    return f"已将指令直接注入节点 **{label}**{detail}。{suffix}", cancel_targets, pending_graph_event
 
 
 def run_local_deterministic_turn(store: Store, line: str, user_text: str, history: list[dict], *, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, attachment_ids: list | None = None, referenced_task_ids: list | None = None):
@@ -1411,6 +1496,7 @@ def chat_turn(
     focused_context: dict | None = None,
     referenced_task_ids: list | None = None,
     approval_mode: str | None = None,
+    delivery_mode: str = "",
     include_state: bool = True,
     remember_selection: bool = True,
     allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None,
@@ -1437,6 +1523,22 @@ def chat_turn(
             if explicit_approval
             else (bot_hub.get_config(db)["approval_mode"] if is_bot_th else bot_hub.DEFAULT_APPROVAL_MODE)
         )
+        explicit_delivery = str(delivery_mode or "").strip().lower()
+        eff_delivery_mode = "queue" if explicit_delivery == "queue" else "steer"
+        if is_bot_th or explicit_delivery in ("queue", "steer"):
+            parsed_mode, parsed_body = _parse_explicit_queue_prefix(clean_text)
+            if parsed_mode == "queue":
+                eff_delivery_mode = "queue"
+                clean_text = parsed_body
+                raw_clean = parsed_body
+            elif parsed_mode == "steer":
+                eff_delivery_mode = "steer"
+                clean_text = parsed_body
+                raw_clean = parsed_body
+            if parsed_mode == "queue" and not clean_text and not attachment_ids:
+                raise Problem("请在 /queue 后输入要排队接续的指令", 400)
+            if parsed_mode == "steer" and not clean_text and not attachment_ids:
+                raise Problem("请在 /steer 后输入要立即插话的内容", 400)
         use_thread_selection = remember_selection or not is_bot_th
         if not use_thread_selection:
             saved_exec_agent, saved_exec_params = "", {}
@@ -1499,6 +1601,7 @@ def chat_turn(
         node_target = _focused_task(db, focused_context, target_line) if is_bot_th else None
         task_target = None
         followup = None
+        cancel_targets: list[dict] = []
         if is_bot_th and isinstance(focused_context, dict) and focused_context.get("focus_kind") == "task":
             task_target = _locked_task(db, thread_id, focused_context, target_line)
             if not task_target or line_override != target_line:
@@ -1997,10 +2100,19 @@ def chat_turn(
                         if (burst_env and getattr(burst_env, "prior_texts", None) and not getattr(burst_env, "prior_attachments", None))
                         else clean_text
                     )
-                    _, cards, followup = _continue_locked_task(db, current, {}, cont_text, [], [])
+                    _, cards, followup, ct = _continue_locked_task(
+                        db, current, {}, cont_text, [], [], delivery_mode=eff_delivery_mode
+                    )
+                    cancel_targets.extend(ct)
                     cards[0].update(kind="task", passive=True)
                     project_name = scope.projects[target.line][0]
-                    reply_text = f"已将指令加入「{project_name}」原任务「{current['title'][:48]}」的执行队列。"
+                    f_mode = str(followup.get("mode") or "")
+                    if f_mode == "steered":
+                        reply_text = f"已将指令立即插队注入「{project_name}」原任务「{current['title'][:48]}」，正在重新执行。"
+                    elif f_mode == "material":
+                        reply_text = f"已将指令直接追加到「{project_name}」原任务「{current['title'][:48]}」。"
+                    else:
+                        reply_text = f"已将指令加入「{project_name}」原任务「{current['title'][:48]}」的执行队列。"
                     intent_trace["continued"] = True
                 except Problem as exc:
                     db.execute("ROLLBACK TO recalled_followup")
@@ -2020,6 +2132,7 @@ def chat_turn(
                               "节点或会话已变更，未写入指令。请重新选择节点。")
             else:
                 db.execute("SAVEPOINT node_interjection")
+                pending_graph_event = None
                 try:
                     material = clean_text
                     if reply_text.use_previous:
@@ -2031,17 +2144,27 @@ def chat_turn(
                             material += "\n\n[附带上下文]"
                         material += "\n- 上轮方案（仅供理解指代，未被本轮选中的内容不授权）" + pack(verified)
                     if task_target:
-                        reply_text, cards, followup = _continue_locked_task(
-                            db, current, clean_focused, material, attachment_ids, referenced_task_ids)
+                        reply_text, cards, followup, ct = _continue_locked_task(
+                            db, current, clean_focused, material, attachment_ids, referenced_task_ids,
+                            delivery_mode=eff_delivery_mode)
+                        cancel_targets.extend(ct)
                     else:
-                        reply_text = _interject_node(db, current, material, attachment_ids=attachment_ids,
-                                                     referenced_task_ids=referenced_task_ids)
+                        reply_text, ct, pending_graph_event = _interject_node(
+                            db, current, material, attachment_ids=attachment_ids,
+                            referenced_task_ids=referenced_task_ids, delivery_mode=eff_delivery_mode)
+                        cancel_targets.extend(ct)
                 except Problem as exc:
                     intent_trace["result"] = "followup_failed"
+                    pending_graph_event = None
                     db.execute("ROLLBACK TO node_interjection")
                     reply_text = f"未能继续任务。{exc}" if task_target else f"未能写入节点。{exc}"
                 finally:
                     db.execute("RELEASE node_interjection")
+                if pending_graph_event is not None:
+                    from . import secretary_graph as _sg_ni
+                    from .store import after_commit as _ac_ni
+                    _m_ni, _p_ni = pending_graph_event
+                    _ac_ni(lambda m=_m_ni, p=_p_ni: _sg_ni.publish_graph_event(m, p))
         elif isinstance(reply_text, secretary_pulse.WorkspaceRequest):
             has_context = bool(attachment_ids or referenced_task_ids or referenced_tasks or
                                (clean_focused or {}).get("focus_kind") not in (None, "", "bot_member"))
@@ -2284,7 +2407,14 @@ def chat_turn(
         if include_state:
             from .server import snapshot
             state = snapshot(db, store.root)
-    if intent_trace.get("auto_started") or intent_trace.get("continued"):
+    if cancel_targets:
+        try:
+            from . import agents as _agents_cancel
+            _agents_cancel.cancel_and_reset_interrupted(cancel_targets)
+        except Exception:
+            pass
+    if (intent_trace.get("auto_started") or intent_trace.get("continued") or cancel_targets
+            or (isinstance(followup, dict) and followup.get("mode") in ("queued", "followup", "steered", "material"))):
         try:
             from . import agents as _agents_wake
             _agents_wake.wake_workers()
@@ -2295,6 +2425,8 @@ def chat_turn(
         "user_message": next(m for m in updated_thread["messages"] if m["id"] == user_msg_id),
         "assistant_message": next(m for m in updated_thread["messages"] if m["id"] == asst_id),
     }
+    if cancel_targets:
+        out["interrupted"] = True
     if followup:
         out["followup"] = followup
     if include_state:

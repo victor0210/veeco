@@ -213,6 +213,19 @@ def _detect_resume_reason(
     kinds = [str(r.get("kind") or "") for r in recent]
     if "agent_answer" in kinds:
         return "question_answer"
+    has_active_steer = False
+    if "material" in kinds:
+        try:
+            from . import task_queue
+            steer_fb = task_queue.get_steer_feedback(db, tid)
+            has_active_steer = bool(
+                isinstance(steer_fb, dict)
+                and str(steer_fb.get("state") or "") in ("restarting", "injected", "appended")
+            )
+        except Exception:
+            has_active_steer = False
+    if has_active_steer:
+        return "mid_exec"
     if lane == "review":
         if "rejected" in kinds or current_round > last_round:
             return "review_recheck"

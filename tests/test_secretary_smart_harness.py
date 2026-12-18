@@ -1291,7 +1291,11 @@ class SmartSecretaryHarnessTests(unittest.TestCase):
             line="l_veeco", focus=focus,
         )
         with self.store.read() as db:
-            self.assertEqual([x["text"] for x in task_queue.list_queue(db, tid)], ["把单元测试也补上"])
+            self.assertFalse(task_queue.list_queue(db, tid))
+            self.assertEqual(
+                [r[0] for r in db.execute("SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id", (tid,)).fetchall()],
+                ["把单元测试也补上"],
+            )
 
     def test_clear_request_requires_manual_confirmation_even_with_legacy_preference(self):
         with self.store.tx() as db:

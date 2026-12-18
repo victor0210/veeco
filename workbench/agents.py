@@ -1166,13 +1166,38 @@ _LIVE_ACTIVITY: dict[str, dict] = {}
 _LIVE_ACTIVITY_VERSION = 0
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
+_ACTIVE_LEASES: dict[str, str] = {}
 
 
-def cancel_task_process(tid: str) -> bool:
+def register_active_lease(tid: str, lease: str) -> None:
+    clean_id = str(tid or "").strip()
+    clean_lease = str(lease or "").strip()
+    if not clean_id or not clean_lease:
+        return
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_LEASES[clean_id] = clean_lease
+
+
+def unregister_active_lease(tid: str, lease: str) -> None:
+    clean_id = str(tid or "").strip()
+    clean_lease = str(lease or "").strip()
+    if not clean_id or not clean_lease:
+        return
+    with _ACTIVE_PROCS_LOCK:
+        if _ACTIVE_LEASES.get(clean_id) == clean_lease:
+            _ACTIVE_LEASES.pop(clean_id, None)
+
+
+def cancel_task_process(tid: str, *, expected_lease: str = "") -> bool:
     """Terminate any live CLI subprocess or ACP session running for the given task ID."""
     clean_id = str(tid or "").strip()
     if not clean_id:
         return False
+    clean_expected = str(expected_lease or "").strip()
+    with _ACTIVE_PROCS_LOCK:
+        cur_lease = _ACTIVE_LEASES.get(clean_id, "")
+        if clean_expected and cur_lease and cur_lease != clean_expected:
+            return False
     acp_cancelled = False
     try:
         acp_cancelled = acp_client.cancel_task(clean_id)
@@ -1189,6 +1214,9 @@ def cancel_task_process(tid: str) -> bool:
     except Exception:
         codex_cancelled = False
     with _ACTIVE_PROCS_LOCK:
+        cur_lease_after = _ACTIVE_LEASES.get(clean_id, "")
+        if clean_expected and cur_lease_after and cur_lease_after != clean_expected:
+            return False
         proc = _ACTIVE_PROCS.pop(clean_id, None)
     killed = acp_cancelled or claude_cancelled or codex_cancelled
     if proc is not None and proc.poll() is None:
@@ -1199,6 +1227,44 @@ def cancel_task_process(tid: str) -> bool:
             pass
     clear_live_activity(clean_id)
     return killed
+
+
+def cancel_and_reset_interrupted(
+    targets,
+    *,
+    reset_stream: bool = True,
+    phase: str = "已插队 · 重新执行",
+) -> list[str]:
+    """Cancel interrupted tasks with optional lease guard and reset stream_bus before waking workers."""
+    cancelled: list[str] = []
+    seen: set[str] = set()
+    for item in targets or ():
+        if isinstance(item, dict):
+            tid = str(item.get("tid") or item.get("id") or "").strip()
+            exp_lease = str(item.get("lease") or "").strip()
+        elif isinstance(item, (tuple, list)) and item:
+            tid = str(item[0] or "").strip()
+            exp_lease = str(item[1] or "").strip() if len(item) > 1 else ""
+        else:
+            tid = str(item or "").strip()
+            exp_lease = ""
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        with _ACTIVE_PROCS_LOCK:
+            cur_lease = _ACTIVE_LEASES.get(tid, "")
+            superseded = bool(exp_lease and cur_lease and cur_lease != exp_lease)
+        if superseded:
+            continue
+        cancel_task_process(tid, expected_lease=exp_lease)
+        cancelled.append(tid)
+        if reset_stream:
+            try:
+                from . import stream_bus
+                stream_bus.start_stage(tid, phase=phase)
+            except Exception:
+                pass
+    return cancelled
 
 
 def _decode_pread_tail_utf8(raw_bytes: bytes, *, sliced_head: bool) -> str:
@@ -3475,11 +3541,15 @@ def loop(store, stop, *, handle_release=True, max_workers: int | None = None, ca
     def _run_job_thread(claimed_job: dict) -> None:
         nonlocal active_count
         global _ACTIVE_WORKERS_COUNT
+        job_tid = str((claimed_job or {}).get("id") or "")
+        job_lease = str((claimed_job or {}).get("lease") or "")
+        register_active_lease(job_tid, job_lease)
         try:
             _execute_claimed_job(store, claimed_job)
         except Exception as exc:
             print("执行任务线程异常：", type(exc).__name__, flush=True)
         finally:
+            unregister_active_lease(job_tid, job_lease)
             with active_lock:
                 active_count = max(0, active_count - 1)
             with _ACTIVE_WORKERS_LOCK:

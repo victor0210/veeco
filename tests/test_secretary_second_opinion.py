@@ -221,7 +221,11 @@ class SecondOpinionTests(unittest.TestCase):
         text = "把回归清单也补进去。"
         self.send(text, append(text), append(text), focus=self.focus)
         with self.store.read() as db:
-            self.assertEqual([item["text"] for item in task_queue.list_queue(db, self.task)], [text])
+            self.assertFalse(task_queue.list_queue(db, self.task))
+            self.assertEqual(
+                [r[0] for r in db.execute("SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id", (self.task,)).fetchall()],
+                [text],
+            )
         self.assert_review(text)
 
     def test_schedule_misread_cannot_save_a_proposal(self):

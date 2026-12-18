@@ -1831,6 +1831,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
         f"task_trace:{clean_id}",
         f"task_question:{clean_id}",
         f"task_queue:{clean_id}",
+        f"task_steer:{clean_id}",
         f"task_refs:{clean_id}",
         f"task_session:{clean_id}",
         f"followup_hint:{clean_id}",
@@ -2073,6 +2074,15 @@ def task_action(db, tid, action, data):
         db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
         event(db,tid,"reference","已授权本任务引用笔记 "+note)
     elif action == "material":
+        req_interrupt = bool(data.get("interrupt", True))
+        if t["status"] == "publishing" and req_interrupt:
+            raise Problem("外部交付正在进行中，无法立即插队，请使用 /queue 排入下一轮或等待发布完成", 409)
+        if t["status"] in ("running", "remote", "queued") and (t["status"] == "queued" or req_interrupt):
+            from . import turn_grant
+            if db.execute("SELECT 1 FROM meta WHERE key=?", (turn_grant.KEY + str(tid),)).fetchone():
+                raise Problem("该免确认任务正受单轮授权保护，暂不支持中途插队或排队；请等待本轮完成后再发起新对话", 409)
+        emit_graph_event = bool(data.get("emit_graph_event", True))
+        steer_source = str(data.get("source") or "interject").strip()[:32] or "interject"
         att_ids = data.get("attachment_ids")
         added_atts = []
         if att_ids:
@@ -2126,28 +2136,81 @@ def task_action(db, tid, action, data):
                         except Exception:
                             pass
                     finalized = finalize_preserved_draft(db, tid, accept_note=clean_body)
-                    res_fin = {"finalized": True, "status": finalized["status"]}
+                    res_fin = {"finalized": True, "status": finalized["status"], "revision": finalized["revision"]}
                     if was_running:
                         res_fin["cancel_ids"] = [tid]
+                        if t["lease"]:
+                            res_fin["cancel_leases"] = {tid: str(t["lease"])}
                     return res_fin
-        should_interrupt = t["status"] in ("running", "remote") and bool(data.get("interrupt", True))
+        should_interrupt = t["status"] in ("running", "remote") and req_interrupt
         if should_interrupt:
-            db.execute("DELETE FROM steps WHERE task=?", (tid,))
+            old_lease = str(t["lease"] or "")
+            c_row_int = one(db, "SELECT flow FROM candidates WHERE id=?", (tid,))
+            phases_int = task_phases(db, tid, c_row_int["flow"])
+            specs_int = task_stage_specs(db, tid)
+
+            def _is_rev_idx(idx: int) -> bool:
+                if 0 <= idx < len(specs_int) and specs_int[idx].get("role"):
+                    return specs_int[idx].get("role") == "review"
+                return 0 <= idx < len(phases_int) and phases_int[idx] in REVIEW_PHASES
+
+            cur_stage_int = max(0, int(t["stage"] or 0))
+            target_stage = cur_stage_int
+            if cur_stage_int > 0 and _is_rev_idx(cur_stage_int):
+                while target_stage > 0 and _is_rev_idx(target_stage):
+                    target_stage -= 1
+            if target_stage == 0:
+                db.execute("DELETE FROM steps WHERE task=?", (tid,))
+            else:
+                db.execute("DELETE FROM steps WHERE task=? AND stage>=?", (tid, target_stage))
+            new_rev = int(t["revision"] or 0) + 1
             db.execute(
-                """UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
-                   revision=revision+1,updated=? WHERE id=?""",
-                (stamp, tid),
+                """UPDATE tasks SET status='queued',stage=?,lease='',expires=0,tries=0,reason='',wake=0,
+                   revision=?,updated=? WHERE id=?""",
+                (target_stage, new_rev, stamp, tid),
             )
             _promote_supplement_and_escalate(db, tid, clean_body, source="interject")
+            from . import task_queue as _tq_steer
+            fb = _tq_steer.set_steer_feedback(
+                db, tid, state="restarting", text=clean_body, source=steer_source, stage=target_stage, revision=new_rev
+            )
+            try:
+                from . import bot_hub
+                bot_hub.sync_matter_on_task_steer(db, tid, clean_body, interrupted=True, emit_graph_event=emit_graph_event)
+            except Exception:
+                pass
             try:
                 from . import perf_trace
                 perf_trace.mark_running_interrupted(db, tid, status="interrupted", reason="运行中补充指令重跑")
             except Exception:
                 pass
             _auto_sync_track(db, "task", tid)
-            return {"interrupted": True, "cancel_ids": [tid]}
+            return {
+                "interrupted": True,
+                "cancel_ids": [tid],
+                "cancel_leases": ({tid: old_lease} if old_lease else {}),
+                "revision": new_rev,
+                "stage": target_stage,
+                "steer_feedback": fb,
+            }
         _promote_supplement_and_escalate(db, tid, clean_body, source="interject")
         db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, tid))
+        if t["status"] == "queued":
+            from . import task_queue as _tq_app
+            fb = _tq_app.set_steer_feedback(
+                db, tid, state="appended", text=clean_body, source=steer_source, stage=int(t["stage"] or 0), revision=int(t["revision"] or 0)
+            )
+            try:
+                from . import bot_hub
+                bot_hub.sync_matter_on_task_steer(db, tid, clean_body, interrupted=False, emit_graph_event=emit_graph_event)
+            except Exception:
+                pass
+            return {
+                "appended": True,
+                "revision": int(t["revision"] or 0),
+                "stage": int(t["stage"] or 0),
+                "steer_feedback": fb,
+            }
     elif action in ("pause","stop","resume","wait"):
         state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
         release = db.execute("SELECT state FROM releases WHERE task=?",(tid,)).fetchone()
@@ -2188,6 +2251,9 @@ def task_action(db, tid, action, data):
             except Exception:
                 pass
         if action in ("pause", "stop", "wait"):
+            if action in ("pause", "stop"):
+                from . import task_queue as _tq_ps
+                _tq_ps.clear_steer_feedback(db, tid)
             try:
                 from . import perf_trace
                 perf_trace.mark_running_interrupted(db, tid, status=state, reason=reason or action)
@@ -2197,6 +2263,39 @@ def task_action(db, tid, action, data):
         _auto_sync_track(db, "task", tid)
     else:
         raise Problem("未知动作")
+
+
+def steer_task(
+    db,
+    tid: str,
+    body: str,
+    *,
+    revision: int | None = None,
+    attachment_ids: list[str] | None = None,
+    referenced_task_ids: list[str] | None = None,
+    source: str = "interject",
+    emit_graph_event: bool = True,
+) -> dict:
+    """Atomically inject or interrupt-requeue an active (`running`/`remote`/`queued`) task."""
+    t = one(db, "SELECT id, status, revision FROM tasks WHERE id=?", (tid,))
+    if t["status"] == "publishing":
+        raise Problem("外部交付正在进行中，无法立即插队，请使用 /queue 排入下一轮或等待发布完成", 409)
+    if t["status"] not in ("running", "remote", "queued"):
+        raise Problem("当前任务未在运行或排队中，无法插队", 409)
+    eff_rev = int(t["revision"] or 0) if revision is None else revision
+    payload = {
+        "revision": eff_rev,
+        "body": body,
+        "interrupt": True,
+        "source": source,
+        "emit_graph_event": emit_graph_event,
+    }
+    if attachment_ids:
+        payload["attachment_ids"] = list(attachment_ids)
+    if referenced_task_ids:
+        payload["referenced_task_ids"] = list(referenced_task_ids)
+    res = task_action(db, tid, "material", payload)
+    return res if isinstance(res, dict) else {"revision": eff_rev}
 
 
 def stop_line_tasks(db, line_id: str) -> dict:
@@ -2222,6 +2321,8 @@ def stop_line_tasks(db, line_id: str) -> dict:
             (stamp, tid),
         )
         event(db, tid, "stop", "已手动停止")
+        from . import task_queue as _tq_sl
+        _tq_sl.clear_steer_feedback(db, tid)
         try:
             from . import browser_auth, tab_bridge
             tab_bridge.revoke_task_grants(db, tid)
@@ -2812,8 +2913,8 @@ def continue_task(db, tid, data):
     db.execute("DELETE FROM deliveries WHERE task=?", (tid,))
     db.execute("DELETE FROM releases WHERE task=?", (tid,))
     db.execute(
-        "DELETE FROM meta WHERE key IN (?,?,?,?,?,?,?)",
-        ("ack:task:" + tid, "ack:done:" + tid, "verify:source:" + tid, "archive:task:" + tid, "takeover:" + tid, "followup_hint:" + tid, "task_question:" + tid),
+        "DELETE FROM meta WHERE key IN (?,?,?,?,?,?,?,?)",
+        ("ack:task:" + tid, "ack:done:" + tid, "verify:source:" + tid, "archive:task:" + tid, "takeover:" + tid, "followup_hint:" + tid, "task_question:" + tid, "task_steer:" + tid),
     )
     try:
         from . import secretary_prep as _sp_ct
@@ -3106,6 +3207,8 @@ def _recover_execution(db, task, cause):
         raise ValueError(cause)
     if blocked:
         reason += "，已达自动恢复上限，请检查后重试当前阶段"
+        from . import task_queue as _tq_rec
+        _tq_rec.clear_steer_feedback(db, tid)
     elif delay:
         reason += f"，{delay} 秒后自动重试"
     elif cause == "expired":
@@ -3526,6 +3629,21 @@ def claim(db, available, line=None, *, remote=False):
             material = [{"body": "用户针对提问的答复：" + pack([x["answer"] for x in authorization["decisions"]])}]
         db.execute("UPDATE tasks SET status='running',lease=?,expires=?,tries=tries+1,reason='',wake=0,updated=? WHERE id=?",
                    (lease,stamp+90,stamp,c["id"]))
+        try:
+            from . import task_queue as _tq_cl
+            cur_steer = _tq_cl.get_steer_feedback(db, c["id"])
+            if cur_steer and str(cur_steer.get("state") or "") in ("restarting", "appended"):
+                _tq_cl.set_steer_feedback(
+                    db,
+                    c["id"],
+                    state="injected",
+                    text=str(cur_steer.get("text") or ""),
+                    source=str(cur_steer.get("source") or ""),
+                    stage=int(stage),
+                    revision=int(cur_steer.get("revision") or 0),
+                )
+        except Exception:
+            pass
         event(db,c["id"],"start",phases[stage]+" · "+agent)
         try:
             from . import smart_routing as _sr_disp
@@ -4003,6 +4121,9 @@ def finish(db, job, result=None, error=None):
     is_review = (stage_spec["role"] == "review") if stage_spec else ((0 <= stage < len(phases)) and (phases[stage] in REVIEW_PHASES))
     from .learning import observe
     from . import task_todolist
+    if not (error and is_transient_retryable_error(error) and is_sqlite_busy(error)):
+        from . import task_queue as _tq_fin
+        _tq_fin.clear_steer_feedback(db, tid)
     if error:
         retryable = is_transient_retryable_error(error)
         if retryable and is_sqlite_busy(error):
@@ -4710,6 +4831,8 @@ def finish(db, job, result=None, error=None):
 def finalize_preserved_draft(db, tid: str, *, accept_note: str = "") -> dict:
     """Accept the preserved draft stage and complete delivery without re-running rework or review."""
     t = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+    from . import task_queue as _tq_fd
+    _tq_fd.clear_steer_feedback(db, tid)
     c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
     phases = task_phases(db, tid, c["flow"])
     specs = task_stage_specs(db, tid)

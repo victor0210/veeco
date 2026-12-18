@@ -5326,6 +5326,14 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
   const queuedBadge = qLen > 0
     ? `<span class="bot-task-followup-queued" title="${english ? `Queued instructions: ${qLen}` : `有 ${qLen} 条追加指令排队等待下一轮`}">+${_botEsc(qLen)} ${english ? 'queued' : '排队'}</span>`
     : '';
+  const steerFb = !isCandidate && item.steer_feedback && typeof item.steer_feedback === 'object' ? item.steer_feedback : null;
+  const isActiveForSteer = !isCandidate && ['running', 'queued', 'remote'].includes(status);
+  const showSteerBadge = isActiveForSteer && (Boolean(steerFb) || card?.followup_mode === 'steered');
+  const steerPreview = String(steerFb?.text || card?.note || '').trim();
+  const steerLabel = steerFb?.state === 'restarting' ? '已插队重跑' : (steerFb?.state === 'appended' ? '已追加' : '已插队');
+  const steerBadge = showSteerBadge
+    ? `<span class="bot-task-followup-steered" title="${_botEsc(steerPreview ? `已插队注入：${steerPreview}` : '已插队注入当前会话')}">${_botEsc(steerLabel)}</span>`
+    : '';
   const itemLine = String(item.line || card?.line || '').trim();
   const originalLineName = _botLineNameById(itemLine) || String(card?.line_name || '').trim();
   const lineLabel = itemLine === 'personal' && originalLineName === '个人工作' ? botUiText('个人工作') : originalLineName;
@@ -5411,6 +5419,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
       <span class="bot-task-followup-status"${statusTip}><span class="bot-task-followup-glyph" aria-hidden="true">${String(_botStatusGlyphHtml(status) || '').replace(/<title>[^<]*<\/title>/g, '')}</span>${_botEsc(statusLabel)}</span>
       <span class="bot-task-followup-title">${_botEsc(title)}</span>
       ${roundsBadge}
+      ${steerBadge}
       ${queuedBadge}
       ${progress}
       ${tailActionHtml}
@@ -8880,11 +8889,14 @@ function _renderPillComposerDockHtml(ctx = {}) {
   } else if (mode === 'global' && pinnedFollowupTask) {
     const fTitle = _botMatterDisplayTitle(pinnedFollowupTask, String(pinnedFollowupTask.title || pinnedFollowupTask.id || '').trim());
     const fLineName = _botLineNameById(pinnedFollowupTask.line);
-    const fBusy = pinnedFollowupTask.status === 'running' || pinnedFollowupTask.status === 'publishing' || pinnedFollowupTask.status === 'queued';
+    const fBusy = pinnedFollowupTask.status === 'running' || pinnedFollowupTask.status === 'publishing' || pinnedFollowupTask.status === 'queued' || pinnedFollowupTask.status === 'remote';
     const fModeTag = fBusy ? `<span class="bot-followup-target-badge">${botUiText('执行中')}</span>` : '';
     const fLineTag = fLineName ? `<span class="bot-followup-target-line">${_botEsc(fLineName)}</span>` : '';
     aboveFocusChipHtml = `<span class="bot-followup-target-chip" data-followup-task-id="${_botEsc(pinnedFollowupTask.id)}" title="围绕此任务提问，点 × 或按 Esc ${botUiText('取消')}">${_botReplyIcoSvg('bot-followup-target-ico')}<span class="bot-followup-target-lbl">追问任务</span><span class="bot-followup-target-title">${_botEsc(fTitle)}</span>${fLineTag}${fModeTag}<button type="button" class="bot-chip-x" data-cmd="botclearfollowuptarget" aria-label="取消定向追问">×</button></span>`;
-    placeholder = `追问「${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}」或补充要求（Esc 取消）…`;
+    const shortTitle = `${fTitle.slice(0, 22)}${fTitle.length > 22 ? '…' : ''}`;
+    placeholder = fBusy
+      ? `追问「${shortTitle}」（默认立即插队，/queue 排队，Esc 取消）…`
+      : `追问「${shortTitle}」或补充要求（Esc 取消）…`;
   } else if (mode === 'global' && botState.line && !botState.softLinePrefDismissed && (!activeBot || activeBot.is_master || !activeBot.line)) {
     const softLineName = _botLineNameById(botState.line);
     if (softLineName) {

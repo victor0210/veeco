@@ -205,6 +205,17 @@ fun TaskDetailScreen(
         val text = followupText.trim()
         val atts = pendingAttachments
         if ((text.isEmpty() && atts.isEmpty()) || isSending) return
+        val queuePrefixRegex = Regex("^/queue(?:\\s+([\\s\\S]*)|\\s*)$", RegexOption.IGNORE_CASE)
+        val queueMatch = if (d.isRunning) queuePrefixRegex.matchEntire(text) else null
+        val isExplicitQueue = queueMatch != null
+        val queueBody = queueMatch?.groupValues?.getOrNull(1)?.trim() ?: text
+        if (isExplicitQueue && queueBody.isEmpty() && atts.isEmpty()) {
+            store.showToast("请在 /queue 后输入要排队接续的指令")
+            return
+        }
+        val steerPrefixRegex = Regex("^/steer(?:\\s+([\\s\\S]*)|\\s*)$", RegexOption.IGNORE_CASE)
+        val steerMatch = if (d.isRunning && !isExplicitQueue) steerPrefixRegex.matchEntire(text) else null
+        val steerBody = steerMatch?.groupValues?.getOrNull(1)?.trim() ?: text
         followupText = ""
         pendingAttachments = emptyList()
         keyboard?.hide()
@@ -212,14 +223,15 @@ fun TaskDetailScreen(
             isSending = true
             try {
                 if (d.isRunning) {
-                    if (runningSteer) {
-                        val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
-                        store.api.supplementTask(d.id, d.revision, effective, atts.map { it.id }, interrupt = true)
-                        store.showToast("已发送插话补充，正在生效")
-                    } else {
-                        val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
+                    val useQueue = (isExplicitQueue || !runningSteer) && atts.isEmpty()
+                    if (useQueue) {
+                        val effective = queueBody.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
                         store.api.enqueueMessage(d.id, effective)
                         store.showToast("已加入排队续接")
+                    } else {
+                        val effective = steerBody.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
+                        store.api.supplementTask(d.id, d.revision, effective, atts.map { it.id }, interrupt = true)
+                        store.showToast("已发送插话补充，正在生效")
                     }
                 } else {
                     val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }

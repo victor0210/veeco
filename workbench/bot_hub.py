@@ -2848,6 +2848,73 @@ def sync_matter_on_task_followup(db, task_id: str, *, round_no: int = 2) -> None
         )
 
 
+def sync_matter_on_task_steer(
+    db,
+    task_id: str,
+    preview_text: str = "",
+    *,
+    interrupted: bool = False,
+    emit_graph_event: bool = True,
+) -> None:
+    """Update linked tracking Bot matters and active DAG nodes when a task receives a steered instruction."""
+    clean_tid = str(task_id or "").strip()
+    if not clean_tid:
+        return
+    stamp = now()
+    clean_preview = " ".join(str(preview_text or "").strip().split())[:80]
+    meta_label = "已插队重跑" if interrupted else "已追加指令"
+    progress_txt = (
+        f"已插队注入：{clean_preview}" if (interrupted and clean_preview)
+        else (f"已追加指令：{clean_preview}" if clean_preview else meta_label)
+    )
+    matter_ids = [
+        str(r["id"])
+        for r in db.execute(
+            """SELECT DISTINCT m.id
+               FROM bot_matters m
+               LEFT JOIN bot_matter_links l ON l.matter_id = m.id AND l.source_kind='task'
+               WHERE m.source_fingerprint = ? OR l.source_id = ?""",
+            (f"task:{clean_tid}", clean_tid),
+        ).fetchall()
+    ]
+    if not matter_ids:
+        return
+    for mid in matter_ids:
+        db.execute(
+            """UPDATE bot_matters
+               SET one_line_meta=?, updated_at=?
+               WHERE id=? AND bucket='tracking'""",
+            (meta_label, stamp, mid),
+        )
+        node_rows = db.execute(
+            """SELECT id FROM bot_task_nodes
+               WHERE matter_id=? AND linked_task_id=? AND status IN ('running', 'queued')""",
+            (mid, clean_tid),
+        ).fetchall()
+        if node_rows:
+            db.execute(
+                """UPDATE bot_task_nodes
+                   SET progress_text=?, updated_at=?
+                   WHERE matter_id=? AND linked_task_id=? AND status IN ('running', 'queued')""",
+                (progress_txt, stamp, mid, clean_tid),
+            )
+            if emit_graph_event:
+                from . import secretary_graph
+                from .store import after_commit
+                for nr in node_rows:
+                    nid = str(nr["id"] or "").strip()
+                    if not nid:
+                        continue
+                    payload = {
+                        "type": "node_interject",
+                        "node_id": nid,
+                        "text": clean_preview,
+                        "action": "steered" if interrupted else "appended",
+                        "ts": stamp,
+                    }
+                    after_commit(lambda m=mid, p=payload: secretary_graph.publish_graph_event(m, p))
+
+
 def format_focused_context_block(focused_context: dict[str, Any] | None) -> str:
     """Format the currently focused Matter or DAG Node into a concise priority prompt block."""
     if not isinstance(focused_context, dict):

@@ -229,7 +229,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     page.set_viewport_size({"width": 1440, "height": 900})
     page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); render(); }")
     # Quick follow-up targeting: running task -> queue, delivered task -> direct Round 2 follow-up
-    bar.locator(".bot-task-followup-reply").click()
+    bar.locator(".bot-task-followup-reply").first.click()
     chip = page.locator(".bot-followup-target-chip")
     expect(chip).to_be_visible()
     expect(chip).to_contain_text("执行中")
@@ -270,13 +270,13 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
         expect(page.locator(".bot-v4-stream-inner")).to_contain_text(text, timeout=8000)
         return payload
 
-    bar.locator(".bot-task-followup-reply").click()
+    bar.locator(".bot-task-followup-reply").first.click()
     send(running, "只解释一下当前排版，先别改", "chat")
     expect(page.locator(".bot-v4-stream-inner")).to_contain_text("本次只解释排版。")
     with store.read() as db:
         assert not task_queue.list_queue(db, running)
 
-    bar.locator(".bot-task-followup-reply").click()
+    bar.locator(".bot-task-followup-reply").first.click()
     expect(chip).to_be_visible()
     with page.expect_response(lambda res: res.url.endswith("/api/office/upload")) as upload:
         page.locator("#agentImageFile").set_input_files({
@@ -284,10 +284,28 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
         })
     assert upload.value.json()["line"] == "vmeg-tkp"
     page.wait_for_function("() => getComposerAttBucket('agent', document.querySelector('#agentInput').dataset.draftScope).items.length === 1")
-    queued = send(running, "顺便检查下窄屏截断", "queued")
+    steered = send(running, "顺便检查下窄屏截断", "steered")
+    with store.read() as db:
+        assert not task_queue.list_queue(db, running)
+        fb = task_queue.get_steer_feedback(db, running)
+        assert fb is not None and fb["state"] == "restarting"
+        assert steered["attachment_ids"]
+    expect(page.locator(f'[data-bot-key="followup:{running}"] .bot-task-followup-steered').first).to_contain_text("已插队重跑")
+
+    # Explicit /queue on pinned running task enqueues without cancelling
+    with store.tx() as db:
+        db.execute("UPDATE tasks SET status='running', lease='lease-ui-q' WHERE id=?", (running,))
+    page.evaluate("() => refresh()")
+    bar.locator(".bot-task-followup-reply").first.click()
+    expect(chip).to_be_visible()
+    page.locator("#agentInput").fill("/queue 下一轮补做暗色对比")
+    with page.expect_response(lambda res: res.url.endswith("/api/task/queue/add")) as q_resp:
+        page.locator("#agentInput").press("Enter")
+    assert q_resp.value.ok, q_resp.value.status
+    expect(chip).to_have_count(0, timeout=8000)
     with store.read() as db:
         items = task_queue.list_queue(db, running)
-        assert len(items) == 1 and items[0]["attachment_ids"] == queued["attachment_ids"]
+        assert len(items) == 1 and items[0]["text"] == "下一轮补做暗色对比"
     expect(page.locator(f'[data-bot-key="followup:{running}"] .bot-task-followup-queued').first).to_contain_text("+1 排队")
 
     delivered_bar.locator(".bot-task-followup-reply").click()
@@ -299,7 +317,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     assert sent["focused_context"]["override_params"]["model"] == "chosen-model"
     with store.read() as db:
         assert task_params_map(db)[delivered]["model"] == "chosen-model"
-    assert not any(path.endswith(("/api/task/followup", "/api/task/queue/add", "/api/bot/thread/record-task"))
+    assert not any(path.endswith(("/api/task/followup", "/api/bot/thread/record-task"))
                    for path in posts), posts
     expect(page.locator(f'[data-bot-key="followup:{delivered}"] .bot-task-followup-rounds').first).to_contain_text("2 轮")
     if screenshots:

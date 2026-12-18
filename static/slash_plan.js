@@ -766,30 +766,40 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     }
 
     if (cmd === 'queue') {
-      if (!arg) {
+      const qAttIds = Array.isArray(ctx.attachments) ? ctx.attachments.map(a => a?.id).filter(Boolean) : [];
+      if (!arg && !qAttIds.length) {
         toast('请在 /queue 后输入要排队接续的指令');
         const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
         if (el) el.focus();
         return true;
       }
+      const onBotPage = typeof page !== 'undefined' && (page === 'bot' || page === 'today');
+      const botPinnedTid = (onBotPage && typeof botState !== 'undefined' && botState.rightMode === 'chat')
+        ? String(botState.followupTaskId || '').trim()
+        : '';
       const qTid = ctx.taskId
-        || (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : '')
-        || (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'publishing', 'remote'].includes(t.status))?.id
+        || botPinnedTid
+        || (ctx.noFallbackScan ? '' : (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : ''))
+        || (ctx.noFallbackScan ? '' : (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'publishing', 'remote'].includes(t.status))?.id)
         || '';
       const qTask = qTid ? (data?.tasks || []).find(t => t.id === qTid) : null;
       if (qTid && qTask && ['running', 'queued', 'publishing', 'remote'].includes(qTask.status)) {
         try {
-          const qScope = ctx.source === 'officeBriefing' ? 'briefing' : (ctx.source === 'sessionSupplement' ? 'supplement' : 'agent');
-          const qScopeKey = qScope === 'agent'
-            ? String(document.getElementById('agentInput')?.dataset?.draftScope || '')
-            : qTid;
+          const qScope = ctx.ctxScope
+            || (ctx.source === 'officeBriefing' ? 'briefing'
+              : (ctx.source === 'sessionSupplement' ? 'supplement'
+                : (ctx.source === 'sessionFollowup' ? 'followup' : 'agent')));
+          const qScopeKey = ctx.scopeKey
+            || (qScope === 'agent'
+              ? String(document.getElementById('agentInput')?.dataset?.draftScope || '')
+              : qTid);
           const qText = typeof appendComposerCtxToText === 'function' ? appendComposerCtxToText(arg, qScope, qScopeKey) : arg;
-          const qAttIds = Array.isArray(ctx.attachments) ? ctx.attachments.map(a => a?.id).filter(Boolean) : [];
           await api('/api/task/queue/add', { id: qTid, text: qText, ...(qAttIds.length ? { attachment_ids: qAttIds } : {}) });
           _apQueueCollapsedTasks.delete(qTid);
           _clearComposerInput(ctx);
           if (typeof clearComposerCtxItems === 'function') clearComposerCtxItems(qScope, qScopeKey);
           if (qAttIds.length && typeof clearComposerAttachments === 'function') clearComposerAttachments(qScope, qScopeKey);
+          if (typeof ctx.onSuccess === 'function') ctx.onSuccess();
           data = await api('/api/state');
           const fresh = await api('/api/task/' + qTid);
           if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === qTid || sessionTaskDetail?.id === qTid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === qTid))) sessionTaskDetail = fresh;
@@ -808,20 +818,41 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
     }
 
     if (cmd === 'steer') {
-      if (!arg) {
+      const sAtts = Array.isArray(ctx.attachments) ? ctx.attachments : [];
+      if (!arg && !sAtts.length) {
         toast('请在 /steer 后输入要立即插话的内容');
         const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
         if (el) el.focus();
         return true;
       }
+      const onBotPage = typeof page !== 'undefined' && (page === 'bot' || page === 'today');
+      const botPinnedTid = (onBotPage && typeof botState !== 'undefined' && botState.rightMode === 'chat')
+        ? String(botState.followupTaskId || '').trim()
+        : '';
       const sTid = ctx.taskId
-        || (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : '')
-        || (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'remote', 'paused', 'blocked', 'waiting'].includes(t.status))?.id
+        || botPinnedTid
+        || (ctx.noFallbackScan ? '' : (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : ''))
+        || (ctx.noFallbackScan ? '' : (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'remote', 'paused', 'blocked', 'waiting'].includes(t.status))?.id)
         || '';
       if (sTid && typeof submitOfficeSupplement === 'function') {
-        _clearComposerInput(ctx);
+        const sScope = ctx.ctxScope
+          || (ctx.source === 'officeBriefing' ? 'briefing'
+            : (ctx.source === 'sessionSupplement' ? 'supplement'
+              : (ctx.source === 'sessionFollowup' ? 'followup' : 'agent')));
+        const sScopeKey = ctx.scopeKey
+          || (sScope === 'agent'
+            ? String(document.getElementById('agentInput')?.dataset?.draftScope || '')
+            : sTid);
         try {
-          await submitOfficeSupplement(sTid, arg, { attachments: Array.isArray(ctx.attachments) ? ctx.attachments : [] });
+          const r = await submitOfficeSupplement(sTid, arg, {
+            attachments: sAtts,
+            ctxScope: sScope,
+            ctxScopeKey: sScopeKey,
+          });
+          if (r?.ok) {
+            _clearComposerInput(ctx);
+            if (typeof ctx.onSuccess === 'function') ctx.onSuccess();
+          }
         } catch (err) {
           toast(err?.message || '立即插话失败');
         }

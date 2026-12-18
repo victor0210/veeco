@@ -116,9 +116,10 @@ class SecretaryInputAuthorityTests(unittest.TestCase):
         self.assertEqual(json.loads(second["user_text"])["当前消息"], text)
         self.assertNotIn("MATERIAL_MARK", second["prompt"])
         with self.store.read() as db:
-            queue = task_queue.list_queue(db, self.task)
-            self.assertEqual(len(queue), 1)
-            self.assertIn(text, queue[0]["text"])
+            self.assertFalse(task_queue.list_queue(db, self.task))
+            mats = [r[0] for r in db.execute("SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id", (self.task,)).fetchall()]
+            self.assertEqual(len(mats), 1)
+            self.assertIn(text, mats[0])
 
     def test_previous_turn_reference_cannot_prime_blind_review(self):
         self.send("先看这份材料。\n\n" + QUOTE, CHAT)

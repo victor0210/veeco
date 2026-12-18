@@ -223,24 +223,49 @@ class SemanticWorkspaceTests(unittest.TestCase):
             self.assertFalse(task_queue.list_queue(db, self.task))
             self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 3)
 
-    def test_task_interjection_queues_original_message_without_interrupting_current_run(self):
-        from workbench import collab, task_queue
+    def test_task_interjection_steers_immediately_by_default_and_queues_with_slash_queue(self):
+        from unittest.mock import patch
+        from workbench import agents, collab, task_queue
         text = "请补充分页的空值测试"
         with self.store.tx() as db:
             doc = uploads.save_upload_bytes(db, self.store.root, "demo", b"sample", "sample.txt", allow_file=True)
             ref = create_candidate(db, {"line": "demo", "title": "验收示例"})
             confirm(db, [{"id": ref, "version": 1}])
             db.execute("UPDATE tasks SET lease='held' WHERE id=?", (self.task,))
-        result = self._follow(self._target(), {"intent": "node_interject", "request": text},
-                              text=text, thread=self.sub, attachment_ids=[doc["id"]], referenced_task_ids=[ref])
-        self.assertEqual(result["followup"], {"task_id": self.task, "mode": "queued", "queue_size": 1})
+        with patch.object(agents, "cancel_task_process", return_value=True) as mock_cancel:
+            result = self._follow(self._target(), {"intent": "node_interject", "request": text},
+                                  text=text, thread=self.sub, attachment_ids=[doc["id"]], referenced_task_ids=[ref])
+        self.assertEqual(result["followup"]["task_id"], self.task)
+        self.assertEqual(result["followup"]["mode"], "steered")
+        self.assertTrue(result["followup"]["interrupted"])
+        self.assertTrue(result.get("interrupted"))
+        mock_cancel.assert_called_once_with(self.task, expected_lease="held")
         self.assertEqual(result["assistant_message"]["cards"][0]["id"], self.task)
+        self.assertEqual(result["assistant_message"]["cards"][0]["followup_mode"], "steered")
         with self.store.read() as db:
             self.assertEqual(tuple(db.execute("SELECT status,lease FROM tasks WHERE id=?", (self.task,)).fetchone()),
-                             ("running", "held"))
-            item, = task_queue.list_queue(db, self.task)
-            self.assertEqual((item["text"], item["attachment_ids"]), (text, [doc["id"]]))
+                             ("queued", ""))
+            self.assertFalse(task_queue.list_queue(db, self.task))
+            fb = task_queue.get_steer_feedback(db, self.task)
+            self.assertIsNotNone(fb)
+            self.assertEqual(fb["state"], "restarting")
             self.assertEqual(collab.load_stored_task_references(db, self.task)[0]["id"], ref)
+
+        # Explicit /queue queues without interrupting lease
+        with self.store.tx() as db:
+            db.execute("UPDATE tasks SET status='running', lease='held2' WHERE id=?", (self.task,))
+            rev_now = db.execute("SELECT revision FROM tasks WHERE id=?", (self.task,)).fetchone()[0]
+        q_text = "顺便补一下超时重试日志"
+        with patch.object(agents, "cancel_task_process", return_value=True) as mock_cancel_q:
+            res_q = self._follow(self._target(revision=rev_now), {"intent": "node_interject", "request": q_text},
+                                 text="/queue " + q_text, thread=self.sub)
+        self.assertEqual(res_q["followup"], {"task_id": self.task, "mode": "queued", "queue_size": 1})
+        mock_cancel_q.assert_not_called()
+        with self.store.read() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,lease FROM tasks WHERE id=?", (self.task,)).fetchone()),
+                             ("running", "held2"))
+            item, = task_queue.list_queue(db, self.task)
+            self.assertEqual(item["text"], q_text)
 
     def test_done_task_continues_with_selected_agent_plan_and_attachments(self):
         from workbench import goals_plans
@@ -295,7 +320,7 @@ class SemanticWorkspaceTests(unittest.TestCase):
             self.assertEqual(send(**fields)["followup"]["mode"], "chat")
             wake.assert_not_called()
             model.return_value = ('{"intent":"node_interject","request":"继续补充"}', "cli-light:stub", "demo")
-            self.assertEqual(send(message="继续补充", **fields)["followup"]["mode"], "queued")
+            self.assertEqual(send(message="继续补充", **fields)["followup"]["mode"], "material")
             wake.assert_called_once_with()
             with self.assertRaisesRegex(RuntimeError, "HTTP 409"):
                 send(message="继续补充", **fields)
