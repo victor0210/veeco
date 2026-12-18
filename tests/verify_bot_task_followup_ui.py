@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from workbench import bot_hub, providers, secretary_graph, secretary_prep, secretary_store, task_queue
+from workbench import bot_hub, line_routing, providers, secretary_graph, secretary_prep, secretary_store, task_queue
 from workbench.server import handler
 from workbench.store import Store, confirm, create_candidate, digest, now, task_params_map
 
@@ -87,6 +88,7 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     expect(line_btn).to_be_visible()
     expect(line_btn.locator(".bot-task-followup-line-ico")).to_have_count(1)
     expect(line_btn.locator(".bot-task-followup-line-caret")).to_have_count(1)
+    expect(line_btn).not_to_have_class(re.compile(r"\bis-fallback\b"))
     expect(line_btn).to_have_attribute("aria-expanded", "false")
     line_btn.click()
     expect(page.locator("#apPopover")).to_be_visible()
@@ -94,6 +96,22 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
     page.keyboard.press("Escape")
     expect(page.locator("#apPopover")).to_have_count(0)
     expect(line_btn).to_have_attribute("aria-expanded", "false")
+    # Low-confidence fallback routing keeps .is-fallback & reason tooltip, but renders neutral folder icon (no amber dot)
+    fallback_reason = "未命中明确项目信号，暂按默认归类"
+    fallback_line_btn = delivered_bar.locator(".bot-task-followup-line.is-fallback")
+    expect(fallback_line_btn).to_be_visible()
+    assert fallback_reason in (fallback_line_btn.get_attribute("title") or "")
+    assert fallback_reason in (fallback_line_btn.get_attribute("aria-label") or "")
+    expect(fallback_line_btn.locator(".bot-task-followup-line-ico")).to_have_count(1)
+    expect(fallback_line_btn.locator(".bot-task-followup-line-dot")).to_have_count(0)
+    expect(fallback_line_btn.locator(".bot-task-followup-line-caret")).to_have_count(1)
+    fallback_line_btn.click()
+    expect(page.locator("#apPopover")).to_be_visible()
+    expect(page.locator("#apPopover .ap-popover-opt.tone-warn")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.locator("#apPopover")).to_have_count(0)
+    expect(fallback_line_btn).to_have_attribute("aria-expanded", "false")
+    fallback_line_btn.blur()
     # Follow-up button is a compact icon-only message bubble button (no visible text)
     reply_btn = bar.locator(".bot-task-followup-reply")
     expect(reply_btn.locator("svg.bot-task-followup-icon")).to_have_count(1)
@@ -147,7 +165,8 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
         (390, 844, "dark", "codex", "task-status-mobile"),
     ):
         page.set_viewport_size({"width": width, "height": height})
-        page.evaluate("([theme, skin]) => { applyTheme(theme); applyBubbleSkin(skin); render(); }", [theme, skin])
+        page.evaluate("([theme, skin]) => { document.activeElement?.blur?.(); applyTheme(theme); applyBubbleSkin(skin); render(); }", [theme, skin])
+        page.wait_for_timeout(220)
         expect(running_icon).to_be_visible()
         expect(delivered_icon).to_be_visible()
         red, green, blue = running_icon.evaluate("el => getComputedStyle(el).color.match(/\\d+/g).map(Number)")
@@ -181,6 +200,24 @@ def verify(page, store, url, running, delivered, draft, single, single_matter, m
         assert layout["inBounds"] and layout["align"] <= 1.5, layout
         assert layout["height"] <= (48 if width < 760 else 40), layout
         assert layout["lineBorderWidth"] >= 0.5, layout
+        fb_check = page.evaluate("""([normalId, fbId]) => {
+          const n = document.querySelector(`[data-bot-key="followup:${normalId}"] .bot-task-followup-line`);
+          const f = document.querySelector(`[data-bot-key="followup:${fbId}"] .bot-task-followup-line.is-fallback`);
+          const ico = f?.querySelector('.bot-task-followup-line-ico');
+          const ns = n ? getComputedStyle(n) : null;
+          const fs = f ? getComputedStyle(f) : null;
+          return {
+            normalBorder: ns?.borderTopColor || '',
+            fbBorder: fs?.borderTopColor || '',
+            icoDisplay: ico ? getComputedStyle(ico).display : '',
+            dotCount: f ? f.querySelectorAll('.bot-task-followup-line-dot').length : -1,
+          };
+        }""", [running, delivered])
+        assert fb_check["dotCount"] == 0, (theme, skin, fb_check)
+        assert fb_check["fbBorder"] == fb_check["normalBorder"], (theme, skin, fb_check)
+        rgb = [int(x) for x in re.findall(r"\d+", fb_check["fbBorder"])[:3]]
+        assert len(rgb) == 3 and max(rgb) - min(rgb) <= 5, (theme, skin, fb_check["fbBorder"], rgb)
+        assert (fb_check["icoDisplay"] == "none") if width < 760 else (fb_check["icoDisplay"] != "none"), (width, fb_check)
         if width >= 760:
             assert 26 <= layout["replyWidth"] <= 36, layout
             assert layout["titleWidth"] >= layout["barWidth"] * 0.52, layout
@@ -351,6 +388,12 @@ def main():
             confirm(db, [{"id": delivered, "version": 1}])
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (delivered,))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (delivered, "截图已整理", now()))
+            line_routing.save_task_routing_decision(db, delivered, {
+                "line": "vmeg-tkp",
+                "line_name": "vmeg-tkp",
+                "level": "low",
+                "reason": "未命中明确项目信号，暂按默认归类",
+            })
             draft = create_candidate(db, {"line": "personal", "title": "Fix duplicate invoice charges on retry across offline reconnects", "body": "On retry, only charge the invoice once.", "agent": "codex"})
             bot_hub.record_task_in_bot_thread(db, task_id=running, target_line="vmeg-tkp", confirmed=True, user_text="优化会话里的附件预览和复制体验。", store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, task_id=delivered, target_line="vmeg-tkp", confirmed=True, user_text=delivered_full_body, store_root=store.root)

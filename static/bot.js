@@ -5340,7 +5340,7 @@ function _renderBotTaskFollowupHtml(item, linkedMat, isCandidate, card) {
     : `所属项目：${lineLabel} · 点击切换项目`;
   const lineBtn = (lineLabel && allLines.length > 1)
     ? `<button type="button" class="bot-task-followup-line${isFallback ? ' is-fallback' : ''}" data-cmd="botreassignlinepicker" data-key="${_botEsc(item.id)}" data-line="${_botEsc(itemLine)}" aria-label="${_botEsc(lineTip)}" title="${_botEsc(lineTip)}" aria-haspopup="listbox" aria-expanded="false">
-        ${isFallback ? '<span class="bot-task-followup-line-dot" aria-hidden="true"></span>' : _botFolderIcoSvg('bot-task-followup-line-ico')}<span class="bot-task-followup-line-label">${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-task-followup-line-caret')}
+        ${_botFolderIcoSvg('bot-task-followup-line-ico')}<span class="bot-task-followup-line-label">${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-task-followup-line-caret')}
       </button>`
     : '';
   const isInlineConfirming = isCandidate && _botInlineConfirmingIds.has(String(item.id || ''));

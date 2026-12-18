@@ -35493,9 +35493,6 @@ button.bot-mini-btn.is-solid:hover {
   font-size: 11.5px;
   font-weight: 500;
 }
-.bot-task-followup-line.is-fallback {
-  border-color: color-mix(in srgb, var(--bot-sig-amber, #d97706) 38%, var(--bot-line));
-}
 .bot-task-followup-line-label {
   min-width: 0;
   overflow: hidden;
@@ -35527,13 +35524,6 @@ button.bot-mini-btn.is-solid:hover {
 .bot-task-followup-line[aria-expanded="true"] .bot-task-followup-line-caret {
   transform: rotate(180deg);
   opacity: 1;
-}
-.bot-task-followup-line-dot {
-  flex: 0 0 6px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--bot-sig-amber, #d97706);
 }
 .bot-task-followup-reply {
   flex: 0 0 auto;
