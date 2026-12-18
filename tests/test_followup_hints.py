@@ -147,10 +147,20 @@ class FollowupHintsTests(unittest.TestCase):
                 self.assertIsNone(meta_row)
                 self.assertIsNone(followup_hints.get_task_followup_hint(db, store.root, tid))
 
-            # Finish turn 2 and delete task -> meta cleaned up
+            # Finish turn 2 (including any L2 review stage) and delete task -> meta cleaned up
             with store.tx() as db:
-                job2 = claim(db, {"codex"})
-                finish(db, job2, {"output": "已整理好改动方案，需要我帮你直接提交本地 commit 吗？"})
+                for _ in range(4):
+                    job2 = claim(db, {"codex"})
+                    if not job2:
+                        break
+                    finish(
+                        db,
+                        job2,
+                        {
+                            "output": "已整理好改动方案，需要我帮你直接提交本地 commit 吗？",
+                            "pass": True,
+                        },
+                    )
             res2 = followup_hints.resolve_task_followup_hint(store, tid, wait_llm=True, chat_fn=fake_chat)
             self.assertEqual(res2["hint"]["source"], "llm")
             self.assertEqual(call_count, 2)
