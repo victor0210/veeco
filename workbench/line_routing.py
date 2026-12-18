@@ -3942,6 +3942,7 @@ def reassign_task_line(
     if task_row:
         event(db, clean_id, "line_reassigned", f"所属项目已从「{old_name}」改派至「{new_name}」")
 
+    prev_rt = get_task_routing_decision(db, clean_id) or {}
     save_task_routing_decision(
         db,
         clean_id,
@@ -3954,6 +3955,18 @@ def reassign_task_line(
             "matched_specifically": True,
             "reason": f"已手动改派至「{new_name}」",
             "reassigned_from": old_line,
+            "ocr_used": bool(prev_rt.get("ocr_used")),
+            "vision_used": bool(prev_rt.get("vision_used")),
+            "semantic_used": bool(prev_rt.get("semantic_used")),
+            "dispatch_mode": str(prev_rt.get("dispatch_mode") or ""),
+            "suggested_flow": str(prev_rt.get("suggested_flow") or ""),
+            "suggested_tier": str(prev_rt.get("suggested_tier") or ""),
+            "suggested_domain": str(prev_rt.get("suggested_domain") or ""),
+            "flow_reason": str(prev_rt.get("flow_reason") or ""),
+            "router_engine": str(prev_rt.get("router_engine") or ""),
+            "router_model": str(prev_rt.get("router_model") or ""),
+            "router_effort": str(prev_rt.get("router_effort") or ""),
+            "router_ms": int(prev_rt.get("router_ms") or 0),
         },
     )
 

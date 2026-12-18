@@ -2531,10 +2531,18 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
             else:
                 criteria = field(data, "criteria", 3000)
             new_title = field(data, "title", 180)
+            new_body = field(data, "body", 40000)
             if new_title != c["title"]:
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("title_manual:task:" + c["id"], str(now())))
             db.execute("""UPDATE candidates SET title=?,body=?,criteria=?,flow=?,agent=?,reviewer=?,target=?,version=version+1
-                       WHERE id=?""",(new_title,field(data,"body",40000),criteria,flow,agent,reviewer,target,c["id"]))
+                       WHERE id=?""",(new_title,new_body,criteria,flow,agent,reviewer,target,c["id"]))
+            if "flow" in data and flow != c["flow"]:
+                db.execute("DELETE FROM meta WHERE key=?", ("auto_flow_inferred:" + c["id"],))
+            if new_body != c["body"] or criteria != c["criteria"]:
+                from . import line_routing as _lr_ed
+                prev_rt_ed = _lr_ed.get_task_routing_decision(db, c["id"])
+                if isinstance(prev_rt_ed, dict) and prev_rt_ed.get("suggested_tier"):
+                    _lr_ed.save_task_routing_decision(db, c["id"], {**prev_rt_ed, "suggested_tier": "", "flow_reason": ""})
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + c["id"], next_mode))
             if "model_params" in data:
                 save_task_params(db, c["id"], data.get("model_params"), strict=True)

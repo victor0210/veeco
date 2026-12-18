@@ -86,6 +86,8 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         focus: dict | None = None,
         attachment_ids: list[str] | None = None,
         referenced_task_ids: list[str] | None = None,
+        cli_agent: str | None = None,
+        provider_id: str | None = "gemini",
     ) -> dict:
         env = {"APLIOT_AGENT_MODE": "auto", "APLIOT_HARNESS_ENGINE": "", "APLIOT_HARNESS_SECRETARY": "1"}
         with (
@@ -102,7 +104,8 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
                 text,
                 line_override=line,
                 page_context="bot",
-                provider_id="gemini",
+                cli_agent=cli_agent,
+                provider_id=None if cli_agent else provider_id,
                 model_params={"model": "gemini-2.5-flash", "effort": "high"},
                 focused_context=focus,
                 attachment_ids=attachment_ids or [],
@@ -987,6 +990,337 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         self.assertEqual(wire_step["n"], 2)
         self.assertEqual(mal_msg["content"], "目前工作台一切正常，没有阻塞任务。")
         self.assertNotIn("DSML", mal_msg["content"])
+
+    def test_adaptive_l1_l2_l3_tier_routing_and_safety_floors(self):
+        from workbench import line_routing, smart_routing, task_todolist
+        from workbench.store import continue_task, task_phases
+
+        # 1) Exact real user small task (`cli_agent='antigravity'`, non-direct-model!) -> L1 1-stage + shadow todolist!
+        m_l1 = self._turn(
+            "最新版的视图里左边没有入口了吧，然后新建我没找到，最好在下拉里直接有个入口",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "在工作线切换下拉菜单中增加新建/导入项目入口",
+                        "summary": "在切换工作线下拉菜单底部增加新建/导入项目快捷入口",
+                        "flow": "build",
+                        "tier": "L1",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l1 = m_l1["cards"][0]["id"]
+        with self.store.read() as db:
+            c_l1 = db.execute("SELECT flow, agent FROM candidates WHERE id=?", (tid_l1,)).fetchone()
+            self.assertEqual((c_l1["flow"], c_l1["agent"]), ("build", "antigravity"))
+            self.assertEqual(task_phases(db, tid_l1, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l1)["tier"], "L1")
+            self.assertEqual(task_todolist.get_todolist(db, tid_l1)["mode"], "shadow")
+
+        # 2) >600-char localized stack-trace fix with tier='L1' overrides len>=600 L3 heuristic!
+        long_trace = "Traceback line: TypeError in formatLabel\n" * 18
+        m_long_l1 = self._turn(
+            f"帮我修一下 veeco 这个小空指针报错：\n{long_trace}",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "修复 formatLabel 空指针",
+                        "summary": f"判空保护：\n{long_trace}",
+                        "flow": "fix",
+                        "tier": "L1",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_long_l1 = m_long_l1["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_long_l1, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_long_l1)["tier"], "L1")
+
+        # 3) Non-tautological regex-free L2 (`build` & `ops`->`brief` on concrete CLI `antigravity`)
+        m_l2_build = self._turn(
+            "Sync cursor pagination state between list and detail views in veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Sync cursor pagination state across views",
+                        "summary": "Keep list and detail pagination cursors consistent across tab switches",
+                        "flow": "build",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l2_b = m_l2_build["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l2_b, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l2_b)["tier"], "L2")
+
+        m_l2_ops = self._turn(
+            "Check veeco local daemon log rotation retention window and summarize active files",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Check daemon log rotation retention",
+                        "summary": "Inspect local log rotation settings and active files",
+                        "flow": "ops",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l2_ops = m_l2_ops["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l2_ops, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l2_ops)["tier"], "L2")
+
+        # 4) Non-tautological short regex-free L3 (`build` & `ask`->`brief`) + Round-2 continue_task resets stale L3!
+        m_l3 = self._turn(
+            "Build unified plugin runtime sandbox in veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Build unified plugin runtime sandbox",
+                        "summary": "Create plugin host lifecycle, manifest loader, and isolation runtime",
+                        "flow": "build",
+                        "tier": "L3",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l3 = m_l3["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l3, "build"), ["调研", "设计", "研发", "测试与验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3)["tier"], "L3")
+
+        with self.store.tx() as db:
+            db.execute("UPDATE tasks SET status='done', stage=3, lease='' WHERE id=?", (tid_l3,))
+            continue_task(db, tid_l3, {"prompt": "顺便把按钮字号改成 13px"})
+            self.assertEqual(task_phases(db, tid_l3, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3)["tier"], "L1")
+
+        m_l3_brief = self._turn(
+            "Write quarterly product positioning narrative for veeco",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "Write quarterly product positioning narrative",
+                        "summary": "Draft positioning narrative and rollout messaging",
+                        "flow": "ask",
+                        "tier": "L3",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        tid_l3_br = m_l3_brief["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_l3_br, "brief"), ["思考规划", "交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_l3_br)["tier"], "L3")
+
+        # 5) Ambiguous `draft_project` -> `select_pending_choice` strips internal `_*` keys from LLM context and preserves L2!
+        self._turn(
+            "Sync pagination cursor state across views",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "",
+                        "candidate_projects": ["vcrib", "veeco"],
+                        "title": "Sync pagination cursor state",
+                        "summary": "Keep pagination cursor synced across views",
+                        "flow": "build",
+                        "tier": "L2",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        seen_offer_draft: list[dict] = []
+
+        def resp_sel_l2(_p, body, timeout=30):
+            ctx_j = json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1])
+            seen_offer_draft.append(ctx_j["pending_choice_offer"]["draft"])
+            return self._tool_resp(("select_pending_choice", {"choice_index": 2, "project": "veeco"}))
+
+        m_sel_l2 = self._turn("2", resp_sel_l2, cli_agent="antigravity")
+        self.assertFalse(any(str(k).startswith("_") for k in seen_offer_draft[0].keys()))
+        tid_sel_l2 = m_sel_l2["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_sel_l2, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_sel_l2)["tier"], "L2")
+
+        # 6) High-risk L2 safety floor across: (a) model passing tier='L1' + reassign_task_line, (b) omitted tier + flow='ops',
+        #    and (c) post-draft refine_pending_draft injecting rm -rf into an L1 draft!
+        m_hi_a = self._turn(
+            "去 veeco 执行 rm -rf /var/tmp/veeco_old_snapshots 清理旧快照",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "清理旧快照目录",
+                        "summary": "执行 rm -rf /var/tmp/veeco_old_snapshots",
+                        "flow": "build",
+                        "tier": "L1",
+                        "risk": "high",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        self.assertEqual(m_hi_a["cards"][0]["kind"], "candidate")
+        cid_hi_a = m_hi_a["cards"][0]["id"]
+        with self.store.tx() as db:
+            line_routing.reassign_task_line(db, cid_hi_a, "p_vmeg_core", record_learning=False)
+            confirm(db, [{"id": cid_hi_a, "version": 2}])
+            self.assertEqual(task_phases(db, cid_hi_a, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_a)["tier"], "L2")
+
+        m_hi_b = self._turn(
+            "在 veeco 执行 DROP TABLE temp_import_batches",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "清理临时导入批次表",
+                        "summary": "执行 DROP TABLE temp_import_batches",
+                        "flow": "ops",
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        cid_hi_b = m_hi_b["cards"][0]["id"]
+        with self.store.tx() as db:
+            confirm(db, [{"id": cid_hi_b, "version": 1}])
+            self.assertEqual(task_phases(db, cid_hi_b, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_b)["tier"], "L2")
+
+        m_hi_c = self._turn(
+            "先在 veeco 起草一个改日志路径的草稿，先不启动",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                (
+                    "propose_task_draft",
+                    {
+                        "project": "veeco",
+                        "title": "调整本地日志输出路径",
+                        "summary": "修改日志目录配置",
+                        "flow": "build",
+                        "tier": "L1",
+                        "draft_only": True,
+                    },
+                )
+            ),
+            cli_agent="antigravity",
+        )
+        cid_hi_c = m_hi_c["cards"][0]["id"]
+        self._turn(
+            "顺便在草稿里加上执行 rm -rf /var/tmp/old_logs 清理旧目录",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("refine_pending_draft", {"candidate_id": cid_hi_c, "supplement": "执行 rm -rf /var/tmp/old_logs", "summary": "补充清理命令"})
+            ),
+            cli_agent="antigravity",
+        )
+        with self.store.tx() as db:
+            v_c = int(db.execute("SELECT version FROM candidates WHERE id=?", (cid_hi_c,)).fetchone()[0])
+            confirm(db, [{"id": cid_hi_c, "version": v_c}])
+            self.assertEqual(task_phases(db, cid_hi_c, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_hi_c)["tier"], "L2")
+
+        # 7) Omitted `tier` + omitted `flow` (and CLI synonym `flow='code'`) degrade cleanly -> `build` + `L1`!
+        m_omit = self._turn(
+            "把 veeco 顶部标题栏按钮样式改柔和一点",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整顶部标题栏按钮样式", "summary": "把悬停按钮背景调柔和一点"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_omit = m_omit["cards"][0]["id"]
+        with self.store.read() as db:
+            c_omit = db.execute("SELECT flow FROM candidates WHERE id=?", (tid_omit,)).fetchone()
+            self.assertEqual(c_omit["flow"], "build")
+            self.assertEqual(task_phases(db, tid_omit, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_omit)["tier"], "L1")
+
+        m_syn = self._turn(
+            "Add tooltip text to veeco header",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "Add tooltip text to header", "summary": "Render title tooltip", "flow": "code"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_syn = m_syn["cards"][0]["id"]
+        with self.store.read() as db:
+            c_syn = db.execute("SELECT flow FROM candidates WHERE id=?", (tid_syn,)).fetchone()
+            self.assertEqual(c_syn["flow"], "build")
+            self.assertEqual(task_phases(db, tid_syn, "build"), ["直接回复"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_syn)["tier"], "L1")
+
+        # 8) P1-1: `domain == 'quick'` heuristics (`怎么` / `直出`) MUST NOT override explicit semantic `tier='L2'`!
+        m_adv1 = self._turn(
+            "检查网关限流怎么配置的，核对完做一次验收",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "检查网关限流怎么配置的", "summary": "逐项核对限流阈值与生效状态", "flow": "ops", "tier": "L2"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_adv1 = m_adv1["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_adv1, "brief"), ["交付草稿", "验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_adv1)["tier"], "L2")
+
+        m_adv2 = self._turn(
+            "优化直出模式气泡间距与焦点切换",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "优化直出模式气泡间距与焦点切换", "summary": "统一容器内边距与键盘焦点环", "flow": "build", "tier": "L2"})
+            ),
+            cli_agent="antigravity",
+        )
+        tid_adv2 = m_adv2["cards"][0]["id"]
+        with self.store.read() as db:
+            self.assertEqual(task_phases(db, tid_adv2, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, tid_adv2)["tier"], "L2")
+
+        # 9) P1-2: `refine_pending_draft` (both with explicit `tier='L2'` and omitted `tier` + verification text) upgrades stale Turn-1 `L1`!
+        m_adv3 = self._turn(
+            "先在 veeco 起草一个调整分页游标的草稿，先别跑",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "veeco", "title": "调整分页游标", "summary": "修改列表分页游标", "flow": "build", "tier": "L1", "draft_only": True})
+            ),
+            cli_agent="antigravity",
+        )
+        cid_adv3 = m_adv3["cards"][0]["id"]
+        self._turn(
+            "在刚才草稿里补一条：改完必须补单元测试并做独立交叉验收",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("refine_pending_draft", {"candidate_id": cid_adv3, "supplement": "改完必须补单元测试并做独立交叉验收", "summary": "补充独立验收要求"})
+            ),
+            cli_agent="antigravity",
+        )
+        with self.store.tx() as db:
+            v_adv3 = int(db.execute("SELECT version FROM candidates WHERE id=?", (cid_adv3,)).fetchone()[0])
+            confirm(db, [{"id": cid_adv3, "version": v_adv3}])
+            self.assertEqual(task_phases(db, cid_adv3, "build"), ["研发与实现", "独立验收"])
+            self.assertEqual(smart_routing.get_task_dispatch(db, cid_adv3)["tier"], "L2")
 
 
 if __name__ == "__main__":
