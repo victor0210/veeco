@@ -34,6 +34,7 @@
       "link_policy.js",
       "tab_state.js",
       "fullscreen_policy.js",
+      "notch_position.js",
       "annotator_inject.js",
       "preload.js",
       "notch_preload.js",
