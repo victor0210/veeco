@@ -202,7 +202,30 @@ def issue_scoped_pair_code(
         stored_val = str(exp)
     else:
         stored_val = json.dumps(rec, ensure_ascii=False)
-    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("pair:" + digest(raw_code), stored_val))
+    new_key = "pair:" + digest(raw_code)
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (new_key, stored_val))
+    # Cap active unexpired codes with the exact same scope/config to prevent unbounded buildup on repeated refreshes.
+    sig = (scope, tuple(sorted(clean_lines)), eff_reciprocal, eff_host_exec, rec["label"])
+    cur_ts = now()
+    same_sig: list[tuple[int, int, str]] = []
+    for row in meta_prefix_rows(db, "pair:"):
+        rk = str(row["key"])
+        parsed = parse_pair_record(row["value"])
+        if parsed is None or parsed["expires_at"] <= cur_ts:
+            continue
+        r_sig = (
+            parsed["access_scope"],
+            tuple(sorted(parsed["allowed_lines"])),
+            bool(parsed["allow_reciprocal"]),
+            bool(parsed["allow_host_exec"]),
+            str(parsed["label"] or ""),
+        )
+        if r_sig == sig:
+            same_sig.append((1 if rk == new_key else 0, int(parsed["expires_at"]), rk))
+    if len(same_sig) > 3:
+        same_sig.sort(reverse=True)
+        for _, _, drop_key in same_sig[3:]:
+            db.execute("DELETE FROM meta WHERE key=?", (drop_key,))
     return {"code": raw_code, **rec}
 
 

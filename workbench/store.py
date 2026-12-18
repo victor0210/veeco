@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS session_meta(
  allowed_lines_json TEXT NOT NULL DEFAULT '[]',
  allow_host_exec INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL DEFAULT 0,
- last_seen_at INTEGER NOT NULL DEFAULT 0
+ last_seen_at INTEGER NOT NULL DEFAULT 0,
+ ua_hash TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS peer_hosts(
  id TEXT PRIMARY KEY,
@@ -581,6 +582,10 @@ class Store:
             lctx_cols = {r[1] for r in db.execute("PRAGMA table_info(line_contexts)").fetchall()}
             if "default_model_params" not in lctx_cols:
                 db.execute("ALTER TABLE line_contexts ADD COLUMN default_model_params TEXT NOT NULL DEFAULT ''")
+            # Backward-compatible additive column on session_meta for UA-based pairing dedup (stays v5-compatible)
+            smeta_cols = {r[1] for r in db.execute("PRAGMA table_info(session_meta)").fetchall()}
+            if "ua_hash" not in smeta_cols:
+                db.execute("ALTER TABLE session_meta ADD COLUMN ua_hash TEXT NOT NULL DEFAULT ''")
             # Backfill bot:thread:<id> marker for any Veeco Bot matter threads and Bot Group member threads
             db.execute(
                 "INSERT OR IGNORE INTO meta(key,value) "

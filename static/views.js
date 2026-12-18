@@ -8172,6 +8172,8 @@ function settingsView(opts={}){
   const enabledModels=typeof enabledModelAgentEntries==='function'?enabledModelAgentEntries():[];
   const routingProfiles=Array.isArray(prov?.routing?.profiles)?prov.routing.profiles:[];
   const staleDesktopCount=(data.devices||[]).filter(d=>!d.current&&(d.name==='本机桌面'||d.name==='桌面浏览器')).length;
+  const duplicateDeviceCount=(data.devices||[]).filter(d=>!d.current&&Boolean(d.is_duplicate)).length;
+  const otherDeviceCount=(data.devices||[]).filter(d=>!d.current).length;
   const provReady=enabledClis.length>0||enabledModels.length>0;
   const curLocale=(typeof ApliotI18n!=='undefined'?ApliotI18n.getLocale():(data?.ui_prefs?.locale==='en'?'en':'zh-CN'));
   const localeRow={
@@ -8400,7 +8402,7 @@ function settingsView(opts={}){
         ...targets.map(t=>({icon:ICONS.sendOut,name:t.name,tag:t.kind,desc:lineName(t.line)+' · 授权回写目标',tone:'ok',label:'已授权'}))]]]},
     {id:'set-sec-devices',navLabel:viewUiText('设备与安全'),navIcon:ICONS.shield,navCount:((data.devices||[]).length+(typeof localPeersRoster!=='undefined'?localPeersRoster.length:0))?String((data.devices||[]).length+(typeof localPeersRoster!=='undefined'?localPeersRoster.length:0)):'',
       title:viewUiText('设备与安全'),desc:viewUiText('管理多台电脑双向互联、手机多机切换、本机浏览器登录态复用与运行环境'),
-      actions:button(viewUiText('连接手机与配对'),'connectmobile','','btn-sm')+button(viewUiText('添加 SSH 节点'),'sshnew','','btn-sm')+(staleDesktopCount?button(`清理旧桌面会话 (${staleDesktopCount})`,'cleanupdevices','','btn-sm subtle'):''),
+      actions:button(viewUiText('连接手机与配对'),'connectmobile','','btn-sm')+button(viewUiText('添加 SSH 节点'),'sshnew','','btn-sm')+(duplicateDeviceCount?button(`清理冗余记录 (${duplicateDeviceCount})`,'cleanupdevices','duplicates','btn-sm subtle'):(staleDesktopCount?button(`清理旧桌面会话 (${staleDesktopCount})`,'cleanupdevices','stale_desktop','btn-sm subtle'):''))+(otherDeviceCount>1?button('清理其他设备','cleanupdevicesconfirm','','btn-sm subtle'):''),
       customBody:(()=>{
         if(normalizeSettingsSection(settingsSection)==='set-sec-devices'&&typeof loadDevicesSecurityState==='function'&&typeof browserAuthPolicyState!=='undefined'&&!browserAuthPolicyState.loaded&&!browserAuthPolicyState.loading){
           setTimeout(()=>loadDevicesSecurityState(false),0);
@@ -8560,8 +8562,9 @@ function settingsView(opts={}){
           const scopeDesc=d.access_scope==='lines'
             ?`协作受限（仅工作线：${(d.allowed_lines||[]).map(lineName).join('、')||'无'}）`
             :viewUiText('全部工作线权限');
-          const baseDesc=d.current?viewUiText('正在使用的这台设备'):`配对到期 ${time(d.until)}`;
-          return {icon:deviceRowIcon(d.name),name:d.name,tag:d.access_scope==='lines'?viewUiText('协作受限'):viewUiText('全量权限'),desc:`${baseDesc} · ${scopeDesc}`,tone:d.current?'ok':(d.access_scope==='lines'?'warn':'info'),label:d.current?viewUiText('当前设备'):'已配对',action:d.current?'':button('断开设备','revoke',d.id,'btn-sm subtle')};
+          const baseDesc=d.current?viewUiText('正在使用的这台设备'):(Number(d.last_seen_at||0)>0?`最近活跃 ${time(d.last_seen_at)} · 到期 ${time(d.until)}`:`配对到期 ${time(d.until)}`);
+          const rowLabel=d.current?viewUiText('当前设备'):(d.is_duplicate?'冗余重复':'已配对');
+          return {icon:deviceRowIcon(d.name),name:d.name,tag:d.access_scope==='lines'?viewUiText('协作受限'):viewUiText('全量权限'),desc:`${baseDesc} · ${scopeDesc}`,tone:d.current?'ok':(d.access_scope==='lines'?'warn':'info'),label:rowLabel,action:d.current?'':button('断开设备','revoke',d.id,'btn-sm subtle')};
         })],
         [viewUiText('运行环境与移动推送'),[platRow,relayRow]],
         [viewUiText('远程 SSH 执行节点（Linux / macOS）'),sshRows],

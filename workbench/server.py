@@ -1790,6 +1790,67 @@ def build_notch_status(db, store_root) -> dict:
     }
 
 
+def _normalize_ua_hash(agent: Any) -> str:
+    norm = " ".join(str(agent or "").strip().split())[:512]
+    return digest(norm) if norm else ""
+
+
+def _extract_request_token_hashes(headers) -> list[str]:
+    hashes: list[str] = []
+    seen: set[str] = set()
+    cand_tokens = list(cookie_values(headers, "apliot"))
+    auth_hdr = str(headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        b_tok = auth_hdr[7:].strip()
+        if b_tok and b_tok not in cand_tokens:
+            cand_tokens.append(b_tok)
+    for raw_token in cand_tokens:
+        th = digest(raw_token)
+        if th not in seen:
+            seen.add(th)
+            hashes.append(th)
+    return hashes
+
+
+def _delete_sessions_by_tokens(db, tokens) -> int:
+    clean = [str(t).strip() for t in tokens if str(t or "").strip()]
+    if not clean:
+        return 0
+    uniq = list(dict.fromkeys(clean))
+    ph = ",".join("?" for _ in uniq)
+    db.execute(f"DELETE FROM session_meta WHERE token IN ({ph})", uniq)
+    cur_del = db.execute(f"DELETE FROM sessions WHERE token IN ({ph})", uniq)
+    return int(cur_del.rowcount or 0)
+
+
+def _compute_duplicate_session_ids(device_rows: list[dict[str, Any]]) -> set[str]:
+    """Identify redundant non-current sessions given rows ordered by (current DESC, last_active DESC, until DESC)."""
+    seen_keys: set[tuple[Any, ...]] = set()
+    dup_ids: set[str] = set()
+    for r in device_rows:
+        sid = str(r.get("id") or "")
+        if not sid:
+            continue
+        peer_id = str(r.get("peer_device_id") or "").strip()
+        client_kind = str(r.get("client_kind") or "web").strip().lower()
+        ua_hash = str(r.get("_ua_hash") or "").strip()
+        name = str(r.get("name") or "")
+        scope = str(r.get("access_scope") or "full").strip().lower()
+        allowed = tuple(sorted(str(x) for x in (r.get("allowed_lines") or []) if x))
+        if peer_id:
+            group_key: tuple[Any, ...] = ("id", client_kind, peer_id)
+        elif ua_hash:
+            group_key = ("ua", client_kind, name, scope, allowed, ua_hash)
+        else:
+            group_key = ("legacy", name, scope, allowed)
+        if group_key in seen_keys:
+            if not bool(r.get("current")):
+                dup_ids.add(sid)
+        else:
+            seen_keys.add(group_key)
+    return dup_ids
+
+
 def devices(db, session, sinfo=None):
     cur_ts = now()
     if session_scope.is_line_scoped(sinfo):
@@ -1802,7 +1863,9 @@ def devices(db, session, sinfo=None):
                       COALESCE(sm.access_scope, 'full') AS access_scope,
                       COALESCE(sm.allowed_lines_json, '[]') AS allowed_lines_json,
                       COALESCE(sm.allow_host_exec, 0) AS allow_host_exec,
-                      COALESCE(sm.created_at, 0) AS created_at
+                      COALESCE(sm.created_at, 0) AS created_at,
+                      COALESCE(sm.last_seen_at, 0) AS last_seen_at,
+                      COALESCE(sm.ua_hash, '') AS _ua_hash
                FROM sessions s LEFT JOIN session_meta sm ON sm.token=s.token
                WHERE s.token=? AND s.until>?""",
             (session, session, cur_ts),
@@ -1817,10 +1880,12 @@ def devices(db, session, sinfo=None):
                       COALESCE(sm.access_scope, 'full') AS access_scope,
                       COALESCE(sm.allowed_lines_json, '[]') AS allowed_lines_json,
                       COALESCE(sm.allow_host_exec, 1) AS allow_host_exec,
-                      COALESCE(sm.created_at, 0) AS created_at
+                      COALESCE(sm.created_at, 0) AS created_at,
+                      COALESCE(sm.last_seen_at, 0) AS last_seen_at,
+                      COALESCE(sm.ua_hash, '') AS _ua_hash
                FROM sessions s LEFT JOIN session_meta sm ON sm.token=s.token
                WHERE s.until>?
-               ORDER BY (s.token=?) DESC, s.until DESC""",
+               ORDER BY (s.token=?) DESC, COALESCE(NULLIF(sm.last_seen_at, 0), NULLIF(sm.created_at, 0), s.until - 2592000) DESC, s.until DESC""",
             (session, cur_ts, session),
         )
     out = []
@@ -1834,6 +1899,10 @@ def devices(db, session, sinfo=None):
         r["allowed_lines"] = [str(x) for x in al if x]
         r["allow_host_exec"] = bool(r.get("allow_host_exec"))
         out.append(r)
+    dup_ids = set() if session_scope.is_line_scoped(sinfo) else _compute_duplicate_session_ids(out)
+    for r in out:
+        r["is_duplicate"] = str(r.get("id") or "") in dup_ids
+        r.pop("_ua_hash", None)
     return out
 
 
@@ -2789,6 +2858,31 @@ def handler(store, secure=False, *, local_desktop=False):
                     pass
             threading.Thread(target=_bg_renew, daemon=True).start()
 
+        def _maybe_touch_session(self, db, token_hash: str, last_seen_at: int) -> None:
+            cur = now()
+            if cur - int(last_seen_at or 0) < 300:
+                return
+            cutoff = cur - 300
+            if store.is_write_connection(db):
+                try:
+                    db.execute(
+                        "UPDATE session_meta SET last_seen_at=? WHERE token=? AND last_seen_at<=?",
+                        (cur, token_hash, cutoff),
+                    )
+                except Exception:
+                    pass
+                return
+            def _bg_touch():
+                try:
+                    with store.tx() as wdb:
+                        wdb.execute(
+                            "UPDATE session_meta SET last_seen_at=? WHERE token=? AND last_seen_at<=?",
+                            (cur, token_hash, cutoff),
+                        )
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_touch, daemon=True).start()
+
         def session(self, db):
             _, eff_local_desktop = self._req_flags()
             cand_tokens = list(cookie_values(self.headers, "apliot"))
@@ -2807,7 +2901,8 @@ def handler(store, secure=False, *, local_desktop=False):
                               COALESCE(sm.platform, '') AS platform,
                               COALESCE(sm.access_scope, 'full') AS access_scope,
                               COALESCE(sm.allowed_lines_json, '[]') AS allowed_lines_json,
-                              sm.allow_host_exec AS allow_host_exec
+                              sm.allow_host_exec AS allow_host_exec,
+                              COALESCE(sm.last_seen_at, 0) AS last_seen_at
                        FROM sessions s LEFT JOIN session_meta sm ON sm.token=s.token
                        WHERE s.token=? AND s.until>?""",
                     (token_hash, now()),
@@ -2815,6 +2910,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 if row and (row["name"] != "本机桌面" or eff_local_desktop):
                     if row["name"] != "本机桌面":
                         self._maybe_renew_session(db, token_hash, int(row["until"] or 0))
+                    if row["sm_token"]:
+                        self._maybe_touch_session(db, token_hash, int(row["last_seen_at"] or 0))
                     try:
                         allowed_lines = json.loads(row["allowed_lines_json"] or "[]")
                         if not isinstance(allowed_lines, list):
@@ -2854,41 +2951,108 @@ def handler(store, secure=False, *, local_desktop=False):
             self.session(db)
             return dict(getattr(self, "_cached_session_info", {}))
 
-        def start_session(self, db, name, *, meta: dict | None = None, return_token: bool = False):
+        def start_session(
+            self,
+            db,
+            name,
+            *,
+            meta: dict | None = None,
+            return_token: bool = False,
+            replace_tokens: list[str] | set[str] | None = None,
+            return_replaced: bool = False,
+        ):
             eff_secure, _ = self._req_flags()
             session = uid()+uid()
             cur_ts = now()
             tok_hash = digest(session)
             db.execute("DELETE FROM session_meta WHERE token IN (SELECT token FROM sessions WHERE until<=?)", (cur_ts,))
             db.execute("DELETE FROM sessions WHERE until<=?", (cur_ts,))
-            if name == "本机桌面":
-                # Keep at most one local desktop session so concurrent/restarted webviews never pile up.
-                db.execute("DELETE FROM session_meta WHERE token IN (SELECT token FROM sessions WHERE name='本机桌面')")
-                db.execute("DELETE FROM sessions WHERE name='本机桌面'")
-            db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(tok_hash,cur_ts+30*86400,uid(),name))
+            replaced_count = 0
+            peer_dev_id = ""
+            client_kind = "web"
+            peer_plat = ""
+            sc = "full"
+            al_list: list[str] = []
+            al_json = "[]"
+            ua_hash = ""
             if isinstance(meta, dict):
-                al_json = json.dumps([str(x) for x in (meta.get("allowed_lines") or []) if str(x or "").strip()], ensure_ascii=False)
+                peer_dev_id = str(meta.get("peer_device_id") or "").strip()[:64]
+                client_kind = str(meta.get("client_kind") or "web").strip().lower()[:24] or "web"
+                peer_plat = str(meta.get("platform") or "").strip()[:24]
+                al_list = [str(x) for x in (meta.get("allowed_lines") or []) if str(x or "").strip()]
+                al_json = json.dumps(al_list, ensure_ascii=False)
                 sc = str(meta.get("access_scope") or "full").strip().lower()
                 if sc not in ("full", "lines"):
                     sc = "full"
+                ua_hash = str(meta.get("ua_hash") or "").strip()[:64]
+            if name == "本机桌面":
+                # Keep at most one local desktop session so concurrent/restarted webviews never pile up.
+                db.execute("DELETE FROM session_meta WHERE token IN (SELECT token FROM sessions WHERE name='本机桌面')")
+                cur_del = db.execute("DELETE FROM sessions WHERE name='本机桌面'")
+                replaced_count = int(cur_del.rowcount or 0)
+            else:
+                to_replace: set[str] = set()
+                # L1: Replace any non-local-desktop session token already presented by the re-pairing caller.
+                if replace_tokens:
+                    cand_hashes = list(dict.fromkeys(str(t).strip() for t in replace_tokens if str(t or "").strip()))
+                    if cand_hashes:
+                        ph = ",".join("?" for _ in cand_hashes)
+                        for r in db.execute(
+                            f"SELECT token FROM sessions WHERE token IN ({ph}) AND name!='本机桌面'",
+                            cand_hashes,
+                        ).fetchall():
+                            to_replace.add(str(r[0]))
+                # L2: Exact device dedup by stable peer_device_id + client_kind (also revokes stale scope).
+                if peer_dev_id:
+                    for r in db.execute(
+                        """SELECT s.token FROM sessions s JOIN session_meta sm ON sm.token=s.token
+                           WHERE sm.peer_device_id=? AND sm.client_kind=? AND s.name!='本机桌面'""",
+                        (peer_dev_id, client_kind),
+                    ).fetchall():
+                        to_replace.add(str(r[0]))
+                # L3: Fallback UA dedup only when neither caller nor existing row has a peer_device_id.
+                elif ua_hash:
+                    want_lines = sorted(al_list) if sc == "lines" else []
+                    for r in db.execute(
+                        """SELECT s.token, COALESCE(sm.allowed_lines_json, '[]')
+                           FROM sessions s JOIN session_meta sm ON sm.token=s.token
+                           WHERE sm.peer_device_id='' AND sm.ua_hash=? AND sm.client_kind=?
+                             AND s.name=? AND sm.access_scope=? AND s.name!='本机桌面'""",
+                        (ua_hash, client_kind, name, sc),
+                    ).fetchall():
+                        if sc == "lines":
+                            try:
+                                r_lines = sorted(str(x) for x in json.loads(r[1] or "[]") if str(x or "").strip())
+                            except (ValueError, TypeError):
+                                r_lines = []
+                            if r_lines != want_lines:
+                                continue
+                        to_replace.add(str(r[0]))
+                if to_replace:
+                    replaced_count = _delete_sessions_by_tokens(db, to_replace)
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(tok_hash,cur_ts+30*86400,uid(),name))
+            if isinstance(meta, dict):
                 db.execute(
                     """INSERT OR REPLACE INTO session_meta(
                          token, peer_device_id, client_kind, platform, access_scope,
-                         allowed_lines_json, allow_host_exec, created_at, last_seen_at
-                       ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                         allowed_lines_json, allow_host_exec, created_at, last_seen_at, ua_hash
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                     (
                         tok_hash,
-                        str(meta.get("peer_device_id") or "")[:64],
-                        str(meta.get("client_kind") or "web")[:24],
-                        str(meta.get("platform") or "")[:24],
+                        peer_dev_id,
+                        client_kind,
+                        peer_plat,
                         sc,
                         al_json,
                         1 if bool(meta.get("allow_host_exec", sc == "full")) else 0,
                         cur_ts,
                         cur_ts,
+                        ua_hash,
                     ),
                 )
             cookie_hdr = "apliot="+session+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"+("; Secure" if eff_secure else "")
+            if return_token and return_replaced:
+                return cookie_hdr, session, replaced_count
             if return_token:
                 return cookie_hdr, session
             return cookie_hdr
@@ -6402,8 +6566,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 agent = self.headers.get("User-Agent", "")
                 client_kind = str(data.get("client_kind") or "").strip().lower()[:24]
                 peer_dev_id = str(data.get("device_id") or "").strip()[:64]
-                peer_dev_name = str(data.get("device_name") or "").strip()[:64]
+                peer_dev_name = str(data.get("device_name") or data.get("device") or "").strip()[:64]
                 peer_plat = str(data.get("platform") or "").strip()[:24]
+                ua_hash = _normalize_ua_hash(agent)
+                prior_tok_hashes = _extract_request_token_hashes(self.headers)
                 if not client_kind:
                     client_kind = "mobile_web" if any(x in agent for x in ("iPhone", "Android", "Mobile")) else "web"
                 if peer_dev_name:
@@ -6414,7 +6580,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     sess_name = "手机浏览器" if any(x in agent for x in ("iPhone", "Android", "Mobile")) else "桌面浏览器"
                 with store.tx() as db:
                     grant = device_identity.consume_scoped_pair_code(db, code)
-                    cookie_hdr, raw_tok = self.start_session(
+                    cookie_hdr, raw_tok, replaced_sessions = self.start_session(
                         db,
                         sess_name,
                         meta={
@@ -6424,8 +6590,11 @@ def handler(store, secure=False, *, local_desktop=False):
                             "access_scope": grant["access_scope"],
                             "allowed_lines": grant["allowed_lines"],
                             "allow_host_exec": grant["allow_host_exec"],
+                            "ua_hash": ua_hash,
                         },
                         return_token=True,
+                        replace_tokens=prior_tok_hashes,
+                        return_replaced=True,
                     )
                     if client_kind == "desktop_peer" and peer_dev_id:
                         peers.upsert_peer_host(
@@ -6457,6 +6626,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     "access_scope": grant["access_scope"],
                     "allowed_lines": grant["allowed_lines"],
                     "reciprocal_paired": reciprocal_ok,
+                    "replaced_sessions": replaced_sessions,
                     "terminal": term_info,
                 }, headers=headers)
                 return
@@ -7079,20 +7249,76 @@ def handler(store, secure=False, *, local_desktop=False):
                         ident_upd = device_identity.set_device_display_name(store.root, str(data.get("display_name") or data.get("name") or ""))
                         result = {"ok": True, "identity": ident_upd, "terminal": _terminal_info(data_root=store.root)}
                     elif post and path == "/api/device/revoke":
-                        db.execute("DELETE FROM session_meta WHERE token IN (SELECT token FROM sessions WHERE id=? AND token!=?)", (data["id"], session))
-                        db.execute("DELETE FROM sessions WHERE id=? AND token!=?",(data["id"],session))
-                        result={"devices": devices(db, session, sinfo_cur)}
+                        raw_ids = data.get("ids") if isinstance(data.get("ids"), list) else None
+                        if raw_ids is not None:
+                            clean_ids = list(dict.fromkeys(str(x).strip()[:120] for x in raw_ids if str(x or "").strip()))
+                            if not clean_ids:
+                                raise Problem("请指定要断开的设备")
+                            ph = ",".join("?" for _ in clean_ids)
+                            toks = [r[0] for r in db.execute(f"SELECT token FROM sessions WHERE id IN ({ph}) AND token!=?", (*clean_ids, session)).fetchall()]
+                            removed_cnt = _delete_sessions_by_tokens(db, toks)
+                        else:
+                            dev_id = field(data, "id", 120)
+                            toks = [r[0] for r in db.execute("SELECT token FROM sessions WHERE id=? AND token!=?", (dev_id, session)).fetchall()]
+                            removed_cnt = _delete_sessions_by_tokens(db, toks)
+                        result = {"removed": removed_cnt, "devices": devices(db, session, sinfo_cur)}
                     elif post and path == "/api/device/cleanup":
                         cur_ts = now()
-                        db.execute(
-                            "DELETE FROM session_meta WHERE token IN (SELECT token FROM sessions WHERE until<=? OR (token!=? AND name IN ('本机桌面', '桌面浏览器')))",
-                            (cur_ts, session),
-                        )
-                        cur_del = db.execute(
-                            "DELETE FROM sessions WHERE until<=? OR (token!=? AND name IN ('本机桌面', '桌面浏览器'))",
-                            (cur_ts, session),
-                        )
-                        result = {"removed": int(cur_del.rowcount or 0), "devices": devices(db, session, sinfo_cur)}
+                        raw_mode = str(data.get("mode") or "stale_desktop").strip().lower()
+                        if raw_mode not in ("stale_desktop", "expired", "duplicates", "inactive", "all_other"):
+                            raise Problem("不支持的清理模式")
+                        drop_tokens: set[str] = {
+                            str(r[0]) for r in db.execute("SELECT token FROM sessions WHERE until<=?", (cur_ts,)).fetchall()
+                        }
+                        if raw_mode == "stale_desktop":
+                            for r in db.execute(
+                                "SELECT token FROM sessions WHERE token!=? AND name IN ('本机桌面', '桌面浏览器')",
+                                (session,),
+                            ).fetchall():
+                                drop_tokens.add(str(r[0]))
+                        elif raw_mode == "duplicates":
+                            all_rows = rows(
+                                db,
+                                """SELECT s.id, s.token, s.name, s.until, s.token=? AS current,
+                                          COALESCE(sm.peer_device_id, '') AS peer_device_id,
+                                          COALESCE(sm.client_kind, 'web') AS client_kind,
+                                          COALESCE(sm.access_scope, 'full') AS access_scope,
+                                          COALESCE(sm.allowed_lines_json, '[]') AS allowed_lines_json,
+                                          COALESCE(sm.ua_hash, '') AS _ua_hash
+                                   FROM sessions s LEFT JOIN session_meta sm ON sm.token=s.token
+                                   WHERE s.until>?
+                                   ORDER BY (s.token=?) DESC, COALESCE(NULLIF(sm.last_seen_at, 0), NULLIF(sm.created_at, 0), s.until - 2592000) DESC, s.until DESC""",
+                                (session, cur_ts, session),
+                            )
+                            for r in all_rows:
+                                try:
+                                    al = json.loads(r.pop("allowed_lines_json", "[]") or "[]")
+                                    r["allowed_lines"] = [str(x) for x in al if x] if isinstance(al, list) else []
+                                except (ValueError, TypeError):
+                                    r["allowed_lines"] = []
+                            dup_ids = _compute_duplicate_session_ids(all_rows)
+                            for r in all_rows:
+                                if str(r.get("id") or "") in dup_ids and str(r.get("token") or "") != session:
+                                    drop_tokens.add(str(r["token"]))
+                        elif raw_mode == "inactive":
+                            try:
+                                days = int(data.get("inactive_days", 30))
+                            except (TypeError, ValueError):
+                                raise Problem("inactive_days 须为整数")
+                            days = max(1, min(days, 365))
+                            cutoff = cur_ts - days * 86400
+                            for r in db.execute(
+                                """SELECT s.token FROM sessions s LEFT JOIN session_meta sm ON sm.token=s.token
+                                   WHERE s.token!=? AND COALESCE(NULLIF(sm.last_seen_at, 0), NULLIF(sm.created_at, 0), s.until - 2592000) <= ?""",
+                                (session, cutoff),
+                            ).fetchall():
+                                drop_tokens.add(str(r[0]))
+                        elif raw_mode == "all_other":
+                            for r in db.execute("SELECT token FROM sessions WHERE token!=?", (session,)).fetchall():
+                                drop_tokens.add(str(r[0]))
+                        drop_tokens.discard(session)
+                        removed_cnt = _delete_sessions_by_tokens(db, drop_tokens)
+                        result = {"mode": raw_mode, "removed": removed_cnt, "devices": devices(db, session, sinfo_cur)}
                     elif post and path == "/api/office/upload":
                         result = uploads.save_upload(db, store.root, data)
                     elif post and path == "/api/artifact/upload":

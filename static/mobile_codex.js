@@ -2036,9 +2036,15 @@ async function handleMobileCommand(cmd, key) {
       openMobilePairSheet();
       return true;
     case 'mpairgen': {
-      const r = await api('/api/device/pair', {});
-      mobileCodexState.pairResult = r;
-      openMobilePairSheet();
+      if (mobileCodexState.pairGenBusy) return true;
+      mobileCodexState.pairGenBusy = true;
+      try {
+        const r = await api('/api/device/pair', {});
+        mobileCodexState.pairResult = r;
+        openMobilePairSheet();
+      } finally {
+        mobileCodexState.pairGenBusy = false;
+      }
       return true;
     }
     case 'msessionmenu':
@@ -2207,14 +2213,21 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     if (f?.id === 'mcManualPairForm') {
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (f.dataset.busy) return;
       const code = String(f.elements.code?.value || '').trim();
       if (!code) { toast('请输入配对码'); return; }
+      const btns = f.querySelectorAll('button:not([disabled])');
+      f.dataset.busy = '1';
+      btns.forEach(b => { b.disabled = true; });
       try {
         await pair(code);
         close();
         toast('配对成功');
       } catch (err) {
         toast(err?.message || '配对码无效');
+      } finally {
+        delete f.dataset.busy;
+        btns.forEach(b => { b.disabled = false; });
       }
     }
   }, true);

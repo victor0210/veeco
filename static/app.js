@@ -7675,7 +7675,35 @@ function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStrea
   }
   root.innerHTML='<form class="login mc-login" id="pair"><h1>'+appUiText('手动配对')+'</h1>'+hint(appUiText('请输入桌面上显示的配对码（15 分钟有效），或扫描局域网入口打开。'))+field(appUiText('配对码'),'code')+'<button class="primary mc-login-btn">'+appUiText('配对')+'</button><div class="error" role="alert"></div></form>';
 }
-async function pair(code){await api('/api/pair',{code});await refresh();}
+const CLIENT_DEVICE_ID_KEY='veeco.clientDeviceId.v1';
+function getWebClientDeviceId(){
+  try{
+    const existing=String(localStorage.getItem(CLIENT_DEVICE_ID_KEY)||'').trim();
+    if(existing)return existing.slice(0,64);
+    const rand=(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')
+      ?crypto.randomUUID().replace(/-/g,'')
+      :(Date.now().toString(36)+Math.random().toString(36).slice(2,14)+Math.random().toString(36).slice(2,14));
+    const next=('web_'+rand).slice(0,48);
+    localStorage.setItem(CLIENT_DEVICE_ID_KEY,next);
+    return next;
+  }catch{return '';}
+}
+let _pairInflight=null;
+let _pairInflightCode='';
+async function pair(code){
+  const clean=String(code||'').trim();
+  if(_pairInflight){
+    if(clean&&clean===_pairInflightCode)return _pairInflight;
+    return;
+  }
+  _pairInflightCode=clean;
+  const payload={code:clean};
+  const devId=getWebClientDeviceId();
+  if(devId)payload.device_id=devId;
+  _pairInflight=(async()=>{await api('/api/pair',payload);await refresh();})();
+  try{return await _pairInflight;}
+  finally{_pairInflight=null;_pairInflightCode='';}
+}
 const kbProviders={local:'本地文件',feishu:'飞书文档',dingtalk:'钉钉文档',web:'外部网页/腾讯文档'};
 const sourceNames={'lark-weekly':'飞书周报','lark-poll':'飞书会话',feishu:'飞书',dingtalk:'钉钉',wechat:'微信桥接',imap:'邮件',webhook:'Webhook',okr:'OKR'};
 const isImSource=s=>['lark-poll','lark-weekly','feishu','dingtalk','wechat'].includes(s.kind);
@@ -7721,8 +7749,13 @@ function kbCards(){
   }).join('')+'</div>';
 }
 function form(id,body,submit,opts={}){const acts=opts.compact?`<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">${appUiText('取消')}</button><button type="submit" class="primary">`+esc(submit)+'</button></div>':'<button class="primary">'+esc(submit)+'</button>';return '<form id="'+id+'">'+body+acts+'</form>';}
+let _connectMobileBusy=false;
 async function openConnectMobileModal(){
-  const r=await api('/api/device/pair',{});
+  if(_connectMobileBusy)return;
+  _connectMobileBusy=true;
+  let r;
+  try{r=await api('/api/device/pair',{});}
+  finally{_connectMobileBusy=false;}
   const term=r.terminal||{};
   const remoteUrl=String(term.remote_url||term.tailscale_url||'').trim().replace(/\/$/,'');
   const lanUrl=String(term.lan_url||(term.lan_ip?'https://'+term.lan_ip+':8766':'')).trim().replace(/\/$/,'');
@@ -7950,12 +7983,16 @@ async function openScopedPairModal(){
     f.addEventListener('submit',async ev=>{
       ev.preventDefault();
       ev.stopPropagation();
+      if(f.dataset.busy)return;
       const sc=scopeSel?.value||'full';
       const pickedLines=Array.from(f.querySelectorAll('input[name="pair_line"]:checked')).map(x=>x.value);
       if(sc==='lines'&&!pickedLines.length){
         toast('请至少勾选 1 条项目工作线');
         return;
       }
+      const btns=f.querySelectorAll('button:not([disabled])');
+      f.dataset.busy='1';
+      btns.forEach(b=>b.disabled=true);
       try{
         const r=await api('/api/device/pair',{
           access_scope:sc,
@@ -7980,6 +8017,9 @@ async function openScopedPairModal(){
         }
       }catch(err){
         toast(err?.message||'生成配对码失败');
+      }finally{
+        delete f.dataset.busy;
+        btns.forEach(b=>b.disabled=false);
       }
     });
   }
@@ -13354,7 +13394,26 @@ async function command(cmd,key,triggerEl=null){
     case 'toggle':{const s=data.sources.find(x=>x.id===key);await api('/api/source/toggle',{id:key,previous:s.enabled,enabled:!s.enabled});await refresh();break;}
     case 'connectmobile':case 'pairdevice':await openConnectMobileModal();break;
     case 'revoke':await api('/api/device/revoke',{id:key});await refresh();break;
-    case 'cleanupdevices':{const r=await api('/api/device/cleanup',{});data=await api('/api/state');render();toast('已清理 '+Number(r.removed||0)+' 条旧桌面会话');break;}
+    case 'cleanupdevicesconfirm':{
+      const otherCnt=(data?.devices||[]).filter(d=>!d.current).length;
+      if(!otherCnt){toast('当前没有其他已配对设备');break;}
+      show('清理其他已配对设备',hint(`将断开除当前设备外的全部 ${otherCnt} 台已配对设备（含冗余重复记录）。对方如需继续访问需重新扫码配对。`)+'<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button>'+button('确认断开全部其他设备','cleanupdevices','all_other','primary')+'</div>');
+      break;}
+    case 'cleanupdevices':{
+      if(window._cleanupDevicesBusy)break;
+      window._cleanupDevicesBusy=true;
+      try{
+        const mode=String(key||'stale_desktop').trim().toLowerCase()||'stale_desktop';
+        const r=await api('/api/device/cleanup',mode==='stale_desktop'?{}:{mode});
+        if(mode==='all_other'&&modal?.open)close();
+        data=await api('/api/state');render();
+        const cnt=Number(r.removed||0);
+        const msg=mode==='duplicates'
+          ?`已清理 ${cnt} 条冗余终端记录`
+          :(mode==='all_other'?`已断开 ${cnt} 台其他设备`:`已清理 ${cnt} 条旧桌面会话`);
+        toast(msg);
+      }finally{window._cleanupDevicesBusy=false;}
+      break;}
     case 'logout':await api('/api/logout',{});sessionStorage.removeItem('candidateDraft');try{localStorage.removeItem(NAV_STATE_KEY);}catch{}login();break;
     case 'artifacts':await toggleOverviewPopover(triggerEl);break;
     case 'taskisland':await toggleTaskIslandPopover(triggerEl);break;
