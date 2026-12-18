@@ -4052,6 +4052,7 @@ html[data-theme="dark"] .cf-term-out,.skin-codex .cf-term-out{color:#C8CDD8}
 .ap-popover-scope-btn.is-active{background:rgba(255,255,255,0.12);color:#F4F4F5;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.22)}
 .ap-popover.is-light .ap-popover-scope-btn.is-active{background:#FFFFFF;color:#171717;box-shadow:0 1px 2px rgba(0,0,0,0.08)}
 .ap-popover[data-for-select="botV4LinePicker"]{max-width:min(280px,calc(100vw - 24px))}
+.ap-popover.is-detailed:is([data-for-select="botApprovalMode"],[data-for-select="botStartPolicyPicker"],[data-for-select="agentExecMode"],[data-for-select="sessionFollowupMode"],[data-for-select="sessionActiveMode"],[data-for-select="officeOmniMode"],[data-for-select="briefingReplyMode"]){max-width:min(460px,calc(100vw - 24px))}
 @media(prefers-reduced-motion:reduce){.ap-popover{animation:none!important}}
 
 /* Custom Floating Date Picker (richDatePicker + #apPopover.is-date-picker) */
