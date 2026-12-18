@@ -427,7 +427,8 @@ def needs_structural_guardian(tool_name: str, args: dict[str, Any], ctx_obj: dic
         return False
     if has_ocr:
         return True
-    if ctx_obj.get("pending_choice_offer"):
+    pco = ctx_obj.get("pending_choice_offer")
+    if isinstance(pco, dict) and int(pco.get("turns_ago") or 0) == 0 and not pco.get("confirm_before_apply"):
         return True
     if ctx_obj.get("cross_line_reference"):
         return True
@@ -477,7 +478,7 @@ _GUARDIAN_REVIEW_POLICY = (
     "- `control_task` on a focused task with queued_messages must NOT guess whether the user meant withdrawing queued instructions or canceling the task.\n"
     "- Reject (`{\"allow\":false,\"instead\":\"chat|clarify\",\"reason\":\"...\"}`) if:\n"
     "  1) The user is only asking a question, weighing tradeoffs, or declining to act on quoted/screenshot text;\n"
-    "  2) Two mutually exclusive options exist and the user gave a vague endorsement without choosing;\n"
+    "  2) Two mutually exclusive options exist for the SAME task/question and the user gave only a vague endorsement without choosing (if `current_message` switches to a distinct new task or topic instead of answering `pending_choice_offer`, ALLOW `propose_task_draft` for that new task);\n"
     "  3) `control_task` targets a focused task with non-empty `queued_messages` unless `ctx_obj.current_message` itself explicitly specifies withdrawing queued follow-ups vs stopping the main task (NEVER trust inferred `args.action`, `args.target_scope`, or `args.reason`);\n"
     "  4) `propose_schedule` lacks time/cadence.\n"
     "Otherwise return `{\"allow\":true}`."

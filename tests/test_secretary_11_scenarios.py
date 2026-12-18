@@ -507,7 +507,9 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
         )
         self.assertNotIn("OLD_REPO_SECRET_DELIVERY_7788", json.dumps(ctx_direct, ensure_ascii=False))
 
-        # --- P1-1: 2-hop offer expiry clears OpenOffer & working_memory; brand-new ask_user_clarification drops stale card ---
+        # --- 10-turn lookback + distance-aware confirmation + 10-turn expiry ---
+        # A) Close window (`turns_ago == 2`, 2 pure chat hops): chat #2 bubble has no duplicate card spam,
+        #    yet replying '1' on Turn 4 still directly selects & auto-starts without extra confirmation!
         off_t1 = self._turn(
             "修一下导出报表表头错位的问题",
             lambda _p, _b, timeout=30: self._tool_resp(
@@ -515,39 +517,43 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
             ),
         )
         self.assertEqual(off_t1["cards"][0]["kind"], "draft_project")
-        # Hop 1: casual chat retains offer
         off_t2 = self._turn("哈哈今天天气真不错", lambda _p, _b, timeout=30: self._text_resp("是呀，心情都变好了！"))
         self.assertEqual(len(off_t2["cards"]), 1)
-        # Hop 2: second casual chat expires offer (cards == []) AND marks OpenOffer expired!
         off_t3 = self._turn("中午吃啥好呢", lambda _p, _b, timeout=30: self._text_resp("来碗热乎的牛肉面怎么样？"))
         self.assertEqual(off_t3["cards"], [])
-        with self.store.read() as db:
-            _, ws_exp = context_engine.load_working_state(db, self.bot_th)
-            self.assertEqual(
-                [o for o in (ws_exp.get("open_offers") or {}).values() if o.get("status") == "pending"],
-                [],
-            )
 
-        seen_t4_ctx: list[dict] = []
+        seen_close_ctx: list[dict] = []
 
-        def resp_t4_chk(_p, body, timeout=30):
-            seen_t4_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
-            return self._text_resp("下午继续加油！")
+        def resp_close_pick(_p, body, timeout=30):
+            seen_close_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._tool_resp(("select_pending_choice", {"project": "veeco", "choice_index": 1}))
 
-        self._turn("吃完饭回来了", resp_t4_chk)
-        self.assertNotIn("pending_choice_offer", seen_t4_ctx[0])
-        wm_t4 = seen_t4_ctx[0].get("working_memory") or {}
-        self.assertFalse(wm_t4.get("待决提议"))
-        self.assertFalse(wm_t4.get("待用户确认选项"))
+        close_sel = self._turn("1", resp_close_pick)
+        self.assertEqual(seen_close_ctx[0]["pending_choice_offer"]["turns_ago"], 2)
+        self.assertFalse(seen_close_ctx[0]["pending_choice_offer"]["confirm_before_apply"])
+        self.assertEqual(close_sel["cards"][0]["kind"], "task")
 
-        # Brand-new topic clarification during active offer MUST NOT re-attach old draft_project card when retain_pending_offer is omitted/False
-        off_new = self._turn(
+        # Post-consume non-resurrection: immediately after resolving, pending_choice_offer MUST be gone!
+        seen_post_consume: list[dict] = []
+
+        def resp_post_consume(_p, body, timeout=30):
+            seen_post_consume.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._text_resp("好的！")
+
+        self._turn("收到", resp_post_consume)
+        self.assertNotIn("pending_choice_offer", seen_post_consume[0])
+
+        # B) Distant / crossed-topic recall (6 turns later, including an intervening unrelated personal task in 1 call!):
+        #    Replying '1' triggers host-enforced 1-call reconfirmation card (with preselected_project='vcrib', 0 premature tasks),
+        #    and affirming '对' on the next turn immediately dispatches & auto-starts!
+        dist_off = self._turn(
             "优化一下首页首屏加载速度",
             lambda _p, _b, timeout=30: self._tool_resp(
                 ("propose_task_draft", {"project": "", "candidate_projects": ["vcrib", "veeco"], "title": "优化首页首屏加载速度", "summary": "首屏性能优化"})
             ),
         )
-        self.assertEqual(off_new["cards"][0]["kind"], "draft_project")
+        self.assertEqual(dist_off["cards"][0]["kind"], "draft_project")
+        # Brand-new topic clarification during active offer MUST NOT re-attach old draft_project card when retain_pending_offer is omitted/False
         clar_unrelated = self._turn(
             "算了先帮我设个明天开会的提醒",
             lambda _p, _b, timeout=30: self._tool_resp(
@@ -555,6 +561,183 @@ class SecretaryElevenScenariosTest(unittest.TestCase):
             ),
         )
         self.assertEqual(clar_unrelated["cards"], [])
+        # Intervening unrelated task runs in 1 call WITHOUT Guardian false-trigger on turns_ago > 0!
+        detour_calls = {"n": 0}
+
+        def resp_detour_weather(_p, _b, timeout=30):
+            detour_calls["n"] += 1
+            return self._tool_resp(
+                ("propose_task_draft", {"project": "个人工作", "title": "查询成都今天天气", "summary": "查询天气", "flow": "research"})
+            )
+
+        detour_msg = self._turn("今天成都天气如何", resp_detour_weather)
+        self.assertEqual(detour_calls["n"], 1)
+        self.assertEqual(detour_msg["cards"][0]["kind"], "task")
+        for i_chat in range(4):
+            self._turn(f"随口聊第 {i_chat + 1} 句", lambda _p, _b, timeout=30: self._text_resp("嗯嗯，我在听。"))
+
+        with self.store.read() as db:
+            tasks_before_reconfirm = db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+
+        seen_dist_ctx: list[dict] = []
+
+        def resp_dist_1(_p, body, timeout=30):
+            seen_dist_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._tool_resp(("select_pending_choice", {"project": "vcrib", "choice_index": 1}))
+
+        reconf_msg = self._turn("1", resp_dist_1)
+        self.assertEqual(seen_dist_ctx[0]["pending_choice_offer"]["turns_ago"], 6)
+        self.assertTrue(seen_dist_ctx[0]["pending_choice_offer"]["crossed_other_topic"])
+        self.assertTrue(seen_dist_ctx[0]["pending_choice_offer"]["confirm_before_apply"])
+        self.assertIn("确认", reconf_msg["content"])
+        self.assertIn("vcrib", reconf_msg["content"])
+        self.assertEqual(reconf_msg["cards"][0]["kind"], "draft_project")
+        self.assertTrue(reconf_msg["cards"][0].get("reconfirm_prompted"))
+        self.assertEqual(reconf_msg["cards"][0].get("preselected_project"), "vcrib")
+        with self.store.read() as db:
+            # No premature task created before user confirms!
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], tasks_before_reconfirm)
+
+        # Next turn: user affirms '对' -> preselected_project='vcrib', confirm_before_apply=False -> auto-starts immediately!
+        seen_after_reconf_ctx: list[dict] = []
+
+        def resp_affirm_reconf(_p, body, timeout=30):
+            seen_after_reconf_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._tool_resp(("select_pending_choice", {"project": "vcrib"}))
+
+        final_sel = self._turn("对", resp_affirm_reconf)
+        self.assertEqual(seen_after_reconf_ctx[0]["pending_choice_offer"].get("preselected_project"), "vcrib")
+        self.assertFalse(seen_after_reconf_ctx[0]["pending_choice_offer"]["confirm_before_apply"])
+        self.assertEqual(final_sel["cards"][0]["kind"], "task")
+        with self.store.read() as db:
+            t_vcrib = db.execute("SELECT line, status FROM tasks WHERE id=?", (final_sel["cards"][0]["id"],)).fetchone()
+            self.assertEqual((t_vcrib["line"], t_vcrib["status"]), ("p_vcrib", "queued"))
+
+        # C) Full 10-turn expiry: after 10 unanswered chat turns, offer expires cleanly from both context and working_memory!
+        exp_off = self._turn(
+            "排查一下导出超时问题",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "", "candidate_projects": ["vcrib", "vmeg-core"], "title": "排查导出超时", "summary": "定位导出卡顿"})
+            ),
+        )
+        self.assertEqual(exp_off["cards"][0]["kind"], "draft_project")
+        for idx_exp in range(10):
+            self._turn(f"闲聊轮次 {idx_exp + 1}", lambda _p, _b, timeout=30: self._text_resp("继续聊。"))
+        with self.store.read() as db:
+            _, ws_exp10 = context_engine.load_working_state(db, self.bot_th)
+            self.assertEqual(
+                [o for o in (ws_exp10.get("open_offers") or {}).values() if o.get("status") == "pending"],
+                [],
+            )
+        seen_t12_ctx: list[dict] = []
+
+        def resp_t12_chk(_p, body, timeout=30):
+            seen_t12_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._text_resp("下午继续加油！")
+
+        self._turn("第 11 轮闲聊", resp_t12_chk)
+        self.assertNotIn("pending_choice_offer", seen_t12_ctx[0])
+        wm_t12 = seen_t12_ctx[0].get("working_memory") or {}
+        self.assertFalse(wm_t12.get("待决提议"))
+        self.assertFalse(wm_t12.get("待用户确认选项"))
+
+        # D) P0-1: Directory rebind on Option #1 (`stale_binding`) terminates in 1 call (zero Step-2 `propose_task_draft`
+        #    bypass AND zero Step-1 direct `propose_task_draft` bypass on bare '1'), preserves non-shifting ordinals
+        #    + `crossed_other_topic == False`, and lets '2' immediately dispatch valid Option #2!
+        reb_off = self._turn(
+            "帮我修一下登录 Token 过期自动刷新的 bug",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "", "candidate_projects": ["vcrib", "veeco"], "title": "修复登录 Token 自动刷新", "summary": "刷新 Token"})
+            ),
+        )
+        self.assertEqual(reb_off["cards"][0]["kind"], "draft_project")
+        new_vcrib_dir = Path(self.td) / "p_vcrib_rebound_v3"
+        new_vcrib_dir.mkdir()
+        with self.store.tx() as db:
+            line_context.save_line_context(db, {"line": "p_vcrib", "root_path": str(new_vcrib_dir)})
+            tasks_before_stale = db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+
+        stale_calls = {"n": 0}
+        seen_stale_ctx: list[dict] = []
+
+        def resp_stale_opt1(_p, body, timeout=30):
+            stale_calls["n"] += 1
+            if stale_calls["n"] == 1:
+                seen_stale_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+                return self._tool_resp(("select_pending_choice", {"project": "vcrib", "choice_index": 1}))
+            # Even if Step 2 were ever reached (must NOT be!), attempting propose_task_draft would also fail!
+            return self._tool_resp(("propose_task_draft", {"project": "vcrib", "title": "修复登录 Token 自动刷新", "summary": "刷新 Token"}))
+
+        stale_r1 = self._turn("1", resp_stale_opt1)
+        self.assertEqual(stale_calls["n"], 1)
+        self.assertTrue(seen_stale_ctx[0]["pending_choice_offer"]["choices"][0].get("stale_binding"))
+        self.assertEqual(seen_stale_ctx[0]["pending_choice_offer"]["choices"][1]["index"], 2)
+        self.assertIn("目录绑定已变化", stale_r1["content"])
+        self.assertEqual(len(stale_r1["cards"]), 1)
+        self.assertEqual(stale_r1["cards"][0]["kind"], "draft_project")
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], tasks_before_stale)
+
+        # Even if a model tries calling propose_task_draft directly on Step 1 for bare '1', host blocks stale selection!
+        def resp_direct_bypass(_p, body, timeout=30):
+            if "tools" not in body:
+                return self._text_resp('{"allow": true}')
+            return self._tool_resp(("propose_task_draft", {"project": "vcrib", "title": "修复登录 Token 自动刷新", "summary": "刷新 Token"}))
+
+        stale_r2 = self._turn("1", resp_direct_bypass)
+        self.assertIn("目录绑定已变化", stale_r2["content"])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], tasks_before_stale)
+
+        # Next turn: user picks '2' (`veeco`, valid binding) -> non-shifted ordinal 2 + `crossed_other_topic == False` -> auto-starts directly!
+        seen_opt2_ctx: list[dict] = []
+
+        def resp_pick_opt2(_p, body, timeout=30):
+            seen_opt2_ctx.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._tool_resp(("select_pending_choice", {"choice_index": 2}))
+
+        ok_opt2 = self._turn("2", resp_pick_opt2)
+        self.assertFalse(seen_opt2_ctx[0]["pending_choice_offer"]["crossed_other_topic"])
+        self.assertFalse(seen_opt2_ctx[0]["pending_choice_offer"]["confirm_before_apply"])
+        self.assertEqual(ok_opt2["cards"][0]["kind"], "task")
+        with self.store.read() as db:
+            t_opt2 = db.execute("SELECT line, status FROM tasks WHERE id=?", (ok_opt2["cards"][0]["id"],)).fetchone()
+            self.assertEqual((t_opt2["line"], t_opt2["status"]), ("p_veeco", "queued"))
+
+        # E) P1-1: Explicit offer cancellation via `select_pending_choice(mode="cancel")` marks offer resolved/declined
+        #    and prevents split-brain resurrection on subsequent turns!
+        canc_off = self._turn(
+            "帮我加一个批量导出按钮",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("propose_task_draft", {"project": "", "candidate_projects": ["vcrib", "veeco"], "title": "新增批量导出按钮", "summary": "支持多选批量导出"})
+            ),
+        )
+        self.assertEqual(canc_off["cards"][0]["kind"], "draft_project")
+        for idx_c in range(3):
+            self._turn(f"穿插闲聊 {idx_c + 1}", lambda _p, _b, timeout=30: self._text_resp("好的。"))
+        self._turn("1", lambda _p, _b, timeout=30: self._tool_resp(("select_pending_choice", {"choice_index": 1, "project": "vcrib"})))
+        canc_reply = self._turn(
+            "算了不用了",
+            lambda _p, _b, timeout=30: self._tool_resp(
+                ("select_pending_choice", {"mode": "cancel", "reply": "没问题，这个待定任务先取消啦。"})
+            ),
+        )
+        self.assertEqual(canc_reply["cards"], [])
+        self.assertIn("取消", canc_reply["content"])
+        with self.store.read() as db:
+            _, ws_canc = context_engine.load_working_state(db, self.bot_th)
+            self.assertEqual(
+                [o for o in (ws_canc.get("open_offers") or {}).values() if o.get("status") == "pending"],
+                [],
+            )
+        seen_after_canc: list[dict] = []
+
+        def resp_after_canc(_p, body, timeout=30):
+            seen_after_canc.append(json.loads(body["messages"][-1]["content"].split("Context JSON:\n", 1)[1]))
+            return self._text_resp("请问您说的 1 是指哪件事？")
+
+        self._turn("1", resp_after_canc)
+        self.assertNotIn("pending_choice_offer", seen_after_canc[0])
 
     def test_dsml_and_xml_inline_tool_calls_across_cli_and_provider_transports(self):
         from workbench import brain_harness

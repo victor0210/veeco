@@ -204,7 +204,7 @@ class TurnScope:
                           (self.thread,)).fetchone()
         return bool(user and user[0] == self.question)
 
-    def filter_history(self, db, history):
+    def filter_history(self, db, history, *, max_pairs: int = 10):
         """Forward coherent recent pairs while preserving line isolation and privacy.
 
         - Locked project Bots strictly exclude turns from other projects and `private` turns.
@@ -349,7 +349,7 @@ class TurnScope:
 
         kept = []
         idx = len(history)
-        while idx >= 2 and len(kept) < 8:
+        while idx >= 2 and len(kept) < max_pairs:
             user, answer = history[idx - 2:idx]
             if user.get("role") != "user" or answer.get("role") != "assistant":
                 idx -= 1

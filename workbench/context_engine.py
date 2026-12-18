@@ -1049,6 +1049,9 @@ def reduce_turn_state(
     draft_constraints: Sequence[str] = (),
     draft_only: bool = False,
     is_private: bool = False,
+    consumed_offer_origin: str = "",
+    offer_cancelled: bool = False,
+    is_tool_loop: bool = False,
     now_ts: int | None = None,
 ) -> None:
     """Deterministically advance L2 `secretary_working_state` and L3 `secretary_topic_summaries` (`0ms`, 0 LLM calls)."""
@@ -1255,7 +1258,13 @@ def reduce_turn_state(
                 if card_id:
                     tp["linked_task_id"] = card_id
                 for off in offers.values():
-                    if isinstance(off, dict) and off.get("topic_id") in ("", target_tid) and off.get("status") == "pending":
+                    if not isinstance(off, dict) or off.get("status") != "pending":
+                        continue
+                    if is_tool_loop and off.get("kind") in ("draft_project", "inspect_project"):
+                        if consumed_offer_origin and (not off.get("origin_msg") or str(off.get("origin_msg")) == consumed_offer_origin):
+                            off["status"] = "declined" if offer_cancelled else "accepted"
+                        continue
+                    if off.get("topic_id") in ("", target_tid):
                         off["status"] = "accepted"
                 _upsert_deterministic_topic_summary(db, thread_id, tp, next_rev, stamp)
 
@@ -1276,7 +1285,15 @@ def reduce_turn_state(
                 and off.get("kind") in ("draft_project", "inspect_project")
                 and off.get("status") == "pending"
             ):
-                if (
+                if is_tool_loop:
+                    if consumed_offer_origin and (not off.get("origin_msg") or str(off.get("origin_msg")) == consumed_offer_origin):
+                        off["status"] = "declined" if offer_cancelled else "accepted"
+                    else:
+                        nxt_u = int(off.get("unanswered_turns") or 0) + 1
+                        off["unanswered_turns"] = nxt_u
+                        if nxt_u >= 10:
+                            off["status"] = "expired"
+                elif (
                     intent == "select"
                     or (eff_line and intent in ("execute", "goal", "inspect") and str(off.get("line_id") or "") in ("", eff_line))
                 ):
@@ -1284,11 +1301,29 @@ def reduce_turn_state(
                 else:
                     off["status"] = "expired"
     if choice_card:
+        choice_origin = str(choice_card.get("origin") or choice_card.get("source_message") or user_msg_id)
         is_carried_offer = "origin" in choice_card and any(
-            isinstance(o, dict) and o.get("kind") == choice_card.get("kind") and o.get("status") == "pending"
+            isinstance(o, dict)
+            and o.get("kind") == choice_card.get("kind")
+            and o.get("status") == "pending"
+            and (not o.get("origin_msg") or str(o.get("origin_msg")) == choice_origin)
             for o in offers.values()
         )
-        if not is_carried_offer:
+        if is_carried_offer:
+            for o in offers.values():
+                if (
+                    isinstance(o, dict)
+                    and o.get("kind") == choice_card.get("kind")
+                    and o.get("status") == "pending"
+                    and (not o.get("origin_msg") or str(o.get("origin_msg")) == choice_origin)
+                ):
+                    if choice_card.get("reconfirm_prompted"):
+                        o["unanswered_turns"] = min(int(o.get("unanswered_turns") or 0), 9)
+                    else:
+                        o["unanswered_turns"] = int(o.get("unanswered_turns") or 0) + 1
+                        if o["unanswered_turns"] >= 10:
+                            o["status"] = "expired"
+        else:
             for off in offers.values():
                 if isinstance(off, dict) and off.get("kind") in ("draft_project", "inspect_project") and off.get("status") == "pending":
                     off["status"] = "superseded"
@@ -1303,6 +1338,8 @@ def reduce_turn_state(
                     "offer_id": oid,
                     "topic_id": target_tid,
                     "kind": str(choice_card["kind"]),
+                    "origin_msg": choice_origin,
+                    "unanswered_turns": 0,
                     "line_id": eff_line,
                     "line_binding": eff_binding,
                     "scope_owner": cur_scope_owner,
@@ -1429,9 +1466,12 @@ def settle_foreign_draft_working_state(
     cards: Sequence[dict[str, Any]],
     resolved_line: str,
     bound_attachment_ids: Sequence[str],
+    consumed_offer_origin: str = "",
+    offer_cancelled: bool = False,
+    is_tool_loop: bool = False,
     now_ts: int | None = None,
 ) -> None:
-    """Mark consumed shelf attachments and accepted offers without writing foreign text into TopicFrame."""
+    """Mark consumed shelf attachments and accepted/declined offers without writing foreign text into TopicFrame."""
     if not thread_id:
         return
     card_id = ""
@@ -1439,7 +1479,7 @@ def settle_foreign_draft_working_state(
         if isinstance(c, dict) and not c.get("passive") and c.get("kind") in ("task", "candidate") and c.get("id"):
             card_id = str(c["id"])
             break
-    if not card_id:
+    if not card_id and not consumed_offer_origin:
         return
     rev, state = load_working_state(db, thread_id)
     if not rev:
@@ -1449,25 +1489,30 @@ def settle_foreign_draft_working_state(
     eff_line = str(resolved_line or (getattr(scope, "locked", "") if scope else "") or "").strip()
     eff_binding = scope.binding(eff_line) if (scope and eff_line and eff_line in scope.projects) else ""
     changed = False
-    for aid in (bound_attachment_ids or ()):
-        clean_aid = str(aid or "")
-        if clean_aid and clean_aid in shelf and isinstance(shelf[clean_aid], dict):
-            if shelf[clean_aid].get("consumed_by") != card_id:
-                shelf[clean_aid]["consumed_by"] = card_id
-                changed = True
-            if eff_line and eff_line != "personal" and not shelf[clean_aid].get("inferred_line"):
-                shelf[clean_aid]["inferred_line"] = eff_line
-                shelf[clean_aid]["line_binding"] = eff_binding
-                changed = True
+    if card_id:
+        for aid in (bound_attachment_ids or ()):
+            clean_aid = str(aid or "")
+            if clean_aid and clean_aid in shelf and isinstance(shelf[clean_aid], dict):
+                if shelf[clean_aid].get("consumed_by") != card_id:
+                    shelf[clean_aid]["consumed_by"] = card_id
+                    changed = True
+                if eff_line and eff_line != "personal" and not shelf[clean_aid].get("inferred_line"):
+                    shelf[clean_aid]["inferred_line"] = eff_line
+                    shelf[clean_aid]["line_binding"] = eff_binding
+                    changed = True
     for off in offers.values():
         if (
             isinstance(off, dict)
             and off.get("kind") in ("draft_project", "inspect_project")
             and off.get("status") == "pending"
-            and str(off.get("line_id") or "") in ("", eff_line)
         ):
-            off["status"] = "accepted"
-            changed = True
+            if is_tool_loop:
+                if consumed_offer_origin and (not off.get("origin_msg") or str(off.get("origin_msg")) == consumed_offer_origin):
+                    off["status"] = "declined" if offer_cancelled else "accepted"
+                    changed = True
+            elif str(off.get("line_id") or "") in ("", eff_line):
+                off["status"] = "accepted"
+                changed = True
     if not changed:
         return
     stamp = int(now_ts or now())

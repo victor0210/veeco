@@ -1522,7 +1522,7 @@ def chat_turn(
         if not chosen_model:
             raise Problem("请指定有效的模型名称")
         from . import task_receipts
-        recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 16", (thread_id,))
+        recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 32", (thread_id,))
         task_receipts.project(db, recent)
         history = [_decode_message(r) for r in reversed(recent)]
         user_msg_id = uid()
@@ -2122,10 +2122,18 @@ def chat_turn(
                         intent_trace.setdefault("trace_detail", {})["conflict_reason"] = outcome
                     outcome = "private"
             scope.record(db, asst_id, intent_trace, record_line, outcome)
+            consumed_orig = str(intent_trace.get("consumed_offer_origin") or "").strip()
+            offer_cancelled = bool(intent_trace.get("offer_cancelled"))
+            is_tool_loop_turn = str(intent_trace.get("harness_engine") or "") == "hybrid_v2"
+            if consumed_orig and live_verified and intent_trace.get("result") != "draft_failed":
+                db.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                    ("offer_resolved:" + consumed_orig, asst_id),
+                )
             from . import context_engine
             if intent_trace.get("private") or foreign or outcome == "private":
                 context_engine.mark_user_turn_private(db, user_msg_id)
-                if live_verified and cards and not intent_trace.get("private"):
+                if live_verified and (cards or consumed_orig) and not intent_trace.get("private"):
                     draft_meta = intent_trace.get("draft_meta") or {}
                     context_engine.settle_foreign_draft_working_state(
                         db,
@@ -2134,6 +2142,9 @@ def chat_turn(
                         cards=cards,
                         resolved_line=str(decision_line or intent_trace.get("topic_line") or ""),
                         bound_attachment_ids=draft_meta.get("bound_atts") or (),
+                        consumed_offer_origin=consumed_orig,
+                        offer_cancelled=offer_cancelled,
+                        is_tool_loop=is_tool_loop_turn,
                         now_ts=done_stamp,
                     )
             elif live_verified and outcome in ("ok", "offer"):
@@ -2160,6 +2171,9 @@ def chat_turn(
                             draft_constraints=(),
                             draft_only=bool(bm.get("draft_only")),
                             is_private=bool(intent_trace.get("private")),
+                            consumed_offer_origin=consumed_orig if idx_m == 0 else "",
+                            offer_cancelled=offer_cancelled if idx_m == 0 else False,
+                            is_tool_loop=is_tool_loop_turn,
                             now_ts=done_stamp,
                         )
                 else:
@@ -2184,6 +2198,9 @@ def chat_turn(
                         draft_constraints=draft_meta.get("constraints") or (),
                         draft_only=bool(draft_meta.get("draft_only")),
                         is_private=bool(intent_trace.get("private")),
+                        consumed_offer_origin=consumed_orig,
+                        offer_cancelled=offer_cancelled,
+                        is_tool_loop=is_tool_loop_turn,
                         now_ts=done_stamp,
                     )
             selected = task_target or node_target

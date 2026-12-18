@@ -84,21 +84,26 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
     ),
     brain_harness.ToolSpec(
         name="select_pending_choice",
-        description="Resolve an active pending_choice_offer card using the user's selection.",
+        description="Resolve or cancel an active pending_choice_offer card using the user's project selection or explicit cancellation.",
         parameters={
             "type": "object",
             "properties": {
-                "project": {"type": "string"},
+                "project": {"type": "string", "description": "Selected project name or id (omit when mode is 'cancel')."},
                 "choice_index": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "1-based index matching pending_choice_offer.choices[].index",
+                    "description": "1-based index matching pending_choice_offer.choices[].index (omit when mode is 'cancel').",
                 },
-                "mode": {"type": "string", "enum": ["confirm", "switch"]},
+                "mode": {
+                    "type": "string",
+                    "enum": ["confirm", "switch", "cancel"],
+                    "description": "Use 'confirm' or 'switch' when selecting a project; use 'cancel' when the user explicitly declines or cancels the pending offer.",
+                },
                 "draft_only": {"type": "boolean", "description": "Set true only if user explicitly asks to keep as draft without starting."},
                 "auto_start": {"type": "boolean", "description": "Defaults to true for concrete tasks; set false only if user asks to pause/review first."},
+                "reply": {"type": "string", "description": "Concise natural acknowledgement in the user's language when mode is 'cancel'."},
             },
-            "required": ["project"],
+            "required": [],
         },
         mutating=False,
         terminal=True,
@@ -282,7 +287,11 @@ Operating rules:
 4. Project, screen & choice grounding:
    - If `locked_project` is set, stay within that project (`scope_conflict` -> `ask_user_clarification`).
    - In global chat (`locked_project` is null), match the request's domain against `available_projects` (`name` and `brief`), `screen_title`, `working_memory`, and `recent_history`: route everyday general/non-repo tasks directly to `personal` (`个人工作`) when `personal` is in `available_projects`; route tasks clearly targeting one project's domain/brief directly to that project (`working_memory` and `recent_history` are ONLY for anaphoric follow-ups — when `current_message` switches to an unrelated topic matching another project's `brief`, route directly to that matching project and never treat the previous turn's active project as a competing candidate); NEVER use `personal` as a fallback for ambiguous repo/code/product tasks when 2+ non-personal projects genuinely compete on the current message's domain — omit `project` and pass `candidate_projects` with the 2-3 competing project names.
-   - If `pending_choice_offer` is present: if user casual-chats without answering the choice ('你好'), reply naturally in prose (host retains the offer automatically); if user switches to a brand-new task or code lookup instead of answering the offer, call `propose_task_draft` / `inspect_project_source` for the new request directly (superseding the old offer — or `ask_user_clarification(..., retain_pending_offer=false)` if the new request itself is ambiguous); if user accepts a single-project `inspect_project` offer ('嗯，查吧') or clearly selects one matching project/ordinal, call `select_pending_choice`; if multiple options compete on the offer and user gives only a generic affirmation or conflicting ordinal + name, call `ask_user_clarification(..., retain_pending_offer=true)` instead of guessing!
+   - If `pending_choice_offer` is present:
+     * If the user explicitly cancels or declines the `pending_choice_offer` itself (e.g. declining a reconfirmation prompt or saying not to proceed with that pending choice anymore, in any language), call `select_pending_choice(mode="cancel", reply=...)` so the pending offer is cleanly dismissed instead of staying open.
+     * Always resolve any ordinal or bare project reply addressing `pending_choice_offer` via `select_pending_choice` (even if that choice is marked `stale_binding: true` or `available: false`, so the host can safely prompt re-confirmation; never bypass `select_pending_choice` by calling `propose_task_draft` or `inspect_project_source` for a bare selection).
+     * When `confirm_before_apply` is `false` (recent unresolved choice): if user casual-chats without answering the choice, reply naturally in prose; if user switches to a brand-new task or code lookup, call `propose_task_draft` / `inspect_project_source` for the new request directly (or `ask_user_clarification(..., retain_pending_offer=false)` if the new request itself is ambiguous); if user accepts a single-project `inspect_project` offer, affirms `preselected_project` in any language, or clearly selects one matching project/ordinal, call `select_pending_choice`; if multiple options compete without `preselected_project` and user gives only a generic affirmation or conflicting ordinal + name, call `ask_user_clarification(..., retain_pending_offer=true)` instead of guessing.
+     * When `confirm_before_apply` is `true` (a recalled unresolved choice from earlier turns or before another topic): if `current_message` is ordinary chat or a new/unrelated request, ignore `pending_choice_offer` completely and never nag about it; if `current_message` is a bare option reply/ordinal (such as `'1'`) or project selection that makes no sense on its own in the immediate turn, first check whether the immediately preceding assistant prose in `recent_history` presented options — if not, trace back to `pending_choice_offer` and call `select_pending_choice` (the host will automatically ask the user a brief confirmation before applying the distant choice), or `ask_user_clarification(..., retain_pending_offer=true)` if the selection itself is ambiguous.
 5. Focused-task steering & context-task continuity:
    - When `focused_task` is active: pure side questions or casual remarks answer directly in prose without tools; concrete follow-up edits, refinements, or additions extending the focused task's work MUST call `append_to_focused_task` (default to steering the active focused task rather than calling `propose_task_draft`, unless the user explicitly asks to open a separate new task or targets an incompatible unrelated objective). When user picks an option from the previous turn ('按第二个来'), set `use_previous_plan=true`.
    - `control_task`: if `focused_task` has non-empty `queued_messages` and withdrawal/cancel target is ambiguous, call `ask_user_clarification`.
@@ -394,6 +403,210 @@ def is_candidate_editable(db, scope: Any, cid: str, locked_line: str = "") -> bo
         str(r["id"]) == clean_cid
         for r in eligible_editable_drafts(db, scope, locked_line, target_cid=clean_cid)
     )
+
+
+def recall_pending_choice_offer(
+    store,
+    history: list[dict] | None,
+    *,
+    scope: Any,
+    line: str = "",
+    projects: list[dict] | None = None,
+    max_turns: int = 10,
+) -> dict[str, Any] | None:
+    """Recall the most recent unresolved project-choice offer within up to `max_turns` scoped turns."""
+    from . import context_engine
+
+    hist = list(history or ())
+    if len(hist) < 2:
+        return None
+    pairs: list[tuple[dict, dict]] = []
+    idx = len(hist)
+    while idx >= 2 and len(pairs) < max_turns:
+        u_m, a_m = hist[idx - 2], hist[idx - 1]
+        if isinstance(u_m, dict) and isinstance(a_m, dict) and u_m.get("role") == "user" and a_m.get("role") == "assistant":
+            pairs.append((u_m, a_m))
+            idx -= 2
+        else:
+            idx -= 1
+    if not pairs:
+        return None
+    pairs.reverse()  # oldest .. newest
+
+    now_ts = now()
+    avail_ids = {str(p["id"]) for p in (projects or ()) if isinstance(p, dict) and p.get("id")}
+
+    for p_idx in range(len(pairs) - 1, -1, -1):
+        u_m, a_m = pairs[p_idx]
+        uid_m = str(u_m.get("id") or "")
+        card = next(
+            (
+                c
+                for c in (a_m.get("cards") or ())
+                if isinstance(c, dict)
+                and c.get("kind") in ("draft_project", "inspect_project")
+                and (not uid_m or c.get("source_message") == uid_m)
+                and c.get("choices")
+            ),
+            None,
+        )
+        if not card:
+            continue
+
+        orig_src_id = str(card.get("origin") or card.get("source_message") or "").strip()
+        if not orig_src_id:
+            return None
+
+        root_idx: int | None = None
+        for r_i, (ru, ra) in enumerate(pairs):
+            rc = next(
+                (
+                    x
+                    for x in (ra.get("cards") or ())
+                    if isinstance(x, dict)
+                    and x.get("kind") == card.get("kind")
+                    and "origin" not in x
+                    and str(x.get("source_message") or "") == orig_src_id
+                ),
+                None,
+            )
+            if rc is not None:
+                root_idx = r_i
+                break
+
+        last_a_created = int(pairs[-1][1].get("created") or 0)
+        is_fresh_reconfirm_tip = bool(
+            p_idx == len(pairs) - 1
+            and card.get("reconfirm_prompted")
+            and (last_a_created <= 0 or 0 <= now_ts - last_a_created <= project_inspection.MAX_AGE)
+        )
+        if root_idx is None and not is_fresh_reconfirm_tip:
+            return None
+
+        with store.read() as db:
+            res_meta = db.execute(
+                "SELECT 1 FROM meta WHERE key=? LIMIT 1",
+                ("offer_resolved:" + orig_src_id,),
+            ).fetchone()
+            if res_meta:
+                return None
+            res_cand = db.execute(
+                "SELECT 1 FROM candidates WHERE external=? OR external LIKE ? LIMIT 1",
+                ("agent-" + orig_src_id, "agent-" + orig_src_id + ":%"),
+            ).fetchone()
+            if res_cand:
+                return None
+
+            if root_idx is not None:
+                root_reply = pairs[root_idx][1]
+                root_created = int(root_reply.get("created") or 0)
+                root_reply_id = str(root_reply.get("id") or "")
+            else:
+                root_created = int(card.get("origin_created") or 0)
+                root_reply_id = ""
+                if not root_created:
+                    am_r = db.execute("SELECT created FROM agent_messages WHERE id=?", (orig_src_id,)).fetchone()
+                    if am_r:
+                        root_created = int(am_r[0] or 0)
+
+            root_age = (now_ts - root_created) if root_created > 0 else 0
+            if root_created > 0 and not (0 <= root_age <= context_engine.VISIBLE_THREAD_WINDOW_SEC):
+                return None
+
+            b_map = card.get("bindings") if isinstance(card.get("bindings"), dict) else {}
+
+            def _choice_live(ch_item: dict) -> bool:
+                cid_ch = str(ch_item.get("id") or "")
+                if not cid_ch or (avail_ids and cid_ch not in avail_ids):
+                    return False
+                if scope and cid_ch in b_map and b_map.get(cid_ch) != scope.binding(cid_ch):
+                    return False
+                return True
+
+            raw_choices = [ch for ch in (card.get("choices") or ()) if isinstance(ch, dict)]
+            eff_card = {k: v for k, v in card.items() if not str(k).startswith("_")}
+            if line:
+                narrowed = [ch for ch in raw_choices if str(ch.get("id") or "") == line and _choice_live(ch)]
+                if not narrowed:
+                    return None
+                eff_card["choices"] = narrowed
+                if "presented" in eff_card:
+                    eff_card["presented"] = narrowed
+            else:
+                if not any(_choice_live(ch) for ch in raw_choices):
+                    return None
+
+            turns_ago = (len(pairs) - 1 - root_idx) if root_idx is not None else max_turns
+            crossed_other_topic = False
+            scan_from = (root_idx + 1) if root_idx is not None else 0
+            for _, sub_a in pairs[scan_from:]:
+                for sc_c in (sub_a.get("cards") or ()):
+                    if isinstance(sc_c, dict) and sc_c.get("kind") not in ("draft_project", "inspect_project"):
+                        crossed_other_topic = True
+                        break
+                if crossed_other_topic:
+                    break
+
+            th_id = str(getattr(scope, "thread", "") or "") if scope else ""
+            if not crossed_other_topic and th_id and root_reply_id:
+                sub_turns = db.execute(
+                    """SELECT st.intent, am.cards
+                       FROM secretary_turns st
+                       JOIN agent_messages am ON am.id=st.reply
+                       WHERE am.thread=?
+                         AND am.rowid > COALESCE((SELECT rowid FROM agent_messages WHERE id=?), 0)""",
+                    (th_id, root_reply_id),
+                ).fetchall()
+                for st_int, am_cards_raw in sub_turns:
+                    int_s = str(st_int or "")
+                    if int_s in ("execute", "goal", "followup", "interject", "inspect", "control", "select"):
+                        crossed_other_topic = True
+                        break
+                    if int_s == "clarify":
+                        try:
+                            am_cs = json.loads(am_cards_raw or "[]")
+                        except Exception:
+                            am_cs = []
+                        carries_same = any(
+                            isinstance(xc, dict)
+                            and xc.get("kind") in ("draft_project", "inspect_project")
+                            and str(xc.get("origin") or xc.get("source_message") or "") == orig_src_id
+                            for xc in (am_cs if isinstance(am_cs, list) else ())
+                        )
+                        if not carries_same:
+                            crossed_other_topic = True
+                            break
+
+        last_reconfirm = next(
+            (
+                lc
+                for lc in (pairs[-1][1].get("cards") or ())
+                if isinstance(lc, dict)
+                and lc.get("reconfirm_prompted")
+                and str(lc.get("origin") or lc.get("source_message") or "") == orig_src_id
+            ),
+            None,
+        )
+        reconfirmed_fresh = bool(
+            last_reconfirm is not None
+            and (last_a_created <= 0 or 0 <= now_ts - last_a_created <= project_inspection.MAX_AGE)
+        )
+        if reconfirmed_fresh:
+            confirm_before_apply = False
+        else:
+            confirm_before_apply = bool(
+                turns_ago >= 3 or crossed_other_topic or root_age > project_inspection.MAX_AGE
+            )
+            eff_card.pop("preselected_project", None)
+            eff_card.pop("reconfirm_prompted", None)
+
+        if root_created > 0:
+            eff_card["origin_created"] = root_created
+        eff_card["_turns_ago"] = turns_ago
+        eff_card["_crossed_other_topic"] = crossed_other_topic
+        eff_card["_confirm_before_apply"] = confirm_before_apply
+        return eff_card
+    return None
 
 
 def build_turn_context(
@@ -516,14 +729,35 @@ def build_turn_context(
             orig_q = str((orig_msg or {}).get("content") or "")[:300]
         except Exception:
             orig_q = str(offer.get("user_request") or "")[:300]
+        if not orig_q:
+            orig_q = str(offer.get("user_request") or "")[:300]
+        avail_set = {str(p.get("id") or "") for p in projects if isinstance(p, dict) and p.get("id")}
+        off_bmap = offer.get("bindings") if isinstance(offer.get("bindings"), dict) else {}
+        choice_views: list[dict[str, Any]] = []
+        for idx, c in enumerate(offer.get("choices") or []):
+            if not isinstance(c, dict):
+                continue
+            cid_v = str(c.get("id") or "")
+            is_avail_v = bool(cid_v and (not avail_set or cid_v in avail_set))
+            is_stale_v = bool(scope and cid_v and cid_v in off_bmap and off_bmap.get(cid_v) != scope.binding(cid_v))
+            choice_views.append(
+                {
+                    "index": idx + 1,
+                    "name": c.get("name") or c.get("id"),
+                    **({"available": False} if not is_avail_v else {}),
+                    **({"stale_binding": True} if is_stale_v else {}),
+                }
+            )
         ctx["pending_choice_offer"] = {
             "kind": offer.get("kind"),
-            "choices": [
-                {"index": idx + 1, "name": c.get("name") or c.get("id")}
-                for idx, c in enumerate(offer.get("choices") or [])
-            ],
+            "choices": choice_views,
             "draft": offer.get("draft"),
+            **({"lookup": offer.get("lookup")} if offer.get("lookup") else {}),
             **({"original_request": orig_q} if orig_q else {}),
+            "turns_ago": int(offer.get("_turns_ago") or 0),
+            "crossed_other_topic": bool(offer.get("_crossed_other_topic")),
+            "confirm_before_apply": bool(offer.get("_confirm_before_apply")),
+            **({"preselected_project": offer["preselected_project"]} if offer.get("preselected_project") else {}),
         }
     if focus and (focus.get("linked_task_id") or focus.get("id")):
         tid = focus.get("linked_task_id") or focus.get("id")
@@ -824,6 +1058,8 @@ class SecretarySessionRuntime:
         self.target_line: str = line
         self.clarify_question: str = ""
         self.retain_offer_on_clarify: bool = False
+        self.choice_validation_failed: bool = False
+        self.offer_cancelled: bool = False
         self.control_guidance: str = ""
         self.feedback_verdict: str = "none"
         self._feedback_written: bool = False
@@ -842,7 +1078,7 @@ class SecretarySessionRuntime:
     def finalize_drafts(self) -> None:
         from . import context_engine, harness
 
-        if not self.draft_records:
+        if not self.draft_records or self.choice_validation_failed or self.offer_cancelled:
             return
         has_secret = context_engine.contains_sensitive_secret(self.text)
         raw_has_risk = harness._requires_explicit_review({"title": "", "body": self.text, "criteria": ""}, feedback=False)
@@ -1129,9 +1365,46 @@ class SecretarySessionRuntime:
                 out["projects"] = [{"id": p["id"], "name": p["name"]} for p in self.projects]
         return {"ok": True, "workbench": out}
 
+    def _reject_pending_choice(self, msg: str, *, retain_offer: bool = True, terminal_exit: bool = False) -> dict[str, Any]:
+        self.rollback_step_drafts()
+        self.choice_validation_failed = True
+        self.target_line = self.locked_line
+        self.actual_intent = "clarify"
+        self.retain_offer_on_clarify = bool(retain_offer and self.offer)
+        self.clarify_question = msg
+        if terminal_exit:
+            return {
+                "ok": True,
+                "accepted": True,
+                "clarify_required": True,
+                "reply": msg,
+            }
+        return {"ok": False, "error": msg}
+
+    def _is_bare_stale_offer_selection(self, eff_lid: str) -> bool:
+        if not self.offer or not eff_lid or not self.scope:
+            return False
+        b_map = self.offer.get("bindings")
+        if not isinstance(b_map, dict) or eff_lid not in b_map:
+            return False
+        if b_map.get(eff_lid) == self.scope.binding(eff_lid):
+            return False
+        clean_t = str(self.text or "").strip().strip("。！!？?.,， ")
+        if not clean_t:
+            return True
+        circled = "①②③④⑤⑥⑦⑧⑨⑩"
+        if clean_t.isdigit() or (len(clean_t) == 1 and clean_t in circled):
+            return True
+        proj_name = str(self.id_to_name.get(eff_lid, "") or "")
+        if self._resolve_line(clean_t) == eff_lid and len(clean_t) <= max(len(eff_lid), len(proj_name)) + 2:
+            return True
+        return False
+
     def _tool_inspect_project_source(self, args: dict[str, Any]) -> dict[str, Any]:
         from . import harness
 
+        if self.choice_validation_failed or self.offer_cancelled:
+            return {"ok": False, "error": self.clarify_question or "本轮待选项目确认已结束，请等待用户回复。"}
         req_proj = str(args.get("project") or "").strip()
         terms = [str(t).strip() for t in (args.get("terms") or []) if str(t).strip()]
         req_lid = self._resolve_line(req_proj)
@@ -1141,7 +1414,17 @@ class SecretarySessionRuntime:
             elif len(self.projects) > 1:
                 self.actual_intent = "offer_read"
                 ordered_p, pres_p = self._order_offer_projects(args.get("candidate_projects"))
-                card = harness._choice_card("inspect_project", ordered_p, self.inspection, presented=pres_p)
+                lookup_spec: dict[str, Any] = {"terms": terms[:6]}
+                if str(args.get("path") or "").strip():
+                    lookup_spec["path"] = str(args.get("path") or "").strip()[:400]
+                card = harness._choice_card(
+                    "inspect_project",
+                    ordered_p,
+                    self.inspection,
+                    presented=pres_p,
+                    user_request=self.text,
+                    lookup=lookup_spec,
+                )
                 self.cards = [card]
                 return {"ok": True, "offer_read": [p["name"] for p in pres_p], "awaiting_user_choice": True}
         if self.locked_line and req_lid and req_lid != self.locked_line:
@@ -1151,6 +1434,11 @@ class SecretarySessionRuntime:
         if not eff_lid:
             self.actual_intent = "clarify"
             return {"ok": False, "error": "无法识别目标项目，请向用户确认具体项目。"}
+        if self._is_bare_stale_offer_selection(eff_lid):
+            p_lbl = self.id_to_name.get(eff_lid, eff_lid)
+            msg = f"「{p_lbl}」的项目目录绑定已变化，未使用上次的选择；请换选其他候选项目，或重新说明要在新目录查阅的内容。"
+            self._reject_pending_choice(msg, retain_offer=True)
+            return {"ok": False, "error": msg}
         with self._lock:
             self.target_line = eff_lid
             if not self.actual_intent:
@@ -1173,36 +1461,149 @@ class SecretarySessionRuntime:
         from . import harness
 
         if not self.offer:
-            return {"ok": False, "error": "当前没有待选项目确认卡。"}
+            return self._reject_pending_choice("当前没有待选项目确认卡。", retain_offer=False)
+        mode_arg = str(args.get("mode") or "").strip().lower()
+        if mode_arg == "cancel":
+            self.rollback_step_drafts()
+            self.offer_cancelled = True
+            self.retain_offer_on_clarify = False
+            self.cards = []
+            self.target_line = self.locked_line
+            self.actual_intent = "chat"
+            offer_src_c = str(self.offer.get("origin") or self.offer.get("source_message") or "")
+            if offer_src_c:
+                self.audit["consumed_offer_origin"] = offer_src_c
+            self.audit["offer_cancelled"] = True
+            cancel_reply = str(args.get("reply") or "").strip() or "好的，之前的待定项目选择已取消，有其他安排随时告诉我。"
+            self.clarify_question = cancel_reply
+            return {
+                "ok": True,
+                "accepted": True,
+                "cancelled": True,
+                "reply": cancel_reply,
+            }
+
+        choices = [c for c in (self.offer.get("choices") or ()) if isinstance(c, dict)]
+        cidx = args.get("choice_index")
         proj = str(args.get("project") or "").strip()
+        if not proj and type(cidx) is int and 1 <= cidx <= len(choices):
+            proj = str(choices[cidx - 1].get("name") or choices[cidx - 1].get("id") or "").strip()
+        if not proj:
+            return self._reject_pending_choice("请明确指定要选择的候选项目。", retain_offer=True)
         lid = self._resolve_line(proj)
         if not lid:
-            return {"ok": False, "error": f"未匹配到候选项目「{proj}」。"}
+            return self._reject_pending_choice(f"未匹配到候选项目「{proj}」，请重新确认目标项目。", retain_offer=True)
         if self.locked_line and lid != self.locked_line:
-            self.actual_intent = "clarify"
-            return {"ok": False, "error": f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能切换到其他项目。"}
-        choices = list(self.offer.get("choices") or [])
-        choice_ids = {str(c.get("id") or "") for c in choices if isinstance(c, dict) and c.get("id")}
+            return self._reject_pending_choice(
+                f"当前会话已锁定在「{self.id_to_name.get(self.locked_line, self.locked_line)}」，不能切换到其他项目。",
+                retain_offer=True,
+            )
+        choice_ids = {str(c.get("id") or "") for c in choices if c.get("id")}
         if choice_ids and lid not in choice_ids:
-            self.actual_intent = "clarify"
-            return {"ok": False, "error": f"所选项目「{proj}」不在当前候选列表中，请向用户确认。"}
-        cidx = args.get("choice_index")
+            return self._reject_pending_choice(f"所选项目「{proj}」不在当前候选列表中，请重新确认目标项目。", retain_offer=True)
         if cidx is not None:
-            if not isinstance(cidx, int) or not (1 <= cidx <= len(choices)):
-                self.actual_intent = "clarify"
-                return {"ok": False, "error": f"候选序号 {cidx} 超出范围（1–{len(choices)}），请向用户澄清。"}
+            if type(cidx) is not int or not (1 <= cidx <= len(choices)):
+                return self._reject_pending_choice(f"候选序号 {cidx} 超出范围（1–{len(choices)}），请重新确认目标项目。", retain_offer=True)
             by_idx_id = self._resolve_line(choices[cidx - 1].get("name") or choices[cidx - 1].get("id") or "")
             if by_idx_id and by_idx_id != lid:
-                self.actual_intent = "clarify"
-                return {"ok": False, "error": "所选序号与项目名称不一致，请向用户澄清真实要选的项目。"}
+                return self._reject_pending_choice("所选序号与项目名称不一致，请确认真实要选的项目。", retain_offer=True)
         if self.scope and isinstance(self.offer.get("bindings"), dict) and lid in self.offer["bindings"]:
             if self.offer["bindings"].get(lid) != self.scope.binding(lid):
-                self.actual_intent = "clarify"
-                return {"ok": False, "error": "项目目录绑定已变化，请重新确认目标项目。"}
+                p_lbl = self.id_to_name.get(lid, proj)
+                return self._reject_pending_choice(
+                    f"「{p_lbl}」的项目目录绑定已变化，未使用上次的选择；请换选其他候选项目，或重新说明要在新目录处理的内容。",
+                    retain_offer=True,
+                    terminal_exit=True,
+                )
+
+        self.choice_validation_failed = False
+        self.retain_offer_on_clarify = False
+        chosen_name = self.id_to_name.get(lid, proj)
+        offer_kind = str(self.offer.get("kind") or "")
+        cur_msg = str(self.inspection.message) if self.inspection and getattr(self.inspection, "message", None) else ""
+        offer_src = str(self.offer.get("origin") or self.offer.get("source_message") or "")
+        raw_prior_mids = getattr(self.burst, "prior_msg_ids", None) or getattr(self.burst, "prior_message_ids", None) or ()
+        prior_mids = [str(x) for x in raw_prior_mids if x]
+        turn2_atts = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
+
+        # Host-enforced distant / crossed-topic reconfirmation gate (zero disk read, 1-call terminal exit)
+        if bool(self.offer.get("_confirm_before_apply")):
+            self.target_line = self.locked_line
+            self.actual_intent = "clarify"
+            clean_off = {k: v for k, v in self.offer.items() if not str(k).startswith("_")}
+            if offer_kind == "draft_project":
+                rc_draft = dict(clean_off.get("draft") or {})
+                rc_atts = list(dict.fromkeys([*(str(x) for x in (rc_draft.get("attachments") or ()) if x), *turn2_atts]))
+                if rc_atts:
+                    rc_draft["attachments"] = rc_atts
+                rc_refs = [
+                    x.strip()
+                    for x in dict.fromkeys(
+                        [
+                            *(
+                                str(x.get("id") or x.get("task_id") or "") if isinstance(x, dict) else str(x)
+                                for x in (rc_draft.get("referenced_task_ids") or ())
+                                if x
+                            ),
+                            *self.reference_ids,
+                        ]
+                    )
+                    if x and x.strip()
+                ]
+                if rc_refs:
+                    rc_draft["referenced_task_ids"] = rc_refs
+                clean_off["draft"] = rc_draft
+                rc_att_srcs = list(
+                    dict.fromkeys(
+                        [
+                            *(str(x) for x in (clean_off.get("attachment_sources") or ()) if x),
+                            *prior_mids,
+                            *([cur_msg] if (cur_msg and turn2_atts) else []),
+                        ]
+                    )
+                )
+                if rc_att_srcs:
+                    clean_off["attachment_sources"] = rc_att_srcs
+                cur_att_l, cur_ref_l, cur_foc_l = self._context_source_buckets()
+                clean_off["context_att_lines"] = list(dict.fromkeys([*(str(x) for x in (clean_off.get("context_att_lines") or ()) if x), *cur_att_l]))
+                clean_off["context_ref_lines"] = list(dict.fromkeys([*(str(x) for x in (clean_off.get("context_ref_lines") or ()) if x), *cur_ref_l]))
+                clean_off["context_focus_lines"] = list(dict.fromkeys([*(str(x) for x in (clean_off.get("context_focus_lines") or ()) if x), *cur_foc_l]))
+                if args.get("draft_only") is not None:
+                    clean_off["draft_only"] = _parse_draft_only_arg(args.get("draft_only"), default=bool(clean_off.get("draft_only")))
+                if args.get("auto_start") is not None:
+                    clean_off["auto_start"] = _parse_auto_start_arg(args.get("auto_start"), default=bool(clean_off.get("auto_start", True)))
+                title_p = str(rc_draft.get("title") or clean_off.get("user_request") or "之前的待定任务").strip()[:80]
+                confirm_q = f"往前翻了一下记录跟您确认：您是指把之前的「{title_p}」放到「{chosen_name}」执行吗？确认无误回一声我就马上启动。"
+            else:
+                orig_q_p = ""
+                try:
+                    orig_q_p = str((project_inspection.offer_origin(self.history or [], self.offer) or {}).get("content") or "")
+                except Exception:
+                    orig_q_p = ""
+                req_p = str(clean_off.get("user_request") or orig_q_p or "之前的代码查阅请求").strip()[:80]
+                confirm_q = f"往前翻了一下记录跟您确认：您是指在「{chosen_name}」里查阅之前问的「{req_p}」吗？确认后我马上帮您查。"
+            reconfirm_card = {
+                **clean_off,
+                **({"origin": offer_src} if offer_src else {}),
+                "source_message": cur_msg,
+                "reconfirm_prompted": True,
+                "preselected_project": chosen_name,
+            }
+            self.cards = [reconfirm_card]
+            self.clarify_question = confirm_q
+            return {
+                "ok": True,
+                "accepted": True,
+                "awaiting_reconfirmation": True,
+                "selected_project": chosen_name,
+                "reply": confirm_q,
+            }
+
         self.target_line = lid
         self.actual_intent = "select"
-        res: dict[str, Any] = {"ok": True, "selected_project": self.id_to_name.get(lid, proj), "line": lid}
-        offer_kind = str(self.offer.get("kind") or "")
+        if offer_src:
+            self.audit["consumed_offer_origin"] = offer_src
+        res: dict[str, Any] = {"ok": True, "selected_project": chosen_name, "line": lid}
         if offer_kind == "draft_project":
             base_draft = dict(self.offer.get("draft") or {})
             orig_req = str(base_draft.pop("_user_request", "") or self.offer.get("user_request") or self.text or "")
@@ -1214,8 +1615,22 @@ class SecretarySessionRuntime:
             base_draft.setdefault("agent", self.executor or "auto")
             base_draft.setdefault("model_params", dict(self.params))
             base_draft.setdefault("inherit_project_exec", self.inherit_project_exec)
-            turn2_atts = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
-            merged_atts = list(dict.fromkeys([*(str(x) for x in (base_draft.get("attachments") or ()) if x), *turn2_atts]))
+            raw_merged_atts = list(dict.fromkeys([*(str(x) for x in (base_draft.get("attachments") or ()) if x), *turn2_atts]))
+            if raw_merged_atts:
+                with self.store.read() as db:
+                    merged_atts = []
+                    for aid_m in raw_merged_atts:
+                        up_r = db.execute("SELECT value FROM meta WHERE key=?", ("upload:" + aid_m,)).fetchone()
+                        if up_r:
+                            try:
+                                up_ln = str(json.loads(up_r[0]).get("line") or "")
+                            except Exception:
+                                up_ln = "invalid"
+                            if up_ln not in ("", "personal", lid):
+                                continue
+                        merged_atts.append(aid_m)
+            else:
+                merged_atts = []
             base_draft["attachments"] = merged_atts
             merged_refs = list(
                 dict.fromkeys(
@@ -1236,10 +1651,7 @@ class SecretarySessionRuntime:
                 with self.store.read() as db:
                     self.scope.verify(db, lid, latest=True)
                     self.inspection.remember(db, {"id": lid})
-            cur_msg = str(self.inspection.message) if self.inspection and getattr(self.inspection, "message", None) else ""
-            offer_src = str(self.offer.get("origin") or self.offer.get("source_message") or "")
             offer_att_srcs = [str(x) for x in (self.offer.get("attachment_sources") or ()) if x]
-            prior_mids = [str(x) for x in (getattr(self.burst, "prior_message_ids", None) or ()) if x]
             all_srcs = tuple(
                 dict.fromkeys(
                     [
@@ -1284,7 +1696,7 @@ class SecretarySessionRuntime:
                 data=base_draft,
                 source_message=primary_src,
                 source_messages=all_srcs,
-                route={"line": lid, "line_name": self.id_to_name.get(lid, "")},
+                route={"line": lid, "line_name": chosen_name},
                 auto_start_eligible=auto_el,
                 user_request=orig_req,
             )
@@ -1301,17 +1713,25 @@ class SecretarySessionRuntime:
                 else:
                     root = None
                 if root:
-                    try:
-                        orig_q_ins = str((project_inspection.offer_origin(self.history or [], self.offer) or {}).get("content") or "")
-                    except Exception:
-                        orig_q_ins = ""
-                    probe_q = orig_q_ins or self.text
-                    res["evidence"] = project_inspection.initial_evidence(root, probe_q) or project_inspection.search(root, ["main"])
+                    saved_lu = self.offer.get("lookup") if isinstance(self.offer.get("lookup"), dict) else {}
+                    lu_terms = [str(t).strip() for t in (saved_lu.get("terms") or ()) if str(t).strip()]
+                    lu_path = str(saved_lu.get("path") or "")
+                    if lu_terms or lu_path:
+                        res["evidence"] = project_inspection.search(root, lu_terms or ["main"], relative=lu_path)
+                    else:
+                        try:
+                            orig_q_ins = str((project_inspection.offer_origin(self.history or [], self.offer) or {}).get("content") or "")
+                        except Exception:
+                            orig_q_ins = ""
+                        probe_q = str(self.offer.get("user_request") or orig_q_ins or self.text)
+                        res["evidence"] = project_inspection.initial_evidence(root, probe_q) or project_inspection.search(root, ["main"])
         return res
 
     def _tool_propose_task_draft(self, args: dict[str, Any]) -> dict[str, Any]:
         from . import harness
 
+        if self.choice_validation_failed or self.offer_cancelled:
+            return {"ok": False, "error": self.clarify_question or "本轮待选项目确认已结束，请等待用户回复。"}
         req_proj = str(args.get("project") or "").strip()
         req_lid = self._resolve_line(req_proj)
         if req_proj and not req_lid:
@@ -1327,12 +1747,20 @@ class SecretarySessionRuntime:
         eff_lid = self.locked_line or req_lid
         if not eff_lid and len(self.projects) == 1:
             eff_lid = self.projects[0]["id"]
+        if eff_lid and self._is_bare_stale_offer_selection(eff_lid):
+            p_lbl = self.id_to_name.get(eff_lid, eff_lid)
+            return self._reject_pending_choice(
+                f"「{p_lbl}」的项目目录绑定已变化，未使用上次的选择；请换选其他候选项目，或重新说明要在新目录处理的内容。",
+                retain_offer=True,
+                terminal_exit=True,
+            )
 
         risk = str(args.get("risk") or "low").strip().lower()
         is_draft_only = _parse_draft_only_arg(args.get("draft_only"), default=False)
         want_auto = _parse_auto_start_arg(args.get("auto_start"), default=True)
         src_msg = str(self.inspection.message) if self.inspection and getattr(self.inspection, "message", None) else ""
-        prior_mids = [str(x) for x in (getattr(self.burst, "prior_message_ids", None) or ()) if x]
+        raw_prior_p = getattr(self.burst, "prior_msg_ids", None) or getattr(self.burst, "prior_message_ids", None) or ()
+        prior_mids = [str(x) for x in raw_prior_p if x]
         all_srcs = tuple(dict.fromkeys([*prior_mids, *([src_msg] if src_msg else [])]))
 
         if not eff_lid and len(self.projects) > 1:
@@ -1702,9 +2130,13 @@ def run_secretary_harness_turn(
     with store.read() as db:
         all_projects = rows(db, "SELECT id, name FROM lines")
         projects = [p for p in all_projects if not line or p["id"] == line]
-    offer = (
-        project_inspection.pending(history, "draft_project")
-        or project_inspection.pending(history, "inspect_project")
+    offer = recall_pending_choice_offer(
+        store,
+        history,
+        scope=scope,
+        line=line or "",
+        projects=projects,
+        max_turns=10,
     )
     ocr_text = str(audit.get("ocr_text") or "")
     screen_title = str(audit.get("screen_title") or "")
@@ -1885,28 +2317,37 @@ def run_secretary_harness_turn(
                 blocked_instead = inst
                 break
 
-    def _retained_offer_cards() -> list[dict]:
+    def _retained_offer_cards(*, allow_distant: bool = False) -> list[dict]:
         if (
             offer
             and inspection
             and getattr(inspection, "message", "")
-            and "origin" not in offer
+            and (allow_distant or ("origin" not in offer and int(offer.get("_turns_ago") or 0) == 0))
             and not all_att_dicts
             and not references
             and not reference_ids
             and not _material
         ):
-            eff_off = offer
+            clean_off = {k: v for k, v in offer.items() if not str(k).startswith("_")}
+            orig_id = str(clean_off.get("origin") or clean_off.get("source_message") or "")
+            eff_off = clean_off
             if line:
-                narrowed = [p for p in (offer.get("choices") or ()) if isinstance(p, dict) and p.get("id") == line]
+                narrowed = [p for p in (clean_off.get("choices") or ()) if isinstance(p, dict) and p.get("id") == line]
                 if not narrowed:
                     return []
                 eff_off = {
-                    **offer,
+                    **clean_off,
                     "choices": narrowed,
-                    **({"presented": narrowed} if "presented" in offer else {}),
+                    **({"presented": narrowed} if "presented" in clean_off else {}),
                 }
-            return [{**eff_off, "origin": offer["source_message"], "source_message": inspection.message}]
+            return [
+                {
+                    **eff_off,
+                    "origin": orig_id,
+                    "source_message": inspection.message,
+                    **({"reconfirm_prompted": True} if allow_distant else {}),
+                }
+            ]
         return []
 
     if blocked_instead == "clarify":
@@ -1935,6 +2376,8 @@ def run_secretary_harness_turn(
 
     audit["intent"] = rt.actual_intent or "chat"
     final_txt = loop_res.answer or rt.clarify_question or "已处理。"
-    should_retain = audit["intent"] == "chat" or (audit["intent"] == "clarify" and rt.retain_offer_on_clarify)
-    carried = _retained_offer_cards() if should_retain else []
+    should_retain = not rt.offer_cancelled and (
+        audit["intent"] == "chat" or (audit["intent"] == "clarify" and rt.retain_offer_on_clarify)
+    )
+    carried = _retained_offer_cards(allow_distant=bool(audit["intent"] == "clarify" and rt.retain_offer_on_clarify)) if should_retain else []
     return final_txt, carried, runtime_used, model_used

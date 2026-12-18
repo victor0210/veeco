@@ -39,6 +39,13 @@ def pending(history, kind):
 
 
 def offer_origin(history, offer):
+    target_id = str(offer.get("origin") or offer.get("source_message") or "").strip() if isinstance(offer, dict) else ""
+    if target_id:
+        for msg in reversed(history or ()):
+            if isinstance(msg, dict) and msg.get("role") == "user" and str(msg.get("id") or "") == target_id:
+                return msg
+        if any(isinstance(m, dict) and m.get("id") for m in (history or ())):
+            return {"id": target_id, "role": "user", "content": str(offer.get("user_request") or "")}
     return history[-4] if "origin" in offer else history[-2]
 
 
