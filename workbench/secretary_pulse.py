@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
+import inspect
 import json
 import math
 import os
@@ -1457,12 +1458,21 @@ def run_cli_light_qa_turn(
         _mark_last_call_timeout()
         return None
     if cli_runner_fn is not None:
-        res = cli_runner_fn(
-            prompt=full_prompt,
-            user_text=clean_q,
-            engine_spec=engine_spec,
-            cli_agent=cli_agent,
-        )
+        runner_kwargs: dict[str, Any] = {
+            "prompt": full_prompt,
+            "user_text": clean_q,
+            "engine_spec": engine_spec,
+            "cli_agent": cli_agent,
+        }
+        try:
+            sig = inspect.signature(cli_runner_fn)
+            if "image_paths" in sig.parameters or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                runner_kwargs["image_paths"] = list(image_paths or [])
+        except (TypeError, ValueError):
+            pass
+        res = cli_runner_fn(**runner_kwargs)
         if time.monotonic() >= deadline:
             _mark_last_call_timeout()
             return None
@@ -1518,6 +1528,16 @@ def _unwrap_single_json_fence(raw: str) -> str:
 def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx_block, full_prompt, image_paths, *, model_params=None, max_tokens: int = 1024, state_out: dict[str, Any] | None = None, fast_text: bool = False, original_png: bool = False):
     from . import line_routing, providers
 
+    base_root = Path(store_root) if store_root else (Path(tempfile.gettempdir()) / f"veeco-lqa-{os.getuid()}")
+    qa_cwd: Path | None = None
+    if image_paths or engine_spec.get("kind") in ("cli", "custom_cli"):
+        cand_cwd = base_root / ".veeco_router_cwd"
+        try:
+            cand_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            qa_cwd = cand_cwd
+        except OSError:
+            qa_cwd = Path(tempfile.gettempdir())
+
     if engine_spec.get("kind") == "api" and isinstance(engine_spec.get("provider_cfg"), dict):
         pcfg = {**engine_spec["provider_cfg"], "_request_deadline": deadline}
         mdl = str(engine_spec.get("model") or pcfg.get("model") or "").strip()
@@ -1532,14 +1552,27 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         if image_paths and engine_spec.get("supports_vision"):
             message = payload["messages"][-1]
             parts = [{"type": "text", "text": message["content"]}]
-            for path in image_paths[:3]:
-                if original_png:
-                    import base64
-                    url = "data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode("ascii")
-                else:
-                    url = line_routing._encode_image_for_vision(path)
-                if url:
-                    parts.append({"type": "image_url", "image_url": {"url": url}})
+            try:
+                for path in image_paths:
+                    _remaining(deadline)
+                    if original_png:
+                        import base64
+                        p_obj = Path(path)
+                        if not (p_obj.is_file() and p_obj.stat().st_size > 0):
+                            return None
+                        url = "data:image/png;base64," + base64.b64encode(p_obj.read_bytes()).decode("ascii")
+                    else:
+                        url = line_routing._encode_image_for_vision(path, cache_dir=qa_cwd, deadline=deadline)
+                    if url:
+                        parts.append({"type": "image_url", "image_url": {"url": url}})
+            except TimeoutError:
+                if state_out is not None:
+                    state_out["result"] = "timeout"
+                return None
+            except (OSError, ValueError):
+                return None
+            if len(parts) - 1 != len(image_paths):
+                return None
             message["content"] = parts
         low_eff = str(engine_spec.get("lowest_effort") or "").strip()
         if low_eff:
@@ -1575,33 +1608,44 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         return None
 
     clean_env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
-    base_root = Path(store_root) if store_root else (Path(tempfile.gettempdir()) / f"veeco-lqa-{os.getuid()}")
-    qa_cwd = base_root / ".veeco_router_cwd"
-    try:
-        qa_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError:
-        qa_cwd = Path(tempfile.gettempdir())
+    assert qa_cwd is not None
     td = str(qa_cwd)
 
     if cli_id == "antigravity":
         from . import acp_client
-        import base64
         low_model = line_routing._rebase_cli_low_model(cli_id, model)
         eff_agy_model = low_model or model
         image_blocks: list[dict[str, Any]] = []
-        for path in (image_paths or [])[:3]:
-            prep = path if original_png else line_routing._prepare_image_path_for_cli(path, qa_cwd)
-            try:
-                p_obj = Path(prep)
-                if p_obj.is_file() and p_obj.stat().st_size <= 4 * 1024 * 1024:
+        try:
+            for path in (image_paths or []):
+                _remaining(deadline)
+                if original_png:
+                    import base64
+                    p_obj = Path(path)
+                    if not (p_obj.is_file() and 0 < p_obj.stat().st_size <= 4 * 1024 * 1024):
+                        continue
                     ext = p_obj.suffix.lower()
-                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
+                    mime = {
+                        ".jpg": "image/jpeg",
+                        ".jpeg": "image/jpeg",
+                        ".webp": "image/webp",
+                        ".gif": "image/gif",
+                    }.get(ext, "image/png")
                     b64 = base64.b64encode(p_obj.read_bytes()).decode("ascii")
                     image_blocks.append({"type": "image", "mimeType": mime, "data": b64})
-            except OSError:
-                continue
+                else:
+                    enc = line_routing._encode_image_raw_for_multimodal(path, cache_dir=qa_cwd, deadline=deadline)
+                    if enc:
+                        mime, b64 = enc
+                        image_blocks.append({"type": "image", "mimeType": mime, "data": b64})
+        except TimeoutError:
+            if state_out is not None:
+                state_out["result"] = "timeout"
+            return None
+        except (OSError, ValueError):
+            return None
         # Never downgrade a visual question to an incomplete or text-only request.
-        if image_paths and len(image_blocks) != len(image_paths[:3]):
+        if image_paths and len(image_blocks) != len(image_paths):
             return None
         if acp_client.is_agy_acp_enabled():
             try:
@@ -1672,8 +1716,22 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
             disable_tools=True,
             work_dir=td,
         )
-        images = [path if original_png else line_routing._prepare_image_path_for_cli(path, qa_cwd)
-                  for path in (image_paths or [])[:3]]
+        images: list[str] = []
+        if image_paths:
+            try:
+                for path in image_paths:
+                    _remaining(deadline)
+                    prep = path if original_png else line_routing._prepare_image_path_for_cli(path, qa_cwd, deadline=deadline)
+                    p_obj = Path(prep)
+                    if not (p_obj.is_file() and p_obj.stat().st_size > 0):
+                        return None
+                    images.append(str(p_obj))
+            except TimeoutError:
+                if state_out is not None:
+                    state_out["result"] = "timeout"
+                return None
+            except (OSError, ValueError):
+                return None
         if codex_client.is_enabled() and codex_client.supports_app_server(bin_path, timeout=_remaining(deadline)):
             try:
                 c_res = codex_client.run_codex_app_server_turn(
@@ -1734,23 +1792,92 @@ def _light_transport(store_root, engine_spec, deadline, clean_q, sys_prompt, ctx
         return None
 
     if cli_id == "claude":
-        cmd = [
-            bin_path, "-p", "--output-format", "text",
+        user_msg = f"{ctx_block}{clean_q}" if ctx_block else clean_q
+        base_flags_no_effort = [
             "--tools", "", "--no-session-persistence", "--disable-slash-commands",
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--setting-sources", "user",
-            "--effort", "low", "--system-prompt", sys_prompt,
+            "--system-prompt", sys_prompt,
         ]
         if model:
-            cmd.extend(["--model", model])
+            base_flags_no_effort.extend(["--model", model])
+        base_flags = ["--effort", "low", *base_flags_no_effort]
+        if image_paths:
+            try:
+                if original_png:
+                    import base64
+                    c_blocks: list[dict[str, Any]] = [{"type": "text", "text": user_msg}]
+                    img_count = 0
+                    for path in image_paths:
+                        _remaining(deadline)
+                        p_obj = Path(path)
+                        if not (p_obj.is_file() and 0 < p_obj.stat().st_size <= 4 * 1024 * 1024):
+                            continue
+                        b64 = base64.b64encode(p_obj.read_bytes()).decode("ascii")
+                        c_blocks.append({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": "image/png", "data": b64},
+                        })
+                        img_count += 1
+                    ndjson_in = (
+                        json.dumps({"type": "user", "message": {"role": "user", "content": c_blocks}}, ensure_ascii=False) + "\n"
+                        if img_count > 0
+                        else None
+                    )
+                else:
+                    ndjson_in, img_count = line_routing._build_claude_stream_json_input(
+                        user_msg,
+                        list(image_paths),
+                        cache_dir=qa_cwd,
+                        deadline=deadline,
+                    )
+            except TimeoutError:
+                if state_out is not None:
+                    state_out["result"] = "timeout"
+                return None
+            except (OSError, ValueError):
+                return None
+            # Never downgrade a visual question to an incomplete or text-only request.
+            if not ndjson_in or img_count != len(image_paths):
+                return None
+            for flags in (base_flags, base_flags_no_effort):
+                try:
+                    rem = _remaining(deadline)
+                    cmd = [
+                        bin_path, "-p",
+                        "--input-format", "stream-json",
+                        "--output-format", "stream-json",
+                        "--verbose",
+                        *flags,
+                    ]
+                    proc = subprocess.run(
+                        cmd, input=ndjson_in, cwd=td, env=clean_env,
+                        capture_output=True, text=True, timeout=rem, check=False,
+                    )
+                    if proc.returncode == 0 and (proc.stdout or "").strip():
+                        txt = line_routing._parse_claude_stream_json_text(proc.stdout, require_result=True)
+                        if txt:
+                            return txt, "cli-light:claude", (model or "claude")
+                        return None
+                    if flags is base_flags and line_routing._is_claude_effort_flag_rejected(
+                        proc.stderr or "", proc.stdout or ""
+                    ):
+                        continue
+                    return None
+                except (TimeoutError, OSError, subprocess.SubprocessError) as exc:
+                    if state_out is not None and _is_timeout_exc(exc):
+                        state_out["result"] = "timeout"
+                    return None
+            return None
+        cmd = [bin_path, "-p", "--output-format", "text", *base_flags]
         try:
             proc = subprocess.run(
-                cmd, input=f"{ctx_block}{clean_q}" if ctx_block else clean_q,
+                cmd, input=user_msg,
                 cwd=td, env=clean_env, capture_output=True, text=True, timeout=_remaining(deadline), check=False,
             )
             if proc.returncode == 0 and (proc.stdout or "").strip():
                 return proc.stdout.strip(), "cli-light:claude", (model or "claude")
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (TimeoutError, OSError, subprocess.SubprocessError) as exc:
             if state_out is not None and _is_timeout_exc(exc):
                 state_out["result"] = "timeout"
             pass

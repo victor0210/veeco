@@ -57,7 +57,6 @@ _CACHE_EPOCH = 0
 
 _UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{24}$")
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif"})
-_MAX_OCR_IMAGES = 3
 _MAX_OCR_CHARS_PER_IMG = 1400
 _MAX_OCR_CHARS_TOTAL = 2400
 _SOFT_ONLY_SIGNAL_KINDS = frozenset({"thread_continuity", "recent_active"})
@@ -1086,7 +1085,7 @@ def resolve_attachment_image_paths(
         fname = str(umeta.get("filename") or "").strip()
         if fname:
             filenames.append(fname)
-        if not base or not up_root or len(img_paths) >= _MAX_OCR_IMAGES:
+        if not base or not up_root:
             continue
         mime = str(umeta.get("mime") or "").lower()
         kind = str(umeta.get("kind") or "").lower()
@@ -1143,7 +1142,7 @@ def _ocr_images_apple_vision(paths: list[str], timeout_sec: float = 4.5) -> tupl
 _TESSERACT_NON_TEXT_LANGS = frozenset({"osd", "equ", "snum"})
 
 
-def _list_tesseract_languages(tess: str) -> list[str]:
+def _list_tesseract_languages(tess: str, *, timeout_sec: float = 2.0) -> list[str]:
     with _PROFILE_LOCK:
         cached = _TESSERACT_LANGS_CACHE.get(tess)
         if cached is not None:
@@ -1154,7 +1153,7 @@ def _list_tesseract_languages(tess: str) -> list[str]:
             [tess, "--list-langs"],
             capture_output=True,
             text=True,
-            timeout=2.0,
+            timeout=max(0.2, min(2.0, float(timeout_sec))),
             check=False,
         )
         if proc.returncode == 0:
@@ -1174,11 +1173,15 @@ def _list_tesseract_languages(tess: str) -> list[str]:
     return langs
 
 
-def _ocr_images_tesseract(paths: list[str], timeout_sec: float = 4.5) -> tuple[list[str], str]:
+def _ocr_images_tesseract(paths: list[str], timeout_sec: float = 4.5) -> tuple[list[str | None], str]:
     tess = shutil.which("tesseract")
     if not tess or not paths:
-        return ["" for _ in paths], "none"
-    installed_langs = _list_tesseract_languages(tess)
+        return [None for _ in paths], "none"
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+    rem_lang = deadline - time.monotonic()
+    if rem_lang <= 0.3:
+        return [None for _ in paths], "none"
+    installed_langs = _list_tesseract_languages(tess, timeout_sec=min(2.0, rem_lang))
     lang_candidates: list[list[str]] = []
     if installed_langs:
         lang_candidates.append(["-l", "+".join(installed_langs)])
@@ -1187,15 +1190,14 @@ def _ocr_images_tesseract(paths: list[str], timeout_sec: float = 4.5) -> tuple[l
         lang_candidates.append(fallback_pair)
     lang_candidates.append([])
 
-    out: list[str] = []
-    deadline = time.monotonic() + max(1.5, float(timeout_sec))
+    out: list[str | None] = []
     used = False
     for p in paths:
         rem = deadline - time.monotonic()
         if rem <= 0.3:
-            out.append("")
+            out.append(None)
             continue
-        txt = ""
+        txt: str | None = None
         for lang_args in lang_candidates:
             try:
                 proc = subprocess.run(
@@ -1218,13 +1220,13 @@ def _ocr_images_tesseract(paths: list[str], timeout_sec: float = 4.5) -> tuple[l
 def extract_image_ocr_text(
     image_paths: list[str] | None,
     *,
-    timeout_sec: float = 4.5,
+    timeout_sec: float | None = None,
 ) -> dict[str, Any]:
     """Run fast local OCR (macOS Apple Vision Accurate -> tesseract fallback) with stat-keyed cache."""
     if str(os.getenv("VEECO_DISABLE_LINE_OCR") or "").strip().lower() in ("1", "true", "yes"):
         return {"text": "", "engine": "disabled", "image_count": 0, "cached": False}
     valid_entries: list[tuple[str, tuple[str, int, int]]] = []
-    for raw_p in (image_paths or [])[:_MAX_OCR_IMAGES]:
+    for raw_p in (image_paths or []):
         s = str(raw_p or "").strip()
         if not s:
             continue
@@ -1255,17 +1257,29 @@ def extract_image_ocr_text(
 
     all_cached = len(uncached_paths) == 0
     if uncached_paths:
-        texts, engine = _ocr_images_apple_vision(uncached_paths, timeout_sec=timeout_sec)
+        eff_timeout = (
+            float(timeout_sec)
+            if timeout_sec is not None
+            else min(15.0, 4.5 + 1.5 * max(0, len(uncached_paths) - 3))
+        )
+        ocr_deadline = time.monotonic() + max(0.5, eff_timeout)
+        texts: list[str | None]
+        texts, engine = _ocr_images_apple_vision(uncached_paths, timeout_sec=eff_timeout)
         if engine == "none":
-            texts, engine = _ocr_images_tesseract(uncached_paths, timeout_sec=timeout_sec)
+            rem_ocr = ocr_deadline - time.monotonic()
+            if rem_ocr > 0.5:
+                texts, engine = _ocr_images_tesseract(uncached_paths, timeout_sec=rem_ocr)
         with _PROFILE_LOCK:
             if len(_OCR_CACHE) > 128:
                 for old_k in list(_OCR_CACHE.keys())[:48]:
                     _OCR_CACHE.pop(old_k, None)
             for idx, raw_txt in zip(uncached_idxs, texts):
-                cleaned = _clean_ocr_text(raw_txt, _MAX_OCR_CHARS_PER_IMG)
-                results_by_idx[idx] = (cleaned, engine)
-                _OCR_CACHE[valid_entries[idx][1]] = (cleaned, engine)
+                if engine != "none" and raw_txt is not None:
+                    cleaned = _clean_ocr_text(raw_txt, _MAX_OCR_CHARS_PER_IMG)
+                    results_by_idx[idx] = (cleaned, engine)
+                    _OCR_CACHE[valid_entries[idx][1]] = (cleaned, engine)
+                else:
+                    results_by_idx[idx] = ("", "none")
 
     combined_parts: list[str] = []
     engines: list[str] = []
@@ -1363,9 +1377,14 @@ def _encode_image_raw_for_multimodal(
     image_path: str,
     max_bytes: int = 220_000,
     max_dim: int = 1280,
+    *,
+    cache_dir: Path | None = None,
+    deadline: float | None = None,
 ) -> tuple[str, str] | None:
     """Encode a local image as `(mime, base64)`, downscaling large/HiDPI screenshots for fast routing."""
     try:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("图片编码超时")
         p = Path(image_path)
         if not p.is_file():
             return None
@@ -1375,10 +1394,23 @@ def _encode_image_raw_for_multimodal(
             cached = _IMAGE_ENCODE_CACHE.get(cache_key)
             if cached is not None:
                 return cached
-        raw = p.read_bytes()
+        src_p = p
+        used_cache_dir = cache_dir is not None
+        if cache_dir is not None:
+            prep_str = _prepare_image_path_for_cli(
+                str(p),
+                cache_dir,
+                max_bytes=max_bytes,
+                max_dim=max_dim,
+                deadline=deadline,
+            )
+            prep_p = Path(prep_str)
+            if prep_p.is_file():
+                src_p = prep_p
+        raw = src_p.read_bytes()
         if not raw:
             return None
-        ext = p.suffix.lower()
+        ext = src_p.suffix.lower()
         mime = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
@@ -1386,35 +1418,47 @@ def _encode_image_raw_for_multimodal(
             ".webp": "image/webp",
             ".gif": "image/gif",
         }.get(ext, "image/png")
-        dims = _probe_image_dimensions(raw)
-        oversize_dim = bool(dims and max(dims[0], dims[1]) > max_dim)
-        if (len(raw) > max_bytes or oversize_dim) and sys.platform == "darwin" and shutil.which("sips"):
-            with tempfile.TemporaryDirectory(prefix="veeco-rt-img-") as td:
-                out_jpg = Path(td) / "thumb.jpg"
-                proc = subprocess.run(
-                    [
-                        "sips",
-                        "-Z",
-                        str(max(320, int(max_dim))),
-                        "-s",
-                        "format",
-                        "jpeg",
-                        "-s",
-                        "formatOptions",
-                        "72",
-                        str(p),
-                        "--out",
-                        str(out_jpg),
-                    ],
-                    capture_output=True,
-                    timeout=3.0,
-                    check=False,
-                )
-                if proc.returncode == 0 and out_jpg.is_file():
-                    thumb_bytes = out_jpg.read_bytes()
-                    if thumb_bytes and (oversize_dim or len(thumb_bytes) < len(raw)):
-                        raw = thumb_bytes
-                        mime = "image/jpeg"
+        if not used_cache_dir:
+            dims = _probe_image_dimensions(raw)
+            oversize_dim = bool(dims and max(dims[0], dims[1]) > max_dim)
+            if (len(raw) > max_bytes or oversize_dim) and sys.platform == "darwin" and shutil.which("sips"):
+                sips_timeout = 3.0
+                if deadline is not None:
+                    rem_s = deadline - time.monotonic()
+                    if rem_s <= 0:
+                        raise TimeoutError("图片编码超时")
+                    sips_timeout = min(3.0, rem_s)
+                with tempfile.TemporaryDirectory(prefix="veeco-rt-img-") as td:
+                    out_jpg = Path(td) / "thumb.jpg"
+                    try:
+                        proc = subprocess.run(
+                            [
+                                "sips",
+                                "-Z",
+                                str(max(320, int(max_dim))),
+                                "-s",
+                                "format",
+                                "jpeg",
+                                "-s",
+                                "formatOptions",
+                                "72",
+                                str(p),
+                                "--out",
+                                str(out_jpg),
+                            ],
+                            capture_output=True,
+                            timeout=sips_timeout,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired as exc:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise TimeoutError("图片编码超时") from exc
+                        proc = None
+                    if proc is not None and proc.returncode == 0 and out_jpg.is_file():
+                        thumb_bytes = out_jpg.read_bytes()
+                        if thumb_bytes and (oversize_dim or len(thumb_bytes) < len(raw)):
+                            raw = thumb_bytes
+                            mime = "image/jpeg"
         if len(raw) > 4 * 1024 * 1024:
             return None
         encoded = (mime, base64.b64encode(raw).decode("ascii"))
@@ -1423,13 +1467,28 @@ def _encode_image_raw_for_multimodal(
                 _IMAGE_ENCODE_CACHE.clear()
             _IMAGE_ENCODE_CACHE[cache_key] = encoded
         return encoded
+    except TimeoutError:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def _encode_image_for_vision(image_path: str, max_bytes: int = 220_000, max_dim: int = 1280) -> str | None:
+def _encode_image_for_vision(
+    image_path: str,
+    max_bytes: int = 220_000,
+    max_dim: int = 1280,
+    *,
+    cache_dir: Path | None = None,
+    deadline: float | None = None,
+) -> str | None:
     """Encode a local image as a bounded base64 data URL (downscales large/HiDPI screenshots on macOS via sips)."""
-    enc = _encode_image_raw_for_multimodal(image_path, max_bytes=max_bytes, max_dim=max_dim)
+    enc = _encode_image_raw_for_multimodal(
+        image_path,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        cache_dir=cache_dir,
+        deadline=deadline,
+    )
     if not enc:
         return None
     mime, b64 = enc
@@ -1465,9 +1524,12 @@ def _prepare_image_path_for_cli(
     *,
     max_bytes: int = 220_000,
     max_dim: int = 1280,
+    deadline: float | None = None,
 ) -> str:
     """Return a compact local image path for CLI multimodal routing (downscales Retina/large screenshots once)."""
     try:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("图片预处理超时")
         p = Path(image_path)
         if not p.is_file():
             return image_path
@@ -1486,25 +1548,36 @@ def _prepare_image_path_for_cli(
         cached_jpg = img_cache_dir / f"{sig}.jpg"
         if cached_jpg.is_file() and cached_jpg.stat().st_size > 0:
             return str(cached_jpg)
-        proc = subprocess.run(
-            [
-                "sips",
-                "-Z",
-                str(max(320, int(max_dim))),
-                "-s",
-                "format",
-                "jpeg",
-                "-s",
-                "formatOptions",
-                "72",
-                str(p),
-                "--out",
-                str(cached_jpg),
-            ],
-            capture_output=True,
-            timeout=3.0,
-            check=False,
-        )
+        sips_timeout = 3.0
+        if deadline is not None:
+            rem_s = deadline - time.monotonic()
+            if rem_s <= 0:
+                raise TimeoutError("图片预处理超时")
+            sips_timeout = min(3.0, rem_s)
+        try:
+            proc = subprocess.run(
+                [
+                    "sips",
+                    "-Z",
+                    str(max(320, int(max_dim))),
+                    "-s",
+                    "format",
+                    "jpeg",
+                    "-s",
+                    "formatOptions",
+                    "72",
+                    str(p),
+                    "--out",
+                    str(cached_jpg),
+                ],
+                capture_output=True,
+                timeout=sips_timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("图片预处理超时") from exc
+            return image_path
         if proc.returncode == 0 and cached_jpg.is_file() and cached_jpg.stat().st_size > 0:
             if oversize_dim or cached_jpg.stat().st_size < st.st_size:
                 return str(cached_jpg)
@@ -1512,9 +1585,108 @@ def _prepare_image_path_for_cli(
                 cached_jpg.unlink()
             except OSError:
                 pass
+    except TimeoutError:
+        raise
     except (OSError, subprocess.SubprocessError):
         pass
     return image_path
+
+
+_CLAUDE_EFFORT_REJECT_RE = re.compile(
+    r"(?:unknown option|unrecognized option|unrecognized argument|unexpected argument|invalid option|unknown flag)",
+    re.I,
+)
+_CLAUDE_STARTED_EVENT_TYPES = frozenset(
+    {"system", "assistant", "result", "stream_event", "rate_limit_event", "error"}
+)
+
+
+def _build_claude_stream_json_input(
+    text: str,
+    image_paths: list[str],
+    *,
+    max_bytes: int = 220_000,
+    max_dim: int = 1280,
+    cache_dir: Path | None = None,
+    deadline: float | None = None,
+) -> tuple[str | None, int]:
+    """Encode all images as a single Claude CLI `stream-json` user NDJSON line."""
+    content_blocks: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    img_count = 0
+    for ip in image_paths:
+        enc = _encode_image_raw_for_multimodal(
+            ip,
+            max_bytes=max_bytes,
+            max_dim=max_dim,
+            cache_dir=cache_dir,
+            deadline=deadline,
+        )
+        if enc:
+            mime, b64 = enc
+            content_blocks.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": mime, "data": b64},
+            })
+            img_count += 1
+    if img_count <= 0:
+        return None, 0
+    ndjson_in = json.dumps(
+        {"type": "user", "message": {"role": "user", "content": content_blocks}},
+        ensure_ascii=False,
+    ) + "\n"
+    return ndjson_in, img_count
+
+
+def _parse_claude_stream_json_text(stdout: str, *, require_result: bool = False) -> str:
+    """Extract final assistant text from Claude CLI `stream-json` NDJSON output."""
+    res_txt = ""
+    asst_chunks: list[str] = []
+    saw_valid_result = False
+    for ln in str(stdout or "").splitlines():
+        ln_s = ln.strip()
+        if not ln_s:
+            continue
+        try:
+            ev = json.loads(ln_s)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        if ev_type == "error":
+            return ""
+        if ev_type == "result":
+            subtype = str(ev.get("subtype") or "").strip()
+            if bool(ev.get("is_error")) or subtype not in ("", "success"):
+                return ""
+            saw_valid_result = True
+            if ev.get("result"):
+                res_txt = str(ev["result"])
+        elif ev_type == "assistant" and isinstance(ev.get("message"), dict):
+            for blk in (ev["message"].get("content") or []):
+                if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                    asst_chunks.append(blk["text"])
+    if require_result and not saw_valid_result:
+        return ""
+    if res_txt.strip():
+        return res_txt.strip()
+    return "\n".join(asst_chunks).strip()
+
+
+def _is_claude_effort_flag_rejected(stderr: str, stdout: str) -> bool:
+    """Return True only when Claude CLI rejected `--effort` before starting any session event."""
+    for ln in str(stdout or "").splitlines():
+        ln_s = ln.strip()
+        if not ln_s:
+            continue
+        try:
+            ev = json.loads(ln_s)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") in _CLAUDE_STARTED_EVENT_TYPES:
+            return False
+    err_low = str(stderr or "").lower()
+    return "effort" in err_low and bool(_CLAUDE_EFFORT_REJECT_RE.search(err_low))
 
 
 def _build_project_catalog_for_llm(bundle: dict[str, Any]) -> list[dict[str, str]]:
@@ -1630,6 +1802,7 @@ def _resolve_routing_engine(
             "agent": f"model:{cfg_copy.get('id') or 'custom'}",
             "model": eff_model or str(cfg_copy.get("model") or ""),
             "provider_cfg": cfg_copy,
+            "store_root": str(store_root or ""),
             "supports_vision": providers.provider_supports_vision(cfg_copy, model_override=eff_model),
             "lowest_effort": _api_lowest_effort(cfg_copy),
         }
@@ -1713,6 +1886,7 @@ def _resolve_routing_engine(
             "agent": norm,
             "model": final_model,
             "provider_cfg": prov,
+            "store_root": str(store_root or ""),
             "supports_vision": providers.provider_supports_vision(prov, model_override=final_model),
             "lowest_effort": _api_lowest_effort(prov),
         }
@@ -1727,6 +1901,7 @@ def _resolve_routing_engine(
                 "agent": "deepseek",
                 "model": eff_model,
                 "provider_cfg": cfg_copy,
+                "store_root": str(store_root or ""),
                 "supports_vision": providers.provider_supports_vision(cfg_copy, model_override=eff_model),
                 "lowest_effort": _api_lowest_effort(cfg_copy),
             }
@@ -1825,7 +2000,7 @@ def _build_routing_prompts(
 
     sys_prompt = (
         "你是 Veeco 轻量多模态智能调度器。严禁调用任何工具、命令或读写文件，仅根据下方给定上下文与图文直接判别。\n"
-        "请综合【已录入的项目上下文】与【用户输入（文字+截图）】判断：\n"
+        "请综合【已录入的项目上下文】与【用户输入（文字+截图）】判断（附带截图时，请直接观察界面布局、控件位置、高亮或红框等视觉标注，而非仅依赖 OCR 文字）：\n"
         "1) line：最匹配的项目 id；日常问答/通用事务选 \"personal\"；若图文信息仍无法明确归属，必须返回 \"uncertain\" 且 confidence<=0.45，禁止臆测。\n"
         "2) flow：\"quick\"(无图简短问答/寒暄/只读查进展/查状态/轻量信息查问)、\"build\"(改代码/修Bug/调样式/写脚本/构建排查)、\"research\"(多源调研/竞品对比/分析报告)、\"brief\"(一般方案讨论/撰写文稿/带图提问)。\n"
         "3) tier：\"L0\"(极速直出，含只读查进展/状态与简短问答)、\"L1\"(单体快跑)、\"L2\"(执行+独立验收)、\"L3\"(复杂多阶段编排)。\n"
@@ -1878,7 +2053,7 @@ def _run_cli_line_routing(
                 "sys_prompt": sys_prompt,
                 "user_prompt": user_prompt,
                 "prompt": full_prompt,
-                "image_paths": list(image_paths[:2]),
+                "image_paths": list(image_paths),
             })
             if isinstance(res, dict):
                 if "text" in res:
@@ -1916,35 +2091,45 @@ def _run_cli_line_routing(
         if cli_id == "antigravity":
             from . import acp_client
             img_blocks: list[dict[str, Any]] = []
-            for ip in image_paths[:2]:
-                enc = _encode_image_raw_for_multimodal(ip, max_bytes=160_000, max_dim=960)
-                if enc:
-                    mime, b64 = enc
-                    img_blocks.append({"type": "image", "data": b64, "mimeType": mime})
-            if acp_client.is_agy_acp_enabled():
-                try:
-                    rem_acp = _rem_timeout(4.0) or max(5.0, float(timeout_sec))
-                    acp_res = acp_client.run_agy_acp_turn(
-                        agy_bin=bin_path,
-                        tid="",
-                        prompt=full_prompt,
-                        work_dir=td,
-                        full_local=False,
-                        env=clean_env,
-                        model=_rebase_cli_low_model(cli_id, model) or model,
-                        effort="low",
-                        lane="quick",
-                        prefer_fast_model=False,
-                        no_tools=True,
-                        image_blocks=img_blocks or None,
-                        max_wall=rem_acp,
+            try:
+                for ip in image_paths:
+                    enc = _encode_image_raw_for_multimodal(
+                        ip,
+                        max_bytes=160_000,
+                        max_dim=960,
+                        cache_dir=router_cwd,
+                        deadline=deadline,
                     )
-                    parsed = _extract_json_dict(str(acp_res.get("text") or ""))
-                    eff_m = str(acp_res.get("model") or _rebase_cli_low_model(cli_id, model) or model)
-                    if parsed is not None:
-                        return parsed, ("vision" if img_blocks else "semantic"), eff_m
-                except Exception:
-                    pass
+                    if enc:
+                        mime, b64 = enc
+                        img_blocks.append({"type": "image", "data": b64, "mimeType": mime})
+            except TimeoutError:
+                return None, "", _rebase_cli_low_model(cli_id, model) or model
+            if acp_client.is_agy_acp_enabled():
+                rem_acp = _rem_timeout(1.0)
+                if rem_acp > 0:
+                    try:
+                        acp_res = acp_client.run_agy_acp_turn(
+                            agy_bin=bin_path,
+                            tid="",
+                            prompt=full_prompt,
+                            work_dir=td,
+                            full_local=False,
+                            env=clean_env,
+                            model=_rebase_cli_low_model(cli_id, model) or model,
+                            effort="low",
+                            lane="quick",
+                            prefer_fast_model=False,
+                            no_tools=True,
+                            image_blocks=img_blocks or None,
+                            max_wall=rem_acp,
+                        )
+                        parsed = _extract_json_dict(str(acp_res.get("text") or ""))
+                        eff_m = str(acp_res.get("model") or _rebase_cli_low_model(cli_id, model) or model)
+                        if parsed is not None:
+                            return parsed, ("vision" if img_blocks else "semantic"), eff_m
+                    except Exception:
+                        pass
             # CLI print fallback (text-only; skip if budget already exhausted)
             low_model = _rebase_cli_low_model(cli_id, model)
             rem_s = _rem_timeout(3.5)
@@ -1979,33 +2164,38 @@ def _run_cli_line_routing(
                 disable_tools=True,
                 work_dir=td,
             )
-            codex_imgs = (
-                [_prepare_image_path_for_cli(ip, router_cwd) for ip in image_paths[:2]]
-                if has_imgs
-                else []
-            )
+            try:
+                codex_imgs = (
+                    [_prepare_image_path_for_cli(ip, router_cwd, deadline=deadline) for ip in image_paths]
+                    if has_imgs
+                    else []
+                )
+            except TimeoutError:
+                return None, "", model
             if codex_client.is_enabled() and codex_client.supports_app_server(bin_path):
-                try:
-                    c_res = codex_client.run_codex_app_server_turn(
-                        codex_bin=bin_path,
-                        tid="",
-                        prompt=full_prompt,
-                        work_dir=td,
-                        full_local=False,
-                        env={**clean_env, "CODEX_HOME": iso_home},
-                        codex_home=iso_home,
-                        model=model,
-                        effort="low",
-                        image_paths=codex_imgs or None,
-                        prefer_quick=True,
-                        max_wall=_rem_timeout(4.0) or max(5.0, float(timeout_sec)),
-                    )
-                    parsed = _extract_json_dict(str(c_res.get("text") or ""))
-                    eff_m = str(c_res.get("model") or model)
-                    if parsed is not None:
-                        return parsed, ("vision" if has_imgs else "semantic"), eff_m
-                except Exception:
-                    pass
+                rem_cdx = _rem_timeout(1.0)
+                if rem_cdx > 0:
+                    try:
+                        c_res = codex_client.run_codex_app_server_turn(
+                            codex_bin=bin_path,
+                            tid="",
+                            prompt=full_prompt,
+                            work_dir=td,
+                            full_local=False,
+                            env={**clean_env, "CODEX_HOME": iso_home},
+                            codex_home=iso_home,
+                            model=model,
+                            effort="low",
+                            image_paths=codex_imgs or None,
+                            prefer_quick=True,
+                            max_wall=rem_cdx,
+                        )
+                        parsed = _extract_json_dict(str(c_res.get("text") or ""))
+                        eff_m = str(c_res.get("model") or model)
+                        if parsed is not None:
+                            return parsed, ("vision" if has_imgs else "semantic"), eff_m
+                    except Exception:
+                        pass
             # Direct `codex exec` fallback (only when remaining budget suffices)
             rem_s = _rem_timeout(3.5)
             if rem_s <= 0:
@@ -2061,24 +2251,18 @@ def _run_cli_line_routing(
             base_flags = ["--effort", "low", *base_flags_no_effort]
             # 1. Native multimodal via stream-json when images attached
             if has_imgs:
-                content_blocks: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-                img_count = 0
-                for ip in image_paths[:2]:
-                    enc = _encode_image_raw_for_multimodal(ip)
-                    if enc:
-                        mime, b64 = enc
-                        content_blocks.append({
-                            "type": "image",
-                            "source": {"type": "base64", "media_type": mime, "data": b64},
-                        })
-                        img_count += 1
-                if img_count > 0:
-                    ndjson_in = json.dumps(
-                        {"type": "user", "message": {"role": "user", "content": content_blocks}},
-                        ensure_ascii=False,
-                    ) + "\n"
+                try:
+                    ndjson_in, img_count = _build_claude_stream_json_input(
+                        user_prompt,
+                        list(image_paths),
+                        cache_dir=router_cwd,
+                        deadline=deadline,
+                    )
+                except TimeoutError:
+                    return None, "", model
+                if ndjson_in and img_count > 0:
                     for flags in (base_flags, base_flags_no_effort):
-                        rem_v = _rem_timeout(4.0) or (float(timeout_sec) if flags is base_flags else 0.0)
+                        rem_v = _rem_timeout(1.0)
                         if rem_v <= 0:
                             break
                         cmd = [
@@ -2096,36 +2280,18 @@ def _run_cli_line_routing(
                                 env=clean_env,
                                 capture_output=True,
                                 text=True,
-                                timeout=max(4.0, rem_v),
+                                timeout=rem_v,
                                 check=False,
                             )
                             if proc.returncode == 0 and (proc.stdout or "").strip():
-                                res_txt = ""
-                                asst_chunks: list[str] = []
-                                for ln in proc.stdout.splitlines():
-                                    ln_s = ln.strip()
-                                    if not ln_s:
-                                        continue
-                                    try:
-                                        ev = json.loads(ln_s)
-                                    except ValueError:
-                                        continue
-                                    if not isinstance(ev, dict):
-                                        continue
-                                    if ev.get("type") == "result" and ev.get("result"):
-                                        res_txt = str(ev["result"])
-                                    elif ev.get("type") == "assistant" and isinstance(ev.get("message"), dict):
-                                        for blk in (ev["message"].get("content") or []):
-                                            if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
-                                                asst_chunks.append(blk["text"])
-                                if not res_txt and asst_chunks:
-                                    res_txt = "\n".join(asst_chunks).strip()
+                                res_txt = _parse_claude_stream_json_text(proc.stdout, require_result=False)
                                 parsed = _extract_json_dict(res_txt)
                                 if parsed is not None:
                                     return parsed, "vision", model
                                 break
-                            err_s = f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
-                            if flags is base_flags and "effort" not in err_s:
+                            if flags is base_flags and not _is_claude_effort_flag_rejected(
+                                proc.stderr or "", proc.stdout or ""
+                            ):
                                 break
                         except (OSError, subprocess.SubprocessError):
                             break
@@ -2258,7 +2424,7 @@ def _run_llm_line_routing(
 
     # Check short-TTL in-memory cache
     img_sig = []
-    for p in (image_paths or [])[:2]:
+    for p in (image_paths or []):
         try:
             st_r = Path(p).stat()
             img_sig.append((p, int(st_r.st_mtime_ns), int(st_r.st_size)))
@@ -2307,7 +2473,7 @@ def _run_llm_line_routing(
                 sys_prompt=sys_prompt,
                 user_prompt=user_prompt,
                 image_paths=list(image_paths or []),
-                timeout_sec=22.0,
+                timeout_sec=min(40.0, 22.0 + 2.0 * max(0, len(image_paths or []) - 2)),
                 cli_runner_fn=cli_runner_fn,
             )
         except Exception:
@@ -2342,22 +2508,37 @@ def _run_llm_line_routing(
 
         # 1. Try native Vision API first when selected model supports image inputs
         if supports_vision and image_paths:
+            vis_budget = min(20.0, 8.0 + 2.0 * max(0, len(image_paths) - 2))
+            vis_deadline = time.monotonic() + vis_budget
+            store_root_s = str(eff_engine.get("store_root") or "").strip()
+            api_cache_dir: Path | None = None
+            if store_root_s:
+                api_cache_dir = Path(store_root_s) / ".veeco_router_cwd"
+                try:
+                    api_cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                except OSError:
+                    api_cache_dir = None
             img_blocks: list[dict[str, Any]] = []
-            for ip in image_paths[:2]:
-                data_url = _encode_image_for_vision(ip)
-                if data_url:
-                    img_blocks.append({"type": "image_url", "image_url": {"url": data_url}})
+            try:
+                for ip in image_paths:
+                    data_url = _encode_image_for_vision(ip, cache_dir=api_cache_dir, deadline=vis_deadline)
+                    if data_url:
+                        img_blocks.append({"type": "image_url", "image_url": {"url": data_url}})
+            except TimeoutError:
+                img_blocks = []
             if img_blocks:
-                vis_payload = {
-                    **base_low_thinking,
-                    "messages": [
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": [{"type": "text", "text": user_prompt}, *img_blocks]},
-                    ],
-                }
-                parsed = _invoke_api(vis_payload, timeout_s=8)
-                if parsed is not None:
-                    used_mode = "vision"
+                rem_api = vis_deadline - time.monotonic()
+                if rem_api >= 1.0:
+                    vis_payload = {
+                        **base_low_thinking,
+                        "messages": [
+                            {"role": "system", "content": sys_prompt},
+                            {"role": "user", "content": [{"type": "text", "text": user_prompt}, *img_blocks]},
+                        ],
+                    }
+                    parsed = _invoke_api(vis_payload, timeout_s=max(1, int(rem_api)))
+                    if parsed is not None:
+                        used_mode = "vision"
 
         # 2. Fallback to text-only semantic API (using user text + OCR text)
         if parsed is None and (user_text.strip() or ocr_text.strip()):

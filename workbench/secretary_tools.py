@@ -2152,7 +2152,7 @@ def run_secretary_harness_turn(
         if img_paths:
             try:
                 from . import line_routing as _lr_ocr
-                ocr_res = _lr_ocr.extract_image_ocr_text(img_paths[:3]) or {}
+                ocr_res = _lr_ocr.extract_image_ocr_text(img_paths) or {}
                 ocr_text = str(ocr_res.get("text") or "")[:2400]
             except Exception:
                 ocr_text = ""

@@ -1623,7 +1623,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     excerpt = "附件暂时无法读取"
                 context.setdefault("文本摘录", []).append(excerpt)
         if images:
-            context["图片文字"] = line_routing.extract_image_ocr_text(images[:3])["text"][:2400]
+            context["图片文字"] = line_routing.extract_image_ocr_text(images)["text"][:2400]
             if scope:
                 with store.read() as db:
                     bot = db.execute("SELECT name FROM bot_group_members WHERE id=? AND archived=0",
@@ -1922,6 +1922,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
     format_retry = False
     seen = set()
     pre_vote_prior = prior
+    pending_resumed_images = False
     for step in range(3):
         was_format_retry = False
         prompt = decision_prompt(context)
@@ -1957,7 +1958,8 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     prompt += "\n" + intent_memory.PROMPT
                     if lessons.get("表达习惯") or lessons.get("纠偏经验"):
                         prompt += "\n" + intent_memory.STOP
-            call_images = images if (not step or was_format_retry) else ()
+            call_images = images if (not step or was_format_retry or pending_resumed_images) else ()
+            pending_resumed_images = False
             result = session.ask(prompt, context, history, call_images)
             if (step == 0 or was_format_retry) and session.prefer_light_model:
                 if not result:
@@ -2321,7 +2323,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                     ocr_txt_b = (
                         ocr_text_in
                         if ocr_text_in is not None
-                        else (line_routing.extract_image_ocr_text(img_paths[:3])["text"][:2400] if img_paths else "")
+                        else (line_routing.extract_image_ocr_text(img_paths)["text"][:2400] if img_paths else "")
                     )
                     b_hint = hint_in
                     if ocr_text_in is None and img_paths:
@@ -2529,7 +2531,10 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
             if not images and attachments:
                 images = [a["path"] for a in attachments if a.get("path") and a.get("kind") == "image"]
                 context["附件"] = [a["filename"] for a in attachments]
-                context["图片文字"] = line_routing.extract_image_ocr_text(images[:3])["text"][:3500] if images else ""
+                context["图片文字"] = line_routing.extract_image_ocr_text(images)["text"][:3500] if images else ""
+                if images:
+                    pending_resumed_images = True
+                    audit["has_image"] = True
             enter_project(line)
             context.update({"项目": selected["name"], "当前消息": original,
                             "用户已确认": "仅限本项目的只读核查，回答原问题。"})
@@ -3028,7 +3033,7 @@ def _decide(store, session, text, history, line, engine, params, attachments, ex
                                     except (Problem, OSError):
                                         pass
                         b_exec_ocr = (
-                            line_routing.extract_image_ocr_text(b_exec_imgs[:3])["text"][:2400]
+                            line_routing.extract_image_ocr_text(b_exec_imgs)["text"][:2400]
                             if b_exec_imgs
                             else None
                         )

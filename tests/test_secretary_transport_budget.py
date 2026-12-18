@@ -28,7 +28,7 @@ class SecretaryTransportBudgetTests(unittest.TestCase):
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("unexpected process")))
         self.open = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network")))
         self.clock = 1000.
-        for module in (secretary_pulse, providers, codex_client, acp_client):
+        for module in (secretary_pulse, providers, codex_client, acp_client, line_routing):
             self.enterContext(patch.object(module, "time", monotonic=lambda: self.clock))
 
     def ask(self, budget=6.0, **kwargs):
