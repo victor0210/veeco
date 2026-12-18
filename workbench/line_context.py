@@ -1,4 +1,5 @@
 """Project context container per org line (managed workspace, optional local root dir, git branch, docs, instructions)."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -1253,6 +1254,34 @@ def line_context_detail(db, line_id: str, *, store_root: Path | str | None = Non
     }
 
 
+MAX_DISCOVERED_PROJECTS = 200
+_FRAC_SEC_RE = re.compile(r"\.(\d+)")
+
+
+def _parse_external_timestamp(raw) -> float:
+    """Parse ISO-8601 strings or Unix seconds/ms into non-negative Unix seconds."""
+    if raw is None:
+        return 0.0
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val > 1e12:
+            val /= 1000.0
+        return val if val > 0 else 0.0
+    text = str(raw).strip()
+    if not text:
+        return 0.0
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    text = _FRAC_SEC_RE.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), text)
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0.0, dt.timestamp())
+
+
 def _is_importable_project_dir(p: Path, home: Path, store_root_path: Path | None) -> str:
     try:
         resolved = validate_root_path(str(p))
@@ -1280,6 +1309,7 @@ def discover_external_projects(
     *,
     store_root: Path | str | None = None,
     home_dir: Path | str | None = None,
+    limit: int = MAX_DISCOVERED_PROJECTS,
 ) -> list[dict]:
     """Read-only discovery of local projects registered in Claude Code, Codex, and Antigravity."""
     home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
@@ -1301,16 +1331,18 @@ def discover_external_projects(
         canonical = _is_importable_project_dir(Path(raw_path), home, store_root_path)
         if not canonical:
             return
-        rank_counter += 1
+        recency_val = float(recency) if recency and recency > 0 else 0.0
         rec = candidates.get(canonical)
         if rec is None:
+            rank_counter += 1
             p = Path(canonical)
             rec = {
                 "root_path": canonical,
                 "name": custom_name.strip()[:60] if custom_name.strip() else p.name,
                 "custom_name": custom_name.strip()[:60],
                 "sources": [],
-                "recency": recency or float(100000 - rank_counter),
+                "recency": recency_val,
+                "order": rank_counter,
             }
             candidates[canonical] = rec
         if source not in rec["sources"]:
@@ -1318,8 +1350,8 @@ def discover_external_projects(
         if custom_name.strip() and not rec["custom_name"]:
             rec["custom_name"] = custom_name.strip()[:60]
             rec["name"] = rec["custom_name"]
-        if recency > rec["recency"]:
-            rec["recency"] = recency
+        if recency_val > rec["recency"]:
+            rec["recency"] = recency_val
 
     # 1. Antigravity conversation workspaces (read-only metadata only, no message bodies)
     agy_db = home / ".gemini" / "antigravity" / "conversation_summaries.db"
@@ -1329,22 +1361,23 @@ def discover_external_projects(
             con = sqlite3.connect(f"file:{agy_db}?mode=ro", uri=True, timeout=1.0)
             q = con.execute(
                 "SELECT workspace_uris, MAX(last_modified_time) AS ts FROM conversation_summaries "
-                "WHERE workspace_uris != '' GROUP BY workspace_uris ORDER BY ts DESC LIMIT 80"
+                "WHERE workspace_uris != '' GROUP BY workspace_uris ORDER BY ts DESC LIMIT 200"
             ).fetchall()
-            for idx, (uris_raw, _ts) in enumerate(q):
+            for uris_raw, ts in q:
                 try:
                     uris = json.loads(uris_raw)
                 except ValueError:
                     continue
                 if not isinstance(uris, list):
                     continue
+                ts_sec = _parse_external_timestamp(ts)
                 for u in uris:
                     if not isinstance(u, str) or not u.startswith("file://"):
                         continue
                     parsed = urllib.parse.urlsplit(u)
                     fs_path = urllib.parse.unquote(parsed.path or "")
                     if fs_path:
-                        register(fs_path, "antigravity", recency=float(90000 - idx))
+                        register(fs_path, "antigravity", recency=ts_sec)
         except (sqlite3.Error, OSError):
             pass
         finally:
@@ -1363,7 +1396,7 @@ def discover_external_projects(
                         if not isinstance(entry, dict):
                             continue
                         cname = str(entry.get("name") or "").strip()
-                        updated_ts = float(entry.get("updatedAt") or entry.get("createdAt") or 0) / 1000.0
+                        updated_ts = _parse_external_timestamp(entry.get("updatedAt") or entry.get("createdAt"))
                         for rp in (entry.get("rootPaths") or []):
                             if isinstance(rp, str):
                                 register(rp, "codex", custom_name=cname, recency=updated_ts)
@@ -1417,12 +1450,14 @@ def discover_external_projects(
             "already_imported": bool(imported_line),
             "imported_line": imported_line,
             "_recency": rec["recency"],
+            "_order": rec["order"],
         })
 
-    out.sort(key=lambda x: (x["already_imported"], -len(x["sources"]), -x["_recency"], x["name"].lower()))
+    out.sort(key=lambda x: (x["already_imported"], -x["_recency"], -len(x["sources"]), x["_order"], x["name"].lower()))
     for item in out:
         item.pop("_recency", None)
-    return out[:30]
+        item.pop("_order", None)
+    return out[: max(1, int(limit))]
 
 
 def import_external_projects(db, items: list[dict]) -> dict:
