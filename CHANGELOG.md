@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.7.0] - 2026-12-18
+
+### Highlights (English)
+
+- **Speed, concurrency & parallel Goal DAG worktrees (Phase 1)**: Moved secretary `intent_memory.reflect()` off the HTTP response path via a snapshot-verified async executor; added opt-in idempotent Anthropic rolling `cache_control` (capped at <= 4 breakpoints); introduced Head(35%)/Tail(65%) truncation, in-place old tool result folding, wall-clock/step pacing, and parallel read-only tool batches in `native_agent.py`; added sibling Git worktree isolation (`goal_worktrees.py`) and parallel DAG fan-out (`max_parallel_milestones=3`) reconciled strictly before downstream dispatch; added zero-I/O engine cooldown tracking and runtime failover (`MAX_STAGE_FAILOVERS=2`, honoring `indep_guard`, `computer_use`, and pinned-task transient backoff); added 6s notification coalescing and schedule misfire skip / 3-strike auto-pause.
+- **Anti-context-rot intelligence & evidence-backed evaluation (Phase 2)**: Added 5-section structured semantic compaction (`semantic_compaction.py`) with 70% background pre-generation and `meta: thread_compact:<tid>` chat watermarks (preserving `agent_messages` adjacency); added shared cross-engine tools (`veeco_crop_zoom`, `veeco_consult_advisor`, `veeco_read_skill`) across both `native_agent.py` and `mcp_server.py` with progressive skill catalogs; upgraded `goal_evaluator.py` to enforce `stop_on_proxy_violation`, scale verifier/rubric timeouts, support `repro_test`, attach bounded git diff hunks, and preserve human verdicts across `409` retries; added ephemeral `:memory:` FTS5 + CJK bigram hybrid recall in `learning.py` and relevance caps in `bot_group.py`.
+- **Full-screen Live Stage, Pilot safety & Cloud Relay v2 (Phase 3)**: Added native macOS `ScreenCaptureKit` helper (`workbench/macos_screen_helper.swift`, stdin JSON so `secret_type` passwords never hit `argv`/`ps`), upgraded `remote_screen.py` (default full-screen `desktop`, `window`, and `browser` CDP modes, `caffeinate -di` lifecycle, HID idle `<1200ms` & secure-input Pilot guards, `MAX_ACTIVE_SESSIONS=4`, lock-free cleanup), exposed paired-auth-gated `/api/live-stage/*` endpoints, upgraded Cloud Relay v2 (`relay/server.mjs`, `relay_client.py`, `gateway_proxy.py`, `veeco-relay.service`) with `VEECO_RELAY_*` env compatibility, self-contained droppable `0x03` live frames, and `maxLiveStreamsPerNode=2`; added native iOS `LiveStageSheet.swift`, CSP-clean Web/PWA Live Stage (`<canvas>` + `createImageBitmap`), and Desktop `外出就绪自检`.
+- **Independent `alibaba/open-code-review` hardening**: Resolved all 6 P0, 10 P1, and key P2 findings from an independent review audit covering cooldown reload, `secret_type` stdin transport, failover reviewer separation, worktree auto-snapshot data-loss guard, pre-advance merge ordering, droppable `0x03` framing, `Store.open_existing()`, `ContextVar` advisor recursion guard, bot-thread compact summary injection, and UI tap-coordinate accuracy.
+
+### 更新摘要（简体中文）
+
+- **提速、并发与并行专项工作树（阶段一）**：秘书反馈反思异步化（快照复核、不阻塞 HTTP）；Anthropic 滚动 `cache_control` 幂等注入（严格 `<= 4` 断点）；`native_agent.py` 首尾 35%/65% 截断、就地折叠旧工具输出、耗时步数节奏提示与只读工具并行；并行专项里程碑隔离工作树（`goal_worktrees.py`）并在下游派工前完成合并对账；零 I/O 引擎限流冷却与运行时自动 failover（`MAX_STAGE_FAILOVERS=2`，保持独立复核与 `computer_use` 护栏）；6 秒通知合并与定时任务逾期跳过 / 连续失败 3 次自动暂停。
+- **抗上下文腐烂与实证验收（阶段二）**：五段式结构化语义压缩（`semantic_compaction.py`，70% 预生成、会话压缩水位存 `meta` 不破坏 `agent_messages` 邻接）；跨引擎共享工具（`veeco_crop_zoom`、`veeco_consult_advisor`、`veeco_read_skill`）同步接入 `native_agent.py` 与 `mcp_server.py`；`goal_evaluator.py` 真正执行 `stop_on_proxy_violation`、分级超时、支持 `repro_test`、喂入真实 diff hunks 并在 `409` 重试时完整保留人工裁决；`learning.py` 新增内存态 SQLite FTS5 + 中文双字混合召回，`bot_group.py` 共享记忆限流。
+- **全屏实时界面、Pilot 护栏与云中继 v2（阶段三）**：新增原生 macOS `ScreenCaptureKit` 助手（`--stdin` 传参杜绝 `secret_type` 密码泄露至 `ps`/`argv`）；升级 `remote_screen.py`（默认全屏 `desktop` / 单窗口 / 浏览器三模式、`caffeinate -di` 防休眠、HID 空闲与安全输入避让、上限 4 会话、锁外清理）；新增鉴权 `/api/live-stage/*` 接口与云中继 v2（兼容 `VEECO_RELAY_*`、整帧 `0x03` 可丢弃背压、`maxLiveStreamsPerNode=2`）；新增 iOS 原生 `LiveStageSheet.swift`、CSP 净化的 Web/PWA `<canvas>` 实时画面与桌面「外出就绪自检」。
+- **独立 `alibaba/open-code-review` 风险清零**：全部修复独立审计发现的 6 个 P0、10 个 P1 及关键 P2 问题（冷却重载、密码 stdin 传输、复核隔离、工作树提交失败防丢改动、合入后再推进 DAG、整帧 `0x03` 防错位、`Store.open_existing()`、`ContextVar` 递归护栏、Bot 线程压缩摘要注入位置与双端点击坐标精度）。
+
+---
+
 ## [v0.6.1] - 2026-12-18
 
 ### Highlights (English)
