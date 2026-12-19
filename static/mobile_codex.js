@@ -2275,4 +2275,109 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       renderMobileTabbar();
     }
   });
+
+  // Veeco v0.7.0 CSP-clean Live Stage viewer (canvas + createImageBitmap, zero data:/blob: URLs, zero inline styles).
+  window.openVeecoLiveStage = async function openVeecoLiveStage(opts = {}) {
+    const mode = opts.mode || 'desktop';
+    const taskId = opts.taskId || '';
+    const lineId = opts.lineId || 'personal';
+    const startRes = await fetch('/api/live-stage/start', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, task_id: taskId, line_id: lineId, quality: 'auto', keep_awake: true }),
+    });
+    if (!startRes.ok) {
+      if (typeof toast === 'function') toast('无法开启电脑实时界面');
+      return;
+    }
+    const { session } = await startRes.json();
+    if (!session || !session.session_id) return;
+    const sid = session.session_id;
+    let active = true;
+    const html = '<div class="live-stage-shell">'
+      + '<div class="connect-qr-tabs" role="tablist">'
+      + '<button type="button" class="connect-qr-tab is-active" data-ls-mode="desktop">全屏桌面</button>'
+      + '<button type="button" class="connect-qr-tab" data-ls-mode="window">单窗口</button>'
+      + '<button type="button" class="connect-qr-tab" data-ls-mode="browser">浏览器</button>'
+      + '</div>'
+      + '<canvas id="veecoLiveStageCanvas" class="live-stage-canvas" width="960" height="540"></canvas>'
+      + '<div class="modal-actions">'
+      + '<button type="button" class="btn-ghost" id="veecoLiveStageHandback">交还 Agent</button>'
+      + '<button type="button" class="primary" id="veecoLiveStageClose">关闭</button>'
+      + '</div></div>';
+    if (typeof show === 'function') {
+      show('电脑实时界面', html, { wide: true });
+    }
+    const canvas = document.getElementById('veecoLiveStageCanvas');
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    const cleanup = () => {
+      active = false;
+      fetch('/api/live-stage/stop', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid }),
+      }).catch(() => {});
+    };
+    const pump = async () => {
+      while (active && canvas && ctx && document.body.contains(canvas)) {
+        try {
+          const r = await fetch('/api/live-stage/frame/' + encodeURIComponent(sid), { credentials: 'same-origin', cache: 'no-store' });
+          if (r.ok) {
+            const buf = await r.arrayBuffer();
+            const mime = r.headers.get('Content-Type') || 'image/jpeg';
+            const bmp = await createImageBitmap(new Blob([buf], { type: mime }));
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width;
+              canvas.height = bmp.height;
+            }
+            ctx.drawImage(bmp, 0, 0);
+            if (typeof bmp.close === 'function') bmp.close();
+          }
+        } catch {
+          // transient poll failure; retry next tick
+        }
+        await new Promise((res) => setTimeout(res, 350));
+      }
+    };
+    document.querySelectorAll('[data-ls-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.lsMode || 'desktop';
+        document.querySelectorAll('[data-ls-mode]').forEach((x) => x.classList.toggle('is-active', x === btn));
+        fetch('/api/live-stage/switch', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sid, mode: nextMode }),
+        }).catch(() => {});
+      });
+    });
+    if (canvas) {
+      canvas.addEventListener('click', (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        fetch('/api/live-stage/input', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sid, kind: 'click', x: nx, ny: ny }),
+        }).catch(() => {});
+      });
+    }
+    const closeBtn = document.getElementById('veecoLiveStageClose');
+    if (closeBtn) closeBtn.addEventListener('click', () => { cleanup(); if (typeof closeModal === 'function') closeModal(); });
+    const hbBtn = document.getElementById('veecoLiveStageHandback');
+    if (hbBtn) hbBtn.addEventListener('click', () => {
+      active = false;
+      fetch('/api/live-stage/handback', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, task_id: taskId }),
+      }).finally(() => { if (typeof closeModal === 'function') closeModal(); });
+    });
+    pump();
+  };
 }

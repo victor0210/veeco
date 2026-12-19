@@ -4,6 +4,7 @@ struct TerminalView: View {
     @Environment(WorkbenchStore.self) private var store
     @AppStorage("veeco.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
     @State private var showUnbindAlert = false
+    @State private var showLiveStage = false
 
     private var appearance: Binding<AppAppearance> {
         Binding(
@@ -103,6 +104,17 @@ struct TerminalView: View {
                 Section {
                     terminalHeroContent
                         .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+
+                    Button {
+                        Haptics.selection()
+                        showLiveStage = true
+                    } label: {
+                        Label("查看电脑实时界面（全屏）", systemImage: "display")
+                    }
+                    .sheet(isPresented: $showLiveStage) {
+                        LiveStageSheet(lineId: store.selectedLineID.isEmpty ? "personal" : store.selectedLineID)
+                            .environment(store)
+                    }
 
                     Picker("连接策略", selection: preferenceBinding) {
                         ForEach(EndpointPreference.allCases) { pref in

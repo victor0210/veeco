@@ -7947,7 +7947,22 @@ async function openConnectMobileModal(){
       +`<button type="button" class="primary" data-close-modal="1">${appUiText('完成')}</button>`
     +'</div>'
     +'</div>';
-  show(appUiText('连接手机端'),statusBar+qrHtml+codeRow+footer,{qr:true});
+  const readinessBar='<div id="mobileLiveReadiness" class="connect-status-bar">'
+    +'<div class="connect-status-items"><span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>'+appUiText('外出就绪自检：检测中…')+'</span></div>'
+    +'</div>';
+  show(appUiText('连接手机端'),statusBar+readinessBar+qrHtml+codeRow+footer,{qr:true});
+  fetch('/api/live-stage/preflight',{credentials:'same-origin'}).then(res=>res.ok?res.json():null).then(pf=>{
+    const el=document.getElementById('mobileLiveReadiness');
+    if(!el||!pf)return;
+    const item=(ok,label)=>`<span class="connect-stat ${ok?'is-ok':'is-warn'}"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText(label)}</span>`;
+    const rOk=Boolean(pf.relay&&pf.relay.live_stage);
+    el.innerHTML='<div class="connect-status-items">'
+      +item(Boolean(pf.screen_recording),'屏幕录制')
+      +item(Boolean(pf.accessibility),'辅助功能')
+      +item(Boolean(pf.keep_awake_supported),'防休眠')
+      +item(rOk,rOk?'云中继 v2 就绪':'云中继待升 v2')
+      +'</div>';
+  }).catch(()=>{});
   const cv=document.getElementById('mobilePairQrCanvas');
   const cap=document.getElementById('mobilePairQrCaption');
   const linkBtn=document.getElementById('mobileCopyLinkBtn');

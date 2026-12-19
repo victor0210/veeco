@@ -242,3 +242,39 @@ test('relay routes JSON, Set-Cookie, SSE, and large 12MB binary upload/download'
     await env.close();
   }
 });
+
+test('relay v2 advertises live_stage capability, accepts /api/live-stage/*, and keeps legacy blocked', async () => {
+  const env = await startRelay({ allowLiveStage: true });
+  try {
+    const hRes = await fetch(`${env.baseUrl}/health`);
+    const hJson = await hRes.json();
+    assert.equal(hJson.version, 2);
+    assert.equal(hJson.capabilities?.live_stage, true);
+    assert.equal(hJson.capabilities?.binary_live_frame, true);
+    assert.equal(classifySubpath('/api/live-stage/preflight', { allowLiveStage: true }).allowed, true);
+    assert.equal(classifySubpath('/api/live-stage/stream', { allowLiveStage: true }).allowed, true);
+    assert.equal(classifySubpath('/api/live-stage/stream', { allowLiveStage: false }).allowed, false);
+    assert.equal(classifySubpath('/api/remote-screen/status', { allowLiveStage: true }).allowed, false);
+    assert.equal(classifySubpath('/api/browser/stream/shared', { allowLiveStage: true }).allowed, false);
+  } finally {
+    await env.close();
+  }
+});
+
+test('relay v2 supports VEECO_RELAY_* env compatibility', () => {
+  const prevPort = process.env.VEECO_RELAY_PORT;
+  const prevAllow = process.env.VEECO_RELAY_ALLOW_LIVE_STAGE;
+  try {
+    process.env.VEECO_RELAY_PORT = '9891';
+    process.env.VEECO_RELAY_ALLOW_LIVE_STAGE = '0';
+    const srv = createRelayServer({ dataDir: null });
+    assert.equal(srv.options.port, 9891);
+    assert.equal(srv.options.allowLiveStage, false);
+    srv.server.close();
+  } finally {
+    if (prevPort === undefined) delete process.env.VEECO_RELAY_PORT;
+    else process.env.VEECO_RELAY_PORT = prevPort;
+    if (prevAllow === undefined) delete process.env.VEECO_RELAY_ALLOW_LIVE_STAGE;
+    else process.env.VEECO_RELAY_ALLOW_LIVE_STAGE = prevAllow;
+  }
+});

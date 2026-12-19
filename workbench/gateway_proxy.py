@@ -247,6 +247,7 @@ def proxy_request(
         (path.startswith("/api/task/") and path.endswith("/stream"))
         or (path.startswith("/api/bot/matters/") and path.endswith("/graph-stream"))
         or path.startswith("/api/browser/stream/")
+        or path.startswith("/api/live-stage/stream")
     )
     req_timeout = (
         300.0

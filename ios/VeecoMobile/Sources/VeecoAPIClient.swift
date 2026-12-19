@@ -1750,6 +1750,70 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/device/revoke", method: "POST", body: ["id": id])
     }
 
+    // MARK: - Live Stage (Full-Screen / Window / Browser)
+
+    func liveStagePreflight() async throws -> LiveStagePreflightResponse {
+        try await performJSON(LiveStagePreflightResponse.self, path: "/api/live-stage/preflight", method: "GET")
+    }
+
+    func startLiveStage(taskId: String = "", lineId: String = "personal", mode: String = "desktop", quality: String = "auto", keepAwake: Bool = true) async throws -> LiveStageSession {
+        let resp: LiveStageStartResponse = try await performJSON(
+            LiveStageStartResponse.self,
+            path: "/api/live-stage/start",
+            method: "POST",
+            body: [
+                "task_id": taskId,
+                "line_id": lineId,
+                "mode": mode,
+                "quality": quality,
+                "keep_awake": keepAwake,
+            ]
+        )
+        return resp.session
+    }
+
+    func switchLiveStage(sessionId: String, mode: String, quality: String) async throws -> LiveStageSession {
+        let resp: LiveStageStartResponse = try await performJSON(
+            LiveStageStartResponse.self,
+            path: "/api/live-stage/switch",
+            method: "POST",
+            body: ["session_id": sessionId, "mode": mode, "quality": quality]
+        )
+        return resp.session
+    }
+
+    func stopLiveStage(sessionId: String) async throws {
+        _ = try await performRaw(path: "/api/live-stage/stop", method: "POST", body: ["session_id": sessionId])
+    }
+
+    func fetchLiveStageFrame(sessionId: String) async throws -> Data {
+        let (data, _) = try await performRaw(path: "/api/live-stage/frame/\(sessionId)", method: "GET")
+        return data
+    }
+
+    func sendLiveStageInput(sessionId: String, payload: [String: Any]) async throws {
+        var body = payload
+        body["session_id"] = sessionId
+        _ = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body)
+    }
+
+    func sendLiveStagePilot(sessionId: String, instruction: String, confirmed: Bool = false) async throws -> [String: Any] {
+        let (data, _) = try await performRaw(
+            path: "/api/live-stage/pilot",
+            method: "POST",
+            body: ["session_id": sessionId, "instruction": instruction, "confirmed": confirmed]
+        )
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    func handbackLiveStage(sessionId: String, taskId: String) async throws {
+        _ = try await performRaw(
+            path: "/api/live-stage/handback",
+            method: "POST",
+            body: ["session_id": sessionId, "task_id": taskId]
+        )
+    }
+
     // MARK: - Live SSE Stream
 
     func streamTask(id: String) -> AsyncThrowingStream<TaskSSEEvent, Error> {

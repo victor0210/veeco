@@ -24,6 +24,7 @@
 		AA0001160000000000000001 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001160000000000000001 /* TaskDetailView.swift */; };
 		AA0001170000000000000001 /* ComposeTaskSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001170000000000000001 /* ComposeTaskSheet.swift */; };
 		AA0001180000000000000001 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001180000000000000001 /* TerminalView.swift */; };
+		AA0001190000000000000001 /* LiveStageSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001190000000000000001 /* LiveStageSheet.swift */; };
 		AA0001190000000000000001 /* SubModulesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001190000000000000001 /* SubModulesViews.swift */; };
 		AA0001200000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001200000000000000001 /* LiveActivityManager.swift */; };
 		AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
@@ -78,6 +79,7 @@
 		BB0001160000000000000001 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		BB0001170000000000000001 /* ComposeTaskSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeTaskSheet.swift; sourceTree = "<group>"; };
 		BB0001180000000000000001 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
+		BB0001190000000000000001 /* LiveStageSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStageSheet.swift; sourceTree = "<group>"; };
 		BB0001190000000000000001 /* SubModulesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubModulesViews.swift; sourceTree = "<group>"; };
 		BB0001200000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityAttributes.swift; sourceTree = "<group>"; };
@@ -140,6 +142,7 @@
 				BB0001160000000000000001 /* TaskDetailView.swift */,
 				BB0001170000000000000001 /* ComposeTaskSheet.swift */,
 				BB0001180000000000000001 /* TerminalView.swift */,
+				BB0001190000000000000001 /* LiveStageSheet.swift */,
 				BB0001190000000000000001 /* SubModulesViews.swift */,
 				BB0001200000000000000001 /* LiveActivityManager.swift */,
 			);
@@ -282,6 +285,7 @@
 				AA0001160000000000000001 /* TaskDetailView.swift in Sources */,
 				AA0001170000000000000001 /* ComposeTaskSheet.swift in Sources */,
 				AA0001180000000000000001 /* TerminalView.swift in Sources */,
+				AA0001190000000000000001 /* LiveStageSheet.swift in Sources */,
 				AA0001190000000000000001 /* SubModulesViews.swift in Sources */,
 				AA0001200000000000000001 /* LiveActivityManager.swift in Sources */,
 				AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,

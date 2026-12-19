@@ -58,6 +58,7 @@ _OP_PONG = 0xA
 
 _BIN_KIND_REQ_BODY = 0x01
 _BIN_KIND_RES_BODY = 0x02
+_BIN_KIND_LIVE_FRAME = 0x03
 _BIN_HEADER_LEN = 17
 _MAX_CHUNK_BYTES = 256 * 1024
 _MAX_WS_FRAME_BYTES = 2 * 1024 * 1024
@@ -163,8 +164,8 @@ def _encode_client_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes
     return header + mask + _mask_bytes(payload, mask)
 
 
-def _pack_res_binary(req_id: str, chunk: bytes) -> bytes:
-    return bytes((_BIN_KIND_RES_BODY,)) + req_id.encode("ascii")[:16] + chunk
+def _pack_res_binary(req_id: str, chunk: bytes, kind: int = _BIN_KIND_RES_BODY) -> bytes:
+    return bytes((kind,)) + req_id.encode("ascii")[:16] + chunk
 
 
 class _StdlibWSClient:
@@ -571,7 +572,8 @@ class RelayTunnelClient:
                         "node_id": cfg["node_id"],
                         "node_secret": cfg["node_secret"],
                         "hostname": hostname,
-                        "version": 1,
+                        "version": 2,
+                        "capabilities": {"live_stage": True, "binary_live_frame": True},
                     }
                 )
 
@@ -583,6 +585,9 @@ class RelayTunnelClient:
                     raise ConnectionError(str(reg.get("error") or "中继注册被拒绝"))
 
                 public_url = str(reg.get("public_url") or f"{cfg['relay_base_url']}/t/{cfg['node_id']}").rstrip("/")
+                peer_version = int(reg.get("version") or 1)
+                peer_caps = reg.get("capabilities") if isinstance(reg.get("capabilities"), dict) else {}
+                self._peer_version = peer_version
                 connected_ok = True
                 backoff = 1.0
                 with self._lock:
@@ -590,6 +595,8 @@ class RelayTunnelClient:
                         continue
                     self._status["connected"] = True
                     self._status["public_url"] = public_url
+                    self._status["relay_version"] = peer_version
+                    self._status["capabilities"] = peer_caps
                     self._status["last_error"] = ""
                     self._status["connected_at"] = int(time.time())
 
@@ -727,8 +734,10 @@ class RelayTunnelClient:
                 )
                 return
 
+            is_live_stream = pathname.startswith("/api/live-stage/stream")
             is_stream_path = (
-                (pathname.startswith("/api/task/") and pathname.endswith("/stream"))
+                is_live_stream
+                or (pathname.startswith("/api/task/") and pathname.endswith("/stream"))
                 or (pathname.startswith("/api/bot/matters/") and pathname.endswith("/graph-stream"))
             )
             req_timeout = (
@@ -850,12 +859,22 @@ class RelayTunnelClient:
             )
 
             if req.method != "HEAD" and status not in (204, 304):
-                read_sz = 4096 if is_sse else _MAX_CHUNK_BYTES
+                read_sz = 65536 if is_live_stream else (4096 if is_sse else _MAX_CHUNK_BYTES)
+                frame_kind = (
+                    _BIN_KIND_LIVE_FRAME
+                    if (is_live_stream and int(getattr(self, "_peer_version", 1) or 1) >= 2)
+                    else _BIN_KIND_RES_BODY
+                )
+                if is_live_stream and conn is not None and conn.sock is not None:
+                    try:
+                        conn.sock.settimeout(None)
+                    except OSError:
+                        pass
                 while not req.aborted.is_set() and not ws.closed:
                     chunk = resp.read1(read_sz)
                     if not chunk:
                         break
-                    ws.send_binary(_pack_res_binary(req.req_id, chunk))
+                    ws.send_binary(_pack_res_binary(req.req_id, chunk, kind=frame_kind))
 
             if not req.aborted.is_set() and not ws.closed:
                 ws.send_json({"type": "res_end", "id": req.req_id})

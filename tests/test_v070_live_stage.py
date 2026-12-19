@@ -1,0 +1,97 @@
+"""Unit tests for Veeco v0.7.0 Phase 3: Full-Screen/Window/CDP Live Stage, Pilot safety, and Cloud Relay v2."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from workbench import gateway_proxy, relay_client, remote_screen
+
+
+class TestV070LiveStage(unittest.TestCase):
+    def setUp(self) -> None:
+        self.mgr = remote_screen.RemoteScreenManager()
+
+    def test_start_defaults_to_fullscreen_desktop_and_switches_modes(self) -> None:
+        sess = self.mgr.start_session(line_id="personal")
+        self.assertEqual(sess["mode"], "desktop")
+        self.assertTrue(sess["active"])
+        sid = sess["session_id"]
+        listed = self.mgr.list_sessions()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["session_id"], sid)
+
+        sw = self.mgr.switch_session(sid, mode="window", window_title="Terminal", quality="hd")
+        self.assertEqual(sw["mode"], "window")
+        self.assertEqual(sw["quality"], "hd")
+        sw_b = self.mgr.switch_session(sid, mode="browser", slot="shared")
+        self.assertEqual(sw_b["mode"], "browser")
+        stopped = self.mgr.stop_session(sid)
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(self.mgr.list_sessions(), [])
+
+    def test_capture_frame_publishes_and_secret_type_never_echoes(self) -> None:
+        sess = self.mgr.start_session(mode="desktop")
+        sid = sess["session_id"]
+        fake_jpeg = b"\xff\xd8\xff\xe0" + b"frame-data"
+        raw = self.mgr.capture_frame(sid, capture_fn=lambda _w: fake_jpeg)
+        self.assertEqual(raw, fake_jpeg)
+        seen = self.mgr.list_sessions()[0]
+        self.assertGreaterEqual(seen["frame_seq"], 1)
+
+        out = self.mgr.forward_input(sid, {"kind": "secret_type", "text": "super-secret-123"})
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["secret"])
+        self.assertNotIn("super-secret-123", json.dumps(out))
+
+    def test_pilot_safety_guards_hid_idle_secure_input_and_destructive_confirm(self) -> None:
+        sess = self.mgr.start_session(mode="desktop")
+        sid = sess["session_id"]
+        # 1) Secure input field -> paused
+        r_sec = self.mgr.run_pilot_command(sid, "点击登录", secure_input=True, hid_idle_ms=5000)
+        self.assertFalse(r_sec["ok"])
+        self.assertEqual(r_sec["status"], "paused_secure_input")
+
+        # 2) Physical HID active (<1200ms) -> paused
+        r_hid = self.mgr.run_pilot_command(sid, "打开浏览器", secure_input=False, hid_idle_ms=400)
+        self.assertFalse(r_hid["ok"])
+        self.assertEqual(r_hid["status"], "paused_user_active")
+
+        # 3) Destructive command requires confirmation
+        r_dest = self.mgr.run_pilot_command(sid, "执行 rm -rf 清理目录", secure_input=False, hid_idle_ms=5000)
+        self.assertFalse(r_dest["ok"])
+        self.assertEqual(r_dest["status"], "confirm_required")
+
+        # 4) Confirmed -> queued, second call hits 45s spatial anchor cache
+        r_ok1 = self.mgr.run_pilot_command(sid, "点击保存按钮", secure_input=False, hid_idle_ms=5000)
+        self.assertTrue(r_ok1["ok"])
+        self.assertFalse(r_ok1["cache_hit"])
+        r_ok2 = self.mgr.run_pilot_command(sid, "点击保存按钮", secure_input=False, hid_idle_ms=5000)
+        self.assertTrue(r_ok2["ok"])
+        self.assertTrue(r_ok2["cache_hit"])
+        self.assertFalse(self.mgr.stop_pilot(sid)["pilot_active"])
+
+    def test_relay_allows_live_stage_but_keeps_internal_and_legacy_blocked(self) -> None:
+        self.assertFalse(relay_client.is_blocked_relay_path("/api/live-stage/preflight"))
+        self.assertFalse(relay_client.is_blocked_relay_path("/api/live-stage/stream"))
+        self.assertTrue(relay_client.is_blocked_relay_path("/api/remote-screen/status"))
+        self.assertTrue(relay_client.is_blocked_relay_path("/api/browser/stream/shared"))
+        self.assertTrue(relay_client.is_blocked_relay_path("/api/internal/secret"))
+        self.assertTrue(relay_client.is_blocked_relay_path("/api/desktop/quit"))
+        self.assertFalse(gateway_proxy.is_blocked_remote_path("/api/live-stage/start"))
+        frame = relay_client._pack_res_binary("0123456789abcdef", b"jpeg", kind=relay_client._BIN_KIND_LIVE_FRAME)
+        self.assertEqual(frame[0], 0x03)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "macOS swiftc required")
+    def test_macos_screen_helper_swift_typechecks(self) -> None:
+        src = Path(__file__).resolve().parent.parent / "workbench" / "macos_screen_helper.swift"
+        res = subprocess.run(["swiftc", "-typecheck", str(src)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
