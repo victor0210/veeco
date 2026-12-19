@@ -1084,6 +1084,7 @@ function mobileTerminalView() {
   const appVer = String(data?.terminal?.version || window.apliotAppUpdate?.state?.currentVersion || '0.1.2').replace(/^v/i, '');
 
   const tools = [
+    { label: mobileUiText('电脑实时界面（全屏）'), desc: mobileUiText('全屏桌面 / 单窗口 / 浏览器与 Pilot 操控'), cmd: 'mlivestage', key: '', icon: ICONS.laptop },
     { label: mobileUiText('定时任务'), desc: activeSchedCount ? `${activeSchedCount} 项运行中` : mobileUiText('周期巡检与提醒'), cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
     { label: mobileUiText('团队与飞书'), desc: teamConnected ? '协同已连接' : mobileUiText('飞书连接与共享线'), cmd: 'page', key: 'team', icon: ICONS.users },
     { label: mobileUiText('产物文件库'), desc: mobileUiText('浏览交付与原型'), cmd: 'artifacts', key: '', icon: ICONS.folder },
@@ -1909,12 +1910,15 @@ async function handleMobileCommand(cmd, key) {
       mobileCodexState.actionDeckExpanded = !mobileCodexState.actionDeckExpanded;
       render();
       return true;
+    case 'mlivestage':
     case 'mremotetakeover':
       closeMobileOverlays(true);
-      if (typeof settingsSection !== 'undefined') settingsSection = 'set-sec-devices';
-      page = 'settings';
-      render();
-      if (typeof resetPageScroll === 'function') resetPageScroll();
+      if (typeof window.openVeecoLiveStage === 'function') {
+        await window.openVeecoLiveStage({
+          taskId: key || '',
+          lineId: (typeof line !== 'undefined' && line) ? line : 'personal',
+        });
+      }
       return true;
     case 'mnativescan':
       closeMobileOverlays(true);
@@ -2281,17 +2285,14 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     const mode = opts.mode || 'desktop';
     const taskId = opts.taskId || '';
     const lineId = opts.lineId || 'personal';
-    const startRes = await fetch('/api/live-stage/start', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, task_id: taskId, line_id: lineId, quality: 'auto', keep_awake: true }),
-    });
-    if (!startRes.ok) {
-      if (typeof toast === 'function') toast('无法开启电脑实时界面');
+    let started;
+    try {
+      started = await api('/api/live-stage/start', { mode, task_id: taskId, line_id: lineId, quality: 'auto', keep_awake: true });
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '无法开启电脑实时界面');
       return;
     }
-    const { session } = await startRes.json();
+    const session = started?.session;
     if (!session || !session.session_id) return;
     const sid = session.session_id;
     let active = true;
@@ -2302,6 +2303,10 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       + '<button type="button" class="connect-qr-tab" data-ls-mode="browser">浏览器</button>'
       + '</div>'
       + '<canvas id="veecoLiveStageCanvas" class="live-stage-canvas" width="960" height="540"></canvas>'
+      + '<div class="live-stage-pilot-bar">'
+      + '<input id="veecoLiveStagePilotInput" class="live-stage-pilot-input" type="text" placeholder="输入指令交由电脑端 Pilot 执行…" />'
+      + '<button type="button" class="primary btn-sm" id="veecoLiveStagePilotSend">发送</button>'
+      + '</div>'
       + '<div class="modal-actions">'
       + '<button type="button" class="btn-ghost" id="veecoLiveStageHandback">交还 Agent</button>'
       + '<button type="button" class="primary" id="veecoLiveStageClose">关闭</button>'
@@ -2309,21 +2314,23 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     if (typeof show === 'function') {
       show('电脑实时界面', html, { wide: true });
     }
+    const dismissModal = () => {
+      if (typeof closeModal === 'function') closeModal();
+      else document.getElementById('modal')?.close?.();
+    };
     const canvas = document.getElementById('veecoLiveStageCanvas');
     const ctx = canvas ? canvas.getContext('2d') : null;
     const cleanup = () => {
+      if (!active) return;
       active = false;
-      fetch('/api/live-stage/stop', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sid }),
-      }).catch(() => {});
+      api('/api/live-stage/stop', { session_id: sid }).catch(() => {});
     };
+    const framePath = '/api/live-stage/frame/' + encodeURIComponent(sid);
+    const frameUrl = (typeof peerAssetUrl === 'function') ? peerAssetUrl(framePath) : framePath;
     const pump = async () => {
       while (active && canvas && ctx && document.body.contains(canvas)) {
         try {
-          const r = await fetch('/api/live-stage/frame/' + encodeURIComponent(sid), { credentials: 'same-origin', cache: 'no-store' });
+          const r = await fetch(frameUrl, { credentials: 'same-origin', cache: 'no-store' });
           if (r.ok) {
             const buf = await r.arrayBuffer();
             const mime = r.headers.get('Content-Type') || 'image/jpeg';
@@ -2340,43 +2347,57 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
         }
         await new Promise((res) => setTimeout(res, 350));
       }
+      if (active) cleanup();
     };
     document.querySelectorAll('[data-ls-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextMode = btn.dataset.lsMode || 'desktop';
         document.querySelectorAll('[data-ls-mode]').forEach((x) => x.classList.toggle('is-active', x === btn));
-        fetch('/api/live-stage/switch', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sid, mode: nextMode }),
-        }).catch(() => {});
+        api('/api/live-stage/switch', { session_id: sid, mode: nextMode }).catch(() => {});
       });
     });
     if (canvas) {
       canvas.addEventListener('click', (ev) => {
         const rect = canvas.getBoundingClientRect();
-        const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-        const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
-        fetch('/api/live-stage/input', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sid, kind: 'click', x: nx, y: ny }),
-        }).catch(() => {});
+        const fit = Math.min(rect.width / Math.max(1, canvas.width), rect.height / Math.max(1, canvas.height));
+        const drawW = canvas.width * fit;
+        const drawH = canvas.height * fit;
+        const ox = (rect.width - drawW) / 2;
+        const oy = (rect.height - drawH) / 2;
+        const nx = Math.max(0, Math.min(1, ((ev.clientX - rect.left) - ox) / Math.max(1, drawW)));
+        const ny = Math.max(0, Math.min(1, ((ev.clientY - rect.top) - oy) / Math.max(1, drawH)));
+        api('/api/live-stage/input', { session_id: sid, kind: 'click', x: nx, y: ny }).catch(() => {});
       });
     }
+    const pilotInput = document.getElementById('veecoLiveStagePilotInput');
+    const pilotSend = document.getElementById('veecoLiveStagePilotSend');
+    const sendPilot = async (confirmed = false) => {
+      const cmd = (pilotInput?.value || '').trim();
+      if (!cmd) return;
+      try {
+        const res = await api('/api/live-stage/pilot', { session_id: sid, instruction: cmd, confirmed });
+        if (res?.status === 'confirm_required') {
+          if (typeof confirm === 'function' && confirm('检测到高危操作，确认交由 Pilot 执行？\n' + cmd)) {
+            await sendPilot(true);
+          }
+        } else if (res?.ok) {
+          if (pilotInput) pilotInput.value = '';
+          if (typeof toast === 'function') toast('Pilot 已接收指令');
+        } else if (typeof toast === 'function') {
+          toast(res?.reason || 'Pilot 暂已避让');
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast(err?.message || 'Pilot 指令发送失败');
+      }
+    };
+    if (pilotSend) pilotSend.addEventListener('click', () => { sendPilot(false); });
+    if (pilotInput) pilotInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendPilot(false); } });
     const closeBtn = document.getElementById('veecoLiveStageClose');
-    if (closeBtn) closeBtn.addEventListener('click', () => { cleanup(); if (typeof closeModal === 'function') closeModal(); });
+    if (closeBtn) closeBtn.addEventListener('click', () => { cleanup(); dismissModal(); });
     const hbBtn = document.getElementById('veecoLiveStageHandback');
     if (hbBtn) hbBtn.addEventListener('click', () => {
       active = false;
-      fetch('/api/live-stage/handback', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sid, task_id: taskId }),
-      }).finally(() => { if (typeof closeModal === 'function') closeModal(); });
+      api('/api/live-stage/handback', { session_id: sid, task_id: taskId }).finally(dismissModal);
     });
     pump();
   };

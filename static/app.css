@@ -52452,3 +52452,21 @@ html[data-theme="dark"] .bot-bg-tray-stop:focus-visible,
   background: var(--surface-2);
   cursor: pointer;
 }
+
+.live-stage-pilot-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-stage-pilot-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
