@@ -618,7 +618,8 @@ class Store:
             from .intent_feedback import SCHEMA as intent_feedback_schema
             from .context_engine import SCHEMA as context_engine_schema
             from .my_workflows import SCHEMA as my_workflows_schema
-            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+context_engine_schema+"\nPRAGMA user_version=5;")
+            from .daemons import SCHEMA as daemons_schema
+            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+context_engine_schema+daemons_schema+"\nPRAGMA user_version=5;")
             ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
             ensure_line_team_columns(db)
@@ -1652,7 +1653,7 @@ def archive_map(db):
     return arch
 
 
-def set_archived(db, kind, item_id, archived=True):
+def set_archived(db, kind, item_id, archived=True, *, force: bool = False):
     """Archive/hide or restore a finished/inactive task, candidate, or thread."""
     clean_kind = str(kind or "").strip()
     clean_id = str(item_id or "").strip()
@@ -1662,6 +1663,19 @@ def set_archived(db, kind, item_id, archived=True):
         row = one(db, "SELECT id,line,status FROM tasks WHERE id=?", (clean_id,))
         if archived and row["status"] in ("queued", "running", "publishing", "remote"):
             raise Problem("任务正在队列或执行中，请先暂停或等待完成后再归档", 409)
+        if archived and not force:
+            from . import daemons as _daemons
+            active_dm = _daemons.running_for_tasks(db, [clean_id], mark_exited=True)
+            if active_dm:
+                raise Problem(
+                    f"该任务仍有 {len(active_dm)} 个常驻进程运行中，归档不会停止它们。确认继续归档？",
+                    409,
+                    extra={
+                        "code": "active_daemons",
+                        "requires_confirmation": True,
+                        "running_daemons": active_dm,
+                    },
+                )
     elif clean_kind == "candidate":
         row = one(db, "SELECT id,line,status FROM candidates WHERE id=?", (clean_id,))
         if archived and row["status"] != "pending":

@@ -30,7 +30,7 @@ from .agents import (available, cancel_and_reset_interrupted, cancel_task_proces
                      live_activity_version,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
-from . import composer_models, task_background, task_titles
+from . import composer_models, daemons, task_background, task_titles
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,get_browser_slot_scope,get_last_exec_global,infer_flow,ingest,
                     is_valid_agent_spec,line_last_exec_map,meta_prefix_rows,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,run_started_map,save_line_last_exec,save_task_params,set_archived,set_browser_slot_scope,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
@@ -444,6 +444,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     if background is None:
         background = task_background.activity_map(db, store_root)
     task_background.attach(task_rows, background)
+    daemon_map = daemons.summary_by_task(db)
+    daemons.attach(task_rows, daemon_map)
     task_titles.attach_display_titles(db, (*cand_rows, *task_rows))
     ctx_map = line_context.all_line_contexts(db, store_root=store_root)
     last_exec_map = line_last_exec_map(db, params_map=params_map)
@@ -848,6 +850,7 @@ def mobile_snapshot(db, store_root=None, *, lite: bool = False, background=None)
         entry["owner_bot_name"] = mob_member_names.get(eff_tb, "")
         compact_tasks.append(entry)
     task_background.attach(compact_tasks, background)
+    daemons.attach(compact_tasks, daemons.summary_by_task(db))
     task_titles.attach_display_titles(db, (*compact_cands, *compact_tasks))
 
     ctx_map = line_context.all_line_contexts(db, store_root=store_root)
@@ -1948,7 +1951,13 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
     if path == "/api/office/skins/apply":
         return office_skins.apply_skin(db,data)
     if path == "/api/archive":
-        return set_archived(db, str(data.get("kind") or ""), str(data.get("id") or ""), bool(data.get("archived", True)))
+        return set_archived(
+            db,
+            str(data.get("kind") or ""),
+            str(data.get("id") or ""),
+            bool(data.get("archived", True)),
+            force=bool(data.get("force") or data.get("confirm_daemons")),
+        )
     if path == "/api/tip/disable":
         db.execute("UPDATE tips SET state='disabled' WHERE id=?",(data["id"],))
         return {}
@@ -3372,6 +3381,50 @@ def handler(store, secure=False, *, local_desktop=False):
                             "note": "已登记本地浏览器一键授权请求。请简明说明当前阻塞点并结束本轮，工作台将自动向用户弹出『一键授权本机已登录浏览器继续』卡片。",
                         }
                     })
+                    return
+                if action == "start_daemon":
+                    dm = daemons.start_daemon(
+                        store,
+                        task_id=str(body_obj.get("task_id") or "").strip(),
+                        line=str(body_obj.get("line") or "").strip(),
+                        label=str(body_obj.get("label") or ""),
+                        command=body_obj.get("command"),
+                        cwd=str(body_obj.get("cwd") or ""),
+                        health_url=str(body_obj.get("health_url") or ""),
+                    )
+                    self.reply(200, {"result": {"ok": True, "daemon": dm}})
+                    return
+                if action == "list_daemons":
+                    d_tid = str(body_obj.get("task_id") or "").strip()
+                    d_line = str(body_obj.get("line") or "").strip()
+                    d_status = str(body_obj.get("status") or "all").strip().lower()
+                    items = daemons.list_daemons(
+                        store,
+                        task_id=d_tid,
+                        line=d_line,
+                        status=d_status,
+                        probe=True,
+                        check_health=True,
+                    )
+                    self.reply(200, {
+                        "result": {
+                            "scope_line": d_line or "all",
+                            "task_id": d_tid,
+                            "count": len(items),
+                            "running_count": sum(1 for d in items if d.get("status") == "running"),
+                            "daemons": items,
+                        }
+                    })
+                    return
+                if action == "stop_daemon":
+                    dm = daemons.stop_daemon(
+                        store,
+                        str(body_obj.get("daemon_id") or "").strip(),
+                        line=str(body_obj.get("line") or "").strip(),
+                        task_id=str(body_obj.get("task_id") or "").strip(),
+                        reason=str(body_obj.get("reason") or "stopped_by_agent"),
+                    )
+                    self.reply(200, {"result": {"ok": True, "daemon": dm}})
                     return
                 raise Problem("不支持的 MCP Hub 内部动作")
             if post and path in ("/api/internal/browser/local-action", "/api/internal/browser/request-auth"):
@@ -6160,6 +6213,62 @@ def handler(store, secure=False, *, local_desktop=False):
                 res = followup_hints.resolve_task_followup_hint(store, tid, wait_llm=wait)
                 self.reply(200, res, headers=headers)
                 return
+            if not post and path == "/api/daemons/active":
+                qs = parse_qs(parsed_url.query)
+                q_line = str((qs.get("line") or [""])[0] or "").strip()
+                if q_line == "all":
+                    q_line = ""
+                do_probe = str((qs.get("probe") or ["1"])[0] or "1").strip().lower() not in ("0", "false", "no")
+                with store.read() as db:
+                    self.session(db)
+                    sinfo_dm = self.session_info(db)
+                items = daemons.list_daemons(store, line=q_line, status="running", probe=do_probe, check_health=do_probe)
+                if session_scope.is_line_scoped(sinfo_dm):
+                    allowed_dm = {str(x).strip() for x in (sinfo_dm.get("allowed_lines") or []) if str(x).strip()}
+                    items = [d for d in items if str(d.get("line") or "") in allowed_dm]
+                self.reply(200, {"count": len(items), "daemons": items}, headers=headers)
+                return
+            if not post and path.startswith("/api/tasks/") and path.endswith("/daemons"):
+                tid = unquote(path.removeprefix("/api/tasks/").removesuffix("/daemons").strip("/"))
+                qs = parse_qs(parsed_url.query)
+                q_line = str((qs.get("line") or [""])[0] or "").strip()
+                do_probe = str((qs.get("probe") or ["1"])[0] or "1").strip().lower() not in ("0", "false", "no")
+                with store.read() as db:
+                    self.session(db)
+                    t_row = one(db, "SELECT id, line FROM tasks WHERE id=?", (tid,))
+                if q_line and str(t_row["line"] or "") != q_line:
+                    raise Problem("跨组织线访问已拦截", 403)
+                items = daemons.list_daemons(store, task_id=tid, line=str(t_row["line"] or ""), probe=do_probe, check_health=do_probe)
+                self.reply(200, {
+                    "task_id": tid,
+                    "line": str(t_row["line"] or ""),
+                    "running_count": sum(1 for d in items if d.get("status") == "running"),
+                    "daemons": items,
+                }, headers=headers)
+                return
+            if not post and path.startswith("/api/daemons/") and path.endswith("/logs"):
+                did = unquote(path.removeprefix("/api/daemons/").removesuffix("/logs").strip("/"))
+                qs = parse_qs(parsed_url.query)
+                q_line = str((qs.get("line") or [""])[0] or "").strip()
+                try:
+                    tail_n = int((qs.get("lines") or ["200"])[0] or 200)
+                except (TypeError, ValueError):
+                    tail_n = 200
+                with store.read() as db:
+                    self.session(db)
+                res = daemons.read_daemon_logs(store, did, line=q_line, lines=tail_n)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path.startswith("/api/daemons/") and path.endswith("/stop"):
+                did = unquote(path.removeprefix("/api/daemons/").removesuffix("/stop").strip("/"))
+                body_dm = data if isinstance(data, dict) else {}
+                req_line = str(body_dm.get("line") or "").strip()
+                req_reason = str(body_dm.get("reason") or "stopped_by_user").strip()
+                with store.read() as db:
+                    self.session(db)
+                dm = daemons.stop_daemon(store, did, line=req_line, reason=req_reason)
+                self.reply(200, {"ok": True, "daemon": dm}, headers=headers)
+                return
             if path == "/api/usage/quotas" and not post:
                 qs = parse_qs(parsed_url.query)
                 do_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
@@ -6779,6 +6888,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         scope = str((qs.get("scope") or [""])[0]).strip().lower()
                         is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
                         background = task_background.activity_map(db, store.root)
+                        daemon_sig_map = daemons.summary_by_task(db)
                         can_state_cache = (
                             snapshot is _ORIG_SNAPSHOT_FN
                             and mobile_snapshot is _ORIG_MOBILE_SNAPSHOT_FN
@@ -6792,6 +6902,7 @@ def handler(store, secure=False, *, local_desktop=False):
                                 st_wv,
                                 live_activity_version(),
                                 pack(background),
+                                pack(daemon_sig_map),
                                 scope,
                                 is_lite,
                                 bool(eff_local_desktop),
@@ -7486,6 +7597,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["live_activity"] = live_act
                         result["schedules"] = schedules.for_session(db, "task", tid)
                         task_background.attach([result], task_background.activity_map(db, store.root))
+                        daemons.attach([result], daemons.summary_by_task(db, line=str(result.get("line") or "")))
                         result["plan"] = goals_plans.get_task_plan(db, tid)
                         result["todolist"] = task_todolist.get_todolist(db, tid)
                         result["queued_messages"] = task_queue.list_queue(db, tid)

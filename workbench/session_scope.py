@@ -135,6 +135,22 @@ def enforce_scoped_endpoint_access(
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM candidates WHERE id=?", (tid,)), allowed)
             return
 
+        if path == "/api/daemons/active":
+            q_line = str((qs.get("line") or [""])[0] or "").strip()
+            if q_line and q_line != "all":
+                _assert_line_in_allowed(q_line, allowed)
+            return
+
+        if path.startswith("/api/tasks/") and path.endswith("/daemons"):
+            tid = path.removeprefix("/api/tasks/").removesuffix("/daemons").strip("/")
+            _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM tasks WHERE id=?", (tid,)), allowed)
+            return
+
+        if path.startswith("/api/daemons/") and path.endswith("/logs"):
+            did = path.removeprefix("/api/daemons/").removesuffix("/logs").strip("/")
+            _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM task_daemons WHERE id=?", (did,)), allowed)
+            return
+
         if path.startswith("/api/goal/"):
             gid = path.removeprefix("/api/goal/").strip("/")
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM goals WHERE id=?", (gid,)), allowed)
@@ -348,6 +364,11 @@ def enforce_scoped_endpoint_access(
         if path == "/api/feedback":
             tid = str(payload.get("task") or payload.get("id") or "").strip()
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM candidates WHERE id=?", (tid,)), allowed)
+            return
+
+        if path.startswith("/api/daemons/") and path.endswith("/stop"):
+            did = path.removeprefix("/api/daemons/").removesuffix("/stop").strip("/")
+            _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM task_daemons WHERE id=?", (did,)), allowed)
             return
 
     raise Problem("当前协作会话仅获授权访问指定工作线，无权执行宿主管理或跨线操作", 403)

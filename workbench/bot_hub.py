@@ -1892,6 +1892,12 @@ def snapshot_summary(db) -> dict[str, Any]:
     except Exception:
         m_rows = []
 
+    dm_running_total = 0
+    try:
+        r_dm = db.execute("SELECT COUNT(*) AS c FROM task_daemons WHERE status='running'").fetchone()
+        dm_running_total = int(r_dm["c"] or 0) if r_dm else 0
+    except Exception:
+        dm_running_total = 0
     if m_rows:
         todo_u = todo_d = todo_v = todo_rd = trk_b = trk_r = trk_w = info_n = 0
         for r in m_rows:
@@ -1941,6 +1947,7 @@ def snapshot_summary(db) -> dict[str, Any]:
             "completed": todo_v,
             "unacked_done": todo_v,
             "attention_total": todo_tot,
+            "running_daemons": dm_running_total,
         }
         return {
             "autonomy_level": cfg["autonomy_level"],
