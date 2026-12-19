@@ -199,10 +199,10 @@ def _proxy_websocket(handler, host: str, port: int) -> int | None:
             pass
 
 
-def _read_request_body(handler, path: str) -> bytes | None:
+def _parse_content_length(handler, path: str) -> int | None:
     raw_len = handler.headers.get("Content-Length")
     if raw_len is None or str(raw_len).strip() == "":
-        return b""
+        return 0
     try:
         n = int(raw_len)
     except ValueError:
@@ -218,12 +218,7 @@ def _read_request_body(handler, path: str) -> bytes | None:
     if n > limit:
         handler.reply(413, {"error": "请求体超过大小限制"})
         return None
-    if n == 0:
-        handler._body_consumed = True
-        return b""
-    data = handler.rfile.read(n)
-    handler._body_consumed = True
-    return data
+    return n
 
 
 def proxy_request(
@@ -276,12 +271,12 @@ def proxy_request(
         except OSError:
             return None
 
-        body = b""
+        content_len = 0
         if method == "POST":
-            body_or_none = _read_request_body(handler, path)
-            if body_or_none is None:
+            parsed_len = _parse_content_length(handler, path)
+            if parsed_len is None:
                 return 400
-            body = body_or_none
+            content_len = parsed_len
 
         fwd_headers: dict[str, str] = {}
         cookies: list[str] = []
@@ -299,14 +294,35 @@ def proxy_request(
         fwd_headers["X-Veeco-Remote-Gateway"] = "1"
         fwd_headers["Connection"] = "close"
         if method == "POST":
-            fwd_headers["Content-Length"] = str(len(body))
+            fwd_headers["Content-Length"] = str(content_len)
 
         _set_nodelay(conn.sock)
         _set_nodelay(getattr(handler, "connection", None))
         if conn.sock is not None:
             conn.sock.settimeout(None if is_stream_path else req_timeout)
         try:
-            conn.request(method, handler.path, body=body if method == "POST" else None, headers=fwd_headers)
+            if method == "POST" and content_len > 512 * 1024:
+                # Stream large POST bodies (e.g. mobile videos) directly in 256KB chunks without RAM buffering.
+                conn.putrequest(method, handler.path, skip_accept_encoding=True)
+                for k, v in fwd_headers.items():
+                    conn.putheader(k, v)
+                conn.endheaders()
+                remaining = content_len
+                while remaining > 0:
+                    chunk = handler.rfile.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+                    remaining -= len(chunk)
+                handler._body_consumed = True
+            else:
+                body = b""
+                if method == "POST" and content_len > 0:
+                    body = handler.rfile.read(content_len)
+                    handler._body_consumed = True
+                elif method == "POST":
+                    handler._body_consumed = True
+                conn.request(method, handler.path, body=body if method == "POST" else None, headers=fwd_headers)
             resp = conn.getresponse()
         except OSError:
             if method == "POST":

@@ -209,6 +209,7 @@ class WorkbenchStore(
     val ui: StateFlow<WorkbenchUiState> = _ui.asStateFlow()
 
     private var lastETag: String? = null
+    private val pendingDeletedTaskIDs = mutableSetOf<String>()
     private var pollJob: Job? = null
     private var toastJob: Job? = null
     private var consecutiveRefreshFailures: Int = 0
@@ -305,7 +306,12 @@ class WorkbenchStore(
             if (res.etag != null) lastETag = res.etag
             if (!res.notModified && res.state != null) {
                 consecutiveRefreshFailures = 0
-                _ui.update { it.copy(state = res.state, hasLoadedOnce = true, lastError = "") }
+                val filteredState = if (pendingDeletedTaskIDs.isEmpty()) {
+                    res.state
+                } else {
+                    res.state.copy(tasks = res.state.tasks.filterNot { it.id in pendingDeletedTaskIDs })
+                }
+                _ui.update { it.copy(state = filteredState, hasLoadedOnce = true, lastError = "") }
                 val inlineMembers = res.state.botGroup?.members.orEmpty()
                 if (inlineMembers.isNotEmpty()) {
                     applyFetchedBotMembers(inlineMembers)
@@ -421,22 +427,102 @@ class WorkbenchStore(
             .onFailure { showToast(it.message ?: "操作失败", isError = true) }
     }
 
+    suspend fun deleteTask(taskID: String): Boolean {
+        if (!pendingDeletedTaskIDs.add(taskID)) return false
+        val currentTasks = _ui.value.state.tasks
+        val removedIdx = currentTasks.indexOfFirst { it.id == taskID }
+        val removedTask = if (removedIdx >= 0) currentTasks[removedIdx] else null
+        val wasRunning = removedTask?.isRunning == true
+        if (removedIdx >= 0) {
+            _ui.update { cur ->
+                cur.copy(
+                    state = cur.state.copy(tasks = cur.state.tasks.filterNot { it.id == taskID })
+                )
+            }
+        }
+        return runCatching { api.deleteItem("task", taskID) }
+            .fold(
+                onSuccess = {
+                    pendingDeletedTaskIDs.remove(taskID)
+                    lastETag = null
+                    showToast(if (wasRunning) "已中止并删除任务" else "已删除任务")
+                    scope.launch { refresh(force = true) }
+                    true
+                },
+                onFailure = { err ->
+                    pendingDeletedTaskIDs.remove(taskID)
+                    if (removedTask != null) {
+                        _ui.update { cur ->
+                            if (cur.state.tasks.any { it.id == taskID }) {
+                                cur
+                            } else {
+                                val next = cur.state.tasks.toMutableList()
+                                val insertAt = removedIdx.coerceIn(0, next.size)
+                                next.add(insertAt, removedTask)
+                                cur.copy(state = cur.state.copy(tasks = next))
+                            }
+                        }
+                    }
+                    showToast(err.message ?: "删除失败", isError = true)
+                    false
+                }
+            )
+    }
+
     suspend fun togglePin(kind: String, id: String, currentlyPinned: Boolean) {
+        val prevPinnedAt = if (kind == "task") _ui.value.state.tasks.firstOrNull { it.id == id }?.pinnedAt else null
+        if (kind == "task" && prevPinnedAt != null) {
+            val nextPinned = if (currentlyPinned) 0L else (System.currentTimeMillis() / 1000L)
+            _ui.update { cur ->
+                cur.copy(state = cur.state.copy(tasks = cur.state.tasks.map {
+                    if (it.id == id) it.copy(pinnedAt = nextPinned) else it
+                }))
+            }
+        }
         runCatching { api.togglePin(kind, id, !currentlyPinned) }
             .onSuccess {
+                lastETag = null
                 showToast(if (currentlyPinned) "已取消置顶" else "已置顶")
-                refresh(force = true)
+                scope.launch { refresh(force = true) }
             }
-            .onFailure { showToast(it.message ?: "操作失败", isError = true) }
+            .onFailure {
+                if (kind == "task" && prevPinnedAt != null) {
+                    _ui.update { cur ->
+                        cur.copy(state = cur.state.copy(tasks = cur.state.tasks.map {
+                            if (it.id == id) it.copy(pinnedAt = prevPinnedAt) else it
+                        }))
+                    }
+                }
+                showToast(it.message ?: "操作失败", isError = true)
+            }
     }
 
     suspend fun toggleArchive(kind: String, id: String, currentlyArchived: Boolean) {
+        val prevArchivedAt = if (kind == "task") _ui.value.state.tasks.firstOrNull { it.id == id }?.archivedAt else null
+        if (kind == "task" && prevArchivedAt != null) {
+            val nextArchived = if (currentlyArchived) 0L else (System.currentTimeMillis() / 1000L)
+            _ui.update { cur ->
+                cur.copy(state = cur.state.copy(tasks = cur.state.tasks.map {
+                    if (it.id == id) it.copy(archivedAt = nextArchived) else it
+                }))
+            }
+        }
         runCatching { api.toggleArchive(kind, id, !currentlyArchived) }
             .onSuccess {
+                lastETag = null
                 showToast(if (currentlyArchived) "已恢复到列表" else "已归档")
-                refresh(force = true)
+                scope.launch { refresh(force = true) }
             }
-            .onFailure { showToast(it.message ?: "操作失败", isError = true) }
+            .onFailure {
+                if (kind == "task" && prevArchivedAt != null) {
+                    _ui.update { cur ->
+                        cur.copy(state = cur.state.copy(tasks = cur.state.tasks.map {
+                            if (it.id == id) it.copy(archivedAt = prevArchivedAt) else it
+                        }))
+                    }
+                }
+                showToast(it.message ?: "操作失败", isError = true)
+            }
     }
 
     suspend fun loadThread(id: String) {

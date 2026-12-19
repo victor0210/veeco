@@ -384,7 +384,12 @@ class VeecoAPIClient(
 
     suspend fun togglePin(kind: String, id: String, pinned: Boolean) {
         val body = JsonObject(
-            mapOf("kind" to JsonPrimitive(kind), "id" to JsonPrimitive(id), "pinned" to JsonPrimitive(pinned))
+            mapOf(
+                "kind" to JsonPrimitive(kind),
+                "id" to JsonPrimitive(id),
+                "pinned" to JsonPrimitive(pinned),
+                "light" to JsonPrimitive(true)
+            )
         ).toString()
         performRaw("/api/pin", "POST", body).second.close()
     }
@@ -397,7 +402,13 @@ class VeecoAPIClient(
     }
 
     suspend fun deleteItem(kind: String, id: String) {
-        val body = JsonObject(mapOf("kind" to JsonPrimitive(kind), "id" to JsonPrimitive(id))).toString()
+        val body = JsonObject(
+            mapOf(
+                "kind" to JsonPrimitive(kind),
+                "id" to JsonPrimitive(id),
+                "light" to JsonPrimitive(true)
+            )
+        ).toString()
         performRaw("/api/item/delete", "POST", body).second.close()
     }
 

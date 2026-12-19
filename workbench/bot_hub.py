@@ -1892,6 +1892,12 @@ def snapshot_summary(db) -> dict[str, Any]:
     except Exception:
         m_rows = []
 
+    dm_running_total = 0
+    try:
+        r_dm = db.execute("SELECT COUNT(*) AS c FROM task_daemons WHERE status='running'").fetchone()
+        dm_running_total = int(r_dm["c"] or 0) if r_dm else 0
+    except Exception:
+        dm_running_total = 0
     if m_rows:
         todo_u = todo_d = todo_v = todo_rd = trk_b = trk_r = trk_w = info_n = 0
         for r in m_rows:
@@ -1941,6 +1947,7 @@ def snapshot_summary(db) -> dict[str, Any]:
             "completed": todo_v,
             "unacked_done": todo_v,
             "attention_total": todo_tot,
+            "running_daemons": dm_running_total,
         }
         return {
             "autonomy_level": cfg["autonomy_level"],
@@ -2809,6 +2816,42 @@ def notify_bot_thread_task_attention(
     )
     db.execute("UPDATE agent_threads SET updated=? WHERE id=?", (stamp, bot_tid))
     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (dedup_key, str(stamp)))
+    return True
+
+
+def notify_bot_thread_daemon_alert(
+    db,
+    task_id: str,
+    daemon_id: str,
+    label: str,
+    exit_reason: str,
+) -> bool:
+    """Push a crash/abnormal-exit alert card into the originating Bot thread (fallback: global Bot thread)."""
+    clean_tid = str(task_id or "").strip()
+    clean_did = str(daemon_id or "").strip()
+    if not clean_tid or not clean_did:
+        return False
+    bot_tid, _orig_tid, _orig_rowid = _resolve_task_reply_bot_target(db, clean_tid)
+    if not bot_tid:
+        fallback_row = db.execute("SELECT value FROM meta WHERE key='bot_hub:thread_id'").fetchone()
+        bot_tid = str(fallback_row["value"] or "").strip() if fallback_row else ""
+    if not bot_tid:
+        return False
+    clean_label = _clean_text(label or clean_did, 80)
+    clean_reason = _clean_text(exit_reason or "unknown", 80)
+    body = f"常驻进程「{clean_label}」异常退出（{clean_reason}），可进入任务查看尾行日志或一键重启。"
+    stamp = now()
+    cards = [{
+        "kind": "task",
+        "id": clean_tid,
+        "attention": "daemon_exited",
+        "daemon_id": clean_did,
+    }]
+    db.execute(
+        "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+        (uid(), bot_tid, "assistant", body, "local-deterministic", "", "[]", pack(cards), stamp),
+    )
+    db.execute("UPDATE agent_threads SET updated=? WHERE id=?", (stamp, bot_tid))
     return True
 
 

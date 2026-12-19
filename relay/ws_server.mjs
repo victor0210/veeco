@@ -211,7 +211,13 @@ export class WebSocketConnection extends EventEmitter {
       const maskKey = buf.subarray(offset, offset + 4);
       const maskedPayload = buf.subarray(offset + 4, totalLen);
       const payload = Buffer.allocUnsafe(payloadLen);
-      for (let i = 0; i < payloadLen; i++) {
+      const mask32 = maskKey.readUInt32LE(0);
+      let i = 0;
+      const limit32 = payloadLen & ~3;
+      for (; i < limit32; i += 4) {
+        payload.writeUInt32LE((maskedPayload.readUInt32LE(i) ^ mask32) >>> 0, i);
+      }
+      for (; i < payloadLen; i++) {
         payload[i] = maskedPayload[i] ^ maskKey[i & 3];
       }
       this._consume(totalLen);

@@ -1233,7 +1233,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 (sm_tid in explicit_tasks or sm_id in explicit_matters)
                 and int(sm.get("mat_updated") or 0) > int(sm.get("goal_updated") or 0)
             )
-            if not reopened_after_goal:
+            if not reopened_after_goal and sm_tid not in running_daemon_tids:
                 db.execute(
                     "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
                     (cur_ts, sm_id),
@@ -1241,8 +1241,10 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 record_matter_verification(db, sm_id, source=VERIFY_SOURCE_MANUAL, task_ids=[sm_tid], stamp=cur_ts)
     except Exception:
         pass
-    from . import bot_hub, smart_routing
+    from . import bot_hub, daemons as _daemons_sync, smart_routing
     disp_map = smart_routing.task_dispatch_map(db)
+    daemon_sum_map = _daemons_sync.summary_by_task(db)
+    running_daemon_tids = {tid for tid, info in daemon_sum_map.items() if int(info.get("running_count") or 0) > 0}
     vp_cfg = (bot_hub.get_config(db).get("verify_policy") or {})
     vp_mode = str(vp_cfg.get("mode") or "tier_a").strip().lower()
     vp_hours = int(vp_cfg.get("auto_archive_hours") or 24)
@@ -1316,7 +1318,8 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
         if st == "done":
             deliv_clean = re.sub(r"[#>*`\[\]]+", " ", delivery)
             deliv_clean = re.sub(r"\s+", " ", deliv_clean).strip()
-            if tid in acked_done:
+            has_live_daemon = tid in running_daemon_tids
+            if tid in acked_done and not has_live_daemon:
                 if existing:
                     if existing["bucket"] != "archived" or (t_goal_title and existing.get("title") != title):
                         db.execute(
@@ -1349,7 +1352,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 continue
             is_explicit_pinned = (tid in explicit_tasks) or bool(existing and str(existing.get("id") or "") in explicit_matters)
             t_goal_id = str(t.get("goal") or "").strip()
-            if not is_explicit_pinned and t_goal_id and goal_statuses.get(t_goal_id) in ("done", "archived"):
+            if not is_explicit_pinned and not has_live_daemon and t_goal_id and goal_statuses.get(t_goal_id) in ("done", "archived"):
                 if existing and existing["bucket"] != "archived":
                     db.execute(
                         "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', title=?, one_line_meta='', updated_at=? WHERE id=?",
@@ -1379,7 +1382,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 is_qa = disposition == "direct_qa"
                 v_src = VERIFY_SOURCE_DIRECT_QA if is_qa else VERIFY_SOURCE_IMPLICIT_PASS
                 ev_prefix = "问答结果" if is_qa else "交付结果"
-                is_expired = (cur_ts - ts) >= auto_archive_secs
+                is_expired = (cur_ts - ts) >= auto_archive_secs and not has_live_daemon
                 if is_expired:
                     arch_fallback = "问答已直接回复。" if is_qa else "常规交付已默许通过并自动归档。"
                     mat = ss.upsert_matter(
@@ -1432,7 +1435,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
 
             # Class 3: Strict «待验收» (high_risk / pending_verify / explicit / policy_all)
             # Only surface recent 24h deliveries in 待验收 unless explicitly pinned; older ones archive into history
-            if not is_explicit_pinned and (cur_ts - ts) > 24 * 3600:
+            if not is_explicit_pinned and not has_live_daemon and (cur_ts - ts) > 24 * 3600:
                 if existing:
                     if existing["sub_bucket"] == "verify" and not existing.get("thread_id"):
                         db.execute("UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=? WHERE id=?", (ts, existing["id"]))
@@ -1557,13 +1560,15 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             is_pinned_rd = _resolve_matter_pinned_at(om, pins_map) > 0
             if is_pinned_rd:
                 continue
+            om_fp = str(om.get("source_fingerprint") or "")
+            om_tid = om_fp[5:].strip() if om_fp.startswith("task:") else ""
+            if om_tid and om_tid in running_daemon_tids:
+                continue
             is_expired_rd = (cur_ts - om_ts) >= auto_archive_secs
             if not is_expired_rd and kept_unpinned < max_recent_items:
                 kept_unpinned += 1
                 continue
             om_id = str(om["id"])
-            om_fp = str(om.get("source_fingerprint") or "")
-            om_tid = om_fp[5:].strip() if om_fp.startswith("task:") else ""
             om_src = _resolve_matter_verify_source(om, matter_vs, task_vs) or VERIFY_SOURCE_IMPLICIT_PASS
             db.execute(
                 "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
@@ -2457,6 +2462,8 @@ def build_workspace(
                     task_phases_map[k_str[12:]] = [str(x).strip() for x in parsed if str(x).strip()]
             except (ValueError, TypeError):
                 pass
+    from . import daemons as _daemons_ov
+    dm_ov_map = _daemons_ov.summary_by_task(db, line=clean_line)
     for m in all_active:
         lid = str(m.get("line") or "")
         m["pinned_at"] = _resolve_matter_pinned_at(m, pins)
@@ -2467,6 +2474,12 @@ def build_workspace(
         fp = str(m.get("source_fingerprint") or "")
         if fp.startswith("task:"):
             tid_fp = fp[5:].strip()
+            dm_info = dm_ov_map.get(tid_fp)
+            if dm_info and dm_info["line"] == lid:
+                m["running_daemons_count"] = int(dm_info["running_count"])
+                m["abnormal_daemons_count"] = int(dm_info["abnormal_count"])
+                m["unhealthy_daemons_count"] = int(dm_info["unhealthy_count"])
+                m["daemons"] = dm_info["daemons"]
             disp = disp_map.get(tid_fp)
             if disp:
                 m["dispatch_tier"] = str(disp.get("tier") or "")
@@ -2562,6 +2575,9 @@ def build_workspace(
                         raw_archived.append(hydrated_er)
     # A long-running background task can outlive the default archive window.
     continuing_mids, continuing_fps = set(), set()
+    for dm_tid, dm_info in dm_ov_map.items():
+        if int(dm_info.get("running_count") or 0) > 0:
+            continuing_fps.add(f"task:{dm_tid}")
     if len(raw_archived) >= 80 and store_root:
         from . import task_background
         for tid, activity in task_background.activity_map(db, store_root).items():
@@ -2652,10 +2668,17 @@ def build_workspace(
             m["line_root_path"] = proj.get("root_path") or ""
             m["line_short_path"] = proj.get("short_path") or ""
             if fp.startswith("task:"):
-                disp_a = disp_map.get(fp[5:].strip())
+                fp_tid_a = fp[5:].strip()
+                disp_a = disp_map.get(fp_tid_a)
                 if disp_a:
                     m["dispatch_tier"] = str(disp_a.get("tier") or "")
                     m["dispatch_short_label"] = str(disp_a.get("short_label") or "")
+                dm_info_a = dm_ov_map.get(fp_tid_a)
+                if dm_info_a and dm_info_a["line"] == lid:
+                    m["running_daemons_count"] = int(dm_info_a["running_count"])
+                    m["abnormal_daemons_count"] = int(dm_info_a["abnormal_count"])
+                    m["unhealthy_daemons_count"] = int(dm_info_a["unhealthy_count"])
+                    m["daemons"] = dm_info_a["daemons"]
             v_src = _resolve_matter_verify_source(m, matter_verify_sources, task_verify_sources)
             m["verify_source"] = v_src
             m["verify_label"] = _verify_source_label(v_src)
@@ -3223,6 +3246,20 @@ def get_matter_detail(
     task_live = sg.get_task_live_snapshot(db, mat["id"], primary_tid, store_root=store_root) if primary_tid else None
     if task_live and task_live.get("dispatch"):
         mat["dispatch"] = task_live["dispatch"]
+    if primary_tid:
+        from . import daemons as _daemons_det
+        dm_det_map = _daemons_det.summary_by_task(db, line=mat_lid)
+        dm_det = dm_det_map.get(primary_tid)
+        if dm_det and dm_det["line"] == mat_lid:
+            mat["running_daemons_count"] = int(dm_det["running_count"])
+            mat["abnormal_daemons_count"] = int(dm_det["abnormal_count"])
+            mat["unhealthy_daemons_count"] = int(dm_det["unhealthy_count"])
+            mat["daemons"] = dm_det["daemons"]
+            if isinstance(task_live, dict):
+                task_live["running_daemons_count"] = int(dm_det["running_count"])
+                task_live["abnormal_daemons_count"] = int(dm_det["abnormal_count"])
+                task_live["unhealthy_daemons_count"] = int(dm_det["unhealthy_count"])
+                task_live["daemons"] = dm_det["daemons"]
 
     # Compute "next matter" shortcut in same bucket for quick triage
     siblings = ss.list_matters(db, line=mat["line"], bucket=mat["bucket"], limit=30)
@@ -3293,6 +3330,22 @@ def execute_matter_action(
             elif lk["source_kind"] == "work_track":
                 if str(lk["source_id"]) not in linked_track_ids:
                     linked_track_ids.append(str(lk["source_id"]))
+        force_archive = bool(payload.get("force") or payload.get("confirm_daemons"))
+        active_dm: list[dict[str, Any]] = []
+        if linked_task_ids and not force_archive:
+            from . import daemons as _daemons_act
+            active_dm = _daemons_act.running_for_tasks(db, linked_task_ids, mark_exited=True)
+        if active_dm and op in ("archive", "mark_read"):
+            raise Problem(
+                f"该任务仍有 {len(active_dm)} 个常驻进程运行中，归档不会停止它们。确认继续归档？",
+                409,
+                extra={
+                    "code": "active_daemons",
+                    "requires_confirmation": True,
+                    "running_daemons": active_dm,
+                },
+            )
+        keep_in_recent = bool(active_dm and op == "accept")
         for trk_id in linked_track_ids:
             try:
                 db.execute(
@@ -3309,9 +3362,9 @@ def execute_matter_action(
             db,
             mat["id"],
             expected_revision=exp_rev,
-            bucket="archived",
-            sub_bucket="archived",
-            one_line_meta="",
+            bucket="todo" if keep_in_recent else "archived",
+            sub_bucket="recent_done" if keep_in_recent else "archived",
+            one_line_meta="常驻运行中" if keep_in_recent else "",
         )
         goal_sync_ids: list[str] = []
         if linked_task_ids and (op == "accept" or mat.get("sub_bucket") in ("verify", "recent_done")):
@@ -3325,7 +3378,13 @@ def execute_matter_action(
                 pass
         updated["verify_source"] = verify_source
         updated["verify_label"] = _verify_source_label(verify_source)
-        return {"ok": True, "action": op, "matter": updated, "verify_source": verify_source, "goal_sync_ids": goal_sync_ids}
+        out_res: dict[str, Any] = {"ok": True, "action": op, "matter": updated, "verify_source": verify_source, "goal_sync_ids": goal_sync_ids}
+        if keep_in_recent:
+            updated["running_daemons_count"] = len(active_dm)
+            updated["daemons"] = active_dm
+            out_res["kept_in_recent_done"] = True
+            out_res["running_daemons"] = active_dm
+        return out_res
 
     if op in ("mark_done", "complete", "done"):
         note = str(payload.get("note") or "").strip()[:300]

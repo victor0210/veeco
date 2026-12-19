@@ -59,7 +59,7 @@ _OP_PONG = 0xA
 _BIN_KIND_REQ_BODY = 0x01
 _BIN_KIND_RES_BODY = 0x02
 _BIN_HEADER_LEN = 17
-_MAX_CHUNK_BYTES = 64 * 1024
+_MAX_CHUNK_BYTES = 256 * 1024
 _MAX_WS_FRAME_BYTES = 2 * 1024 * 1024
 
 _NODE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{16,64}$")
@@ -182,6 +182,7 @@ class _StdlibWSClient:
         self.ssl_context = ssl_context
         self.sock: socket.socket | None = None
         self._buf = bytearray()
+        self._buf_pos = 0
         self._send_lock = threading.Lock()
         self.closed = False
 
@@ -241,17 +242,34 @@ class _StdlibWSClient:
 
         if rest:
             self._buf.extend(rest)
+            self._buf_pos = 0
         sock.settimeout(65.0)
 
     def _read_exact(self, n: int) -> bytes:
         assert self.sock is not None
-        while len(self._buf) < n:
-            chunk = self.sock.recv(max(4096, n - len(self._buf)))
+        while (len(self._buf) - self._buf_pos) < n:
+            if self._buf_pos > 0:
+                if self._buf_pos == len(self._buf):
+                    self._buf.clear()
+                    self._buf_pos = 0
+                elif self._buf_pos >= 262144:
+                    del self._buf[: self._buf_pos]
+                    self._buf_pos = 0
+            need = n - (len(self._buf) - self._buf_pos)
+            chunk = self.sock.recv(max(65536, min(262144, need)))
             if not chunk:
                 raise EOFError("WebSocket 连接已关闭")
             self._buf.extend(chunk)
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
+        start = self._buf_pos
+        end = start + n
+        out = bytes(self._buf[start:end])
+        self._buf_pos = end
+        if self._buf_pos == len(self._buf):
+            self._buf.clear()
+            self._buf_pos = 0
+        elif self._buf_pos >= 262144:
+            del self._buf[: self._buf_pos]
+            self._buf_pos = 0
         return out
 
     def recv_message(self) -> tuple[int, bytes] | None:
@@ -457,7 +475,7 @@ class _InflightRequest:
         self.path = path
         self.headers = headers
         self.content_length = content_length
-        self.body_queue: queue.Queue = queue.Queue(maxsize=48)
+        self.body_queue: queue.Queue = queue.Queue(maxsize=64)
         self.aborted = threading.Event()
 
 

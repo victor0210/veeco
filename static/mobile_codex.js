@@ -557,6 +557,7 @@ function renderMobileRowRight(it) {
   else if (it.isPlanConfirm) parts.push(`<span class="mc-row-badge is-cand">${mobileUiText('待批计划')}</span>`);
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
   else if (it.task?.background_activity) parts.push(`<span class="mc-row-badge is-run">${backgroundLabel(it.task.background_activity)}</span>`);
+  else if (Number(it.task?.running_daemons_count || 0) > 0) parts.push(`<span class="mc-row-badge is-run">${Number(it.task.running_daemons_count)} 常驻运行中</span>`);
   else if (it.isReview) parts.push(`<span class="mc-row-badge is-ok">${mobileUiText('新交付')}</span>`);
   else if (it.isRunning) parts.push(`<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>${mobileUiText('进行中')}</span></span>`);
   else if (it.status === 'paused') parts.push(`<span class="mc-row-tag">${mobileUiText('已暂停')}</span>`);

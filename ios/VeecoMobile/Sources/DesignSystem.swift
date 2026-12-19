@@ -2306,11 +2306,21 @@ struct UploadingPhotoItem: Identifiable {
     let id: UUID
     var preview: UIImage?
     var isVideo: Bool
+    var progress: Double?
+    var statusLabel: String?
 
-    init(id: UUID = UUID(), preview: UIImage? = nil, isVideo: Bool = false) {
+    init(
+        id: UUID = UUID(),
+        preview: UIImage? = nil,
+        isVideo: Bool = false,
+        progress: Double? = nil,
+        statusLabel: String? = nil
+    ) {
         self.id = id
         self.preview = preview
         self.isVideo = isVideo
+        self.progress = progress
+        self.statusLabel = statusLabel
     }
 }
 
@@ -2436,17 +2446,33 @@ struct ComposerAttachmentsStrip: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(Color.black.opacity(0.32))
+                                                .fill(Color.black.opacity(0.42))
                                         )
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(.white)
+                                    VStack(spacing: 2) {
+                                        if let p = item.progress, p > 0 {
+                                            ProgressView(value: min(max(p, 0), 1))
+                                                .progressViewStyle(.circular)
+                                                .controlSize(.mini)
+                                                .tint(.white)
+                                        } else {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .tint(.white)
+                                        }
+                                        if let label = item.statusLabel, !label.isEmpty {
+                                            Text(label)
+                                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                 } else {
                                     VStack(spacing: 3) {
                                         ProgressView().controlSize(.small)
-                                        Text(item.isVideo ? "传视频" : "上传中")
-                                            .font(.caption2)
+                                        Text(item.statusLabel ?? (item.isVideo ? "传视频" : "上传中"))
+                                            .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
                                     .frame(width: item.isVideo ? 58 : 50, height: 50)
                                     .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))

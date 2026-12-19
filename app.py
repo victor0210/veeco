@@ -171,6 +171,8 @@ def main():
         _start_daemon("app_update", "workbench.app_update", "update_loop")
         _start_daemon("browser_idle_reap", "workbench.browser_pool", "idle_reap_loop")
         _start_daemon("secretary_autonomy", "workbench.secretary_autonomy", "autonomy_loop")
+        from workbench import daemons as _task_daemons
+        _task_daemons.ensure_monitor_started(store)
         if os.getenv("APLIOT_DISABLE_TEAM_SYNC", "").strip() != "1":
             _start_daemon("team_sync", "workbench.team_client", "team_sync_loop")
             _start_daemon("feishu_proxy", "workbench.feishu_proxy", "proxy_poll_loop")

@@ -719,6 +719,76 @@ class ScopedToolbox:
                         },
                     },
                 },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_start_daemon",
+                        "description": "由 Veeco 宿主以独立进程组（start_new_session=True）托管启动与当前任务关联的常驻后台进程，避免 ACP 空闲回收误杀。严禁自行脱离宿主用 nohup/setsid 启动。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string", "description": "进程名称（1–120 字）"},
+                                "command": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "启动命令与参数数组（禁止 shell 字符串拼接注入）",
+                                },
+                                "cwd": {"type": "string", "description": "可选：工作目录，默认使用当前工作线目录"},
+                                "health_url": {"type": "string", "description": "可选：本机回环健康检查 URL（仅限 127.0.0.1 / localhost / ::1）"},
+                                "restart_policy": {"type": "string", "enum": ["never", "on_failure", "always"], "description": "可选：自动重启策略（默认 never；手动 stop 始终不会触发重启）"},
+                                "max_restarts": {"type": "integer", "minimum": 0, "maximum": 10, "description": "可选：自动重启次数上限（默认 3，范围 0–10）"},
+                            },
+                            "required": ["label", "command"],
+                        },
+                    },
+                },
+            ])
+        if self.exec_mode != "sandbox":
+            base_tools.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_list_daemons",
+                        "description": "查询当前工作线或当前任务下由 Veeco 托管的常驻后台进程状态（严格按当前 line/task_id 隔离，禁止跨线读取）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "task_id": {"type": "string", "description": "可选：过滤指定任务 ID（在任务上下文内仅允许查询当前任务）"},
+                                "status": {"type": "string", "enum": ["all", "running", "stopped", "exited"], "description": "可选：状态过滤"},
+                            },
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_stop_daemon",
+                        "description": "停止当前工作线或当前任务下由 Veeco 托管的指定常驻后台进程（严格按当前 line/task_id 隔离，禁止跨线停止）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "daemon_id": {"type": "string", "description": "要停止的常驻进程 ID"},
+                                "reason": {"type": "string", "description": "可选：停止原因"},
+                            },
+                            "required": ["daemon_id"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_restart_daemon",
+                        "description": "原地重启当前工作线或当前任务下由 Veeco 托管的指定常驻后台进程（严格按当前 line/task_id 隔离，禁止跨线重启）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "daemon_id": {"type": "string", "description": "要重启的常驻进程 ID"},
+                                "reason": {"type": "string", "description": "可选：重启原因"},
+                            },
+                            "required": ["daemon_id"],
+                        },
+                    },
+                },
             ])
         return base_tools
 
@@ -781,7 +851,145 @@ class ScopedToolbox:
                 return self._veeco_local_browser_act(act, params)
             if name == "veeco_request_browser_auth":
                 return self._veeco_request_browser_auth(args)
+            if name == "veeco_start_daemon":
+                return self._veeco_start_daemon(args)
+        if self.exec_mode != "sandbox":
+            if name == "veeco_list_daemons":
+                return self._veeco_list_daemons(args)
+            if name == "veeco_stop_daemon":
+                return self._veeco_stop_daemon(args)
+            if name == "veeco_restart_daemon":
+                return self._veeco_restart_daemon(args)
         raise Problem(f"未授权的工具调用：{name}", 403)
+
+    def _veeco_start_daemon(self, args: dict) -> dict:
+        if not self.task_id or self.exec_mode == "sandbox":
+            raise Problem("当前上下文不支持启动托管常驻进程", 403)
+        req_tid = str(args.get("task_id") or "").strip()
+        if req_tid and req_tid != self.task_id:
+            raise Problem("跨任务访问已拦截", 403)
+        req_line = str(args.get("line") or "").strip()
+        if self.line and req_line and req_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+        payload = {
+            "task_id": self.task_id,
+            "line": self.line or "",
+            "label": str(args.get("label") or ""),
+            "command": args.get("command"),
+            "cwd": str(args.get("cwd") or ""),
+            "health_url": str(args.get("health_url") or ""),
+            "restart_policy": str(args.get("restart_policy") or "never"),
+            "max_restarts": args.get("max_restarts", 3),
+        }
+        proxied = _hub_rpc_proxy("start_daemon", payload)
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import daemons
+        daemon = daemons.start_daemon(
+            self.store,
+            task_id=self.task_id,
+            line=self.line or "",
+            label=payload["label"],
+            command=payload["command"],
+            cwd=payload["cwd"],
+            health_url=payload["health_url"],
+            restart_policy=payload["restart_policy"],
+            max_restarts=payload["max_restarts"],
+        )
+        return {"ok": True, "daemon": daemon}
+
+    def _veeco_list_daemons(self, args: dict) -> dict:
+        if self.exec_mode == "sandbox":
+            raise Problem("当前沙箱上下文不支持查询托管常驻进程", 403)
+        req_tid = str(args.get("task_id") or "").strip()
+        req_line = str(args.get("line") or "").strip()
+        if self.line and req_line and req_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+        if self.task_id and req_tid and req_tid != self.task_id:
+            raise Problem("跨任务访问已拦截", 403)
+        eff_tid = self.task_id or req_tid
+        eff_line = self.line or req_line
+        status_filter = str(args.get("status") or "all").strip().lower()
+        proxied = _hub_rpc_proxy(
+            "list_daemons",
+            {"task_id": eff_tid, "line": eff_line, "status": status_filter},
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import daemons
+        items = daemons.list_daemons(
+            self.store,
+            task_id=eff_tid,
+            line=eff_line,
+            status=status_filter,
+            probe=True,
+            check_health=True,
+        )
+        return {
+            "scope_line": eff_line or "all",
+            "task_id": eff_tid,
+            "count": len(items),
+            "running_count": sum(1 for d in items if d.get("status") == "running"),
+            "daemons": items,
+        }
+
+    def _veeco_stop_daemon(self, args: dict) -> dict:
+        if self.exec_mode == "sandbox":
+            raise Problem("当前沙箱上下文不支持停止托管常驻进程", 403)
+        did = str(args.get("daemon_id") or "").strip()
+        reason = str(args.get("reason") or "stopped_by_agent").strip()
+        req_line = str(args.get("line") or "").strip()
+        if self.line and req_line and req_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+        proxied = _hub_rpc_proxy(
+            "stop_daemon",
+            {
+                "daemon_id": did,
+                "line": self.line or "",
+                "task_id": self.task_id or "",
+                "reason": reason,
+            },
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import daemons
+        daemon = daemons.stop_daemon(
+            self.store,
+            did,
+            line=self.line or "",
+            task_id=self.task_id or "",
+            reason=reason,
+        )
+        return {"ok": True, "daemon": daemon}
+
+    def _veeco_restart_daemon(self, args: dict) -> dict:
+        if self.exec_mode == "sandbox":
+            raise Problem("当前沙箱上下文不支持重启托管常驻进程", 403)
+        did = str(args.get("daemon_id") or "").strip()
+        reason = str(args.get("reason") or "restarted_by_agent").strip()
+        req_line = str(args.get("line") or "").strip()
+        if self.line and req_line and req_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+        proxied = _hub_rpc_proxy(
+            "restart_daemon",
+            {
+                "daemon_id": did,
+                "line": self.line or "",
+                "task_id": self.task_id or "",
+                "reason": reason,
+            },
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import daemons
+        daemon = daemons.restart_daemon(
+            self.store,
+            did,
+            line=self.line or "",
+            task_id=self.task_id or "",
+            reason=reason,
+        )
+        return {"ok": True, "daemon": daemon}
 
     def _veeco_local_browser_act(self, action: str, params: dict) -> dict:
         if not self.task_id or self.exec_mode == "sandbox":

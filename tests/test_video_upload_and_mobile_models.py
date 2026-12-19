@@ -270,6 +270,117 @@ class VideoUploadAndMobileModelsTests(unittest.TestCase):
 
         self._with_server(run)
 
+    def test_light_delete_and_pin_omit_heavy_snapshot_and_clean_artifacts(self):
+        def run(conn, cookie, store, _port, _td):
+            # Create two tasks: one for light mobile delete, one for legacy desktop delete
+            tids = []
+            for idx in range(2):
+                conn.request(
+                    "POST",
+                    "/api/candidate/run",
+                    body=json.dumps({
+                        "line": "personal",
+                        "title": f"Delete target {idx}",
+                        "body": f"Body {idx}",
+                        "flow": "brief",
+                        "agent": "codex",
+                        "reviewer": "codex",
+                        "exec_mode": "full",
+                        "request_id": f"req-light-del-{idx}",
+                    }).encode(),
+                    headers={"Cookie": cookie, "Content-Type": "application/json"},
+                )
+                r = conn.getresponse()
+                body = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200, body)
+                tids.append(body["id"])
+
+            art_dir = store.root / "artifacts" / "personal" / tids[0]
+            art_dir.mkdir(parents=True, exist_ok=True)
+            (art_dir / "note.txt").write_text("demo", encoding="utf-8")
+
+            # 1) Light pin omits heavy snapshot but persists pin state
+            conn.request(
+                "POST",
+                "/api/pin",
+                body=json.dumps({"kind": "task", "id": tids[0], "pinned": True, "light": True}).encode(),
+                headers={"Cookie": cookie, "Content-Type": "application/json"},
+            )
+            r_pin = conn.getresponse()
+            pin_body = json.loads(r_pin.read().decode("utf-8"))
+            self.assertEqual(r_pin.status, 200, pin_body)
+            self.assertTrue(pin_body.get("ok"))
+            self.assertNotIn("state", pin_body)
+            with store.read() as db:
+                row = db.execute("SELECT value FROM meta WHERE key=?", (f"pin:task:{tids[0]}",)).fetchone()
+                self.assertIsNotNone(row)
+
+            # 2) Light delete omits heavy snapshot, removes task, and cleans artifacts post-commit
+            conn.request(
+                "POST",
+                "/api/item/delete",
+                body=json.dumps({"kind": "task", "id": tids[0], "light": True}).encode(),
+                headers={"Cookie": cookie, "Content-Type": "application/json"},
+            )
+            r_del = conn.getresponse()
+            del_body = json.loads(r_del.read().decode("utf-8"))
+            self.assertEqual(r_del.status, 200, del_body)
+            self.assertTrue(del_body.get("ok"))
+            self.assertNotIn("state", del_body)
+            self.assertNotIn("_cleanup_artifacts", del_body)
+            self.assertFalse(art_dir.exists())
+            with store.read() as db:
+                self.assertIsNone(db.execute("SELECT id FROM tasks WHERE id=?", (tids[0],)).fetchone())
+
+            # 3) Legacy desktop delete (without light) still includes state snapshot
+            conn.request(
+                "POST",
+                "/api/item/delete",
+                body=json.dumps({"kind": "task", "id": tids[1]}).encode(),
+                headers={"Cookie": cookie, "Content-Type": "application/json"},
+            )
+            r_del2 = conn.getresponse()
+            del_body2 = json.loads(r_del2.read().decode("utf-8"))
+            self.assertEqual(r_del2.status, 200, del_body2)
+            self.assertIn("state", del_body2)
+            self.assertNotIn("_cleanup_artifacts", del_body2)
+
+        self._with_server(run)
+
+    def test_streaming_video_upload_stages_outside_sqlite_tx(self):
+        def run(conn, cookie, store, _port, td):
+            mp4_bytes = _make_sample_mp4(td / "stream_tx_check.mp4")
+            orig_probe = uploads._probe_and_extract_video_poster
+            concurrent_write_ok = []
+
+            def probe_and_verify_unlocked(video_path, poster_path):
+                # Prove SQLite write lock is NOT held while ffprobe/ffmpeg runs
+                with store.tx() as db:
+                    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("upload_probe_unlock_check", "ok"))
+                concurrent_write_ok.append(True)
+                return orig_probe(video_path, poster_path)
+
+            with mock.patch.object(uploads, "_probe_and_extract_video_poster", side_effect=probe_and_verify_unlocked):
+                conn.request(
+                    "POST",
+                    "/api/office/upload",
+                    body=mp4_bytes,
+                    headers={
+                        "Cookie": cookie,
+                        "Content-Type": "video/mp4",
+                        "X-Veeco-Line": "personal",
+                        "X-Veeco-Filename": "unlocked.mp4",
+                        "X-Veeco-Kind": "video",
+                    },
+                )
+                r = conn.getresponse()
+                meta = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200, meta)
+                self.assertEqual(meta["kind"], "video")
+                self.assertEqual(concurrent_write_ok, [True])
+
+        self._with_server(run)
+
 
 if __name__ == "__main__":
     unittest.main()

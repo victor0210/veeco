@@ -1338,6 +1338,12 @@ struct ChatTabView: View {
                     uploadingItems[pos].preview = thumb
                 }
             },
+            onPlaceholderProgress: { pid, label, prog in
+                if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                    uploadingItems[pos].statusLabel = label
+                    uploadingItems[pos].progress = prog
+                }
+            },
             onPlaceholderFinished: { pid, att in
                 uploadingItems.removeAll { $0.id == pid }
                 if let att {
@@ -1378,15 +1384,35 @@ struct ChatTabView: View {
         }
         isUploadingAttachments = true
         defer { isUploadingAttachments = false }
+        var uploadedAny = false
         for url in urls.prefix(slotsLeft) {
+            let ext = url.pathExtension.lowercased()
+            let isVid = ["mp4", "mov", "m4v", "webm"].contains(ext)
+            let placeholder = UploadingPhotoItem(isVideo: isVid, statusLabel: isVid ? "读取中" : "上传中")
+            uploadingItems.append(placeholder)
+            let pid = placeholder.id
             do {
-                let uploaded = try await store.api.uploadFile(line: botUploadLine, fileURL: url)
+                let uploaded = try await store.api.uploadFile(
+                    line: botUploadLine,
+                    fileURL: url,
+                    onStageProgress: { label, prog in
+                        Task { @MainActor in
+                            if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                                uploadingItems[pos].statusLabel = label
+                                uploadingItems[pos].progress = prog
+                            }
+                        }
+                    }
+                )
+                uploadingItems.removeAll { $0.id == pid }
                 pendingAttachments.append(uploaded)
+                uploadedAny = true
             } catch {
+                uploadingItems.removeAll { $0.id == pid }
                 store.showToast(error.localizedDescription, isError: true)
             }
         }
-        if !pendingAttachments.isEmpty {
+        if uploadedAny {
             Haptics.light()
         }
     }

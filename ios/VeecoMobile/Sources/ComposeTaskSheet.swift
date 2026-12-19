@@ -195,13 +195,36 @@ struct ComposeTaskSheet: View {
                                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .fill(Color.black.opacity(0.32))
+                                                        .fill(Color.black.opacity(0.42))
                                                 )
-                                            ProgressView().controlSize(.small).tint(.white)
+                                            VStack(spacing: 2) {
+                                                if let p = item.progress, p > 0 {
+                                                    ProgressView(value: min(max(p, 0), 1))
+                                                        .progressViewStyle(.circular)
+                                                        .controlSize(.mini)
+                                                        .tint(.white)
+                                                } else {
+                                                    ProgressView().controlSize(.small).tint(.white)
+                                                }
+                                                if let label = item.statusLabel, !label.isEmpty {
+                                                    Text(label)
+                                                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                                        .foregroundStyle(.white)
+                                                        .lineLimit(1)
+                                                }
+                                            }
                                         } else {
-                                            ProgressView().controlSize(.small)
-                                                .frame(width: 56, height: 56)
-                                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            VStack(spacing: 3) {
+                                                ProgressView().controlSize(.small)
+                                                if let label = item.statusLabel, !label.isEmpty {
+                                                    Text(label)
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            .frame(width: 56, height: 56)
+                                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                         }
                                     }
                                     .padding(.top, 5)
@@ -366,6 +389,12 @@ struct ComposeTaskSheet: View {
             onPlaceholderPreview: { pid, thumb in
                 if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
                     uploadingItems[pos].preview = thumb
+                }
+            },
+            onPlaceholderProgress: { pid, label, prog in
+                if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                    uploadingItems[pos].statusLabel = label
+                    uploadingItems[pos].progress = prog
                 }
             },
             onPlaceholderFinished: { pid, att in
