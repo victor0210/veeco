@@ -397,11 +397,15 @@ struct TaskDetailView: View {
         }
         .alert("确认删除此任务？", isPresented: $showDeleteAlert) {
             Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) {
-                Task { await deleteTask() }
+            Button(detail?.isRunning == true ? "中止并删除" : "确认删除", role: .destructive) {
+                deleteTaskOptimistically()
             }
         } message: {
-            Text("删除后将从 Mac 工作台移除该任务及其记录，无法恢复。")
+            Text(
+                detail?.isRunning == true
+                    ? "该任务正在执行，删除后将立即中止并从 Mac 工作台移除，无法恢复。"
+                    : "删除后将从 Mac 工作台移除该任务及其记录，无法恢复。"
+            )
         }
     }
 
@@ -1557,6 +1561,12 @@ struct TaskDetailView: View {
                     uploadingItems[pos].preview = thumb
                 }
             },
+            onPlaceholderProgress: { pid, label, prog in
+                if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                    uploadingItems[pos].statusLabel = label
+                    uploadingItems[pos].progress = prog
+                }
+            },
             onPlaceholderFinished: { pid, att in
                 uploadingItems.removeAll { $0.id == pid }
                 if let att {
@@ -1769,8 +1779,13 @@ struct TaskDetailView: View {
         }
     }
 
-    private func deleteTask() async {
-        if await store.deleteTask(taskID) { dismiss() }
+    private func deleteTaskOptimistically() {
+        let targetID = taskID
+        let targetStore = store
+        dismiss()
+        Task {
+            await targetStore.deleteTask(targetID)
+        }
     }
 
     private func statusLabel(_ d: TaskDetail) -> String {

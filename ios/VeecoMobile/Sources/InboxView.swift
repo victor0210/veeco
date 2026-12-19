@@ -194,10 +194,15 @@ struct InboxView: View {
             ), presenting: deleteTarget) { task in
                 Button("取消", role: .cancel) {}
                 Button(task.isRunning ? "中止并删除" : "确认删除", role: .destructive) {
+                    openTaskID = nil
                     Task { await store.deleteTask(task.id) }
                 }
             } message: { task in
-                Text("「\(task.title)」删除后无法恢复。正在执行的任务将被中止。")
+                Text(
+                    task.isRunning
+                        ? "「\(task.title)」正在执行，删除后将立即中止且无法恢复。"
+                        : "「\(task.title)」删除后无法恢复。"
+                )
             }
             .sheet(isPresented: $showCompose) {
                 ComposeTaskSheet()
@@ -561,6 +566,7 @@ struct InboxView: View {
         .buttonStyle(BoardLinkStyle())
         .padding(.horizontal, 16)
         .modifier(swipeActions(task, includeComplete: true))
+        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .move(edge: .trailing))))
     }
 
     private var crossHostAttentionSection: some View {
@@ -798,6 +804,7 @@ struct InboxView: View {
         .buttonStyle(BoardLinkStyle())
         .padding(.horizontal, 16)
         .modifier(swipeActions(task, includeComplete: false))
+        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .move(edge: .trailing))))
     }
 
     // MARK: - 3. Delivered (新交付: unacked & completed deliveries with one-tap 验收通过 + artifact badge)
@@ -854,6 +861,7 @@ struct InboxView: View {
                     }
                     .padding(.horizontal, 16)
                     .modifier(swipeActions(task, includeComplete: false))
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .move(edge: .trailing))))
                 }
 
                 if remainingCount > 0 {
@@ -1063,6 +1071,7 @@ struct InboxView: View {
         .buttonStyle(BoardLinkStyle())
         .padding(.horizontal, 16)
         .modifier(swipeActions(task, includeComplete: false))
+        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .move(edge: .trailing))))
     }
 
     private func candidateCard(_ cand: CandidateItem) -> some View {

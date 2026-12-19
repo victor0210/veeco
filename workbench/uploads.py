@@ -492,6 +492,178 @@ def _maybe_convert_image_bytes_to_png(raw: bytes, filename: str = "") -> tuple[b
     return None
 
 
+_KEYFRAME_PREWARM_SEM = threading.Semaphore(2)
+
+
+def prewarm_video_keyframes_async(video_path: Path, aid: str, *, duration: float = 0.0) -> None:
+    """Extract representative video keyframes in a bounded background thread after upload."""
+    if not video_path or not aid:
+        return
+
+    def _run() -> None:
+        if not _KEYFRAME_PREWARM_SEM.acquire(blocking=False):
+            return
+        try:
+            ensure_video_keyframes(video_path, aid, duration=duration)
+        except Exception:
+            pass
+        finally:
+            _KEYFRAME_PREWARM_SEM.release()
+
+    threading.Thread(target=_run, name=f"veeco-kf-{str(aid)[:8]}", daemon=True).start()
+
+
+def _public_upload_dict(meta: dict) -> dict:
+    out = {
+        "id": meta["id"],
+        "line": meta["line"],
+        "filename": meta["filename"],
+        "mime": meta["mime"],
+        "kind": meta["kind"],
+        "size": meta["size"],
+        "url": f"/api/office/upload/{meta['id']}",
+    }
+    if meta.get("poster_url"):
+        out["poster_url"] = meta["poster_url"]
+    for num_k in ("duration", "width", "height"):
+        if num_k in meta:
+            out[num_k] = meta[num_k]
+    return out
+
+
+def stage_upload_stream(
+    root: Path,
+    line: str,
+    stream,
+    content_len: int,
+    filename: str = "",
+    *,
+    allow_file: bool = False,
+    allow_video: bool = False,
+    chunk_size: int = 256 * 1024,
+) -> tuple[dict, Path]:
+    """Stream an HTTP upload body directly to disk and extract video metadata outside SQLite tx."""
+    clean_line = str(line or "").strip()
+    if not clean_line or len(clean_line) > 64:
+        raise Problem("请选择所属组织线")
+    max_bytes = MAX_VIDEO_BYTES if (allow_video or allow_file) else MAX_IMAGE_BYTES
+    if not isinstance(content_len, int) or not (1 <= content_len <= max_bytes):
+        limit_mb = max_bytes // (1024 * 1024)
+        label = "视频" if allow_video else ("文件" if allow_file else "图片")
+        raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间")
+
+    up_dir = Path(root) / "uploads"
+    up_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".up-", dir=str(up_dir))
+    head = bytearray()
+    total_read = 0
+    dest: Path | None = None
+    poster_dest: Path | None = None
+    try:
+        with os.fdopen(fd, "wb") as fp:
+            remaining = content_len
+            while remaining > 0:
+                piece = stream.read(min(chunk_size, remaining))
+                if not piece:
+                    break
+                if len(head) < 128:
+                    head.extend(piece[: 128 - len(head)])
+                fp.write(piece)
+                total_read += len(piece)
+                remaining -= len(piece)
+        if total_read <= 0 or total_read > max_bytes:
+            limit_mb = max_bytes // (1024 * 1024)
+            label = "视频" if allow_video else ("文件" if allow_file else "图片")
+            raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间")
+
+        head_bytes = bytes(head)
+        img_kind = detect_image_magic(head_bytes)
+        if not img_kind and total_read <= MAX_IMAGE_BYTES and _is_convertible_image_bytes(head_bytes, filename):
+            raw_img = Path(tmp_name).read_bytes()
+            converted = _maybe_convert_image_bytes_to_png(raw_img, filename)
+            if converted:
+                conv_bytes, filename = converted
+                Path(tmp_name).write_bytes(conv_bytes)
+                total_read = len(conv_bytes)
+                head_bytes = conv_bytes[:128]
+                img_kind = detect_image_magic(head_bytes)
+
+        vid_kind = None if img_kind else detect_video_magic(head_bytes, filename)
+        att_kind = "image"
+        if img_kind:
+            if total_read > MAX_IMAGE_BYTES:
+                raise Problem(f"图片大小须在 1B 到 {MAX_IMAGE_BYTES // (1024 * 1024)}MB 之间")
+            mime, ext = img_kind
+        elif vid_kind and (allow_video or allow_file):
+            if total_read > MAX_VIDEO_BYTES:
+                raise Problem(f"视频大小须在 1B 到 {MAX_VIDEO_BYTES // (1024 * 1024)}MB 之间")
+            mime, ext = vid_kind
+            att_kind = "video"
+        elif allow_file:
+            if total_read > MAX_FILE_BYTES:
+                raise Problem(f"文件大小须在 1B 到 {MAX_FILE_BYTES // (1024 * 1024)}MB 之间")
+            file_type = _safe_file_type(filename)
+            if not file_type:
+                raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片、常见视频及文档/代码附件")
+            mime, ext = file_type
+            att_kind = "file"
+        elif allow_video:
+            raise Problem("仅支持 MP4 / MOV / WEBM / M4V / MKV 视频格式")
+        else:
+            raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片")
+
+        name_raw = Path(str(filename or "")).name.strip()[:80]
+        default_name = f"video{ext}" if att_kind == "video" else (f"image{ext}" if att_kind == "image" else f"file{ext}")
+        safe_name = name_raw or default_name
+
+        aid = uid()
+        rel = f"uploads/{aid}{ext}"
+        dest = up_dir / f"{aid}{ext}"
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, dest)
+        tmp_name = ""
+
+        meta = {
+            "id": aid,
+            "line": clean_line,
+            "filename": safe_name,
+            "mime": mime,
+            "kind": att_kind,
+            "size": total_read,
+            "ext": ext,
+            "rel": rel,
+            "created": now(),
+        }
+        if att_kind == "video":
+            poster_rel = f"uploads/{aid}.poster.jpg"
+            poster_dest = up_dir / f"{aid}.poster.jpg"
+            vmeta = _probe_and_extract_video_poster(dest, poster_dest)
+            for num_k in ("duration", "width", "height"):
+                if num_k in vmeta:
+                    meta[num_k] = vmeta[num_k]
+            if vmeta.get("poster_ok"):
+                meta["poster_rel"] = poster_rel
+                meta["poster_url"] = f"/api/office/upload/{aid}?poster=1"
+        return meta, dest
+    except Exception:
+        for p in (tmp_name, dest, poster_dest):
+            if p:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        raise
+
+
+def commit_staged_upload(db, staged_meta: dict) -> dict:
+    """Persist staged upload metadata in a brief SQLite transaction."""
+    clean_line = str(staged_meta.get("line") or "").strip()
+    one(db, "SELECT id FROM lines WHERE id=?", (clean_line,))
+    aid = str(staged_meta["id"])
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"upload:{aid}", pack(staged_meta)))
+    return _public_upload_dict(staged_meta)
+
+
 def save_upload_bytes(
     db,
     root: Path,

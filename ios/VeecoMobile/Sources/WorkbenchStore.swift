@@ -44,6 +44,7 @@ final class WorkbenchStore {
     var localPreferredAgent: String = UserDefaults.standard.string(forKey: "veeco.ios.last_exec_agent") ?? ""
 
     private var lastETag: String?
+    private var pendingDeletedTaskIDs: Set<String> = []
     private var botThreadETags: [String: String] = [:]
     private var inFlightBotThreadIDs: Set<String> = []
     private var hasFetchedLegacyBotGroup = false
@@ -319,7 +320,10 @@ final class WorkbenchStore {
         do {
             let res = try await api.fetchState(etag: lastETag, timeout: timeout)
             if let etag = res.etag { lastETag = etag }
-            if !res.notModified, let next = res.state {
+            if !res.notModified, var next = res.state {
+                if !pendingDeletedTaskIDs.isEmpty {
+                    next.tasks.removeAll { pendingDeletedTaskIDs.contains($0.id) }
+                }
                 state = next
                 hasLoadedOnce = true
                 lastError = ""
@@ -624,6 +628,7 @@ final class WorkbenchStore {
         existingCount: Int,
         onPlaceholdersInit: @escaping @MainActor ([UploadingPhotoItem]) -> Void,
         onPlaceholderPreview: @escaping @MainActor (UUID, UIImage) -> Void,
+        onPlaceholderProgress: (@MainActor (UUID, String, Double?) -> Void)? = nil,
         onPlaceholderFinished: @escaping @MainActor (UUID, UploadedAttachment?) -> Void
     ) async {
         let slotsLeft = max(0, TextClean.maxAttachments - existingCount)
@@ -638,7 +643,7 @@ final class WorkbenchStore {
             let types = item.supportedContentTypes
             let isVid = types.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
                 && !types.contains { $0.conforms(to: .image) }
-            return UploadingPhotoItem(isVideo: isVid)
+            return UploadingPhotoItem(isVideo: isVid, statusLabel: isVid ? "读取中" : nil)
         }
         onPlaceholdersInit(initialPlaceholders)
 
@@ -665,7 +670,8 @@ final class WorkbenchStore {
                         defer {
                             try? FileManager.default.removeItem(at: picked.url)
                         }
-                        if let thumb = await VeecoAPIClient.videoThumbnailImage(from: picked.url, maxDimension: 260) {
+                        let thumb = await VeecoAPIClient.videoThumbnailImage(from: picked.url, maxDimension: 480)
+                        if let thumb {
                             await MainActor.run {
                                 onPlaceholderPreview(pid, thumb)
                             }
@@ -673,7 +679,18 @@ final class WorkbenchStore {
                         do {
                             let ext = picked.url.pathExtension.isEmpty ? "mp4" : picked.url.pathExtension
                             let vidName = picked.filename.isEmpty ? "\(filenamePrefix)_\(seqNum).\(ext)" : picked.filename
-                            let att = try await apiClient.uploadVideo(line: line, filename: vidName, fileURL: picked.url)
+                            let att = try await apiClient.uploadVideo(
+                                line: line,
+                                filename: vidName,
+                                fileURL: picked.url,
+                                existingPoster: thumb,
+                                onStageProgress: { label, prog in
+                                    guard let onPlaceholderProgress else { return }
+                                    Task { @MainActor in
+                                        onPlaceholderProgress(pid, label, prog)
+                                    }
+                                }
+                            )
                             return (pid, .success(att))
                         } catch {
                             return (pid, .failure(error))
@@ -805,16 +822,45 @@ final class WorkbenchStore {
 
     @discardableResult
     func deleteTask(_ taskID: String) async -> Bool {
+        guard !pendingDeletedTaskIDs.contains(taskID) else { return false }
+        let removedIndex = state.tasks.firstIndex(where: { $0.id == taskID })
+        let removedTask = removedIndex.map { state.tasks[$0] }
+        let wasRunning = removedTask?.isRunning == true
+
+        pendingDeletedTaskIDs.insert(taskID)
+        taskDetailCache.removeValue(forKey: taskID)
+        taskDetailETags.removeValue(forKey: taskID)
+        if activeChatTaskID == taskID {
+            startNewThreadDraft()
+        }
+        // Optimistically remove immediately so the row collapses cleanly on tap instead of lingering behind the toast.
+        if let idx = removedIndex {
+            withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                _ = state.tasks.remove(at: idx)
+            }
+        }
+        Haptics.light()
+
         do {
             try await api.deleteItem(kind: "task", id: taskID)
-            Haptics.warning()
-            showToast("已删除任务")
-            if activeChatTaskID == taskID {
-                startNewThreadDraft()
+            pendingDeletedTaskIDs.remove(taskID)
+            lastETag = nil
+            persistLocalCache()
+            Haptics.success()
+            showToast(wasRunning ? "已中止并删除任务" : "已删除任务")
+            Task { [weak self] in
+                await self?.refresh(force: true)
             }
-            await refresh(force: true)
             return true
         } catch {
+            pendingDeletedTaskIDs.remove(taskID)
+            if let removedTask, !state.tasks.contains(where: { $0.id == taskID }) {
+                let insertIdx = min(removedIndex ?? 0, state.tasks.count)
+                withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                    state.tasks.insert(removedTask, at: insertIdx)
+                }
+            }
+            Haptics.error()
             showToast(error.localizedDescription, isError: true)
             return false
         }
@@ -833,23 +879,59 @@ final class WorkbenchStore {
     }
 
     func togglePin(kind: String, id: String, currentlyPinned: Bool) async {
+        let prevPinnedAt: Int? = (kind == "task")
+            ? state.tasks.first(where: { $0.id == id })?.pinnedAt
+            : nil
+        if kind == "task", let idx = state.tasks.firstIndex(where: { $0.id == id }) {
+            let nextVal = currentlyPinned ? 0 : Int(Date().timeIntervalSince1970)
+            withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                state.tasks[idx].pinnedAt = nextVal
+            }
+        }
+        Haptics.selection()
         do {
             try await api.togglePin(kind: kind, id: id, pinned: !currentlyPinned)
-            Haptics.selection()
+            lastETag = nil
             showToast(currentlyPinned ? "已取消置顶" : "已置顶")
-            await refresh(force: true)
+            Task { [weak self] in
+                await self?.refresh(force: true)
+            }
         } catch {
+            if kind == "task", let prevPinnedAt, let idx = state.tasks.firstIndex(where: { $0.id == id }) {
+                withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                    state.tasks[idx].pinnedAt = prevPinnedAt
+                }
+            }
+            Haptics.error()
             showToast(error.localizedDescription, isError: true)
         }
     }
 
     func toggleArchive(kind: String, id: String, currentlyArchived: Bool) async {
+        let prevArchivedAt: Int? = (kind == "task")
+            ? state.tasks.first(where: { $0.id == id })?.archivedAt
+            : nil
+        if kind == "task", let idx = state.tasks.firstIndex(where: { $0.id == id }) {
+            let nextVal = currentlyArchived ? 0 : Int(Date().timeIntervalSince1970)
+            withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                state.tasks[idx].archivedAt = nextVal
+            }
+        }
+        Haptics.light()
         do {
             try await api.toggleArchive(kind: kind, id: id, archived: !currentlyArchived)
-            Haptics.light()
+            lastETag = nil
             showToast(currentlyArchived ? "已恢复到列表" : "已归档")
-            await refresh(force: true)
+            Task { [weak self] in
+                await self?.refresh(force: true)
+            }
         } catch {
+            if kind == "task", let prevArchivedAt, let idx = state.tasks.firstIndex(where: { $0.id == id }) {
+                withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                    state.tasks[idx].archivedAt = prevArchivedAt
+                }
+            }
+            Haptics.error()
             showToast(error.localizedDescription, isError: true)
         }
     }

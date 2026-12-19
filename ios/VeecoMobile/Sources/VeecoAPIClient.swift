@@ -95,6 +95,34 @@ private final class PinBox: @unchecked Sendable {
     }
 }
 
+private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var lastReported: Double = -1
+
+    init(onProgress: @escaping @Sendable (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let ratio = min(1.0, max(0.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+        lock.lock()
+        let shouldEmit = ratio >= 1.0 || (ratio - lastReported) >= 0.02
+        if shouldEmit { lastReported = ratio }
+        lock.unlock()
+        if shouldEmit {
+            onProgress(ratio)
+        }
+    }
+}
+
 final class VeecoAPIClient: @unchecked Sendable {
     private let baseURLProvider: @MainActor @Sendable () -> URL?
     private let pinProvider: @MainActor @Sendable () -> String
@@ -103,6 +131,7 @@ final class VeecoAPIClient: @unchecked Sendable {
     private let onUnauthorized: @Sendable () -> Void
     private let pinBox = PinBox()
     private let apiSession: URLSession
+    private let uploadSession: URLSession
     private let mediaSession: URLSession
     private let streamSession: URLSession
 
@@ -130,6 +159,17 @@ final class VeecoAPIClient: @unchecked Sendable {
         let apiDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
         self.apiSession = URLSession(configuration: apiConfig, delegate: apiDelegate, delegateQueue: nil)
 
+        // Dedicated upload session so large video/file uploads stream smoothly without starving JSON APIs.
+        let uploadConfig = URLSessionConfiguration.ephemeral
+        uploadConfig.timeoutIntervalForRequest = 60
+        uploadConfig.timeoutIntervalForResource = 300
+        uploadConfig.httpMaximumConnectionsPerHost = 3
+        uploadConfig.httpShouldSetCookies = false
+        uploadConfig.httpCookieAcceptPolicy = .never
+        uploadConfig.waitsForConnectivity = false
+        let uploadDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
+        self.uploadSession = URLSession(configuration: uploadConfig, delegate: uploadDelegate, delegateQueue: nil)
+
         // Separate session for image/media downloads so gallery thumbnails never starve chat/state JSON requests.
         let mediaConfig = URLSessionConfiguration.ephemeral
         mediaConfig.timeoutIntervalForRequest = 30
@@ -154,6 +194,7 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     deinit {
         apiSession.finishTasksAndInvalidate()
+        uploadSession.finishTasksAndInvalidate()
         mediaSession.finishTasksAndInvalidate()
         streamSession.finishTasksAndInvalidate()
     }
@@ -574,7 +615,7 @@ final class VeecoAPIClient: @unchecked Sendable {
     }
 
     func togglePin(kind: String, id: String, pinned: Bool) async throws {
-        _ = try await performRaw(path: "/api/pin", method: "POST", body: ["kind": kind, "id": id, "pinned": pinned])
+        _ = try await performRaw(path: "/api/pin", method: "POST", body: ["kind": kind, "id": id, "pinned": pinned, "light": true])
     }
 
     func toggleArchive(kind: String, id: String, archived: Bool) async throws {
@@ -582,7 +623,7 @@ final class VeecoAPIClient: @unchecked Sendable {
     }
 
     func deleteItem(kind: String, id: String) async throws {
-        _ = try await performRaw(path: "/api/item/delete", method: "POST", body: ["kind": kind, "id": id])
+        _ = try await performRaw(path: "/api/item/delete", method: "POST", body: ["kind": kind, "id": id, "light": true])
     }
 
     func savePreferredExecAgent(_ agent: String, line: String = "") async throws {
@@ -660,6 +701,46 @@ final class VeecoAPIClient: @unchecked Sendable {
         kind: String? = nil,
         timeout: TimeInterval
     ) async throws -> Data {
+        var req = try await buildUploadRequest(
+            line: line,
+            filename: filename,
+            mime: mime,
+            kind: kind,
+            timeout: timeout
+        )
+        req.httpBody = payload
+        let (data, response) = try await uploadSession.data(for: req)
+        return try finalizeUploadResponse(data: data, response: response)
+    }
+
+    private func performBinaryFileUpload(
+        line: String,
+        filename: String,
+        mime: String,
+        fileURL: URL,
+        kind: String? = nil,
+        timeout: TimeInterval,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
+        let req = try await buildUploadRequest(
+            line: line,
+            filename: filename,
+            mime: mime,
+            kind: kind,
+            timeout: timeout
+        )
+        let delegate = onProgress.map { UploadProgressDelegate(onProgress: $0) }
+        let (data, response) = try await uploadSession.upload(for: req, fromFile: fileURL, delegate: delegate)
+        return try finalizeUploadResponse(data: data, response: response)
+    }
+
+    private func buildUploadRequest(
+        line: String,
+        filename: String,
+        mime: String,
+        kind: String?,
+        timeout: TimeInterval
+    ) async throws -> URLRequest {
         var comps = URLComponents()
         comps.path = "/api/office/upload"
         var qItems = [
@@ -678,15 +759,16 @@ final class VeecoAPIClient: @unchecked Sendable {
         if let kind, !kind.isEmpty {
             extra["X-Veeco-Kind"] = kind
         }
-        var req = try await buildRequest(
+        return try await buildRequest(
             path: comps.string ?? "/api/office/upload",
             method: "POST",
             body: nil,
             extraHeaders: extra,
             timeout: timeout
         )
-        req.httpBody = payload
-        let (data, response) = try await apiSession.data(for: req)
+    }
+
+    private func finalizeUploadResponse(data: Data, response: URLResponse) throws -> Data {
         guard let http = response as? HTTPURLResponse else {
             throw VeecoAPIError.serverError(status: 0, message: "无效响应")
         }
@@ -714,14 +796,19 @@ final class VeecoAPIClient: @unchecked Sendable {
         return nil
     }
 
-    private static func exportCompressedVideoIfNeeded(from sourceURL: URL, maxBytes: Int) async -> URL? {
+    private static func exportCompressedVideoWithPreset(
+        from sourceURL: URL,
+        presetName: String,
+        maxBytes: Int
+    ) async -> URL? {
         let asset = AVURLAsset(url: sourceURL)
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
+        guard let session = AVAssetExportSession(asset: asset, presetName: presetName) else {
             return nil
         }
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("veeco-comp-\(UUID().uuidString).mp4")
         try? FileManager.default.removeItem(at: outURL)
+        session.shouldOptimizeForNetworkUse = true
         if #available(iOS 18.0, *) {
             do {
                 try await session.export(to: outURL, as: .mp4)
@@ -738,7 +825,6 @@ final class VeecoAPIClient: @unchecked Sendable {
         } else {
             session.outputURL = outURL
             session.outputFileType = .mp4
-            session.shouldOptimizeForNetworkUse = true
             let ok: Bool = await withCheckedContinuation { continuation in
                 nonisolated(unsafe) let box = session
                 box.exportAsynchronously {
@@ -756,7 +842,313 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
     }
 
-    func uploadVideo(line: String, filename: String, fileURL: URL) async throws -> UploadedAttachment {
+    /// Fast hardware VideoToolbox H.264 re-encode targeting crisp mobile-readable 720p/1280px @ <=30fps (~1.8–2.2 Mbps).
+    /// Shrinks typical iPhone screen recordings (1320x2868@60fps) & 4K camera clips by 5–8x in ~1–2s.
+    private static func prepareVideoForUpload(
+        from sourceURL: URL,
+        origSize: Int,
+        maxBytes: Int,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async -> URL? {
+        let fastPassMaxBytes = 4 * 1024 * 1024
+        if origSize <= fastPassMaxBytes {
+            return nil
+        }
+
+        let asset = AVURLAsset(url: sourceURL)
+        guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
+            return origSize > 115 * 1024 * 1024
+                ? await exportCompressedVideoWithPreset(from: sourceURL, presetName: AVAssetExportPresetMediumQuality, maxBytes: maxBytes)
+                : nil
+        }
+
+        let natSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+        let transform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+        let nominalFPS = (try? await videoTrack.load(.nominalFrameRate)) ?? 30
+        let estRate = (try? await videoTrack.load(.estimatedDataRate)) ?? 0
+        let durationCM = (try? await asset.load(.duration)) ?? .zero
+        let durationSec = durationCM.isNumeric && durationCM.seconds.isFinite ? max(0, durationCM.seconds) : 0
+
+        let natW = abs(natSize.width)
+        let natH = abs(natSize.height)
+        guard natW >= 16, natH >= 16 else { return nil }
+        let longestEdge = max(natW, natH)
+
+        // Already compact, <=1280px, <=30fps, <=2.4Mbps -> upload directly without re-encoding.
+        if origSize <= 12 * 1024 * 1024
+            && longestEdge <= 1280
+            && nominalFPS <= 35
+            && estRate > 0
+            && estRate <= 2_400_000 {
+            return nil
+        }
+
+        let maxEdge: CGFloat = 1280
+        let scale = longestEdge > maxEdge ? (maxEdge / longestEdge) : 1.0
+        let targetW = max(16, (Int((natW * scale).rounded()) / 2) * 2)
+        let targetH = max(16, (Int((natH * scale).rounded()) / 2) * 2)
+        let pixelRatio = Double(targetW * targetH) / Double(1280 * 720)
+        var targetBitrate = Int(min(2_200_000, max(1_200_000, 1_900_000 * sqrt(max(0.25, pixelRatio)))))
+        if durationSec > 10 {
+            // Keep long recordings safely under maxBytes (~105 MB ceiling including audio)
+            let budgetBps = Int(((Double(maxBytes) * 0.85) * 8.0) / durationSec) - 110_000
+            if budgetBps > 450_000 {
+                targetBitrate = min(targetBitrate, budgetBps)
+            }
+        }
+
+        let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("veeco-opt-\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+
+        let transcoded = await transcodeWithHardwareWriter(
+            asset: asset,
+            videoTrack: videoTrack,
+            audioTrack: audioTrack,
+            outputURL: outURL,
+            targetWidth: targetW,
+            targetHeight: targetH,
+            transform: transform,
+            targetBitrate: targetBitrate,
+            capTo30FPS: nominalFPS > 35,
+            durationSeconds: durationSec,
+            onProgress: onProgress
+        )
+
+        if transcoded {
+            let outSize = (try? outURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let mustCompress = origSize > 115 * 1024 * 1024
+            if outSize > 0 && outSize <= maxBytes && (mustCompress || outSize < Int(Double(origSize) * 0.85)) {
+                return outURL
+            }
+        }
+        try? FileManager.default.removeItem(at: outURL)
+
+        if origSize > 115 * 1024 * 1024 {
+            if let hd = await exportCompressedVideoWithPreset(from: sourceURL, presetName: AVAssetExportPreset1280x720, maxBytes: maxBytes) {
+                return hd
+            }
+            return await exportCompressedVideoWithPreset(from: sourceURL, presetName: AVAssetExportPresetMediumQuality, maxBytes: maxBytes)
+        }
+        return nil
+    }
+
+    private static func transcodeWithHardwareWriter(
+        asset: AVURLAsset,
+        videoTrack: AVAssetTrack,
+        audioTrack: AVAssetTrack?,
+        outputURL: URL,
+        targetWidth: Int,
+        targetHeight: Int,
+        transform: CGAffineTransform,
+        targetBitrate: Int,
+        capTo30FPS: Bool,
+        durationSeconds: Double,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async -> Bool {
+        guard let reader = try? AVAssetReader(asset: asset),
+              let writer = try? AVAssetWriter(outputURL: outputURL, fileType: .mp4) else {
+            return false
+        }
+        writer.shouldOptimizeForNetworkUse = true
+
+        let videoReadSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ]
+        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoReadSettings)
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else { return false }
+        reader.add(videoOutput)
+
+        let videoWriteSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: targetWidth,
+            AVVideoHeightKey: targetHeight,
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: targetBitrate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoMaxKeyFrameIntervalKey: 60,
+                AVVideoExpectedSourceFrameRateKey: 30,
+            ],
+        ]
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriteSettings)
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = transform
+        guard writer.canAdd(videoInput) else { return false }
+        writer.add(videoInput)
+
+        var audioOutput: AVAssetReaderTrackOutput?
+        var audioInput: AVAssetWriterInput?
+        if let audioTrack {
+            let pcmSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmSettings)
+            aOut.alwaysCopiesSampleData = false
+            let aacSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVNumberOfChannelsKey: 2,
+                AVSampleRateKey: 44100,
+                AVEncoderBitRateKey: 96_000,
+            ]
+            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+            aIn.expectsMediaDataInRealTime = false
+            if reader.canAdd(aOut) && writer.canAdd(aIn) {
+                reader.add(aOut)
+                writer.add(aIn)
+                audioOutput = aOut
+                audioInput = aIn
+            }
+        }
+
+        guard writer.startWriting(), reader.startReading() else {
+            return false
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let videoQueue = DispatchQueue(label: "veeco.video.transcode.v", qos: .userInitiated)
+        let audioQueue = DispatchQueue(label: "veeco.video.transcode.a", qos: .userInitiated)
+
+        final class TranscodeBox: @unchecked Sendable {
+            let reader: AVAssetReader
+            let writer: AVAssetWriter
+            let videoOutput: AVAssetReaderTrackOutput
+            let videoInput: AVAssetWriterInput
+            let audioOutput: AVAssetReaderTrackOutput?
+            let audioInput: AVAssetWriterInput?
+            var videoFinished = false
+            var audioFinished = false
+            var lastVideoPTS = CMTime.invalid
+            var lastProgressEmit: Double = -1
+
+            init(
+                reader: AVAssetReader,
+                writer: AVAssetWriter,
+                videoOutput: AVAssetReaderTrackOutput,
+                videoInput: AVAssetWriterInput,
+                audioOutput: AVAssetReaderTrackOutput?,
+                audioInput: AVAssetWriterInput?
+            ) {
+                self.reader = reader
+                self.writer = writer
+                self.videoOutput = videoOutput
+                self.videoInput = videoInput
+                self.audioOutput = audioOutput
+                self.audioInput = audioInput
+            }
+        }
+
+        let box = TranscodeBox(
+            reader: reader,
+            writer: writer,
+            videoOutput: videoOutput,
+            videoInput: videoInput,
+            audioOutput: audioOutput,
+            audioInput: audioInput
+        )
+
+        return await withCheckedContinuation { continuation in
+            let group = DispatchGroup()
+            let minFrameStep = CMTime(value: 1, timescale: 32)
+
+            group.enter()
+            box.videoInput.requestMediaDataWhenReady(on: videoQueue) {
+                while box.videoInput.isReadyForMoreMediaData {
+                    guard !box.videoFinished else { break }
+                    if box.reader.status != .reading || box.writer.status != .writing {
+                        box.videoFinished = true
+                        box.videoInput.markAsFinished()
+                        group.leave()
+                        break
+                    }
+                    guard let sample = box.videoOutput.copyNextSampleBuffer() else {
+                        box.videoFinished = true
+                        box.videoInput.markAsFinished()
+                        group.leave()
+                        break
+                    }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                    if capTo30FPS && box.lastVideoPTS.isValid && pts.isValid {
+                        let delta = CMTimeSubtract(pts, box.lastVideoPTS)
+                        if delta < minFrameStep {
+                            continue
+                        }
+                    }
+                    if box.videoInput.append(sample) {
+                        if pts.isValid {
+                            box.lastVideoPTS = pts
+                            if durationSeconds > 0.2, let onProgress {
+                                let ratio = min(0.99, max(0.0, pts.seconds / durationSeconds))
+                                if ratio - box.lastProgressEmit >= 0.04 {
+                                    box.lastProgressEmit = ratio
+                                    onProgress(ratio)
+                                }
+                            }
+                        }
+                    } else {
+                        box.videoFinished = true
+                        box.videoInput.markAsFinished()
+                        group.leave()
+                        break
+                    }
+                }
+            }
+
+            if box.audioOutput != nil, box.audioInput != nil {
+                group.enter()
+                box.audioInput?.requestMediaDataWhenReady(on: audioQueue) {
+                    guard let aIn = box.audioInput, let aOut = box.audioOutput else { return }
+                    while aIn.isReadyForMoreMediaData {
+                        guard !box.audioFinished else { break }
+                        if box.reader.status != .reading || box.writer.status != .writing {
+                            box.audioFinished = true
+                            aIn.markAsFinished()
+                            group.leave()
+                            break
+                        }
+                        guard let sample = aOut.copyNextSampleBuffer() else {
+                            box.audioFinished = true
+                            aIn.markAsFinished()
+                            group.leave()
+                            break
+                        }
+                        if !aIn.append(sample) {
+                            box.audioFinished = true
+                            aIn.markAsFinished()
+                            group.leave()
+                            break
+                        }
+                    }
+                }
+            }
+
+            group.notify(queue: videoQueue) {
+                if box.reader.status == .failed || box.writer.status == .failed {
+                    box.reader.cancelReading()
+                    box.writer.cancelWriting()
+                    continuation.resume(returning: false)
+                    return
+                }
+                box.writer.finishWriting {
+                    continuation.resume(returning: box.writer.status == .completed)
+                }
+            }
+        }
+    }
+
+    func uploadVideo(
+        line: String,
+        filename: String,
+        fileURL: URL,
+        existingPoster: UIImage? = nil,
+        onStageProgress: (@Sendable (String, Double?) -> Void)? = nil
+    ) async throws -> UploadedAttachment {
         let maxVideoBytes = 120 * 1024 * 1024
         var uploadURL = fileURL
         var cleanupCompressedURL: URL?
@@ -766,10 +1158,19 @@ final class VeecoAPIClient: @unchecked Sendable {
             }
         }
         let origSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if origSize > 115 * 1024 * 1024 {
-            if let exported = await Self.exportCompressedVideoIfNeeded(from: fileURL, maxBytes: maxVideoBytes) {
-                uploadURL = exported
-                cleanupCompressedURL = exported
+        if origSize > 4 * 1024 * 1024 {
+            onStageProgress?("优化中", nil)
+            if let optimized = await Self.prepareVideoForUpload(
+                from: fileURL,
+                origSize: origSize,
+                maxBytes: maxVideoBytes,
+                onProgress: { ratio in
+                    let pct = Int((ratio * 100).rounded())
+                    onStageProgress?("优化 \(pct)%", ratio * 0.35)
+                }
+            ) {
+                uploadURL = optimized
+                cleanupCompressedURL = optimized
             }
         }
         let finalSize = (try? uploadURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -786,15 +1187,23 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
         let stem = (filename as NSString).deletingPathExtension
         let finalName = (stem.isEmpty ? "video" : stem) + "." + (ext.isEmpty ? "mp4" : ext)
-        let payload = try Data(contentsOf: uploadURL, options: [.mappedIfSafe])
-        let localPoster = await Self.videoThumbnailImage(from: uploadURL, maxDimension: 480)
-        let respData = try await performBinaryUpload(
+        let localPoster: UIImage? = if let existingPoster {
+            existingPoster
+        } else {
+            await Self.videoThumbnailImage(from: uploadURL, maxDimension: 480)
+        }
+        onStageProgress?("上传 0%", 0.35)
+        let respData = try await performBinaryFileUpload(
             line: line,
             filename: finalName,
             mime: mime,
-            payload: payload,
+            fileURL: uploadURL,
             kind: "video",
-            timeout: 300
+            timeout: 300,
+            onProgress: { ratio in
+                let pct = Int((ratio * 100).rounded())
+                onStageProgress?("\(pct)%", 0.35 + ratio * 0.65)
+            }
         )
         let attachment: UploadedAttachment
         if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
@@ -809,7 +1218,7 @@ final class VeecoAPIClient: @unchecked Sendable {
                 filename: (obj["filename"] as? String) ?? finalName,
                 mime: (obj["mime"] as? String) ?? mime,
                 kind: "video",
-                size: payload.count,
+                size: finalSize,
                 url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)",
                 posterURL: obj["poster_url"] as? String,
                 duration: obj["duration"] as? Double
@@ -823,7 +1232,11 @@ final class VeecoAPIClient: @unchecked Sendable {
         return attachment
     }
 
-    func uploadFile(line: String, fileURL: URL) async throws -> UploadedAttachment {
+    func uploadFile(
+        line: String,
+        fileURL: URL,
+        onStageProgress: (@Sendable (String, Double?) -> Void)? = nil
+    ) async throws -> UploadedAttachment {
         let maxFileBytes = 64 * 1024 * 1024
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer {
@@ -836,10 +1249,10 @@ final class VeecoAPIClient: @unchecked Sendable {
             return try await uploadImage(line: line, filename: filename, data: imgData)
         }
         if ["mp4", "mov", "m4v", "webm"].contains(ext) {
-            return try await uploadVideo(line: line, filename: filename, fileURL: fileURL)
+            return try await uploadVideo(line: line, filename: filename, fileURL: fileURL, onStageProgress: onStageProgress)
         }
-        let payload = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
-        guard payload.count > 0 && payload.count <= maxFileBytes else {
+        let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 0 && fileSize <= maxFileBytes else {
             throw VeecoAPIError.serverError(status: 400, message: "文件为空或超过 64MB 上限")
         }
         let mime: String = {
@@ -848,13 +1261,17 @@ final class VeecoAPIClient: @unchecked Sendable {
             }
             return "application/octet-stream"
         }()
-        let respData = try await performBinaryUpload(
+        let respData = try await performBinaryFileUpload(
             line: line,
             filename: filename,
             mime: mime,
-            payload: payload,
+            fileURL: fileURL,
             kind: "file",
-            timeout: 180
+            timeout: 180,
+            onProgress: { ratio in
+                let pct = Int((ratio * 100).rounded())
+                onStageProgress?("\(pct)%", ratio)
+            }
         )
         if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
             return decoded
@@ -868,7 +1285,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             filename: (obj["filename"] as? String) ?? filename,
             mime: (obj["mime"] as? String) ?? mime,
             kind: "file",
-            size: payload.count,
+            size: fileSize,
             url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)"
         )
     }

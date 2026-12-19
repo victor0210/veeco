@@ -25,8 +25,8 @@ import { acceptWebSocketUpgrade } from './ws_server.mjs';
 const BIN_KIND_REQ_BODY = 0x01;
 const BIN_KIND_RES_BODY = 0x02;
 const BIN_HEADER_LEN = 17; // 1 byte kind + 16 ASCII hex chars reqId
-const MAX_WS_CHUNK_BYTES = 64 * 1024;
-const WS_HIGH_WATER_BYTES = 1024 * 1024;
+const MAX_WS_CHUNK_BYTES = 256 * 1024;
+const WS_HIGH_WATER_BYTES = 4 * 1024 * 1024;
 
 const NODE_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 

@@ -854,19 +854,25 @@ fun TaskDetailScreen(
     }
 
     if (showDeleteConfirm && cur != null) {
+        val isRunning = cur.status in setOf("queued", "running", "publishing")
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("确认删除任务？") },
-            text = { Text("删除后将从工作台移除该任务记录。") },
+            text = {
+                Text(
+                    if (isRunning) {
+                        "该任务正在执行，删除后将立即中止并从工作台移除，无法恢复。"
+                    } else {
+                        "删除后将从工作台移除该任务及其记录，无法恢复。"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
-                    scope.launch {
-                        runCatching { store.api.deleteItem("task", cur.id) }
-                            .onSuccess { store.showToast("已删除任务"); store.refresh(force = true); onBack() }
-                            .onFailure { store.showToast(it.message ?: "删除失败", isError = true) }
-                    }
-                }) { Text("删除", color = c.danger) }
+                    onBack()
+                    scope.launch { store.deleteTask(cur.id) }
+                }) { Text(if (isRunning) "中止并删除" else "确认删除", color = c.danger) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }

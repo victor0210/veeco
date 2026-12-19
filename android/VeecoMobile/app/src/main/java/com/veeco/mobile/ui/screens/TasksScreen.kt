@@ -165,15 +165,20 @@ fun TasksScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("确认删除任务？") },
-            text = { Text("「${task.title}」删除后无法恢复。正在执行的任务将被中止。") },
+            text = {
+                Text(
+                    if (task.isRunning) {
+                        "「${task.title}」正在执行，删除后将立即中止且无法恢复。"
+                    } else {
+                        "「${task.title}」删除后无法恢复。"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTarget = null
-                    scope.launch {
-                        runCatching { store.api.deleteItem("task", task.id) }
-                            .onSuccess { store.showToast("已删除任务"); store.refresh(force = true) }
-                            .onFailure { store.showToast(it.message ?: "删除失败", isError = true) }
-                    }
+                    openTaskID = null
+                    scope.launch { store.deleteTask(task.id) }
                 }) { Text(if (task.isRunning) "中止并删除" else "确认删除", color = c.danger) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }

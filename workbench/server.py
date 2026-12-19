@@ -3939,12 +3939,15 @@ def handler(store, secure=False, *, local_desktop=False):
                         self.reply(200, {"ok": True, "peer": upd_p})
                         return
             if post and path == "/api/office/upload" and (self.headers.get_content_type() or "").lower() != "application/json":
-                with store.tx() as db:
-                    self.session(db)
                 qs = parse_qs(parsed_url.query)
                 up_line = str((qs.get("line") or [""])[0] or self.headers.get("X-Veeco-Line") or "").strip()
                 up_name = unquote(str((qs.get("filename") or [""])[0] or self.headers.get("X-Veeco-Filename") or "").strip())
                 up_kind = str((qs.get("kind") or [""])[0] or self.headers.get("X-Veeco-Kind") or "").strip().lower()
+                with store.read() as db:
+                    self.session(db)
+                    if not up_line or len(up_line) > 64:
+                        raise Problem("请选择所属组织线")
+                    one(db, "SELECT id FROM lines WHERE id=?", (up_line,))
                 ctype = (self.headers.get_content_type() or "").lower()
                 allow_file = up_kind == "file"
                 allow_video = (
@@ -3964,24 +3967,42 @@ def handler(store, secure=False, *, local_desktop=False):
                     limit_mb = max_bytes // (1024 * 1024)
                     label = "视频" if allow_video else ("文件" if allow_file else "图片")
                     raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间", 400)
-                raw_bytes = self.rfile.read(content_len)
+                staged_meta, staged_path = uploads.stage_upload_stream(
+                    store.root,
+                    up_line,
+                    self.rfile,
+                    content_len,
+                    up_name,
+                    allow_file=allow_file,
+                    allow_video=allow_video,
+                )
                 self._body_consumed = True
-                with store.tx() as db:
-                    result = uploads.save_upload_bytes(
-                        db,
-                        store.root,
-                        up_line,
-                        raw_bytes,
-                        up_name,
-                        allow_file=allow_file,
-                        allow_video=allow_video,
-                    )
-                    if result.get("kind") == "image" and result.get("id"):
-                        try:
-                            up_p, _, _ = uploads.load_upload_path(db, store.root, result["id"])
-                            line_routing.prewarm_image_async(up_p, store.root)
-                        except Exception:
-                            pass
+                try:
+                    with store.tx() as db:
+                        result = uploads.commit_staged_upload(db, staged_meta)
+                except Exception:
+                    for rel_key in ("rel", "poster_rel"):
+                        rv = staged_meta.get(rel_key)
+                        if isinstance(rv, str) and rv:
+                            try:
+                                (Path(store.root) / rv).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                    raise
+                if result.get("kind") == "image" and result.get("id"):
+                    try:
+                        line_routing.prewarm_image_async(staged_path, store.root)
+                    except Exception:
+                        pass
+                elif result.get("kind") == "video" and result.get("id"):
+                    try:
+                        uploads.prewarm_video_keyframes_async(
+                            staged_path,
+                            result["id"],
+                            duration=float(result.get("duration") or 0.0),
+                        )
+                    except Exception:
+                        pass
                 self.reply(200, result, headers=headers)
                 return
             if post:
@@ -7036,11 +7057,16 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = {**rem, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
                     elif post and path == "/api/item/delete":
                         rem = delete_item(db, str(data.get("kind") or ""), str(data.get("id") or ""))
-                        for tid in rem.get("stopped_task_ids") or []:
-                            cancel_task_process(tid)
-                        for art_line, art_tid in rem.get("cleanup_artifacts") or []:
-                            _safe_rmtree_under(store.root / "artifacts", store.root / "artifacts" / str(art_line) / str(art_tid))
-                        result = {**rem, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                        cancel_ids.extend(rem.get("stopped_task_ids") or [])
+                        cleanup_artifacts = list(rem.get("cleanup_artifacts") or [])
+                        if data.get("light"):
+                            result = {**rem, "ok": True, "_cleanup_artifacts": cleanup_artifacts}
+                        else:
+                            result = {
+                                **rem,
+                                "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)},
+                                "_cleanup_artifacts": cleanup_artifacts,
+                            }
                     elif post and path == "/api/item/rename":
                         ren = rename_item(
                             db,
@@ -7056,7 +7082,10 @@ def handler(store, secure=False, *, local_desktop=False):
                             str(data.get("id") or ""),
                             bool(data.get("pinned", True)),
                         )
-                        result = {**pin_res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                        if data.get("light"):
+                            result = {**pin_res, "ok": True}
+                        else:
+                            result = {**pin_res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
                     elif not post and path == "/api/line/files":
                         qsp = parse_qs(parsed_url.query)
                         lid = (qsp.get("line") or [""])[0]
@@ -7801,6 +7830,10 @@ def handler(store, secure=False, *, local_desktop=False):
                             from . import stream_bus
                             stream_bus.start_stage(tid, phase="已插队 · 重新执行")
             if isinstance(result, dict):
+                pending_cleanup = result.pop("_cleanup_artifacts", None)
+                if isinstance(pending_cleanup, list) and pending_cleanup:
+                    for art_line, art_tid in pending_cleanup:
+                        _safe_rmtree_under(store.root / "artifacts", store.root / "artifacts" / str(art_line) / str(art_tid))
                 if result.pop("wake_team_sync", False):
                     team_client.wake_team_sync()
                 direct_nudge = result.pop("direct_feishu_nudge", None)
