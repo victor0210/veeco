@@ -735,6 +735,8 @@ class ScopedToolbox:
                                 },
                                 "cwd": {"type": "string", "description": "可选：工作目录，默认使用当前工作线目录"},
                                 "health_url": {"type": "string", "description": "可选：本机回环健康检查 URL（仅限 127.0.0.1 / localhost / ::1）"},
+                                "restart_policy": {"type": "string", "enum": ["never", "on_failure", "always"], "description": "可选：自动重启策略（默认 never；手动 stop 始终不会触发重启）"},
+                                "max_restarts": {"type": "integer", "minimum": 0, "maximum": 10, "description": "可选：自动重启次数上限（默认 3，范围 0–10）"},
                             },
                             "required": ["label", "command"],
                         },
@@ -767,6 +769,21 @@ class ScopedToolbox:
                             "properties": {
                                 "daemon_id": {"type": "string", "description": "要停止的常驻进程 ID"},
                                 "reason": {"type": "string", "description": "可选：停止原因"},
+                            },
+                            "required": ["daemon_id"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "veeco_restart_daemon",
+                        "description": "原地重启当前工作线或当前任务下由 Veeco 托管的指定常驻后台进程（严格按当前 line/task_id 隔离，禁止跨线重启）。",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "daemon_id": {"type": "string", "description": "要重启的常驻进程 ID"},
+                                "reason": {"type": "string", "description": "可选：重启原因"},
                             },
                             "required": ["daemon_id"],
                         },
@@ -841,6 +858,8 @@ class ScopedToolbox:
                 return self._veeco_list_daemons(args)
             if name == "veeco_stop_daemon":
                 return self._veeco_stop_daemon(args)
+            if name == "veeco_restart_daemon":
+                return self._veeco_restart_daemon(args)
         raise Problem(f"未授权的工具调用：{name}", 403)
 
     def _veeco_start_daemon(self, args: dict) -> dict:
@@ -859,6 +878,8 @@ class ScopedToolbox:
             "command": args.get("command"),
             "cwd": str(args.get("cwd") or ""),
             "health_url": str(args.get("health_url") or ""),
+            "restart_policy": str(args.get("restart_policy") or "never"),
+            "max_restarts": args.get("max_restarts", 3),
         }
         proxied = _hub_rpc_proxy("start_daemon", payload)
         if isinstance(proxied, dict) and "result" in proxied:
@@ -872,6 +893,8 @@ class ScopedToolbox:
             command=payload["command"],
             cwd=payload["cwd"],
             health_url=payload["health_url"],
+            restart_policy=payload["restart_policy"],
+            max_restarts=payload["max_restarts"],
         )
         return {"ok": True, "daemon": daemon}
 
@@ -931,6 +954,35 @@ class ScopedToolbox:
             return proxied["result"]
         from . import daemons
         daemon = daemons.stop_daemon(
+            self.store,
+            did,
+            line=self.line or "",
+            task_id=self.task_id or "",
+            reason=reason,
+        )
+        return {"ok": True, "daemon": daemon}
+
+    def _veeco_restart_daemon(self, args: dict) -> dict:
+        if self.exec_mode == "sandbox":
+            raise Problem("当前沙箱上下文不支持重启托管常驻进程", 403)
+        did = str(args.get("daemon_id") or "").strip()
+        reason = str(args.get("reason") or "restarted_by_agent").strip()
+        req_line = str(args.get("line") or "").strip()
+        if self.line and req_line and req_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+        proxied = _hub_rpc_proxy(
+            "restart_daemon",
+            {
+                "daemon_id": did,
+                "line": self.line or "",
+                "task_id": self.task_id or "",
+                "reason": reason,
+            },
+        )
+        if isinstance(proxied, dict) and "result" in proxied:
+            return proxied["result"]
+        from . import daemons
+        daemon = daemons.restart_daemon(
             self.store,
             did,
             line=self.line or "",

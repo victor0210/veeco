@@ -380,6 +380,7 @@ def build_agy_agent_config(
         "system_instructions": (
             "你是运行在 Veeco 工作台内的 Google Antigravity Agent Core。"
             "请直接围绕用户任务目标开展工作：优先使用内置文件检索/编辑/命令行/网页与已挂载 MCP/Skills 工具核验事实并完成交付；"
+            "如需启动长期运行的后台服务或守护进程，必须调用 MCP 工具 `veeco_start_daemon` / `veeco_list_daemons` / `veeco_stop_daemon` / `veeco_restart_daemon` 交由宿主托管，严禁用 `nohup`/`setsid`/`&` 逃逸；"
             "最终只给出真实核验过的结果、文件路径与清晰结论。"
         ),
         "capabilities": caps,

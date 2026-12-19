@@ -366,8 +366,9 @@ def enforce_scoped_endpoint_access(
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM candidates WHERE id=?", (tid,)), allowed)
             return
 
-        if path.startswith("/api/daemons/") and path.endswith("/stop"):
-            did = path.removeprefix("/api/daemons/").removesuffix("/stop").strip("/")
+        if path.startswith("/api/daemons/") and (path.endswith("/stop") or path.endswith("/restart")):
+            suffix = "/stop" if path.endswith("/stop") else "/restart"
+            did = path.removeprefix("/api/daemons/").removesuffix(suffix).strip("/")
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM task_daemons WHERE id=?", (did,)), allowed)
             return
 

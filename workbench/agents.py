@@ -752,6 +752,12 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         )
     else:
         local_auth_note = ""
+    daemon_note = (
+        "【常驻后台进程托管规范（必守）】如任务需要启动长期运行的后台服务/守护进程/监控脚本，"
+        "必须通过 MCP 工具 `veeco_start_daemon`（可配回环 `health_url` 与 `restart_policy`）、`veeco_list_daemons`、`veeco_stop_daemon`、`veeco_restart_daemon` 交由 Veeco 宿主独立进程组托管，"
+        "严禁自行使用 `nohup`、`setsid` 或裸 `&` 脱离宿主启动（以免被 ACP 空闲回收误杀或失联）。"
+        if (full_local and not plan_readonly) else ""
+    )
     browser_note = (
         f"【浏览器强隔离规则（必守 · 优先内置无弹窗）】纯文档、API 或检索类调研优先使用 `search_web` / `curl` / Python HTTP（无需启动浏览器）。"
         f"需要浏览器渲染时，除当前任务已获显式授权的受控桥接域名（仅限通过 `apliot-browser ext-*` / `veeco_local_browser_*` 访问）或用户正文明指操作日常浏览器外，"
@@ -763,7 +769,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         f"该浏览器画面支持在 Veeco 右栏（`⇧⌘B` → 浏览器）与「💻 浏览器 → 实时接管」随时查看。"
         "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控：可调用 `apliot-browser request-auth \"<url>\" --reason \"需要登录态\"` 申请一键复用本机已登录浏览器，或停下告知用户在 Veeco 右栏「浏览器」完成操作后交回。"
         if (full_local and (want_browser or (want_cu and is_explicit_cu))) else ""
-    ) + local_auth_note
+    ) + local_auth_note + daemon_note
     cu_note = (
         f"【已获用户明确授权：本机电脑操作模式（Computer-Use）】允许你在用户当前任务明确授权的范围内直接操作本机桌面与应用程序："
         f"{cua_hint}调用 osascript（AppleScript/UI 脚本）、open、pbcopy/pbpaste、screencapture 及本机 CLI 检查窗口/网页/桌面状态并执行请求的操作。"

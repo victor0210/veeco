@@ -618,13 +618,14 @@ class Store:
             from .intent_feedback import SCHEMA as intent_feedback_schema
             from .context_engine import SCHEMA as context_engine_schema
             from .my_workflows import SCHEMA as my_workflows_schema
-            from .daemons import SCHEMA as daemons_schema
+            from .daemons import SCHEMA as daemons_schema, ensure_schema_columns as ensure_daemons_columns
             db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+context_engine_schema+daemons_schema+"\nPRAGMA user_version=5;")
             ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
             ensure_line_team_columns(db)
             ensure_secretary_columns(db)
             ensure_bot_group_columns(db)
+            ensure_daemons_columns(db)
             # Legacy habit tables receive bot_id above, before its feedback index.
             db.executescript("BEGIN IMMEDIATE;\n"+intent_feedback_schema)
             # Backward-compatible additive columns on usage_records (stays v5-compatible)

@@ -105,11 +105,103 @@ class TaskDaemonsTest(unittest.TestCase):
         expected = [
             "id", "task_id", "line", "label", "command_json", "cwd", "pid", "pgid",
             "log_path", "health_url", "status", "exit_reason", "started_at", "updated_at", "stopped_at",
+            "restart_policy", "restart_count", "max_restarts", "last_alert_at",
         ]
         self.assertEqual(cols, expected)
         # Reopening Store must stay backward-compatible and idempotent
         reopened = Store(self.root)
         self.assertTrue(reopened.path.exists())
+
+    def test_restart_policy_auto_restart_alert_and_manual_stop_guard(self):
+        tid = _create_line_and_task(self.store, "line_a", "Line A", "Auto restart")
+        with self.store.tx() as db:
+            db.execute("INSERT INTO agent_threads(id,line,title,created,updated) VALUES(?,?,?,?,?)", ("th_bot_1", "line_a", "Bot", now(), now()))
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('bot_hub:thread_id','th_bot_1')")
+
+        # on_failure daemon that crashes with code 5 -> auto-restart up to max_restarts=1, then exit + alert
+        dm = self._start(
+            task_id=tid,
+            line="line_a",
+            label="flaky-worker",
+            command=[sys.executable, "-c", "import time; time.sleep(0.06); raise SystemExit(5)"],
+            restart_policy="on_failure",
+            max_restarts=1,
+        )
+        first_pid = dm["pid"]
+        self.assertEqual(dm["restart_policy"], "on_failure")
+        self.assertEqual(dm["max_restarts"], 1)
+
+        # Wait for first crash -> reconcile triggers auto-restart (restart_count == 1, new pid)
+        self.assertTrue(_wait_until(lambda: not daemons._check_process_status(dm, fast=False)[0], timeout=3.0))
+        daemons.reconcile_running(self.store, task_id=tid, line="line_a", check_health=False)
+        after_first = daemons.get_daemon(self.store, dm["id"], line="line_a")
+        self.assertEqual(after_first["status"], "running")
+        self.assertEqual(after_first["restart_count"], 1)
+        self.assertNotEqual(after_first["pid"], first_pid)
+
+        # Wait for second crash -> exceeds max_restarts=1 -> exits and sends Bot alert card
+        self.assertTrue(_wait_until(lambda: not daemons._check_process_status(after_first, fast=False)[0], timeout=3.0))
+        daemons.reconcile_running(self.store, task_id=tid, line="line_a", check_health=False)
+        after_second = daemons.get_daemon(self.store, dm["id"], line="line_a")
+        self.assertEqual(after_second["status"], "exited")
+        self.assertTrue(after_second["is_abnormal"])
+        self.assertGreater(after_second["last_alert_at"], 0)
+        with self.store.read() as db:
+            alert_msgs = db.execute("SELECT content, cards FROM agent_messages WHERE thread='th_bot_1'").fetchall()
+        self.assertTrue(any("flaky-worker" in r["content"] and "daemon_exited" in r["cards"] for r in alert_msgs))
+
+        # Manual stop_daemon must NOT auto-restart even with restart_policy='always'
+        dm_always = self._start(
+            task_id=tid,
+            line="line_a",
+            label="always-svc",
+            command=[sys.executable, "-c", "import time; time.sleep(60)"],
+            restart_policy="always",
+            max_restarts=3,
+        )
+        stopped = daemons.stop_daemon(self.store, dm_always["id"], line="line_a")
+        self.assertEqual(stopped["status"], "stopped")
+        daemons.reconcile_running(self.store, task_id=tid, line="line_a", check_health=False)
+        still_stopped = daemons.get_daemon(self.store, dm_always["id"], line="line_a")
+        self.assertEqual(still_stopped["status"], "stopped")
+        self.assertEqual(still_stopped["restart_count"], 0)
+
+    def test_log_rotation_and_task_stop_preserves_daemon(self):
+        tid = _create_line_and_task(self.store, "line_a", "Line A", "Rotate & preserve")
+        log_file = self.root / "rotate-test.log"
+        log_file.write_bytes(b"a" * 2048)
+        self.assertTrue(daemons._rotate_log_if_needed(log_file, max_bytes=1024))
+        self.assertFalse(log_file.exists())
+        backup = log_file.with_name(log_file.name + ".1")
+        self.assertTrue(backup.exists())
+        self.assertEqual(backup.stat().st_size, 2048)
+
+        # Stopping main task must NOT kill associated running daemon
+        _set_task_status(self.store, tid, "running")
+        dm = self._start(
+            task_id=tid,
+            line="line_a",
+            label="survive-stop-svc",
+            command=[sys.executable, "-c", "import time; time.sleep(60)"],
+        )
+        with self.store.tx() as db:
+            cur_rev = one(db, "SELECT revision FROM tasks WHERE id=?", (tid,))["revision"]
+            st_mod.task_action(db, tid, "stop", {"revision": cur_rev})
+            t_after = one(db, "SELECT status FROM tasks WHERE id=?", (tid,))
+        self.assertEqual(t_after["status"], "paused")
+        self.assertTrue(daemons._pid_exists_raw(dm["pid"]))
+        self.assertEqual(daemons.get_daemon(self.store, dm["id"], line="line_a")["status"], "running")
+
+        # Notch status exposes running_daemons_count
+        with self.store.read() as db:
+            notch = server.build_notch_status(db, self.root)
+        self.assertEqual(notch["running_daemons_count"], 1)
+
+    def test_cli_prompt_contains_daemon_guidance(self):
+        from workbench import agents, agy_core
+        import inspect
+        self.assertIn("veeco_start_daemon", inspect.getsource(agents))
+        self.assertIn("veeco_start_daemon", inspect.getsource(agy_core))
 
     def test_start_probe_logs_health_and_stop(self):
         tid = _create_line_and_task(self.store, "line_a", "Line A", "Long runner")
@@ -404,6 +496,21 @@ class TaskDaemonsTest(unittest.TestCase):
         self.assertFalse(stop_a["isError"])
         self.assertEqual(json.loads(stop_a["content"][0]["text"])["daemon"]["status"], "stopped")
 
+        # Restart via MCP (cross-line blocked with 403, same-line succeeds with new PID)
+        cross_restart = mcp_server.handle_mcp_request(
+            tb_b,
+            {"id": 9, "method": "tools/call", "params": {"name": "veeco_restart_daemon", "arguments": {"daemon_id": dm["id"]}}},
+        )["result"]
+        self.assertTrue(cross_restart["isError"])
+        restart_a = mcp_server.handle_mcp_request(
+            tb_a,
+            {"id": 10, "method": "tools/call", "params": {"name": "veeco_restart_daemon", "arguments": {"daemon_id": dm["id"]}}},
+        )["result"]
+        self.assertFalse(restart_a["isError"])
+        dm_r = json.loads(restart_a["content"][0]["text"])["daemon"]
+        self.assertEqual(dm_r["status"], "running")
+        self.assertNotEqual(dm_r["pid"], dm["pid"])
+
     def test_rest_api_and_line_scoped_session_isolation(self):
         tid_a = _create_line_and_task(self.store, "line_a", "Line A", "REST A")
         tid_b = _create_line_and_task(self.store, "line_b", "Line B", "REST B")
@@ -477,6 +584,14 @@ class TaskDaemonsTest(unittest.TestCase):
         self.assertEqual(st, 403)
         st, _ = req("POST", f"/api/daemons/{dm_a['id']}/stop", scoped_tok, {})
         self.assertEqual(st, 403)
+        st, _ = req("POST", f"/api/daemons/{dm_a['id']}/restart", scoped_tok, {})
+        self.assertEqual(st, 403)
+
+        # Full session restarts daemon -> new PID, running
+        st, body = req("POST", f"/api/daemons/{dm_a['id']}/restart", full_tok, {"reason": "test_restart"})
+        self.assertEqual(st, 200)
+        self.assertEqual(body["daemon"]["status"], "running")
+        self.assertNotEqual(body["daemon"]["pid"], dm_a["pid"])
 
         # Full session stops daemon -> archive succeeds
         st, body = req("POST", f"/api/daemons/{dm_a['id']}/stop", full_tok, {"reason": "test_done"})

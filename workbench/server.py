@@ -1783,6 +1783,8 @@ def build_notch_status(db, store_root) -> dict:
         tasks_out.append(_task_entry(t, kind="task", bucket="running", status=st_code, activity_txt=act, default_ag="codex"))
 
     ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo", agent_labels=agent_labels)
+    dm_sum_notch = daemons.summary_by_task(db)
+    running_daemons_count = sum(int(v.get("running_count") or 0) for v in dm_sum_notch.values())
 
     return {
         "ok": True,
@@ -1793,6 +1795,7 @@ def build_notch_status(db, store_root) -> dict:
         "pending_count": pending_count,
         "blocked_count": blocked_count,
         "running_count": running_count,
+        "running_daemons_count": running_daemons_count,
         "review_count": review_count,
         "attention_count": blocked_count + pending_count,
         "ceo_avatar": ceo_avatar,
@@ -3391,6 +3394,18 @@ def handler(store, secure=False, *, local_desktop=False):
                         command=body_obj.get("command"),
                         cwd=str(body_obj.get("cwd") or ""),
                         health_url=str(body_obj.get("health_url") or ""),
+                        restart_policy=str(body_obj.get("restart_policy") or "never"),
+                        max_restarts=body_obj.get("max_restarts", 3),
+                    )
+                    self.reply(200, {"result": {"ok": True, "daemon": dm}})
+                    return
+                if action == "restart_daemon":
+                    dm = daemons.restart_daemon(
+                        store,
+                        str(body_obj.get("daemon_id") or "").strip(),
+                        line=str(body_obj.get("line") or "").strip(),
+                        task_id=str(body_obj.get("task_id") or "").strip(),
+                        reason=str(body_obj.get("reason") or "restarted_by_agent"),
                     )
                     self.reply(200, {"result": {"ok": True, "daemon": dm}})
                     return
@@ -6267,6 +6282,16 @@ def handler(store, secure=False, *, local_desktop=False):
                 with store.read() as db:
                     self.session(db)
                 dm = daemons.stop_daemon(store, did, line=req_line, reason=req_reason)
+                self.reply(200, {"ok": True, "daemon": dm}, headers=headers)
+                return
+            if post and path.startswith("/api/daemons/") and path.endswith("/restart"):
+                did = unquote(path.removeprefix("/api/daemons/").removesuffix("/restart").strip("/"))
+                body_dm = data if isinstance(data, dict) else {}
+                req_line = str(body_dm.get("line") or "").strip()
+                req_reason = str(body_dm.get("reason") or "restarted_by_user").strip()
+                with store.read() as db:
+                    self.session(db)
+                dm = daemons.restart_daemon(store, did, line=req_line, reason=req_reason)
                 self.reply(200, {"ok": True, "daemon": dm}, headers=headers)
                 return
             if path == "/api/usage/quotas" and not post:

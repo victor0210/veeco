@@ -33,21 +33,93 @@ CREATE TABLE IF NOT EXISTS task_daemons(
  exit_reason TEXT NOT NULL DEFAULT '',
  started_at INTEGER NOT NULL DEFAULT 0,
  updated_at INTEGER NOT NULL DEFAULT 0,
- stopped_at INTEGER NOT NULL DEFAULT 0
+ stopped_at INTEGER NOT NULL DEFAULT 0,
+ restart_policy TEXT NOT NULL DEFAULT 'never',
+ restart_count INTEGER NOT NULL DEFAULT 0,
+ max_restarts INTEGER NOT NULL DEFAULT 3,
+ last_alert_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_task_daemons_task_status ON task_daemons(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_task_daemons_line_status ON task_daemons(line, status);
 """
 
 _VALID_STATUSES = frozenset({"running", "stopped", "exited"})
+_VALID_RESTART_POLICIES = frozenset({"never", "on_failure", "always"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_CMD_ARGS = 64
 _MAX_CMD_BYTES = 4096
 _MAX_LOG_TAIL_BYTES = 256 * 1024
 _DEFAULT_LOG_LINES = 200
 _MAX_LOG_LINES = 1000
+_MAX_LOG_FILE_BYTES = 10 * 1024 * 1024
 _HEALTH_TIMEOUT_SEC = 1.5
 _DEFAULT_PROBE_INTERVAL_SEC = 15.0
+_ALERT_COOLDOWN_SEC = 60
+
+
+def ensure_schema_columns(db) -> None:
+    """Additive, idempotent column migration for existing `task_daemons` tables."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(task_daemons)").fetchall()}
+    if not cols:
+        return
+    if "restart_policy" not in cols:
+        db.execute("ALTER TABLE task_daemons ADD COLUMN restart_policy TEXT NOT NULL DEFAULT 'never'")
+    if "restart_count" not in cols:
+        db.execute("ALTER TABLE task_daemons ADD COLUMN restart_count INTEGER NOT NULL DEFAULT 0")
+    if "max_restarts" not in cols:
+        db.execute("ALTER TABLE task_daemons ADD COLUMN max_restarts INTEGER NOT NULL DEFAULT 3")
+    if "last_alert_at" not in cols:
+        db.execute("ALTER TABLE task_daemons ADD COLUMN last_alert_at INTEGER NOT NULL DEFAULT 0")
+
+
+def normalize_restart_policy(raw: Any) -> str:
+    val = str(raw or "never").strip().lower()
+    if not val:
+        return "never"
+    if val not in _VALID_RESTART_POLICIES:
+        raise Problem("restart_policy 仅支持 never / on_failure / always", 400)
+    return val
+
+
+def normalize_max_restarts(raw: Any, default: int = 3) -> int:
+    if raw is None or raw == "":
+        return max(0, min(10, int(default)))
+    val = _safe_int(raw, default)
+    return max(0, min(10, val))
+
+
+def _rotate_log_if_needed(log_path: Path, max_bytes: int = _MAX_LOG_FILE_BYTES) -> bool:
+    """Rotate `log_path` to `<log_path>.1` (keeping 1 backup) when larger than `max_bytes`."""
+    try:
+        if not log_path.exists() or log_path.is_symlink():
+            return False
+        if log_path.stat().st_size <= int(max_bytes):
+            return False
+        backup = log_path.with_name(log_path.name + ".1")
+        os.replace(str(log_path), str(backup))
+        return True
+    except OSError:
+        return False
+
+
+def _sample_process_rss_mb(pid: int) -> float | None:
+    if pid <= 1:
+        return None
+    try:
+        out = subprocess.check_output(
+            ["ps", "-o", "rss=", "-p", str(pid)],
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            text=True,
+        ).strip()
+        if not out:
+            return None
+        kb = _safe_int(out.splitlines()[0].strip(), 0)
+        if kb <= 0:
+            return None
+        return round(kb / 1024.0, 1)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 _LOCK = threading.Lock()
 _LIVE_PROCS: dict[str, subprocess.Popen] = {}
@@ -293,7 +365,7 @@ def _record_health_result(daemon_id: str, ok: bool, code: int | None, error: str
         return dict(entry)
 
 
-def _enrich_row(row: dict[str, Any]) -> dict[str, Any]:
+def _enrich_row(row: dict[str, Any], *, rss_mb: float | None = None) -> dict[str, Any]:
     out = dict(row)
     did = str(out.get("id") or "")
     status = str(out.get("status") or "exited")
@@ -303,7 +375,14 @@ def _enrich_row(row: dict[str, Any]) -> dict[str, Any]:
     out["started_at"] = _safe_int(out.get("started_at"), 0)
     out["updated_at"] = _safe_int(out.get("updated_at"), 0)
     out["stopped_at"] = _safe_int(out.get("stopped_at"), 0)
+    out["restart_policy"] = str(out.get("restart_policy") or "never")
+    out["restart_count"] = _safe_int(out.get("restart_count"), 0)
+    out["max_restarts"] = _safe_int(out.get("max_restarts"), 3)
+    out["last_alert_at"] = _safe_int(out.get("last_alert_at"), 0)
     out["running"] = status == "running"
+    out["uptime_sec"] = max(0, now() - out["started_at"]) if (status == "running" and out["started_at"] > 0) else 0
+    if rss_mb is not None:
+        out["rss_mb"] = rss_mb
     out["is_abnormal"] = is_abnormal_exit(status, exit_reason)
     out["command"] = _command_tokens(str(out.get("command_json") or "[]"))
     with _LOCK:
@@ -338,6 +417,9 @@ def _compact_daemon(row: dict[str, Any]) -> dict[str, Any]:
         "health_code": enr["health_code"],
         "health_error": enr["health_error"],
         "health_fail_count": enr["health_fail_count"],
+        "restart_policy": enr["restart_policy"],
+        "restart_count": enr["restart_count"],
+        "max_restarts": enr["max_restarts"],
         "started_at": enr["started_at"],
         "updated_at": enr["updated_at"],
         "stopped_at": enr["stopped_at"],
@@ -373,6 +455,8 @@ def start_daemon(
     command: Any,
     cwd: str = "",
     health_url: str = "",
+    restart_policy: str = "never",
+    max_restarts: int = 3,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Spawn a task-associated daemon in its own detached session/process group."""
@@ -382,6 +466,8 @@ def start_daemon(
     clean_req_line = str(line or "").strip()
     argv = normalize_command(command)
     clean_health = validate_health_url(health_url)
+    clean_policy = normalize_restart_policy(restart_policy)
+    clean_max_restarts = normalize_max_restarts(max_restarts, 3)
     clean_label = str(label or "").strip() or Path(argv[0]).name or "daemon"
     if len(clean_label) > 120:
         clean_label = clean_label[:120]
@@ -420,6 +506,7 @@ def start_daemon(
     child_env["VEECO_TASK_ID"] = clean_tid
     child_env["VEECO_LINE"] = task_line
 
+    _rotate_log_if_needed(log_path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     log_fd = os.open(str(log_path), flags, 0o600)
     proc: subprocess.Popen | None = None
@@ -455,11 +542,13 @@ def start_daemon(
             db.execute(
                 """INSERT INTO task_daemons(
                      id, task_id, line, label, command_json, cwd, pid, pgid,
-                     log_path, health_url, status, exit_reason, started_at, updated_at, stopped_at
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     log_path, health_url, status, exit_reason, started_at, updated_at, stopped_at,
+                     restart_policy, restart_count, max_restarts, last_alert_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     did, clean_tid, task_line, clean_label, cmd_json, str(cwd_path),
                     pid, pgid, str(log_path), clean_health, "running", "", stamp, stamp, 0,
+                    clean_policy, 0, clean_max_restarts, 0,
                 ),
             )
             row = one(db, "SELECT * FROM task_daemons WHERE id=?", (did,))
@@ -477,6 +566,153 @@ def start_daemon(
     return _enrich_row(dict(row))
 
 
+def restart_daemon(
+    store,
+    daemon_id: str,
+    *,
+    line: str = "",
+    task_id: str = "",
+    reason: str = "restarted_by_user",
+    reset_count: bool = True,
+    timeout_sec: float = 3.0,
+) -> dict[str, Any]:
+    """Restart a managed daemon in place (reusing command/cwd/log_path/health_url)."""
+    clean_id = str(daemon_id or "").strip()
+    if not clean_id:
+        raise Problem("缺少 daemon_id", 400)
+    clean_reason = str(reason or "restarted_by_user").strip()[:120] or "restarted_by_user"
+    with store.read() as db:
+        row = one(db, "SELECT * FROM task_daemons WHERE id=?", (clean_id,))
+    _assert_scope(row, line=line, task_id=task_id)
+
+    argv = _command_tokens(str(row.get("command_json") or "[]"))
+    if not argv:
+        raise Problem("无法重启：命令记录缺失", 400)
+    raw_cwd = str(row.get("cwd") or "").strip() or str(store.root)
+    cwd_path = Path(raw_cwd).expanduser().resolve()
+    if not cwd_path.is_dir():
+        raise Problem("cwd 目录不存在", 400)
+
+    # Stop existing live process if still running
+    if str(row.get("status") or "") == "running":
+        pid_old = _safe_int(row.get("pid"), 0)
+        pgid_old = _safe_int(row.get("pgid"), 0) or pid_old
+        with _LOCK:
+            old_proc = _LIVE_PROCS.get(clean_id)
+        wait_budget = max(0.2, min(10.0, float(timeout_sec)))
+        if old_proc is not None:
+            if old_proc.poll() is None:
+                _kill_process_group(pid_old, pgid_old, signal.SIGTERM)
+                deadline = time.monotonic() + wait_budget
+                while time.monotonic() < deadline:
+                    if old_proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                if old_proc.poll() is None:
+                    _kill_process_group(pid_old, pgid_old, signal.SIGKILL)
+                    try:
+                        old_proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+            with _LOCK:
+                if _LIVE_PROCS.get(clean_id) is old_proc:
+                    _LIVE_PROCS.pop(clean_id, None)
+        elif _pid_matches_daemon(pid_old, pgid_old, str(row.get("command_json") or "")):
+            _kill_process_group(pid_old, pgid_old, signal.SIGTERM)
+            deadline = time.monotonic() + wait_budget
+            while time.monotonic() < deadline:
+                if not _pid_matches_daemon(pid_old, pgid_old, str(row.get("command_json") or "")):
+                    break
+                time.sleep(0.05)
+            if _pid_matches_daemon(pid_old, pgid_old, str(row.get("command_json") or "")):
+                _kill_process_group(pid_old, pgid_old, signal.SIGKILL)
+                time.sleep(0.1)
+
+    with _LOCK:
+        _HEALTH_CACHE.pop(clean_id, None)
+        _REAPED_REASONS.pop(clean_id, None)
+
+    task_line = str(row.get("line") or "personal")
+    clean_tid = str(row.get("task_id") or "")
+    raw_log = str(row.get("log_path") or "").strip()
+    log_path = Path(raw_log) if raw_log else _build_log_path(store.root, task_line, clean_tid, clean_id)
+    logs_root = _daemon_logs_root(store.root)
+    if not log_path.resolve(strict=False).is_relative_to(logs_root):
+        log_path = _build_log_path(store.root, task_line, clean_tid, clean_id)
+    log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _rotate_log_if_needed(log_path)
+
+    child_env = dict(os.environ)
+    child_env["VEECO_DAEMON_ID"] = clean_id
+    child_env["VEECO_TASK_ID"] = clean_tid
+    child_env["VEECO_LINE"] = task_line
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    log_fd = os.open(str(log_path), flags, 0o600)
+    proc: subprocess.Popen | None = None
+    try:
+        try:
+            os.write(log_fd, f"\n[veeco-daemon] restarted ({clean_reason})\n".encode("utf-8", "replace"))
+        except OSError:
+            pass
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd_path),
+            stdin=subprocess.DEVNULL,
+            stdout=log_fd,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+            env=child_env,
+        )
+    except OSError as exc:
+        raise Problem(f"重启常驻进程失败：{exc}", 500) from exc
+    finally:
+        try:
+            os.close(log_fd)
+        except OSError:
+            pass
+
+    pid_new = int(proc.pid)
+    try:
+        pgid_new = int(os.getpgid(pid_new)) if hasattr(os, "getpgid") else pid_new
+    except OSError:
+        pgid_new = pid_new
+
+    stamp = now()
+    try:
+        with store.tx() as db:
+            if reset_count:
+                db.execute(
+                    """UPDATE task_daemons
+                       SET pid=?, pgid=?, log_path=?, status='running', exit_reason='',
+                           started_at=?, stopped_at=0, updated_at=?, restart_count=0
+                       WHERE id=?""",
+                    (pid_new, pgid_new, str(log_path), stamp, stamp, clean_id),
+                )
+            else:
+                db.execute(
+                    """UPDATE task_daemons
+                       SET pid=?, pgid=?, log_path=?, status='running', exit_reason='',
+                           started_at=?, stopped_at=0, updated_at=?, restart_count=restart_count+1
+                       WHERE id=?""",
+                    (pid_new, pgid_new, str(log_path), stamp, stamp, clean_id),
+                )
+            updated = one(db, "SELECT * FROM task_daemons WHERE id=?", (clean_id,))
+    except Exception:
+        _kill_process_group(pid_new, pgid_new, signal.SIGTERM)
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            _kill_process_group(pid_new, pgid_new, signal.SIGKILL)
+        raise
+
+    with _LOCK:
+        _LIVE_PROCS[clean_id] = proc
+    ensure_monitor_started(store)
+    return _enrich_row(dict(updated))
+
+
 def reconcile_running(
     store,
     *,
@@ -484,7 +720,7 @@ def reconcile_running(
     line: str = "",
     check_health: bool = False,
 ) -> list[dict[str, Any]]:
-    """Probe running daemons outside SQLite transactions and transition dead ones to `exited`."""
+    """Probe running daemons outside SQLite transactions, rotate logs, auto-restart or alert on exit."""
     clauses = ["status='running'"]
     params: list[Any] = []
     if task_id:
@@ -498,32 +734,78 @@ def reconcile_running(
     if not candidates:
         return []
 
-    exited_updates: list[tuple[str, str]] = []
+    auto_restart_targets: list[tuple[dict[str, Any], str]] = []
+    exited_updates: list[tuple[dict[str, Any], str]] = []
     still_running: list[dict[str, Any]] = []
     for row in candidates:
         did = str(row["id"])
         alive, exit_reason = _check_process_status(row, fast=False)
         if not alive:
-            exited_updates.append((did, exit_reason or "process_missing"))
+            reason_clean = exit_reason or "process_missing"
             with _LOCK:
                 _HEALTH_CACHE.pop(did, None)
                 _REAPED_REASONS.pop(did, None)
+            pol = str(row.get("restart_policy") or "never").strip().lower()
+            rcnt = _safe_int(row.get("restart_count"), 0)
+            max_r = _safe_int(row.get("max_restarts"), 3)
+            should_restart = rcnt < max_r and (
+                pol == "always" or (pol == "on_failure" and is_abnormal_exit("exited", reason_clean))
+            )
+            if should_restart:
+                auto_restart_targets.append((row, reason_clean))
+            else:
+                exited_updates.append((row, reason_clean))
             continue
+        raw_log = str(row.get("log_path") or "").strip()
+        if raw_log:
+            _rotate_log_if_needed(Path(raw_log))
         still_running.append(row)
         if check_health and str(row.get("health_url") or "").strip():
             ok, code, err = _probe_health_url(str(row["health_url"]))
             _record_health_result(did, ok, code, err)
 
+    for row, reason_clean in auto_restart_targets:
+        did = str(row["id"])
+        try:
+            restart_daemon(
+                store,
+                did,
+                line=str(row.get("line") or ""),
+                task_id=str(row.get("task_id") or ""),
+                reason=f"auto_restart:{reason_clean}",
+                reset_count=False,
+            )
+            still_running.append(row)
+        except Exception:
+            exited_updates.append((row, f"{reason_clean};restart_failed"))
+
     if exited_updates:
         stamp = now()
         with store.tx() as db:
-            for did, reason in exited_updates:
-                db.execute(
+            for row, reason in exited_updates:
+                did = str(row["id"])
+                cur = db.execute(
                     "UPDATE task_daemons SET status='exited', exit_reason=?, stopped_at=?, updated_at=? WHERE id=? AND status='running'",
                     (reason, stamp, stamp, did),
                 )
                 with _LOCK:
                     _REAPED_REASONS.pop(did, None)
+                if cur.rowcount and is_abnormal_exit("exited", reason):
+                    last_alert = _safe_int(row.get("last_alert_at"), 0)
+                    if (stamp - last_alert) >= _ALERT_COOLDOWN_SEC:
+                        try:
+                            from . import bot_hub
+                            sent = bot_hub.notify_bot_thread_daemon_alert(
+                                db,
+                                str(row.get("task_id") or ""),
+                                did,
+                                str(row.get("label") or did),
+                                reason,
+                            )
+                            if sent:
+                                db.execute("UPDATE task_daemons SET last_alert_at=? WHERE id=?", (stamp, did))
+                        except Exception:
+                            pass
     return still_running
 
 
@@ -568,7 +850,11 @@ def list_daemons(
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with store.read() as db:
         items = rows(db, f"SELECT * FROM task_daemons {where_sql} ORDER BY started_at DESC, rowid DESC", tuple(params))
-    return [_enrich_row(r) for r in items]
+    out: list[dict[str, Any]] = []
+    for r in items:
+        rss_val = _sample_process_rss_mb(_safe_int(r.get("pid"), 0)) if (probe and str(r.get("status") or "") == "running") else None
+        out.append(_enrich_row(r, rss_mb=rss_val))
+    return out
 
 
 def get_daemon(store, daemon_id: str, *, line: str = "", task_id: str = "") -> dict[str, Any]:
@@ -765,7 +1051,7 @@ def summary_by_task(db, *, line: str = "") -> dict[str, dict[str, Any]]:
         all_rows = rows(
             db,
             """SELECT id, task_id, line, label, pid, status, exit_reason, health_url,
-                      started_at, updated_at, stopped_at
+                      started_at, updated_at, stopped_at, restart_policy, restart_count, max_restarts
                FROM task_daemons
                WHERE line=? AND status IN ('running', 'exited')
                ORDER BY started_at DESC, rowid DESC""",
@@ -775,7 +1061,7 @@ def summary_by_task(db, *, line: str = "") -> dict[str, dict[str, Any]]:
         all_rows = rows(
             db,
             """SELECT id, task_id, line, label, pid, status, exit_reason, health_url,
-                      started_at, updated_at, stopped_at
+                      started_at, updated_at, stopped_at, restart_policy, restart_count, max_restarts
                FROM task_daemons
                WHERE status IN ('running', 'exited')
                ORDER BY started_at DESC, rowid DESC""",
