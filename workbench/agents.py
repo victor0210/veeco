@@ -3276,6 +3276,8 @@ def _execute_claimed_job(store, job):
             return True
         _exec_t0 = time.monotonic()
         job["_stage_started_ts"] = _exec_t0
+        if locals().get("_wt_active") and job.get("goal"):
+            job["_defer_goal_advance"] = True
         def _invoke_run_agent(j, hb):
             if enable_shadow_steps:
                 import inspect as _insp
@@ -3367,7 +3369,8 @@ def _execute_claimed_job(store, job):
             t_after = db.execute("SELECT status FROM tasks WHERE id=?", (job["id"],)).fetchone()
             stage_done = bool(t_after and t_after["status"] == "done")
             stage_requeued = bool(t_after and t_after["status"] == "queued")
-        # Reconcile isolated Goal milestone worktree outside SQLite transactions before waking downstream workers.
+        # Reconcile isolated Goal milestone worktree outside SQLite transactions BEFORE advancing Goal DAG.
+        _need_wake_after_wt = False
         if stage_done and locals().get("_wt_active"):
             try:
                 from . import goal_worktrees
@@ -3388,9 +3391,20 @@ def _execute_claimed_job(store, job):
                         if _patch_info:
                             _rec_msg += f" 并导出补丁：{_patch_info}"
                         event(_rec_db, job["id"], "material", _rec_msg)
+                    if job.get("_defer_goal_advance") and job.get("goal"):
+                        from . import goals_plans as _gp_adv
+                        _gp_adv.on_goal_task_finished(_rec_db, job["id"])
+                        _need_wake_after_wt = True
             except Exception:
-                pass
-        if stage_requeued:
+                if job.get("_defer_goal_advance") and job.get("goal"):
+                    try:
+                        with store.tx() as _fb_db:
+                            from . import goals_plans as _gp_adv
+                            _gp_adv.on_goal_task_finished(_fb_db, job["id"])
+                            _need_wake_after_wt = True
+                    except Exception:
+                        pass
+        if stage_requeued or _need_wake_after_wt:
             wake_workers()
         try:
             from . import agent_quota as _aq

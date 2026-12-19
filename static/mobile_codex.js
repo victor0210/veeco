@@ -2362,7 +2362,7 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sid, kind: 'click', x: nx, ny: ny }),
+          body: JSON.stringify({ session_id: sid, kind: 'click', x: nx, y: ny }),
         }).catch(() => {});
       });
     }

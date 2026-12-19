@@ -5985,7 +5985,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {**pf, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
             if post and path == "/api/live-stage/start":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sess = remote_screen.MANAGER.start_session(
                     task_id=str(data.get("task_id") or ""),
@@ -6003,7 +6003,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
             if post and path == "/api/live-stage/switch":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sess = remote_screen.MANAGER.switch_session(
                     field(data, "session_id", 120),
@@ -6017,7 +6017,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
             if post and path == "/api/live-stage/stop":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 res = remote_screen.MANAGER.stop_session(field(data, "session_id", 120))
                 self.reply(200, {**res, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
@@ -6069,13 +6069,13 @@ def handler(store, secure=False, *, local_desktop=False):
                     time.sleep(0.28)
                 return
             if post and path == "/api/live-stage/input":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sid = field(data, "session_id", 120)
                 self.reply(200, remote_screen.MANAGER.forward_input(sid, data), headers=headers)
                 return
             if post and path == "/api/live-stage/pilot":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sid = field(data, "session_id", 120)
                 res = remote_screen.MANAGER.run_pilot_command(
@@ -6086,7 +6086,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, res, headers=headers)
                 return
             if post and path == "/api/live-stage/pilot/stop":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sid = field(data, "session_id", 120)
                 self.reply(200, remote_screen.MANAGER.stop_pilot(sid), headers=headers)

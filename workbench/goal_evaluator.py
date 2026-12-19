@@ -471,7 +471,16 @@ def evaluate_evidence_unlocked(
                 c["evidence"] = "验证路径超出项目范围，转人工核验"
                 continue
             if kind == "repro_test":
-                touched_tests = [p for p in all_changed if "test" in p.lower() or p.endswith(("_test.py", ".test.js", ".test.mjs"))]
+                def _is_test_path(fp: str) -> bool:
+                    parts = [seg.lower() for seg in Path(fp).parts]
+                    base = parts[-1] if parts else ""
+                    if any(seg in ("tests", "test", "__tests__") for seg in parts[:-1]):
+                        return True
+                    return (
+                        base.startswith("test_")
+                        or base.endswith(("_test.py", ".test.js", ".test.mjs", ".test.ts", ".spec.js", ".spec.ts"))
+                    )
+                touched_tests = [p for p in all_changed if _is_test_path(p)]
                 if not touched_tests:
                     c["status"] = "failed"
                     c["verified_by"] = "deterministic"
@@ -1007,11 +1016,13 @@ def evaluate_goal(
                     merged_crit = []
                     for c_ev in (eval_res.get("criteria") or []):
                         c_live = cur_crit.get(str(c_ev.get("id") or ""))
-                        if c_live and c_live.get("verified_by") == "human" and c_live.get("status") == "passed":
+                        if c_live and c_live.get("verified_by") == "human":
                             merged_crit.append(c_live)
                         else:
                             merged_crit.append(c_ev)
                     eval_res = {**eval_res, "criteria": merged_crit}
+                    eval_res["score_passed"] = sum(1 for x in merged_crit if x.get("status") == "passed")
+                    eval_res["score_total"] = len(merged_crit)
                 outcome = apply_evaluation_and_replan(db, gid, eval_res)
                 detail = goals_plans.get_goal_detail(db, gid)
             return {**outcome, "eval": eval_res, "goal": detail}

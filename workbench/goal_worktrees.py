@@ -56,16 +56,34 @@ def _git_toplevel(repo_root: Path) -> Path | None:
     return None
 
 
+def _git_common_dir(repo_root: Path) -> Path | None:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            p = Path(res.stdout.strip())
+            return (p if p.is_absolute() else (repo_root / p)).resolve()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 @contextmanager
 def _repo_merge_lock(repo_root: Path):
-    key = str(repo_root.resolve())
+    key = str((_git_common_dir(repo_root) or repo_root).resolve())
     with _LOCK_MAP_GUARD:
         tlock = _REPO_LOCKS.setdefault(key, threading.Lock())
-    lock_file = repo_root / ".git" / "veeco-goal-merge.lock"
+    common = _git_common_dir(repo_root)
+    lock_file = (common / "veeco-goal-merge.lock") if (common and common.is_dir()) else (repo_root / ".git" / "veeco-goal-merge.lock")
     with tlock:
         fh = None
         try:
-            if (repo_root / ".git").is_dir():
+            if lock_file.parent.is_dir():
                 fh = open(lock_file, "a+", encoding="utf-8")
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         except OSError:
@@ -151,10 +169,30 @@ def reconcile_milestone_worktree(
             check=False,
         )
         if st.returncode == 0 and st.stdout.strip():
-            subprocess.run(["git", "-C", str(wt_path), "add", "-A"], capture_output=True, timeout=15, check=False)
-            subprocess.run(
+            add_res = subprocess.run(
                 [
-                    "git", "-C", str(wt_path), "commit", "--no-verify",
+                    "git", "-C", str(wt_path), "add", "-A", "--", ".",
+                    ":(exclude).runtime", ":(exclude).env", ":(exclude).env.*",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if add_res.returncode != 0:
+                return {
+                    "ok": False,
+                    "merged": False,
+                    "conflict": True,
+                    "reason": f"git add failed: {(add_res.stderr or add_res.stdout or '').strip()[:220]}",
+                    "branch": branch,
+                }
+            commit_res = subprocess.run(
+                [
+                    "git", "-C", str(wt_path),
+                    "-c", "user.name=Veeco",
+                    "-c", "user.email=veeco@local",
+                    "commit", "--no-verify",
                     "-m", f"chore(goal): auto-snapshot milestone branch {branch}",
                 ],
                 capture_output=True,
@@ -162,6 +200,21 @@ def reconcile_milestone_worktree(
                 timeout=15,
                 check=False,
             )
+            still_dirty = subprocess.run(
+                ["git", "-C", str(wt_path), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if commit_res.returncode != 0 and (still_dirty.returncode != 0 or still_dirty.stdout.strip()):
+                return {
+                    "ok": False,
+                    "merged": False,
+                    "conflict": True,
+                    "reason": f"auto-snapshot commit failed: {(commit_res.stderr or commit_res.stdout or '').strip()[:220]}",
+                    "branch": branch,
+                }
 
         # 2) Check whether the branch has commits beyond repo_root HEAD.
         diff_cnt = subprocess.run(

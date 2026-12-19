@@ -548,7 +548,7 @@ def _evaluate_reflection(
     """Run independent feedback reflection on a short-lived Store without blocking the HTTP reply."""
     from .harness import ModelSession
 
-    bg_store = Store(Path(store_root))
+    bg_store = Store.open_existing(Path(store_root))
     audit: dict = {
         "memory": {"bot": bot, "line": line, "epoch": expected_epoch},
         "intent": action,

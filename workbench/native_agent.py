@@ -419,7 +419,7 @@ class LocalWorkspaceTools:
                     float(args.get("x2") or 0),
                     float(args.get("y2") or 0),
                     allowed_roots=[self.root, *self.extra_read_roots],
-                    output_dir=self.root / ".veeco_crops",
+                    output_dir=((self.root / ".veeco_crops") if self.allow_write else (Path(tempfile.gettempdir()) / "veeco_crops")),
                     scale=float(args.get("scale") or 2.0),
                 )
                 return bool(res.get("ok")), json.dumps(res, ensure_ascii=False)
@@ -1144,7 +1144,12 @@ def run_native_agent_stage(
                         on_progress(lbl)
                 with ThreadPoolExecutor(max_workers=min(6, len(parsed_calls))) as pool:
                     futs = [pool.submit(_exec_single_local_ro, tn, ta) for _, tn, ta, _ in parsed_calls]
-                    outcomes = [f.result() for f in futs]
+                    outcomes = []
+                    for f in futs:
+                        try:
+                            outcomes.append(f.result())
+                        except Exception as _ro_exc:
+                            outcomes.append((False, f"工具并行执行异常: {_ro_exc}"))
                 if not still_owned():
                     raise Problem("任务已暂停或领取失效", 409)
                 for (tc, tn, _, cid), lbl, (ok, out_txt) in zip(parsed_calls, labels, outcomes):

@@ -1282,7 +1282,18 @@ def get_agent_quotas(
 # ── Zero-I/O Runner Cooldown Tracker (for smart_routing & failover) ─────────
 COOLDOWN_META_PREFIX = "runner_cooldown:"
 _COOLDOWN_LOCK = threading.Lock()
-_COOLDOWN_MEM: dict[str, dict[str, Any]] = {}
+_COOLDOWN_MEM: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _db_scope_key(db) -> str:
+    if db is None:
+        return "global"
+    try:
+        r = db.execute("PRAGMA database_list").fetchone()
+        p = str(r[2] or "") if r else ""
+        return p or f"mem:{id(db)}"
+    except Exception:
+        return "global"
 
 
 def record_engine_cooldown(
@@ -1295,11 +1306,12 @@ def record_engine_cooldown(
     key = str(engine or "").strip().lower()
     if not key:
         return {}
+    scope = _db_scope_key(db)
     dur = max(10.0, min(float(seconds or 90.0), 3600.0))
     until_ts = int(time.time() + dur)
     entry = {"engine": key, "until": until_ts, "reason": str(reason or "")[:200], "updated": int(time.time())}
     with _COOLDOWN_LOCK:
-        _COOLDOWN_MEM[key] = entry
+        _COOLDOWN_MEM[(scope, key)] = entry
     if db is not None:
         try:
             db.execute(
@@ -1315,8 +1327,9 @@ def clear_engine_cooldown(db, engine: str) -> None:
     key = str(engine or "").strip().lower()
     if not key:
         return
+    scope = _db_scope_key(db)
     with _COOLDOWN_LOCK:
-        _COOLDOWN_MEM.pop(key, None)
+        _COOLDOWN_MEM.pop((scope, key), None)
     if db is not None:
         try:
             db.execute("DELETE FROM meta WHERE key=?", (COOLDOWN_META_PREFIX + key,))
@@ -1327,18 +1340,22 @@ def clear_engine_cooldown(db, engine: str) -> None:
 def get_active_cooldowns(db=None) -> dict[str, dict[str, Any]]:
     """Return currently active engine cooldowns with zero subprocess/network calls."""
     now_ts = int(time.time())
+    scope = _db_scope_key(db)
     active: dict[str, dict[str, Any]] = {}
     with _COOLDOWN_LOCK:
         expired = [k for k, v in _COOLDOWN_MEM.items() if int(v.get("until") or 0) <= now_ts]
         for k in expired:
             _COOLDOWN_MEM.pop(k, None)
-        for k, v in _COOLDOWN_MEM.items():
-            active[k] = dict(v)
+        for (sc, eng), v in _COOLDOWN_MEM.items():
+            if sc == scope:
+                active[eng] = dict(v)
     if db is not None:
         try:
             from .store import meta_prefix_rows
-            for mk, mv in meta_prefix_rows(db, COOLDOWN_META_PREFIX):
-                eng = str(mk).removeprefix(COOLDOWN_META_PREFIX).strip().lower()
+            for row in meta_prefix_rows(db, COOLDOWN_META_PREFIX):
+                mk = str(row.get("key") or "")
+                mv = row.get("value")
+                eng = mk.removeprefix(COOLDOWN_META_PREFIX).strip().lower()
                 if not eng or eng in active:
                     continue
                 try:
@@ -1348,7 +1365,7 @@ def get_active_cooldowns(db=None) -> dict[str, dict[str, Any]]:
                 if isinstance(obj, dict) and int(obj.get("until") or 0) > now_ts:
                     active[eng] = obj
                     with _COOLDOWN_LOCK:
-                        _COOLDOWN_MEM[eng] = obj
+                        _COOLDOWN_MEM[(scope, eng)] = obj
         except Exception:
             pass
     return active

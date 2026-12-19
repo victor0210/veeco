@@ -131,8 +131,18 @@ struct LiveStageSheet: View {
                                 )
                                 .contentShape(Rectangle())
                                 .onTapGesture { loc in
-                                    let nx = max(0, min(1, loc.x / max(1, geo.size.width)))
-                                    let ny = max(0, min(1, loc.y / max(1, geo.size.height)))
+                                    let imgSize = img.size
+                                    let boxSize = geo.size
+                                    guard imgSize.width > 0, imgSize.height > 0, boxSize.width > 0, boxSize.height > 0 else { return }
+                                    let fitScale = min(boxSize.width / imgSize.width, boxSize.height / imgSize.height)
+                                    let drawW = imgSize.width * fitScale
+                                    let drawH = imgSize.height * fitScale
+                                    let ox = (boxSize.width - drawW) / 2.0
+                                    let oy = (boxSize.height - drawH) / 2.0
+                                    let unzoomedX = ((loc.x - ox - panOffset.width) - drawW / 2.0) / max(1.0, zoomScale) + drawW / 2.0
+                                    let unzoomedY = ((loc.y - oy - panOffset.height) - drawH / 2.0) / max(1.0, zoomScale) + drawH / 2.0
+                                    let nx = max(0, min(1, unzoomedX / max(1, drawW)))
+                                    let ny = max(0, min(1, unzoomedY / max(1, drawH)))
                                     Task { await sendTap(nx: nx, ny: ny) }
                                 }
                         } else if !errorMessage.isEmpty {
@@ -295,6 +305,10 @@ struct LiveStageSheet: View {
         .onDisappear {
             pollTask?.cancel()
             pollTask = nil
+            if let sid = session?.sessionId {
+                session = nil
+                Task { try? await store.api.stopLiveStage(sessionId: sid) }
+            }
         }
     }
 

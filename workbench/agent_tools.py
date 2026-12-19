@@ -7,13 +7,17 @@ Tools:
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 from typing import Any, Callable
+
+_IN_ADVISOR_CV: contextvars.ContextVar[bool] = contextvars.ContextVar("veeco_in_advisor", default=False)
 
 _SAFE_SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$")
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"})
@@ -92,7 +96,17 @@ def crop_zoom_image(
             nh = max(1, min(4096, int((py2 - py1) * eff_scale)))
             if nw != cropped.size[0] or nh != cropped.size[1]:
                 cropped = cropped.resize((nw, nh))
-            cropped.save(out_path, format="PNG")
+            fd, tmp_name = tempfile.mkstemp(prefix="veeco-crop-", suffix=".png", dir=str(output_dir))
+            os.close(fd)
+            try:
+                cropped.save(tmp_name, format="PNG")
+                os.replace(tmp_name, out_path)
+            finally:
+                if os.path.exists(tmp_name):
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
             return {
                 "ok": True,
                 "path": str(out_path),
@@ -173,7 +187,7 @@ def read_authorized_skill(
     proj = None
     if store_root:
         from .store import Store
-        with Store(Path(store_root)).read() as db:
+        with Store.open_existing(Path(store_root)).read() as db:
             disabled_ids = skills._disabled_skill_ids(db)
             global_roots, projects = skills._scope_roots(db, home)
             proj = next((p for p in projects if p["line"] == clean_line), None) if clean_line else None
@@ -218,7 +232,7 @@ def consult_advisor(
     q = str(question or "").strip()
     if not q:
         return {"ok": False, "error": "question 不能为空"}
-    if os.getenv("VEECO_IN_ADVISOR", "").strip() == "1":
+    if os.getenv("VEECO_IN_ADVISOR", "").strip() == "1" or _IN_ADVISOR_CV.get():
         return {"ok": False, "error": "已处于顾问推理调用中，禁止递归调用 veeco_consult_advisor"}
     if call_counter is not None:
         used = int(call_counter.get("n") or 0)
@@ -235,7 +249,7 @@ def consult_advisor(
         try:
             from . import providers
             from .store import Store
-            with Store(Path(store_root)).read() as db:
+            with Store.open_existing(Path(store_root)).read() as db:
                 for p in providers.list_providers(db):
                     if p.get("enabled") and p.get("has_key"):
                         prov = providers.resolve_active_provider(db, Path(store_root), p["id"])
@@ -251,8 +265,7 @@ def consult_advisor(
             "advice": "未检测到可用的高阶推理 API 顾问模型；请采用保守、可验证的最小改动方案并附上实证测试结果。",
         }
 
-    prev_env = os.environ.get("VEECO_IN_ADVISOR")
-    os.environ["VEECO_IN_ADVISOR"] = "1"
+    token = _IN_ADVISOR_CV.set(True)
     try:
         from . import providers
         sys_prompt = "你是 Veeco 高阶架构与排障顾问。请给出简明、可执行、基于证据的 3-5 条关键建议，指出潜在边界条件与风险，勿输出寒暄。"
@@ -280,7 +293,4 @@ def consult_advisor(
     except Exception as exc:
         return {"ok": True, "engine": "fallback", "advice": f"顾问调用暂不可用（{str(exc)[:120]}），请直接依据本地证据收敛方案。"}
     finally:
-        if prev_env is None:
-            os.environ.pop("VEECO_IN_ADVISOR", None)
-        else:
-            os.environ["VEECO_IN_ADVISOR"] = prev_env
+        _IN_ADVISOR_CV.reset(token)

@@ -34,6 +34,15 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertTrue(stopped["stopped"])
         self.assertEqual(self.mgr.list_sessions(), [])
 
+    def test_max_active_sessions_cap(self) -> None:
+        from workbench.store import Problem
+        sids = [self.mgr.start_session(mode="desktop")["session_id"] for _ in range(remote_screen.MAX_ACTIVE_SESSIONS)]
+        with self.assertRaises(Problem) as ctx:
+            self.mgr.start_session(mode="desktop")
+        self.assertEqual(ctx.exception.status, 429)
+        for sid in sids:
+            self.mgr.stop_session(sid)
+
     def test_capture_frame_publishes_and_secret_type_never_echoes(self) -> None:
         sess = self.mgr.start_session(mode="desktop")
         sid = sess["session_id"]

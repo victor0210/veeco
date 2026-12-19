@@ -69,6 +69,18 @@ class TestV070SpeedAndDag(unittest.TestCase):
             if isinstance(c, list):
                 total_bp += sum(1 for b in c if isinstance(b, dict) and b.get("cache_control"))
         self.assertLessEqual(total_bp, 4)
+        # P2 #5 regression: rolling across 6 subsequent user turns keeps <= 4 total breakpoints
+        for k in range(3, 9):
+            req["messages"].append({"role": "assistant", "content": f"reply {k}"})
+            req["messages"].append({"role": "user", "content": f"msg {k}"})
+            providers.apply_anthropic_cache_control(req, cache_messages=True)
+        bp_after = sum(1 for b in req["system"] if b.get("cache_control"))
+        bp_after += sum(1 for t in req["tools"] if t.get("cache_control"))
+        for m in req["messages"]:
+            c = m.get("content")
+            if isinstance(c, list):
+                bp_after += sum(1 for b in c if isinstance(b, dict) and b.get("cache_control"))
+        self.assertLessEqual(bp_after, 4)
 
     def test_head_tail_truncation_and_inplace_tool_folding(self) -> None:
         body = "HEAD_MARK_" + ("x" * 900) + "_TAIL_MARK"
@@ -92,6 +104,10 @@ class TestV070SpeedAndDag(unittest.TestCase):
     def test_cooldown_zero_like_and_smart_routing_penalty(self) -> None:
         with self.store.tx() as db:
             agent_quota.record_engine_cooldown(db, "claude", seconds=120, reason="429 rate_limit")
+            # P0 #1 regression: clearing in-memory cache must still reload cooldown cleanly from SQLite meta
+            with agent_quota._COOLDOWN_LOCK:
+                agent_quota._COOLDOWN_MEM.clear()
+            self.assertTrue(agent_quota.is_engine_cooled_down(db, "claude"))
             plan = db.execute("EXPLAIN QUERY PLAN SELECT key, value FROM meta WHERE key >= ? AND key < ?", ("runner_cooldown:", "runner_cooldown;")).fetchall()
             plan_txt = " ".join(str(r[3]) for r in plan)
             self.assertNotIn("SCAN meta", plan_txt)

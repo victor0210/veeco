@@ -588,6 +588,16 @@ CATALOG = {
 
 
 class Store:
+    @classmethod
+    def open_existing(cls, root):
+        """Lightweight read/tx handle for an already-initialized DB without running DDL migrations."""
+        inst = cls.__new__(cls)
+        inst.root = Path(root)
+        inst.path = inst.root / "workbench.sqlite3"
+        inst._write_version = 0
+        inst._write_version_lock = threading.Lock()
+        return inst
+
     def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -4092,7 +4102,7 @@ def claim(db, available, line=None, *, remote=False):
             if authorization:
                 event(db, c["id"], "authorization_used", "本轮明确授权已用于当前执行阶段")
         return {**c, "turn_authorization": authorization, "protected_turn": protected,
-                "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
+                "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"prev_runner":prev_runner,"indep_guard":indep_guard,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -4294,7 +4304,7 @@ def finish(db, job, result=None, error=None):
                         avail = {a for a in avail if a in _cu_sup}
                     # Honor independent reviewer separation (never bounce review onto exec runner)
                     prev_runner = str(job.get("prev_runner") or "").strip()
-                    if is_review and prev_runner and len(avail) > 1:
+                    if is_review and job.get("indep_guard", True) and prev_runner:
                         avail.discard(prev_runner)
                     cooled = set(agent_quota.get_active_cooldowns(db).keys())
                     healthy = {a for a in avail if a.lower() not in cooled}
@@ -5030,7 +5040,7 @@ def finish(db, job, result=None, error=None):
             collab.on_task_finished(db, tid)
         else:
             collab.upsert_context_card(db, tid)
-    if last and c["goal"]:
+    if last and c["goal"] and not job.get("_defer_goal_advance"):
         from . import goals_plans
         goals_plans.on_goal_task_finished(db, tid)
     if last:

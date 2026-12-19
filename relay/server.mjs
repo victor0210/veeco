@@ -633,7 +633,9 @@ export function createRelayServer(userOptions = {}) {
       sendJson(res, 429, { error: '该终端并发请求数过多，请稍后重试' });
       return;
     }
-    const isLiveStreamReq = pathname.startsWith('/api/live-stage/stream');
+    const isLiveStreamReq =
+      pathname.startsWith('/api/live-stage/stream')
+      || (pathname.startsWith('/api/peers/') && pathname.includes('/proxy/api/live-stage/stream'));
     if (isLiveStreamReq) {
       let liveCount = 0;
       for (const e of session.inflight.values()) {

@@ -587,12 +587,12 @@ class RelayTunnelClient:
                 public_url = str(reg.get("public_url") or f"{cfg['relay_base_url']}/t/{cfg['node_id']}").rstrip("/")
                 peer_version = int(reg.get("version") or 1)
                 peer_caps = reg.get("capabilities") if isinstance(reg.get("capabilities"), dict) else {}
-                self._peer_version = peer_version
                 connected_ok = True
                 backoff = 1.0
                 with self._lock:
                     if self._wake.is_set() or cfg["relay_base_url"] != self._status["relay_base_url"]:
                         continue
+                    self._peer_version = peer_version
                     self._status["connected"] = True
                     self._status["public_url"] = public_url
                     self._status["relay_version"] = peer_version
@@ -859,22 +859,40 @@ class RelayTunnelClient:
             )
 
             if req.method != "HEAD" and status not in (204, 304):
-                read_sz = 65536 if is_live_stream else (4096 if is_sse else _MAX_CHUNK_BYTES)
-                frame_kind = (
-                    _BIN_KIND_LIVE_FRAME
-                    if (is_live_stream and int(getattr(self, "_peer_version", 1) or 1) >= 2)
-                    else _BIN_KIND_RES_BODY
-                )
-                if is_live_stream and conn is not None and conn.sock is not None:
-                    try:
-                        conn.sock.settimeout(None)
-                    except OSError:
-                        pass
-                while not req.aborted.is_set() and not ws.closed:
-                    chunk = resp.read1(read_sz)
-                    if not chunk:
-                        break
-                    ws.send_binary(_pack_res_binary(req.req_id, chunk, kind=frame_kind))
+                with self._lock:
+                    pv = int(getattr(self, "_peer_version", 1) or 1)
+                if is_live_stream and pv >= 2 and "application/octet-stream" in ctype:
+                    # Send complete self-contained [4-byte BE len + frame bytes] per 0x03 WS message
+                    # so relay-side frame drops never corrupt the stream framing header.
+                    import struct as _struct
+                    if conn is not None and conn.sock is not None:
+                        try:
+                            conn.sock.settimeout(None)
+                        except OSError:
+                            pass
+                    while not req.aborted.is_set() and not ws.closed:
+                        hdr = resp.read(4)
+                        if len(hdr) < 4:
+                            break
+                        flen = _struct.unpack(">I", hdr)[0]
+                        if flen <= 0 or flen > 8 * 1024 * 1024:
+                            break
+                        payload = resp.read(flen)
+                        if len(payload) < flen:
+                            break
+                        ws.send_binary(_pack_res_binary(req.req_id, hdr + payload, kind=_BIN_KIND_LIVE_FRAME))
+                else:
+                    read_sz = 65536 if is_live_stream else (4096 if is_sse else _MAX_CHUNK_BYTES)
+                    if is_live_stream and conn is not None and conn.sock is not None:
+                        try:
+                            conn.sock.settimeout(None)
+                        except OSError:
+                            pass
+                    while not req.aborted.is_set() and not ws.closed:
+                        chunk = resp.read1(read_sz)
+                        if not chunk:
+                            break
+                        ws.send_binary(_pack_res_binary(req.req_id, chunk, kind=_BIN_KIND_RES_BODY))
 
             if not req.aborted.is_set() and not ws.closed:
                 ws.send_json({"type": "res_end", "id": req.req_id})

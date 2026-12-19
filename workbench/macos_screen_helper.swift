@@ -117,8 +117,12 @@ func encodeJPEG(_ cgImage: CGImage, maxDim: Int, quality: Double) -> Data? {
 
 func captureFrame(mode: String, displayId: CGDirectDisplayID, windowId: CGWindowID) -> CGImage? {
     if #available(macOS 14.0, *) {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var image: CGImage?
+        }
+        let box = Box()
         let sem = DispatchSemaphore(value: 0)
-        var captured: CGImage?
         Task.detached {
             defer { sem.signal() }
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
@@ -139,10 +143,16 @@ func captureFrame(mode: String, displayId: CGDirectDisplayID, windowId: CGWindow
                 return
             }
             cfg.showsCursor = true
-            captured = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            box.lock.lock()
+            box.image = img
+            box.lock.unlock()
         }
         _ = sem.wait(timeout: .now() + 2.5)
-        return captured
+        box.lock.lock()
+        let result = box.image
+        box.lock.unlock()
+        return result
     }
     return nil
 }
@@ -233,9 +243,17 @@ func keyCode(for name: String) -> CGKeyCode? {
 }
 
 func runInput(args: [String]) {
-    guard let idx = args.firstIndex(of: "--json"), idx + 1 < args.count,
-          let raw = args[idx + 1].data(using: .utf8),
-          let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+    let raw: Data
+    if args.contains("--stdin") {
+        raw = FileHandle.standardInput.readDataToEndOfFile()
+    } else if let idx = args.firstIndex(of: "--json"), idx + 1 < args.count,
+              let d = args[idx + 1].data(using: .utf8) {
+        raw = d
+    } else {
+        emitJson(["ok": false, "error": "invalid_json"])
+        return
+    }
+    guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
         emitJson(["ok": false, "error": "invalid_json"])
         return
     }

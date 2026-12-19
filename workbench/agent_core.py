@@ -1643,8 +1643,6 @@ def chat_turn(
             recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 32", (thread_id,))
         task_receipts.project(db, recent)
         history = [_decode_message(r) for r in reversed(recent)]
-        if _compact_wm and _compact_wm.get("summary"):
-            history.insert(0, {"id": "compact_wm", "role": "assistant", "content": f"【历史会话压缩摘要】\n{_compact_wm['summary']}", "runtime": "compact", "cards": []})
         user_msg_id = uid()
         scope = None
         burst_env = None
@@ -1666,6 +1664,9 @@ def chat_turn(
                         model_focus["previous_plan"] = plan
                     elif db.execute("SELECT 1 FROM secretary_turn_targets WHERE reply=?", (previous["id"],)).fetchone():
                         history = []
+        if _compact_wm and _compact_wm.get("summary"):
+            # Inject compact summary AFTER scope.filter_history() so bot threads never discard it.
+            history.insert(0, {"id": "compact_wm", "role": "assistant", "content": f"【历史会话压缩摘要】\n{_compact_wm['summary']}", "runtime": "compact", "cards": []})
         stamp = now()
         public_atts: list[dict] = []
         resolved_atts: list[dict] = []

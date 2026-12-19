@@ -892,8 +892,11 @@ class ScopedToolbox:
             return self._veeco_ask_peer(args)
         if name == "veeco_crop_zoom":
             from . import agent_tools
-            roots = [Path(self.work_dir).resolve()] if getattr(self, "work_dir", "") else [Path.cwd().resolve()]
-            out_dir = roots[0] / ".veeco_crops"
+            raw_wd = str(getattr(self, "work_dir", "") or "").strip()
+            if not raw_wd:
+                return {"ok": False, "error": "未授权工作目录，拒绝访问本地图片"}
+            roots = [Path(raw_wd).resolve()]
+            out_dir = Path(tempfile.gettempdir()) / "veeco_crops"
             return agent_tools.crop_zoom_image(
                 str(args.get("image_path") or ""),
                 float(args.get("x1") or 0),

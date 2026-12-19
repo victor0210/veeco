@@ -3423,7 +3423,7 @@ def _advance_goal_after_node_done(
                 and milestones[i].get("risk") != "external"]
         if auto and spec["autonomy"] == "auto" and par_budget > 0:
             batch = auto[:par_budget]
-            mark_isolated = bool(budget_cfg.get("worktree_isolation", True)) and (len(batch) + active_slots >= 2)
+            mark_isolated = bool(budget_cfg.get("worktree_isolation", True))
             ids = [
                 _dispatch_milestone_task(db, gid, i, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt)
                 for i in batch
@@ -3495,7 +3495,7 @@ def _advance_goal_after_node_done(
             batch = auto_ready[:max(1, par_budget)] if (auto_ready and par_budget > 0) else ([next_idx] if par_budget > 0 else [])
             if not batch:
                 return {"dispatched_task_id": "", "dispatched_task_ids": cadence_dispatched_ids}
-            mark_isolated = bool(budget_cfg.get("worktree_isolation", True)) and (len(batch) + active_slots >= 2)
+            mark_isolated = bool(budget_cfg.get("worktree_isolation", True))
             dispatched_ids: list[str] = []
             for bi in batch:
                 dtid = _dispatch_milestone_task(db, gid, bi, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt, auto_confirm=True)

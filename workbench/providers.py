@@ -4218,39 +4218,48 @@ def apply_anthropic_cache_control(req_obj: dict, *, cache_messages: bool = True)
                     b["cache_control"] = {"type": "ephemeral"}
                     breakpoints += 1
                     break
-    # 2) Last tool schema definition.
+    # 2) Last tool schema definition (count all pre-existing tool breakpoints).
     tools = req_obj.get("tools")
-    if breakpoints < 4 and isinstance(tools, list) and tools and isinstance(tools[-1], dict):
-        if tools[-1].get("cache_control"):
-            breakpoints += 1
-        else:
+    if isinstance(tools, list) and tools:
+        existing_tool_bp = sum(1 for t in tools if isinstance(t, dict) and t.get("cache_control"))
+        breakpoints += existing_tool_bp
+        if existing_tool_bp == 0 and breakpoints < 4 and isinstance(tools[-1], dict):
             tools[-1]["cache_control"] = {"type": "ephemeral"}
             breakpoints += 1
-    # 3) Rolling breakpoint on the latest user/tool message in multi-step loops.
+    # 3) Rolling breakpoint on the latest non-empty user message in multi-step loops.
+    # Strip older message cache_control markers first so 24-step loops never exceed Anthropic's 4-breakpoint cap.
     msgs = req_obj.get("messages")
-    if cache_messages and breakpoints < 4 and isinstance(msgs, list) and len(msgs) >= 3:
-        for msg in reversed(msgs):
-            if not isinstance(msg, dict) or msg.get("role") != "user":
+    if cache_messages and isinstance(msgs, list) and msgs:
+        for msg in msgs:
+            if not isinstance(msg, dict):
                 continue
             content = msg.get("content")
-            if isinstance(content, list) and content:
-                target = None
-                for blk in reversed(content):
-                    if not isinstance(blk, dict):
-                        continue
-                    if blk.get("type") == "text" and not str(blk.get("text") or "").strip():
-                        continue
-                    target = blk
-                    break
-                if target is not None:
-                    if not target.get("cache_control"):
+            if isinstance(content, list):
+                for blk in content:
+                    if isinstance(blk, dict) and "cache_control" in blk:
+                        blk.pop("cache_control", None)
+        if breakpoints < 4 and len(msgs) >= 3:
+            for msg in reversed(msgs):
+                if not isinstance(msg, dict) or msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                if isinstance(content, list) and content:
+                    target = None
+                    for blk in reversed(content):
+                        if not isinstance(blk, dict):
+                            continue
+                        if blk.get("type") == "text" and not str(blk.get("text") or "").strip():
+                            continue
+                        target = blk
+                        break
+                    if target is not None:
                         target["cache_control"] = {"type": "ephemeral"}
+                        breakpoints += 1
+                        break
+                elif isinstance(content, str) and content.strip():
+                    msg["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
                     breakpoints += 1
                     break
-            elif isinstance(content, str) and content.strip():
-                msg["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
-                breakpoints += 1
-                break
     return req_obj
 
 
