@@ -1131,6 +1131,10 @@ def _build_continuation_prompt(
     if full_local and not last and not plan_readonly and job.get("workspace_dir"):
         head += _BACKGROUND_NOTE
         payload["workspace_dir"] = job["workspace_dir"]
+    _started_ts = job.get("_stage_started_ts")
+    if isinstance(_started_ts, (int, float)) and _started_ts > 0:
+        _elapsed_s = max(0, int(time.monotonic() - float(_started_ts)))
+        head += f" [elapsed {_elapsed_s}s]"
     return head + _recovery_note(job, payload) + "\n" + pack(payload)
 
 
@@ -3174,6 +3178,63 @@ def _execute_claimed_job(store, job):
                     prompt_text=eff_job_text,
                 )
                 job["_mcp_has_hub_tools"] = bool(direct_mcps or on_demand_mcps)
+            _wt_isolate_flag = False
+            _wt_active = None
+            _wt_node_id = ""
+            if job.get("goal") and not is_direct_model_job:
+                _iso_row = db.execute("SELECT value FROM meta WHERE key=?", (f"goal_wt_isolate:{job['id']}",)).fetchone()
+                _act_row = db.execute("SELECT value FROM meta WHERE key=?", (f"goal_wt_active:{job['id']}",)).fetchone()
+                if _act_row and _act_row["value"]:
+                    try:
+                        _parsed_wt = json.loads(_act_row["value"])
+                        if isinstance(_parsed_wt, dict) and _parsed_wt.get("worktree"):
+                            _wt_active = _parsed_wt
+                    except (TypeError, ValueError):
+                        _wt_active = None
+                if _iso_row and _iso_row["value"]:
+                    _wt_isolate_flag = True
+                    try:
+                        _iso_obj = json.loads(_iso_row["value"])
+                        _wt_node_id = str((_iso_obj or {}).get("node_id") or "")
+                    except (TypeError, ValueError):
+                        _wt_node_id = ""
+        # Prepare or reuse isolated sibling Git worktree strictly outside SQLite transactions.
+        _proj_ctx_pre = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+        _eff_mode_pre = str(job.get("exec_mode") or "full").strip().lower()
+        _can_use_goal_wt = (
+            not is_direct_model_job
+            and exec_mode() != "sandbox"
+            and _eff_mode_pre != "sandbox"
+            and not bool(job.get("plan_readonly"))
+            and not (job.get("flow") == "build" and target and target["kind"] == "project")
+            and bool(_proj_ctx_pre and _proj_ctx_pre.get("path_exists") and _proj_ctx_pre.get("root_path"))
+        )
+        if _can_use_goal_wt and (_wt_active or _wt_isolate_flag):
+            from . import goal_worktrees
+            _wt_repo_root = Path(str((_wt_active or {}).get("repo_root") or _proj_ctx_pre["root_path"]))
+            _wt_target_path = Path(str((_wt_active or {}).get("worktree") or ""))
+            if _wt_active and _wt_target_path.is_dir():
+                job["project_context"] = {**_proj_ctx_pre, "root_path": str(_wt_target_path), "git_mode": "direct"}
+            else:
+                _prepared_wt = goal_worktrees.prepare_milestone_worktree(
+                    _wt_repo_root,
+                    str(job.get("goal") or ""),
+                    _wt_node_id or str(job["id"]),
+                )
+                if isinstance(_prepared_wt, dict) and _prepared_wt.get("ok") and _prepared_wt.get("worktree"):
+                    _wt_active = {
+                        "repo_root": str(_prepared_wt["repo_root"]),
+                        "worktree": str(_prepared_wt["worktree"]),
+                        "branch": str(_prepared_wt["branch"]),
+                        "goal_id": str(job.get("goal") or ""),
+                        "node_id": _wt_node_id or str(job["id"]),
+                    }
+                    job["project_context"] = {**_proj_ctx_pre, "root_path": _wt_active["worktree"], "git_mode": "direct"}
+                    with store.tx() as _wt_db:
+                        _wt_db.execute(
+                            "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                            (f"goal_wt_active:{job['id']}", pack(_wt_active)),
+                        )
         from . import task_todolist
         is_routing_auto = (
             (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:"))
@@ -3214,6 +3275,7 @@ def _execute_claimed_job(store, job):
         if not heartbeat():
             return True
         _exec_t0 = time.monotonic()
+        job["_stage_started_ts"] = _exec_t0
         def _invoke_run_agent(j, hb):
             if enable_shadow_steps:
                 import inspect as _insp
@@ -3305,6 +3367,29 @@ def _execute_claimed_job(store, job):
             t_after = db.execute("SELECT status FROM tasks WHERE id=?", (job["id"],)).fetchone()
             stage_done = bool(t_after and t_after["status"] == "done")
             stage_requeued = bool(t_after and t_after["status"] == "queued")
+        # Reconcile isolated Goal milestone worktree outside SQLite transactions before waking downstream workers.
+        if stage_done and locals().get("_wt_active"):
+            try:
+                from . import goal_worktrees
+                _wt_info = locals()["_wt_active"]
+                _rec = goal_worktrees.reconcile_milestone_worktree(
+                    Path(str(_wt_info["repo_root"])),
+                    Path(str(_wt_info["worktree"])),
+                    str(_wt_info["branch"]),
+                )
+                with store.tx() as _rec_db:
+                    if _rec.get("ok"):
+                        _rec_db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"goal_wt_active:{job['id']}", f"goal_wt_isolate:{job['id']}"))
+                        if _rec.get("merged"):
+                            event(_rec_db, job["id"], "material", f"并行里程碑隔离分支 {_wt_info['branch']} 已自动合入主工作区。")
+                    elif _rec.get("conflict"):
+                        _patch_info = str(_rec.get("patch_path") or "")
+                        _rec_msg = f"并行里程碑隔离分支 {_wt_info['branch']} 自动合并冲突，已保留工作树"
+                        if _patch_info:
+                            _rec_msg += f" 并导出补丁：{_patch_info}"
+                        event(_rec_db, job["id"], "material", _rec_msg)
+            except Exception:
+                pass
         if stage_requeued:
             wake_workers()
         try:

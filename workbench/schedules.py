@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS schedules(
  last_task_id TEXT NOT NULL DEFAULT '',
  last_error TEXT NOT NULL DEFAULT '',
  run_count INTEGER NOT NULL DEFAULT 0,
+ misfire_grace_sec INTEGER NOT NULL DEFAULT 3600,
+ consecutive_failures INTEGER NOT NULL DEFAULT 0,
+ max_consecutive_failures INTEGER NOT NULL DEFAULT 3,
  request_key TEXT NOT NULL DEFAULT '',
  version INTEGER NOT NULL DEFAULT 1,
  created INTEGER NOT NULL,
@@ -60,6 +63,19 @@ CREATE TABLE IF NOT EXISTS schedule_runs(
  UNIQUE(schedule_id, scheduled_for)
 );
 """
+
+
+def ensure_schema_columns(db) -> None:
+    """Idempotent additive migration for schedule resilience columns."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(schedules)").fetchall()}
+    if not cols:
+        return
+    if "misfire_grace_sec" not in cols:
+        db.execute("ALTER TABLE schedules ADD COLUMN misfire_grace_sec INTEGER NOT NULL DEFAULT 3600")
+    if "consecutive_failures" not in cols:
+        db.execute("ALTER TABLE schedules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0")
+    if "max_consecutive_failures" not in cols:
+        db.execute("ALTER TABLE schedules ADD COLUMN max_consecutive_failures INTEGER NOT NULL DEFAULT 3")
 
 
 def _resolve_tz(tz_name: str):
@@ -589,6 +605,14 @@ def _windowed_next(spec, stamp, start):
 
 def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=None) -> str | None:
     scheduled_for = cur_ts if manual else int(s.get("next_run_at") or cur_ts)
+    misfire_grace = int(s.get("misfire_grace_sec") or 3600)
+    if not manual and misfire_grace > 0 and (cur_ts - scheduled_for) > misfire_grace:
+        nxt_after_miss = _windowed_next(s, cur_ts, _not_before(db, s["id"]))
+        db.execute(
+            "UPDATE schedules SET next_run_at=?, last_error=?, updated=? WHERE id=?",
+            (nxt_after_miss, f"跳过逾期触发窗口（延迟 {cur_ts - scheduled_for}s > {misfire_grace}s），已对齐下次时间", cur_ts, s["id"]),
+        )
+        return None
     start = _not_before(db, s["id"])
     if start and scheduled_for < start:
         if manual:
@@ -658,7 +682,11 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=N
                     db,
                     s["session_id"],
                     {
-                        "prompt": s["instructions"],
+                        "prompt": (
+                            f"{s['instructions']}\n\n"
+                            "[RESUME-LINK 周期增量协议] 请先简要回显上轮关键发现与未闭环项，再仅核查本周期新增变化；"
+                            "若无新异常或实质变动，请在结尾明确标注 [NO_NEW_ALERT] 以便静默归档。"
+                        ),
                         "agent": s["agent"],
                         "exec_mode": s.get("exec_mode") or "full",
                     },
@@ -735,8 +763,8 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=N
 
     db.execute(
         """UPDATE schedules
-           SET last_run_at=?, last_task_id=?, last_error='', run_count=run_count+1,
-               next_run_at=?, status=?, updated=?
+           SET last_run_at=?, last_task_id=?, last_error='', consecutive_failures=0,
+               run_count=run_count+1, next_run_at=?, status=?, updated=?
            WHERE id=?""",
         (cur_ts, triggered_task_id, next_run_at, next_status, cur_ts, s["id"]),
     )
@@ -807,7 +835,7 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
                    day_of_month=?, interval_hours=?, cron_expr=?, run_at=?, timezone=?,
                    flow=?, agent=?, exec_mode=?, confirm_mode=?, session_kind=?, session_id=?,
                    session_mode=?, status=?, next_run_at=?, last_error='',
-                   version=version+1, updated=?
+                   consecutive_failures=0, version=version+1, updated=?
                WHERE id=?""",
             (
                 spec["line"], spec["title"], spec["instructions"], spec["repeat_kind"],
@@ -833,7 +861,7 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root
             if row["repeat_kind"] == "once" and next_run_at == 0:
                 raise Problem("该一次性任务的设定时间已过，请先编辑新的执行时间")
         db.execute(
-            "UPDATE schedules SET status=?, next_run_at=?, last_error='', version=version+1, updated=? WHERE id=?",
+            "UPDATE schedules SET status=?, next_run_at=?, last_error='', consecutive_failures=0, version=version+1, updated=? WHERE id=?",
             (target_status, next_run_at, cur_ts, sid),
         )
         return {"id": sid, "status": target_status, "next_run_at": next_run_at}
@@ -868,10 +896,28 @@ def tick_due(store, now_ts: int | None = None) -> int:
                     triggered += 1
             except Exception as exc:
                 msg = str(exc) or type(exc).__name__
-                db.execute(
-                    "UPDATE schedules SET last_error=?, next_run_at=?, updated=? WHERE id=?",
-                    (msg[:300], cur_ts + 60, cur_ts, s["id"]),
-                )
+                prev_fails = int(s.get("consecutive_failures") or 0)
+                new_fails = prev_fails + 1
+                max_fails = max(1, int(s.get("max_consecutive_failures") or 3))
+                if new_fails >= max_fails:
+                    alert_msg = f"连续失败 {new_fails}/{max_fails} 次已自动暂停：{msg[:220]}"
+                    db.execute(
+                        "UPDATE schedules SET last_error=?, consecutive_failures=?, status='paused', updated=? WHERE id=?",
+                        (alert_msg[:300], new_fails, cur_ts, s["id"]),
+                    )
+                    try:
+                        db.execute(
+                            """INSERT INTO schedule_runs(id, schedule_id, scheduled_for, started_at, task_id, status, summary)
+                               VALUES(?,?,?,?,?,?,?)""",
+                            (uid(), s["id"], int(s.get("next_run_at") or cur_ts), cur_ts, "", "failed", alert_msg[:200]),
+                        )
+                    except Exception:
+                        pass
+                else:
+                    db.execute(
+                        "UPDATE schedules SET last_error=?, consecutive_failures=?, next_run_at=?, updated=? WHERE id=?",
+                        (msg[:300], new_fails, cur_ts + 60, cur_ts, s["id"]),
+                    )
         from . import goal_repeat, goal_runs
         triggered += goal_repeat.tick(db,cur_ts,store.root)
         triggered += goal_runs.tick_windows(db, cur_ts)

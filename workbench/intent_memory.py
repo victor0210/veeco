@@ -1,9 +1,27 @@
 """Bounded, revocable secretary feedback. No operation or scope is granted by memory."""
+import concurrent.futures
 import json
+import os
 import re
+import threading
+from pathlib import Path
 
 from . import bot_hub, intent_feedback, secretary_store
-from .store import now, pack
+from .store import Store, now, pack
+
+_REFLECT_LOCK = threading.Lock()
+_REFLECT_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="veeco-reflect")
+_REFLECT_FUTURES: list[concurrent.futures.Future] = []
+
+
+def wait_pending_reflections(timeout: float = 3.0) -> None:
+    """Wait for background reflection tasks to finish (used by tests and clean shutdown)."""
+    with _REFLECT_LOCK:
+        pending = [f for f in _REFLECT_FUTURES if not f.done()]
+    if pending:
+        concurrent.futures.wait(pending, timeout=max(0.1, float(timeout)))
+    with _REFLECT_LOCK:
+        _REFLECT_FUTURES[:] = [f for f in _REFLECT_FUTURES if not f.done()]
 
 
 _INTENTS = {
@@ -503,3 +521,216 @@ def _observe(db, bot, line, cause, previous, intent, cue):
     )
     intent_feedback.start(db, lesson["id"], line, cue)
     return intent_feedback.present(db, [lesson])[0]
+
+
+def _evaluate_reflection(
+    *,
+    store_root: str | Path,
+    thread_id: str,
+    owner: str,
+    bot: str,
+    line: str,
+    expected_epoch: tuple,
+    expected_binding: str,
+    projects: tuple[str, ...],
+    last_intent: str,
+    used_meta: dict | None,
+    user_msg: dict,
+    reply_msg: dict,
+    text: str,
+    signal: str,
+    action: str,
+    engine: str,
+    params: dict,
+    has_media: bool,
+    parse_fn,
+) -> None:
+    """Run independent feedback reflection on a short-lived Store without blocking the HTTP reply."""
+    from .harness import ModelSession
+
+    bg_store = Store(Path(store_root))
+    audit: dict = {
+        "memory": {"bot": bot, "line": line, "epoch": expected_epoch},
+        "intent": action,
+        "line": line,
+        "feedback_signal": signal,
+    }
+    bg_session = ModelSession(bg_store, engine, dict(params or {}), None, audit, has_media=has_media)
+    rid = str(reply_msg.get("id") or "")
+    uid_prev = str(user_msg.get("id") or "")
+    with bg_store.read() as db:
+        if _owner(db, thread_id, line) != bot:
+            return
+        if intent_feedback.epoch(db, bot, line) != expected_epoch:
+            return
+        if _previous(db, thread_id, bot, line, rid) != last_intent:
+            return
+        used = intent_feedback.previous_use(db, rid, bot, line)
+        if not used and signal != "correction":
+            return
+        rec = db.execute(
+            """SELECT line, binding FROM secretary_turns WHERE reply=? AND question=? AND owner=?
+               AND bot=? AND result='ok'""",
+            (rid, uid_prev, owner, bot),
+        ).fetchone()
+        if not rec:
+            return
+        rec_line, rec_binding = rec[0], rec[1]
+        if line:
+            if rec_line != line or rec_binding != expected_binding:
+                return
+        elif rec_line and rec_line not in projects:
+            return
+
+    payload = {
+        "阶段": "反馈复核",
+        "上轮用户": str(user_msg.get("content") or "")[:600],
+        "上轮回复": str(reply_msg.get("content") or "")[:500],
+        "上轮动作": _INTENTS[last_intent],
+        "上轮有使用记录": bool(used_meta or used),
+        "当前消息": text,
+    }
+    result = bg_session.ask(FEEDBACK, payload, cap=7)
+    if not result:
+        return
+    vote = parse_fn(result[0])
+    verdict = vote.get("verdict")
+    if vote.pop("retention", None) != "eligible" or vote.get("quote") != text:
+        return
+    assessment = None
+    correction = None
+    cue = None
+    if (
+        verdict in ("accepted", "rejected")
+        and signal in (verdict, "evaluation")
+        and used
+        and set(vote) == {"verdict", "quote"}
+    ):
+        marker = {"verdict": "explicit_correction", "quote": vote["quote"], "cause": "other"}
+        if _cause(text, marker):
+            assessment = verdict
+    elif (
+        verdict == "explicit_correction"
+        and signal == "correction"
+        and action != "clarify"
+        and set(vote) == {"verdict", "quote", "cause", "cue"}
+    ):
+        cand_cue = vote.pop("cue")
+        if isinstance(cand_cue, str) and cand_cue in intent_feedback.CUES and _cause(text, vote):
+            # Re-check original turn intent mismatch independently without seeing current text.
+            p_payload = {
+                "阶段": "原意回看",
+                "原要求": str(user_msg.get("content") or "")[:1000],
+                "当时回复": str(reply_msg.get("content") or "")[:600],
+                "当时动作": _INTENTS[last_intent],
+            }
+            p_res = bg_session.ask(PAST, p_payload, cap=6)
+            if p_res:
+                p_vote = parse_fn(p_res[0])
+                ev = p_vote.get("evidence")
+                if (
+                    set(p_vote) == {"verdict", "evidence"}
+                    and p_vote["verdict"] == "mismatch"
+                    and isinstance(ev, str)
+                    and 2 <= len(ev.strip()) <= 300
+                    and ev in p_payload["原要求"]
+                ):
+                    correction = vote
+                    cue = cand_cue
+                    if (
+                        used
+                        and used["cue"] in (cand_cue, "other")
+                        and used["prevent_pattern"].split(":")[:2] == ["intent", vote["cause"]]
+                    ):
+                        assessment = "rejected"
+    if not assessment and not correction:
+        return
+    with bg_store.tx() as db:
+        if _owner(db, thread_id, line) != bot or intent_feedback.epoch(db, bot, line) != expected_epoch:
+            return
+        if assessment:
+            intent_feedback.assess(db, rid, bot, line, assessment)
+        if correction and cue:
+            cause = _cause(text, correction)
+            if cause:
+                _observe(db, bot, line, cause, last_intent, action, cue)
+
+
+def schedule_reflect_async(session, scope, text, history, parse) -> bool:
+    """Dispatch secretary feedback reflection off the HTTP response path using an immutable snapshot.
+
+    Returns True if scheduled asynchronously, False if skipped/not eligible.
+    """
+    if os.getenv("APLIOT_SYNC_REFLECT", "").strip() == "1":
+        reflect(session, scope, text, history, parse)
+        return False
+    audit = session.audit
+    memory = audit.get("memory")
+    action = audit.get("intent")
+    signal = audit.get("feedback_signal")
+    if (
+        not signal
+        or audit.get("private")
+        or not scope
+        or not memory
+        or len(history) < 2
+        or audit.get("result")
+        or audit.get("repaired")
+        or action not in ("chat", "clarify", "execute", "inspect")
+        or (memory.get("line") and memory.get("line") != audit.get("line"))
+        or audit.get("reference_only")
+        or session.calls >= session.MAX_CALLS
+        or getattr(session, "runner", None) is not None
+        or not getattr(session.store, "root", None)
+    ):
+        if getattr(session, "runner", None) is not None:
+            reflect(session, scope, text, history, parse)
+        return False
+
+    user, reply = history[-2], history[-1]
+    if user.get("role") != "user" or reply.get("role") != "assistant":
+        return False
+    rid = str(reply.get("id") or "")
+    line = str(memory.get("line") or "")
+    bot = str(memory.get("bot") or "")
+    if not rid or not bot:
+        return False
+    try:
+        with session.store.read() as db:
+            last_intent = _previous(db, scope.thread, bot, line, rid)
+            used_meta = intent_feedback.previous_use(db, rid, bot, line)
+            if not last_intent or (not used_meta and signal != "correction"):
+                return False
+            expected_binding = scope.binding(line) if line else ""
+    except Exception:
+        return False
+
+    kwargs = {
+        "store_root": str(session.store.root),
+        "thread_id": str(scope.thread),
+        "owner": str(scope.owner),
+        "bot": bot,
+        "line": line,
+        "expected_epoch": tuple(memory.get("epoch") or ()),
+        "expected_binding": expected_binding,
+        "projects": tuple(scope.projects or ()),
+        "last_intent": last_intent,
+        "used_meta": dict(used_meta) if isinstance(used_meta, dict) else None,
+        "user_msg": {"id": str(user.get("id") or ""), "content": str(user.get("content") or "")[:1000]},
+        "reply_msg": {"id": rid, "content": str(reply.get("content") or "")[:600]},
+        "text": str(text or ""),
+        "signal": str(signal),
+        "action": str(action),
+        "engine": str(getattr(session, "engine", "") or ""),
+        "params": dict(getattr(session, "params", None) or {}),
+        "has_media": bool(getattr(session, "has_media", False)),
+        "parse_fn": parse,
+    }
+    try:
+        fut = _REFLECT_POOL.submit(_evaluate_reflection, **kwargs)
+        with _REFLECT_LOCK:
+            _REFLECT_FUTURES[:] = [f for f in _REFLECT_FUTURES if not f.done()]
+            _REFLECT_FUTURES.append(fut)
+        return True
+    except RuntimeError:
+        return False

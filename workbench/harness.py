@@ -1240,7 +1240,7 @@ def turn(
                      user_authored, audit, workspace_action, burst=burst, approval_mode=approval_mode)
     if (result and inspection and user_authored and not workspace_action and not references
             and not audit.get("learning") and result[2] != "local-deterministic"):
-        intent_memory.reflect(session, inspection.scope, text, history, parse_decision)
+        intent_memory.schedule_reflect_async(session, inspection.scope, text, history, parse_decision)
     return result
 
 

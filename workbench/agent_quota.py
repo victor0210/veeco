@@ -1277,3 +1277,85 @@ def get_agent_quotas(
     out = dict(snap)
     out["refreshing"] = bool(is_ref)
     return out
+
+
+# ── Zero-I/O Runner Cooldown Tracker (for smart_routing & failover) ─────────
+COOLDOWN_META_PREFIX = "runner_cooldown:"
+_COOLDOWN_LOCK = threading.Lock()
+_COOLDOWN_MEM: dict[str, dict[str, Any]] = {}
+
+
+def record_engine_cooldown(
+    db,
+    engine: str,
+    seconds: float = 90.0,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Record a rate-limit / quota cooldown for an engine in memory and SQLite meta."""
+    key = str(engine or "").strip().lower()
+    if not key:
+        return {}
+    dur = max(10.0, min(float(seconds or 90.0), 3600.0))
+    until_ts = int(time.time() + dur)
+    entry = {"engine": key, "until": until_ts, "reason": str(reason or "")[:200], "updated": int(time.time())}
+    with _COOLDOWN_LOCK:
+        _COOLDOWN_MEM[key] = entry
+    if db is not None:
+        try:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                (COOLDOWN_META_PREFIX + key, json.dumps(entry, ensure_ascii=False)),
+            )
+        except Exception:
+            pass
+    return entry
+
+
+def clear_engine_cooldown(db, engine: str) -> None:
+    key = str(engine or "").strip().lower()
+    if not key:
+        return
+    with _COOLDOWN_LOCK:
+        _COOLDOWN_MEM.pop(key, None)
+    if db is not None:
+        try:
+            db.execute("DELETE FROM meta WHERE key=?", (COOLDOWN_META_PREFIX + key,))
+        except Exception:
+            pass
+
+
+def get_active_cooldowns(db=None) -> dict[str, dict[str, Any]]:
+    """Return currently active engine cooldowns with zero subprocess/network calls."""
+    now_ts = int(time.time())
+    active: dict[str, dict[str, Any]] = {}
+    with _COOLDOWN_LOCK:
+        expired = [k for k, v in _COOLDOWN_MEM.items() if int(v.get("until") or 0) <= now_ts]
+        for k in expired:
+            _COOLDOWN_MEM.pop(k, None)
+        for k, v in _COOLDOWN_MEM.items():
+            active[k] = dict(v)
+    if db is not None:
+        try:
+            from .store import meta_prefix_rows
+            for mk, mv in meta_prefix_rows(db, COOLDOWN_META_PREFIX):
+                eng = str(mk).removeprefix(COOLDOWN_META_PREFIX).strip().lower()
+                if not eng or eng in active:
+                    continue
+                try:
+                    obj = json.loads(mv) if mv else {}
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(obj, dict) and int(obj.get("until") or 0) > now_ts:
+                    active[eng] = obj
+                    with _COOLDOWN_LOCK:
+                        _COOLDOWN_MEM[eng] = obj
+        except Exception:
+            pass
+    return active
+
+
+def is_engine_cooled_down(db, engine: str) -> bool:
+    key = str(engine or "").strip().lower()
+    if not key:
+        return False
+    return key in get_active_cooldowns(db)
