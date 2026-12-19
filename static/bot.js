@@ -7418,7 +7418,7 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
 }
 
 function _botStopSquareSvg(cls = 'bot-stop-sq-ico') {
-  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.75" fill="currentColor"/></svg>`;
+  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.4" y="5.4" width="5.2" height="5.2" rx="0.85" fill="currentColor"/></svg>`;
 }
 
 function _collectBotActiveBgItems() {

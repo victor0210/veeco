@@ -52126,9 +52126,13 @@ html[data-theme="dark"] .gc-draft .gc-edge:not(.on):not(.is-lit),.skin-codex .gc
 
 /* ── Global Background Tray & Inline Stop Controls (Phase 2) ───────────── */
 .bot-stop-sq-ico {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   display: block;
+}
+.bot-task-followup-stop .bot-stop-sq-ico {
+  width: 15px;
+  height: 15px;
 }
 .bot-task-followup-stop,
 .bot-row-stop-btn,
@@ -52140,32 +52144,20 @@ html[data-theme="dark"] .gc-draft .gc-edge:not(.on):not(.is-lit),.skin-codex .gc
   width: 22px;
   height: 22px;
   padding: 0;
-  border: 1px solid var(--bot-line, var(--border));
+  border: 0;
   border-radius: 6px;
-  background: var(--bot-hover, var(--bg-hover));
+  background: transparent;
   color: var(--bot-ink-2, var(--ink-2));
   cursor: pointer;
   flex-shrink: 0;
   outline: none;
   box-shadow: none;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease, transform 0.12s ease;
 }
 .bot-task-followup-stop {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-}
-html[data-theme="dark"] .bot-task-followup-stop,
-html[data-theme="dark"] .bot-row-stop-btn,
-html[data-theme="dark"] .bot-tree-child-stop,
-html[data-theme="dark"] .bot-bg-tray-stop,
-.skin-codex .bot-task-followup-stop,
-.skin-codex .bot-row-stop-btn,
-.skin-codex .bot-tree-child-stop,
-.skin-codex .bot-bg-tray-stop {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.2);
-  color: #F4F4F5;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
 }
 .bot-task-followup-stop:hover,
 .bot-row-stop-btn:hover,
@@ -52176,8 +52168,15 @@ html[data-theme="dark"] .bot-bg-tray-stop,
 .bot-tree-child-stop:focus-visible,
 .bot-bg-tray-stop:focus-visible {
   background: var(--bot-sig-red-bg, var(--danger-soft));
-  border-color: var(--bot-sig-red-line, rgba(220, 38, 38, 0.34));
   color: var(--bot-sig-red, var(--danger));
+}
+.bot-task-followup-stop:active,
+.bot-tree-child-stop:active,
+.bot-bg-tray-stop:active {
+  transform: scale(0.94);
+}
+.bot-row-stop-btn:active {
+  transform: translateY(-50%) scale(0.94);
 }
 html[data-theme="dark"] .bot-task-followup-stop:hover,
 html[data-theme="dark"] .bot-row-stop-btn:hover,
@@ -52195,9 +52194,8 @@ html[data-theme="dark"] .bot-bg-tray-stop:focus-visible,
 .skin-codex .bot-row-stop-btn:focus-visible,
 .skin-codex .bot-tree-child-stop:focus-visible,
 .skin-codex .bot-bg-tray-stop:focus-visible {
-  background: rgba(248, 113, 113, 0.22);
-  border-color: rgba(248, 113, 113, 0.48);
-  color: #FCA5A5;
+  background: rgba(248, 113, 113, 0.16);
+  color: #F87171;
 }
 .bot-task-followup-dm-badge {
   display: inline-flex;
@@ -52234,14 +52232,6 @@ html[data-theme="dark"] .bot-bg-tray-stop:focus-visible,
   box-shadow: none;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-html[data-theme="dark"] .bot-task-followup-stop-dm,
-html[data-theme="dark"] .bot-bg-tray-stop-dm,
-.skin-codex .bot-task-followup-stop-dm,
-.skin-codex .bot-bg-tray-stop-dm {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: #F4F4F5;
-}
 .bot-task-followup-stop-dm:hover,
 .bot-bg-tray-stop-dm:hover,
 .bot-task-followup-stop-dm:focus-visible,
@@ -52250,24 +52240,12 @@ html[data-theme="dark"] .bot-bg-tray-stop-dm,
   border-color: var(--bot-sig-red-line, var(--danger));
   color: var(--bot-sig-red, var(--danger));
 }
-html[data-theme="dark"] .bot-task-followup-stop-dm:hover,
-html[data-theme="dark"] .bot-bg-tray-stop-dm:hover,
-html[data-theme="dark"] .bot-task-followup-stop-dm:focus-visible,
-html[data-theme="dark"] .bot-bg-tray-stop-dm:focus-visible,
-.skin-codex .bot-task-followup-stop-dm:hover,
-.skin-codex .bot-bg-tray-stop-dm:hover,
-.skin-codex .bot-task-followup-stop-dm:focus-visible,
-.skin-codex .bot-bg-tray-stop-dm:focus-visible {
-  background: rgba(248, 113, 113, 0.22);
-  border-color: rgba(248, 113, 113, 0.48);
-  color: #FCA5A5;
-}
 .bot-row-stop-btn {
   position: absolute;
   right: 5px;
   top: 50%;
   transform: translateY(-50%);
-  opacity: 0.88;
+  opacity: 0.78;
   z-index: 2;
 }
 .bot-matter-row.has-row-stop > .bot-row-pin-btn {
@@ -52310,7 +52288,7 @@ html[data-theme="dark"] .bot-bg-tray-stop-dm:focus-visible,
     padding-right: 56px;
   }
   .bot-matter-row.is-active.has-background.has-row-stop > .bot-row-stop-btn {
-    opacity: 0.94;
+    opacity: 0.92;
     pointer-events: auto;
   }
 }
@@ -52325,7 +52303,7 @@ html[data-theme="dark"] .bot-bg-tray-stop-dm:focus-visible,
   min-width: 0;
 }
 .bot-tree-child-stop {
-  opacity: 0.88;
+  opacity: 0.78;
 }
 .bot-tree-child-wrap:is(:hover, :has(:focus-visible)) > .bot-tree-child-stop {
   opacity: 1;
