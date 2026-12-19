@@ -721,6 +721,47 @@ function veecoConfirmArchiveWithDaemons(runningDaemons,{onKeepArchive,onStopAllA
   });
 }
 window.veecoConfirmArchiveWithDaemons=veecoConfirmArchiveWithDaemons;
+function veecoConfirmStopDaemons(daemonsList,{title='确认停止常驻进程',onConfirm}={}){
+  const list=Array.isArray(daemonsList)?daemonsList.filter(Boolean):[];
+  if(!list.length)return;
+  const rowsHtml=list.map(dm=>{
+    const bad=dm.health_ok===false;
+    const dotCls=bad?'is-unhealthy':'is-running';
+    const meta=[dm.pid?`PID ${Number(dm.pid)}`:'',bad?'健康异常':'运行中'].filter(Boolean).join(' · ');
+    return `<li class="dm-confirm-item"><span class="bot-daemon-dot ${dotCls}" aria-hidden="true"></span><span class="dm-confirm-label">${esc(dm.label||dm.id)}</span><span class="dm-confirm-meta">${esc(meta)}</span></li>`;
+  }).join('');
+  show(
+    title,
+    `<div class="dm-confirm-body">
+      <p>即将停止以下 <strong>${list.length}</strong> 个常驻后台进程，确认继续吗？</p>
+      <ul class="dm-confirm-list">${rowsHtml}</ul>
+      <div class="dm-confirm-actions">
+        <button type="button" class="btn-ghost" id="dmStopCancel">取消</button>
+        <button type="button" class="primary" id="dmStopConfirm">确认停服务</button>
+      </div>
+    </div>`,
+    {compact:true}
+  );
+  const busySet=(flag)=>{
+    ['dmStopCancel','dmStopConfirm'].forEach(id=>{
+      const btn=document.getElementById(id);
+      if(btn)btn.disabled=flag;
+    });
+  };
+  document.getElementById('dmStopCancel')?.addEventListener('click',()=>modal.close());
+  document.getElementById('dmStopConfirm')?.addEventListener('click',async()=>{
+    busySet(true);
+    try{
+      if(typeof onConfirm==='function')await onConfirm();
+      if(modal.open)modal.close();
+    }catch(err){
+      busySet(false);
+      const fb=modal.querySelector('.feedback');
+      if(fb)fb.textContent=err?.message||'停止失败';
+    }
+  });
+}
+window.veecoConfirmStopDaemons=veecoConfirmStopDaemons;
 function mergeTaskWithDetail(detail,live){
   if(!detail)return live;
   if(!live)return detail;
