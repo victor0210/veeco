@@ -51920,3 +51920,205 @@ html[data-theme="dark"] .gc-draft .gc-edge:not(.on):not(.is-lit),.skin-codex .gc
 .gc-col-res.is-warn{background:var(--warn-soft);color:var(--warn-ink)}
 .gc-edge.is-flowing{stroke:var(--accent)!important;stroke-width:2.1!important;opacity:.95!important;stroke-dasharray:6 5;animation:gcFlow .65s linear infinite}
 .gc-edge.is-passed{stroke:var(--ok-ink)!important;stroke-width:1.65;opacity:.65!important}
+
+/* ── Task-associated background daemons ─────────────────────────────────── */
+.bot-daemon-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ink-3);
+}
+.bot-daemon-dot.is-running {
+  background: var(--ok);
+  animation: botDaemonPulse 2.1s ease-in-out infinite;
+}
+.bot-daemon-dot.is-unhealthy {
+  background: var(--warn);
+}
+.bot-daemon-dot.is-abnormal {
+  background: var(--danger);
+}
+@keyframes botDaemonPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.bot-row-meta.is-daemon-live,
+.bot-row-meta.is-daemon-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.bot-row-meta.is-daemon-live {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+.bot-row-meta.is-daemon-live.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.bot-row-meta.is-daemon-err {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.bot-daemon-strip {
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+.bot-daemon-strip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.bot-daemon-strip-head.is-subtle {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.bot-daemon-log-btns .btn-ghost {
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 8px;
+}
+.bot-daemon-list {
+  display: grid;
+  gap: 4px;
+}
+.bot-daemon-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bot-daemon-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-daemon-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.bot-daemon-meta.is-warn {
+  color: var(--warn-ink);
+}
+.bot-daemon-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bot-daemon-log-modal {
+  display: grid;
+  gap: 10px;
+}
+.bot-daemon-log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bot-daemon-log-status {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.bot-daemon-log-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bot-daemon-log-pre {
+  margin: 0;
+  padding: 12px;
+  max-height: min(60vh, 460px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dm-confirm-body {
+  display: grid;
+  gap: 12px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.dm-confirm-list {
+  margin: 0;
+  padding: 8px 10px;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.dm-confirm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dm-confirm-label {
+  font-weight: 500;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dm-confirm-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.dm-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .bot-daemon-row {
+    gap: 6px;
+  }
+  .bot-daemon-acts {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .dm-confirm-actions {
+    flex-direction: column-reverse;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-daemon-dot.is-running {
+    animation: none;
+  }
+}

@@ -4643,6 +4643,15 @@ function _botMatterPreviewAttrs(m, grpId, goalTitle) {
       tipTone = ['failed', 'stale'].includes(bgAct.state) ? 'warn' : 'spin';
     }
   }
+  const dmSummary = _botDaemonSummary(m);
+  if (dmSummary.running > 0) {
+    const dmTxt = `${dmSummary.running} 个常驻运行中`;
+    tipStatus = tipStatus ? `${tipStatus} · ${dmTxt}` : dmTxt;
+    if (!isArchived || tipTone === 'archived') tipTone = dmSummary.unhealthy > 0 ? 'warn' : 'spin';
+  } else if (dmSummary.abnormal > 0) {
+    tipStatus = tipStatus ? `${tipStatus} · 常驻异常退出` : '常驻异常退出';
+    tipTone = 'warn';
+  }
 
   // Only surface concise step/stage progress inline inside the status row while active (never on finished/verify rows, and never append L0/L1/L2/L3 tier jargon)
   const isActiveProgress = !isArchived && (sb === 'running' || sb === 'blocked' || sb === 'waiting_ext');
@@ -5132,10 +5141,17 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
   const rowProjHtml = showRowProj
     ? `<span class="bot-row-proj">${_botEsc(m.line_name)}</span>`
     : '';
+  const dmInfo = _botDaemonSummary(m);
+  const daemonBadgeHtml = dmInfo.running > 0
+    ? `<span class="bot-row-meta is-daemon-live${dmInfo.unhealthy > 0 ? ' is-warn' : ''}" title="${dmInfo.unhealthy > 0 ? '部分常驻进程健康检查异常' : '常驻后台进程运行中'}"><span class="bot-daemon-dot ${dmInfo.unhealthy > 0 ? 'is-unhealthy' : 'is-running'}" aria-hidden="true"></span>${dmInfo.running} 个常驻运行中</span>`
+    : (dmInfo.abnormal > 0
+      ? `<span class="bot-row-meta is-daemon-err" title="有常驻进程异常退出，点开查看日志"><span class="bot-daemon-dot is-abnormal" aria-hidden="true"></span>常驻异常</span>`
+      : '');
   const rowInnerHtml = `<span class="bot-row-body">
         <span class="bot-row-top-line">
           ${_botGoalMarkedTitleHtml(`<span class="bot-row-title">${_botEsc(rowTitleText)}</span>`, goalTitle)}
           ${rowProjHtml}
+          ${daemonBadgeHtml}
           ${visibleMeta ? `<span class="bot-row-meta${metaCls}">${_botEsc(visibleMeta)}</span>` : ''}
         </span>
       </span>`;
@@ -7371,6 +7387,156 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
   </div>`;
 }
 
+function _botDaemonSummary(m, taskId = '') {
+  const fp = String(m?.source_fingerprint || '');
+  const directTid = taskId || m?.task_id || (fp.startsWith('task:') || fp.startsWith('cand:') ? fp.slice(5).trim() : '');
+  const tasks = typeof data !== 'undefined' && Array.isArray(data?.tasks) ? data.tasks : [];
+  const liveTask = directTid ? tasks.find(t => t && t.id === directTid && (!m?.line || t.line === m.line)) : null;
+  const srcList = [];
+  if (Array.isArray(m?.daemons)) srcList.push(...m.daemons);
+  if (Array.isArray(liveTask?.daemons)) srcList.push(...liveTask.daemons);
+  const byId = new Map();
+  for (const dm of srcList) {
+    if (!dm || !dm.id) continue;
+    byId.set(dm.id, dm);
+  }
+  const list = Array.from(byId.values());
+  if (list.length) {
+    const runningItems = list.filter(d => d.status === 'running');
+    const unhealthyItems = runningItems.filter(d => d.health_ok === false && Number(d.health_fail_count || 0) >= 1);
+    const abnormalItems = list.filter(d => d.status === 'exited' && Boolean(d.is_abnormal));
+    return {
+      running: runningItems.length,
+      unhealthy: unhealthyItems.length,
+      abnormal: abnormalItems.length,
+      visible: [...runningItems, ...abnormalItems],
+      list,
+    };
+  }
+  const runCnt = Number(liveTask?.running_daemons_count ?? m?.running_daemons_count ?? 0);
+  const abnCnt = Number(liveTask?.abnormal_daemons_count ?? m?.abnormal_daemons_count ?? 0);
+  const unhCnt = Number(liveTask?.unhealthy_daemons_count ?? m?.unhealthy_daemons_count ?? 0);
+  return { running: runCnt, unhealthy: unhCnt, abnormal: abnCnt, visible: [], list: [] };
+}
+
+function _renderBotDaemonStripHtml(taskId, mat, taskLive, live) {
+  const byId = new Map();
+  for (const src of [mat?.daemons, taskLive?.daemons, live?.daemons]) {
+    if (!Array.isArray(src)) continue;
+    for (const dm of src) {
+      if (dm && dm.id) byId.set(dm.id, dm);
+    }
+  }
+  const items = Array.from(byId.values()).filter(d => d.status === 'running' || (d.status === 'exited' && d.is_abnormal));
+  if (!items.length) return '';
+  const runningCnt = items.filter(d => d.status === 'running').length;
+  const unhealthyCnt = items.filter(d => d.status === 'running' && d.health_ok === false && Number(d.health_fail_count || 0) >= 1).length;
+  const abnormalCnt = items.filter(d => d.status === 'exited' && d.is_abnormal).length;
+  const headParts = [];
+  if (runningCnt > 0) headParts.push(`${runningCnt} 个常驻运行中`);
+  if (unhealthyCnt > 0) headParts.push(`${unhealthyCnt} 个健康异常`);
+  if (abnormalCnt > 0) headParts.push(`${abnormalCnt} 个异常退出`);
+  const headDotCls = (unhealthyCnt > 0 || abnormalCnt > 0) ? (abnormalCnt > 0 ? 'is-abnormal' : 'is-unhealthy') : 'is-running';
+  const rowsHtml = items.map(dm => {
+    const isRun = dm.status === 'running';
+    const isBadHealth = isRun && dm.health_ok === false && Number(dm.health_fail_count || 0) >= 1;
+    const dotCls = isRun ? (isBadHealth ? 'is-unhealthy' : 'is-running') : 'is-abnormal';
+    const meta = isRun
+      ? [dm.pid ? `PID ${Number(dm.pid)}` : '', isBadHealth ? '健康异常' : (dm.health_ok === true ? '健康' : '')].filter(Boolean).join(' · ')
+      : `异常退出${dm.exit_reason ? ` · ${dm.exit_reason}` : ''}`;
+    const stopBtn = isRun
+      ? `<button type="button" class="bot-act-btn is-ghost is-compact" data-cmd="botdaemonstop" data-daemon="${_botEsc(dm.id)}" data-task="${_botEsc(taskId)}" data-label="${_botEsc(dm.label || dm.id)}">停止</button>`
+      : '';
+    return `<div class="bot-daemon-row" data-bot-key="dm:${_botEsc(dm.id)}">
+      <span class="bot-daemon-dot ${dotCls}" aria-hidden="true"></span>
+      <span class="bot-daemon-name" title="${_botEsc(dm.label || dm.id)}">${_botEsc(dm.label || dm.id)}</span>
+      ${meta ? `<span class="bot-daemon-meta${(isBadHealth || !isRun) ? ' is-warn' : ''}">${_botEsc(meta)}</span>` : ''}
+      <span class="bot-daemon-acts">
+        <button type="button" class="bot-act-btn is-ghost is-compact" data-cmd="botdaemonlogs" data-daemon="${_botEsc(dm.id)}" data-task="${_botEsc(taskId)}" data-label="${_botEsc(dm.label || dm.id)}">查看日志</button>
+        ${stopBtn}
+      </span>
+    </div>`;
+  }).join('');
+  const showHead = items.length > 1 || unhealthyCnt > 0 || abnormalCnt > 0;
+  return `<div class="bot-daemon-strip" data-bot-key="dm-strip:${_botEsc(taskId)}">
+    ${showHead ? `<div class="bot-daemon-strip-head"><span class="bot-daemon-dot ${headDotCls}" aria-hidden="true"></span><span>${_botEsc(headParts.join(' · '))}</span></div>` : `<div class="bot-daemon-strip-head is-subtle"><span>${_botEsc(headParts.join(' · '))}</span></div>`}
+    <div class="bot-daemon-list">${rowsHtml}</div>
+  </div>`;
+}
+
+let _botDaemonLogTimer = null;
+function _stopBotDaemonLogTimer() {
+  if (_botDaemonLogTimer) {
+    clearInterval(_botDaemonLogTimer);
+    _botDaemonLogTimer = null;
+  }
+}
+
+async function _openBotDaemonLogsModal(daemonId, label, taskId) {
+  if (!daemonId || typeof show !== 'function' || typeof api !== 'function') return;
+  _stopBotDaemonLogTimer();
+  const modalEl = document.getElementById('modal');
+  show(
+    `常驻日志 · ${label || daemonId}`,
+    `<div class="bot-daemon-log-modal" data-daemon-id="${_botEsc(daemonId)}">
+      <div class="bot-daemon-log-bar">
+        <span class="bot-daemon-log-status" id="dmLogStatus">加载中…</span>
+        <div class="bot-daemon-log-btns">
+          <button type="button" class="btn-ghost" id="dmLogRefreshBtn">刷新</button>
+          <button type="button" class="btn-ghost" id="dmLogStopBtn" hidden>停止进程</button>
+        </div>
+      </div>
+      <pre class="bot-daemon-log-pre" id="dmLogPre">正在读取尾行日志…</pre>
+    </div>`,
+    { compact: false }
+  );
+  if (modalEl) modalEl.dataset.daemonLogId = daemonId;
+  const loadLogs = async () => {
+    const pre = document.getElementById('dmLogPre');
+    const st = document.getElementById('dmLogStatus');
+    const stopBtn = document.getElementById('dmLogStopBtn');
+    if (!pre || !modalEl?.open || modalEl.dataset.daemonLogId !== daemonId) {
+      _stopBotDaemonLogTimer();
+      return;
+    }
+    try {
+      const res = await api(`/api/daemons/${encodeURIComponent(daemonId)}/logs?lines=200`);
+      const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 40;
+      const content = String(res?.content || '');
+      pre.textContent = content || '（暂无日志输出）';
+      if (nearBottom) pre.scrollTop = pre.scrollHeight;
+      const stateTxt = res?.status === 'running' ? '运行中 · 每 2s 自动刷新' : (res?.status === 'stopped' ? '已停止' : `已退出${res?.exit_reason ? ` (${res.exit_reason})` : ''}`);
+      if (st) st.textContent = stateTxt + (res?.truncated ? ' · 仅显示尾行' : '');
+      if (stopBtn) stopBtn.hidden = res?.status !== 'running';
+      if (res?.status !== 'running') _stopBotDaemonLogTimer();
+    } catch (err) {
+      if (st) st.textContent = err?.message || '读取日志失败';
+    }
+  };
+  document.getElementById('dmLogRefreshBtn')?.addEventListener('click', loadLogs);
+  document.getElementById('dmLogStopBtn')?.addEventListener('click', async () => {
+    const stopBtn = document.getElementById('dmLogStopBtn');
+    if (stopBtn) stopBtn.disabled = true;
+    try {
+      await api(`/api/daemons/${encodeURIComponent(daemonId)}/stop`, { reason: 'stopped_by_user' });
+      if (typeof toast === 'function') toast(`已停止常驻进程「${label || daemonId}」`);
+      await loadLogs();
+      await loadBotWorkspace(true, { keepSelection: true });
+      if (botState.selectedMatterId) await loadBotMatterDetail(botState.selectedMatterId, botState.selectedNodeId, true);
+      if (typeof refresh === 'function') await refresh(true);
+    } catch (err) {
+      if (stopBtn) stopBtn.disabled = false;
+      if (typeof toast === 'function') toast(err?.message || '停止失败');
+    }
+  });
+  modalEl?.addEventListener('close', () => {
+    if (modalEl.dataset.daemonLogId === daemonId) delete modalEl.dataset.daemonLogId;
+    _stopBotDaemonLogTimer();
+  }, { once: true });
+  await loadLogs();
+  _botDaemonLogTimer = setInterval(loadLogs, 2000);
+}
+
 function _renderBotEmbeddedCoreShellHtml({
   taskId,
   matter = null,
@@ -7508,9 +7674,12 @@ function _renderBotEmbeddedCoreShellHtml({
   </div>`;
 
   let tailActionsHtml = '';
+  const daemonStripHtml = _renderBotDaemonStripHtml(taskId, mat, tl, liveForRender);
   if (mat && (isDone || isBlk)) {
     const rawSingleActs = Array.isArray(mat.actions) ? mat.actions.filter(a => a && a.id !== 'open_task') : [];
-    tailActionsHtml = _renderBotMatterActionBarHtml(mat, rawSingleActs, { taskId, extraClass: 'bot-single-acts' });
+    tailActionsHtml = daemonStripHtml + _renderBotMatterActionBarHtml(mat, rawSingleActs, { taskId, extraClass: 'bot-single-acts' });
+  } else if (daemonStripHtml) {
+    tailActionsHtml = daemonStripHtml;
   }
 
   const rendered = renderTaskCoreConversation(liveForRender, rawDetail, {
@@ -13167,6 +13336,30 @@ async function handleBotCommand(cmd, key, el) {
     }
     return;
   }
+  if (cmd === 'botdaemonlogs') {
+    const did = el?.dataset?.daemon || '';
+    const lbl = el?.dataset?.label || did;
+    const tid = el?.dataset?.task || '';
+    if (did) await _openBotDaemonLogsModal(did, lbl, tid);
+    return;
+  }
+  if (cmd === 'botdaemonstop') {
+    const did = el?.dataset?.daemon || '';
+    const lbl = el?.dataset?.label || did;
+    if (!did) return;
+    if (el) el.disabled = true;
+    try {
+      await api(`/api/daemons/${encodeURIComponent(did)}/stop`, { reason: 'stopped_by_user' });
+      if (typeof toast === 'function') toast(`已停止常驻进程「${lbl}」`);
+      await loadBotWorkspace(true, { keepSelection: true });
+      if (botState.selectedMatterId) await loadBotMatterDetail(botState.selectedMatterId, botState.selectedNodeId, true);
+      if (typeof refresh === 'function') await refresh(true);
+    } catch (err) {
+      if (el) el.disabled = false;
+      if (typeof toast === 'function') toast(err?.message || '停止常驻进程失败');
+    }
+    return;
+  }
   if (cmd === 'botmatteract' || cmd === 'botrowquickverify') {
     const mid = el?.dataset?.matter || botState.selectedMatterId;
     const action = el?.dataset?.action || '';
@@ -13195,61 +13388,77 @@ async function handleBotCommand(cmd, key, el) {
       if (el?.dataset?.task) payload.task_id = el.dataset.task;
       if (el?.dataset?.ver) payload.version = Number(el.dataset.ver);
       if (el?.dataset?.draft) payload.draft_body = el.dataset.draft;
-      await api(`/api/bot/matters/${encodeURIComponent(mid)}/action`, payload);
-      if (action === 'ignore' || action === 'dismiss' || action === 'mark_done') {
-        botState.ignoreNoteMatterId = '';
-        botState.ignoreNoteText = '';
-        botState.ignoreNotePreset = '';
-      }
-      if (typeof toast === 'function') {
-        const msg = action === 'upgrade_l2_verify'
-          ? '已追加独立验收阶段，收尾将自动交叉复核'
-          : (action === 'retry_task'
-            ? '已重新入队执行'
-            : (action === 'accept'
-              ? '已验收并移入「已完成」'
-              : (action === 'mark_done'
-                ? '已标记完成并移入「已完成」'
-                : (action === 'archive'
-                  ? '已移入「已完成」'
-                  : (action === 'ignore' || action === 'dismiss'
-                    ? '已忽略并归档'
-                    : (action === 'snooze'
-                      ? '已暂时挂起，移入信息摘要'
-                      : (action === 'restore_matter'
-                        ? '已恢复至「待处理」'
-                        : (action === 'reopen_verify' ? '已移入「待处理 → 待验收」' : '已处理'))))))));
-        toast(msg);
-      }
-      const isInlineRowAct = String(el?.dataset?.inline || '') === '1';
-      if (action === 'accept' || action === 'archive' || action === 'mark_done' || action === 'ignore' || action === 'dismiss' || action === 'snooze' || action === 'send_feishu') {
-        const wasViewingMid = botState.selectedMatterId === mid;
-        await loadBotWorkspace(true, { activeOnly: true, keepSelection: isInlineRowAct && !wasViewingMid });
-        if (wasViewingMid && botState.rightMode === 'task') {
-          await loadBotMatterDetail(mid, '', true);
+      const executeAct = async (extraPayload = {}) => {
+        const resAct = await api(`/api/bot/matters/${encodeURIComponent(mid)}/action`, { ...payload, ...extraPayload });
+        if (action === 'ignore' || action === 'dismiss' || action === 'mark_done') {
+          botState.ignoreNoteMatterId = '';
+          botState.ignoreNoteText = '';
+          botState.ignoreNotePreset = '';
         }
-        if (action === 'accept' || action === 'mark_done' || action === 'archive') {
-          if (typeof refresh === 'function') await refresh(true);
-          if (botState.rightMode === 'goal' && typeof botGoalsState !== 'undefined' && botGoalsState.activeGoalId && typeof loadBotGoalDetail === 'function') {
-            await loadBotGoalDetail(botGoalsState.activeGoalId, { silent: true });
+        if (typeof toast === 'function') {
+          const msg = resAct?.kept_in_recent_done
+            ? `已验收，仍有 ${Array.isArray(resAct.running_daemons) ? resAct.running_daemons.length : 1} 个常驻运行中，保留在「近期完成」`
+            : (action === 'upgrade_l2_verify'
+              ? '已追加独立验收阶段，收尾将自动交叉复核'
+              : (action === 'retry_task'
+                ? '已重新入队执行'
+                : (action === 'accept'
+                  ? '已验收并移入「已完成」'
+                  : (action === 'mark_done'
+                    ? '已标记完成并移入「已完成」'
+                    : (action === 'archive'
+                      ? '已移入「已完成」'
+                      : (action === 'ignore' || action === 'dismiss'
+                        ? '已忽略并归档'
+                        : (action === 'snooze'
+                          ? '已暂时挂起，移入信息摘要'
+                          : (action === 'restore_matter'
+                            ? '已恢复至「待处理」'
+                            : (action === 'reopen_verify' ? '已移入「待处理 → 待验收」' : '已处理')))))))));
+          toast(msg);
+        }
+        const isInlineRowAct = String(el?.dataset?.inline || '') === '1';
+        if (action === 'accept' || action === 'archive' || action === 'mark_done' || action === 'ignore' || action === 'dismiss' || action === 'snooze' || action === 'send_feishu') {
+          const wasViewingMid = botState.selectedMatterId === mid;
+          await loadBotWorkspace(true, { activeOnly: true, keepSelection: isInlineRowAct && !wasViewingMid });
+          if (wasViewingMid && botState.rightMode === 'task') {
+            await loadBotMatterDetail(mid, '', true);
+          }
+          if (action === 'accept' || action === 'mark_done' || action === 'archive') {
+            if (typeof refresh === 'function') await refresh(true);
+            if (botState.rightMode === 'goal' && typeof botGoalsState !== 'undefined' && botGoalsState.activeGoalId && typeof loadBotGoalDetail === 'function') {
+              await loadBotGoalDetail(botGoalsState.activeGoalId, { silent: true });
+            }
+          }
+        } else {
+          if (action === 'reopen_verify' || action === 'restore_matter') {
+            if (botState.tab !== 'all' && botState.tab !== 'todo') {
+              botState.tab = 'all';
+              botState._prevMainTab = 'all';
+            }
+            botState.sub = 'all';
+            botState._prevMainSub = 'all';
+            if (action === 'reopen_verify') delete botState.collapsedGroups.recent_done;
+            if (action === 'restore_matter') delete botState.collapsedGroups.decision;
+            _writeBotRailGroupPrefs();
+          }
+          await loadBotWorkspace(true, { keepSelection: true });
+          if (botState.selectedMatterId === mid) {
+            await loadBotMatterDetail(mid, botState.selectedNodeId, false);
           }
         }
-      } else {
-        if (action === 'reopen_verify' || action === 'restore_matter') {
-          if (botState.tab !== 'all' && botState.tab !== 'todo') {
-            botState.tab = 'all';
-            botState._prevMainTab = 'all';
-          }
-          botState.sub = 'all';
-          botState._prevMainSub = 'all';
-          if (action === 'reopen_verify') delete botState.collapsedGroups.recent_done;
-          if (action === 'restore_matter') delete botState.collapsedGroups.decision;
-          _writeBotRailGroupPrefs();
+      };
+      try {
+        await executeAct();
+      } catch (err) {
+        if (err?.status === 409 && err?.data?.code === 'active_daemons' && typeof window.veecoConfirmArchiveWithDaemons === 'function') {
+          window.veecoConfirmArchiveWithDaemons(err.data.running_daemons || [], {
+            onKeepArchive: () => executeAct({ force: true }),
+            onStopAllAndArchive: () => executeAct({ force: true }),
+          });
+          return;
         }
-        await loadBotWorkspace(true, { keepSelection: true });
-        if (botState.selectedMatterId === mid) {
-          await loadBotMatterDetail(mid, botState.selectedNodeId, false);
-        }
+        throw err;
       }
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '操作失败');

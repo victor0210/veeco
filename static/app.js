@@ -666,6 +666,61 @@ function scrollSessionPane(toBottom=true){
   _markProgrammaticScroll(120,{el:sc,toBottom:true});
   sc.scrollTop=sc.scrollHeight;
 }
+function veecoConfirmArchiveWithDaemons(runningDaemons,{onKeepArchive,onStopAllAndArchive}={}){
+  const list=Array.isArray(runningDaemons)?runningDaemons.filter(Boolean):[];
+  const rowsHtml=list.map(dm=>{
+    const bad=dm.health_ok===false;
+    const dotCls=bad?'is-unhealthy':'is-running';
+    const meta=[dm.pid?`PID ${Number(dm.pid)}`:'',bad?'健康异常':(dm.health_url?'健康':'运行中')].filter(Boolean).join(' · ');
+    return `<li class="dm-confirm-item"><span class="bot-daemon-dot ${dotCls}" aria-hidden="true"></span><span class="dm-confirm-label">${esc(dm.label||dm.id)}</span><span class="dm-confirm-meta">${esc(meta)}</span></li>`;
+  }).join('');
+  show(
+    '归档前确认常驻进程',
+    `<div class="dm-confirm-body">
+      <p>该任务仍有 <strong>${list.length}</strong> 个常驻进程运行中，归档不会停止它们。归档后仍可从任务卡片徽标查看或管理。</p>
+      <ul class="dm-confirm-list">${rowsHtml}</ul>
+      <div class="dm-confirm-actions">
+        <button type="button" class="btn-ghost" id="dmArchiveCancel">取消</button>
+        <button type="button" class="btn-secondary" id="dmArchiveKeep">保留进程归档</button>
+        <button type="button" class="primary" id="dmArchiveStopAll">停止全部并归档</button>
+      </div>
+    </div>`,
+    {compact:true}
+  );
+  const busySet=(flag)=>{
+    ['dmArchiveCancel','dmArchiveKeep','dmArchiveStopAll'].forEach(id=>{
+      const btn=document.getElementById(id);
+      if(btn)btn.disabled=flag;
+    });
+  };
+  document.getElementById('dmArchiveCancel')?.addEventListener('click',()=>modal.close());
+  document.getElementById('dmArchiveKeep')?.addEventListener('click',async()=>{
+    busySet(true);
+    try{
+      if(typeof onKeepArchive==='function')await onKeepArchive();
+      if(modal.open)modal.close();
+    }catch(err){
+      busySet(false);
+      const fb=modal.querySelector('.feedback');
+      if(fb)fb.textContent=err?.message||'归档失败';
+    }
+  });
+  document.getElementById('dmArchiveStopAll')?.addEventListener('click',async()=>{
+    busySet(true);
+    try{
+      for(const dm of list){
+        if(dm?.id)await api(`/api/daemons/${encodeURIComponent(dm.id)}/stop`,{reason:'stopped_before_archive'});
+      }
+      if(typeof onStopAllAndArchive==='function')await onStopAllAndArchive();
+      if(modal.open)modal.close();
+    }catch(err){
+      busySet(false);
+      const fb=modal.querySelector('.feedback');
+      if(fb)fb.textContent=err?.message||'停止进程或归档失败';
+    }
+  });
+}
+window.veecoConfirmArchiveWithDaemons=veecoConfirmArchiveWithDaemons;
 function mergeTaskWithDetail(detail,live){
   if(!detail)return live;
   if(!live)return detail;
@@ -680,6 +735,12 @@ function mergeTaskWithDetail(detail,live){
   merged.background_activity=live.background_activity;
   merged.background_reports=live.background_reports;
   merged.background_instruction_at=live.background_instruction_at;
+  if(live.running_daemons_count!==undefined||detail.running_daemons_count!==undefined){
+    merged.running_daemons_count=live.running_daemons_count!==undefined?live.running_daemons_count:detail.running_daemons_count;
+    merged.abnormal_daemons_count=live.abnormal_daemons_count!==undefined?live.abnormal_daemons_count:detail.abnormal_daemons_count;
+    merged.unhealthy_daemons_count=live.unhealthy_daemons_count!==undefined?live.unhealthy_daemons_count:detail.unhealthy_daemons_count;
+    merged.daemons=Array.isArray(live.daemons)?live.daemons:(Array.isArray(detail.daemons)?detail.daemons:undefined);
+  }
   if(detailNewer&&live.acked_at&&Number(live.acked_at)>Number(merged.acked_at||0)){
     merged.acked_at=live.acked_at;
   }
@@ -7402,6 +7463,9 @@ async function refresh(quiet=false,opts={}){
         prevSesTask.status!==nextSesTask.status
         ||JSON.stringify(prevSesTask.background_activity)!==JSON.stringify(nextSesTask.background_activity)
         ||JSON.stringify(prevSesTask.background_reports)!==JSON.stringify(nextSesTask.background_reports)
+        ||Number(prevSesTask.running_daemons_count||0)!==Number(nextSesTask.running_daemons_count||0)
+        ||Number(prevSesTask.abnormal_daemons_count||0)!==Number(nextSesTask.abnormal_daemons_count||0)
+        ||JSON.stringify(prevSesTask.daemons)!==JSON.stringify(nextSesTask.daemons)
         ||prevSesTask.stage!==nextSesTask.stage
         ||String(prevSesTask.reason||'')!==String(nextSesTask.reason||'')
         ||String(prevSesTask.pending_question?.id||'')!==String(nextSesTask.pending_question?.id||'')
@@ -10357,27 +10421,42 @@ async function command(cmd,key,triggerEl=null){
       const [akind,...rest]=String(key||'').split(':'),aid=rest.join(':');
       if(!akind||!aid)break;
       const willArchive=cmd==='archive';
-      await api('/api/archive',{kind:akind,id:aid,archived:willArchive});
-      data=await api('/api/state');
-      if(willArchive){
-        selected.delete(aid);
-        clearLastChatViewIfMatches({id:aid});
-        if(detailId===aid)leaveDetail();
-        if(canvasTask?.id===aid)canvasTask=null;
-        if(page==='session'&&sessionTarget?.id===aid){sessionTarget=null;sessionTaskDetail=null;editingTask=null;page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent';if(page==='agent'){await ensureActiveThread(false,false);if(!activeThread)activeThread=makeDraftThread(line);}}
-        if(page==='agent'&&activeThread?.id===aid){activeThread=null;await ensureActiveThread(false,false);if(!activeThread){if(typeof isMobileViewport==='function'&&isMobileViewport())page='mhome';else activeThread=makeDraftThread(line);}}
-        else if(activeThread?.id===aid){activeThread=null;}
-        if(typeof officeState!=='undefined'){
-          if(officeState.briefingTaskId===aid)officeState.briefingTaskId='';
-          if(officeState.selected?.id===aid){officeState.selected=null;officeState.taskDetail=null;officeState.floatDrawerOpen=false;}
+      const finishArchiveUI=async()=>{
+        data=await api('/api/state');
+        if(willArchive){
+          selected.delete(aid);
+          clearLastChatViewIfMatches({id:aid});
+          if(detailId===aid)leaveDetail();
+          if(canvasTask?.id===aid)canvasTask=null;
+          if(page==='session'&&sessionTarget?.id===aid){sessionTarget=null;sessionTaskDetail=null;editingTask=null;page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent';if(page==='agent'){await ensureActiveThread(false,false);if(!activeThread)activeThread=makeDraftThread(line);}}
+          if(page==='agent'&&activeThread?.id===aid){activeThread=null;await ensureActiveThread(false,false);if(!activeThread){if(typeof isMobileViewport==='function'&&isMobileViewport())page='mhome';else activeThread=makeDraftThread(line);}}
+          else if(activeThread?.id===aid){activeThread=null;}
+          if(typeof officeState!=='undefined'){
+            if(officeState.briefingTaskId===aid)officeState.briefingTaskId='';
+            if(officeState.selected?.id===aid){officeState.selected=null;officeState.taskDetail=null;officeState.floatDrawerOpen=false;}
+          }
+          render();toast('已归档并隐藏，可在左侧底部「已归档」恢复');
+        }else{
+          if(akind==='thread'&&activeThread?.id===aid)activeThread=await api('/api/agent/thread/'+aid);
+          if(akind==='task'&&sessionTaskDetail?.id===aid){sessionTaskDetail=await api('/api/task/'+aid);if(page==='session')editingTask=sessionTaskDetail;}
+          const hasArch=scoped(data.tasks).some(t=>t.archived_at)||scoped(data.candidates).some(c=>c.archived_at)||(data.agent_threads||[]).some(t=>t.archived_at&&(!line||!t.line||t.line===line));
+          if(!hasArch)showArchived=false;
+          render();toast('已恢复显示');
         }
-        render();toast('已归档并隐藏，可在左侧底部「已归档」恢复');
-      }else{
-        if(akind==='thread'&&activeThread?.id===aid)activeThread=await api('/api/agent/thread/'+aid);
-        if(akind==='task'&&sessionTaskDetail?.id===aid){sessionTaskDetail=await api('/api/task/'+aid);if(page==='session')editingTask=sessionTaskDetail;}
-        const hasArch=scoped(data.tasks).some(t=>t.archived_at)||scoped(data.candidates).some(c=>c.archived_at)||(data.agent_threads||[]).some(t=>t.archived_at&&(!line||!t.line||t.line===line));
-        if(!hasArch)showArchived=false;
-        render();toast('已恢复显示');
+      };
+      try{
+        await api('/api/archive',{kind:akind,id:aid,archived:willArchive});
+        await finishArchiveUI();
+      }catch(err){
+        if(willArchive&&err?.status===409&&err?.data?.code==='active_daemons'){
+          const runDms=err.data.running_daemons||[];
+          veecoConfirmArchiveWithDaemons(runDms,{
+            onKeepArchive:async()=>{await api('/api/archive',{kind:akind,id:aid,archived:true,force:true});await finishArchiveUI();},
+            onStopAllAndArchive:async()=>{await api('/api/archive',{kind:akind,id:aid,archived:true,force:true});await finishArchiveUI();},
+          });
+        }else{
+          throw err;
+        }
       }
       break;}
     case 'quoteturn':{
