@@ -436,8 +436,7 @@ class WorkbenchStore(
         if (removedIdx >= 0) {
             _ui.update { cur ->
                 cur.copy(
-                    state = cur.state.copy(tasks = cur.state.tasks.filterNot { it.id == taskID }),
-                    activeChatTaskID = if (cur.activeChatTaskID == taskID) null else cur.activeChatTaskID
+                    state = cur.state.copy(tasks = cur.state.tasks.filterNot { it.id == taskID })
                 )
             }
         }
