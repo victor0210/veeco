@@ -28,13 +28,13 @@ from . import platform_os
 from .store import Problem
 
 IDLE_TIMEOUT_SEC = 300.0  # 5 min so switching out for SMS OTP never drops the session
-MIN_FRAME_INTERVAL = 0.08  # up to ~12 FPS adaptive JPEG
+MIN_FRAME_INTERVAL = 0.033  # up to ~30 FPS adaptive GPU JPEG
 HID_IDLE_PAUSE_MS = 1200
 MAX_ACTIVE_SESSIONS = 4
 SPATIAL_CACHE_TTL_SEC = 45.0
 MAX_STREAM_FRAME_BYTES = 8 * 1024 * 1024
 VALID_MODES = ("desktop", "window", "browser")
-VALID_QUALITIES = ("auto", "hd", "smooth")
+VALID_QUALITIES = ("auto", "ultra", "hd", "smooth")
 VALID_INPUT_KINDS = (
     "click",
     "double_click",
@@ -50,6 +50,7 @@ VALID_INPUT_KINDS = (
     "type",
     "type_atomic",
     "secret_type",
+    "focus_window",
     "locate_input",
     "release_modifiers",
 )
@@ -63,11 +64,13 @@ _DESTRUCTIVE_RE_WORDS = ("删除", "rm -rf", "清空", "格式化", "转账", "�
 
 def _quality_profile(quality: str) -> dict[str, Any]:
     q = str(quality or "auto").strip().lower()
+    if q == "ultra":
+        return {"fps": 24.0, "max_dim": 1440, "quality": 0.68}
     if q == "hd":
-        return {"fps": 6.0, "max_dim": 1920, "quality": 0.82}
+        return {"fps": 15.0, "max_dim": 2048, "quality": 0.82}
     if q == "smooth":
-        return {"fps": 10.0, "max_dim": 1080, "quality": 0.56}
-    return {"fps": 8.0, "max_dim": 1440, "quality": 0.72}
+        return {"fps": 12.0, "max_dim": 1080, "quality": 0.54}
+    return {"fps": 20.0, "max_dim": 1520, "quality": 0.70}
 
 
 def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: bool = False) -> str:
@@ -202,7 +205,7 @@ class RemoteScreenManager:
         self._pilots: dict[str, dict[str, Any]] = {}
         self._spatial_cache: dict[str, dict[str, Any]] = {}
         self._cua_metrics: tuple[float, float, float, float] = (0.0, 1728.0, 1117.0, 2.0)  # (ts, w, h, scale)
-        self._win_bounds_cache: dict[str, tuple[float, float, float, float, float]] = {}  # wid -> (ts, x, y, w, h)
+        self._win_bounds_cache: dict[str, tuple[float, float, float, float, float, int]] = {}  # wid -> (ts, x, y, w, h, pid)
 
     def _pop_expired_locked(self, now_ts: float) -> list[dict[str, Any]]:
         expired_ids = [sid for sid, s in self._sessions.items() if float(s.get("expires_at") or 0) <= now_ts]
@@ -434,6 +437,8 @@ class RemoteScreenManager:
             raise Problem(f"同时开启的实时界面会话已达上限（{MAX_ACTIVE_SESSIONS}）", 429)
         if auto_stream and helper_bin and clean_mode in ("desktop", "window"):
             self._start_or_restart_helper_stream(sid)
+        if auto_stream and clean_mode == "window" and str(window_id or "").strip():
+            self._focus_session_window_async(sid)
         assert pub is not None
         return pub
 
@@ -494,7 +499,17 @@ class RemoteScreenManager:
             raise Problem("实时界面会话已结束或不存在", 404)
         if auto_stream and restart_stream:
             self._start_or_restart_helper_stream(sid)
+        if auto_stream and pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
+            self._focus_session_window_async(sid)
         return pub
+
+    def _focus_session_window_async(self, sid: str) -> None:
+        def _run() -> None:
+            try:
+                self.forward_input(sid, {"kind": "focus_window"})
+            except Exception:
+                pass
+        threading.Thread(target=_run, name=f"veeco-ls-focus-{sid[:6]}", daemon=True).start()
 
     def stop_session(self, session_id: str) -> dict[str, Any]:
         sid = str(session_id or "").strip()
@@ -706,14 +721,19 @@ class RemoteScreenManager:
             pass
         return w, h, sf
 
-    def _get_window_bounds_cached(self, helper: str, window_id: str) -> tuple[float, float, float, float] | None:
+    def _get_window_meta_cached(
+        self,
+        helper: str,
+        window_id: str,
+        cua_bin: str = "",
+    ) -> tuple[float, float, float, float, int] | None:
         if not window_id:
             return None
         now_ts = time.time()
         with self._lock:
             cached = self._win_bounds_cache.get(window_id)
-        if cached and (now_ts - cached[0]) < 5.0:
-            return cached[1], cached[2], cached[3], cached[4]
+        if cached and (now_ts - cached[0]) < 5.0 and cached[5] > 0:
+            return cached[1], cached[2], cached[3], cached[4], cached[5]
         if helper and Path(helper).is_file():
             try:
                 res = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=4, check=False)
@@ -726,15 +746,51 @@ class RemoteScreenManager:
                             by = float(win.get("y") or 0)
                             bw = float(win.get("width") or 0)
                             bh = float(win.get("height") or 0)
+                            pid = int(win.get("pid") or 0)
                             with self._lock:
-                                self._win_bounds_cache[wid] = (now_ts, bx, by, bw, bh)
+                                self._win_bounds_cache[wid] = (now_ts, bx, by, bw, bh, pid)
                     with self._lock:
                         hit = self._win_bounds_cache.get(window_id)
-                    if hit:
-                        return hit[1], hit[2], hit[3], hit[4]
+                    if hit and hit[5] > 0:
+                        return hit[1], hit[2], hit[3], hit[4], hit[5]
             except Exception:
                 pass
+        if cua_bin:
+            try:
+                res = subprocess.run([cua_bin, "call", "list_windows"], capture_output=True, text=True, timeout=4, check=False)
+                if res.returncode == 0 and res.stdout.strip():
+                    parsed = json.loads(res.stdout.strip())
+                    wins = parsed.get("windows") if isinstance(parsed, dict) else parsed
+                    if isinstance(wins, list):
+                        for win in wins:
+                            if not isinstance(win, dict):
+                                continue
+                            wid = str(win.get("window_id") or win.get("id") or "")
+                            if not wid:
+                                continue
+                            bounds = win.get("bounds") if isinstance(win.get("bounds"), dict) else win
+                            bx = float(bounds.get("x") or bounds.get("X") or 0)
+                            by = float(bounds.get("y") or bounds.get("Y") or 0)
+                            bw = float(bounds.get("width") or bounds.get("Width") or 0)
+                            bh = float(bounds.get("height") or bounds.get("Height") or 0)
+                            pid = int(win.get("pid") or 0)
+                            with self._lock:
+                                self._win_bounds_cache[wid] = (now_ts, bx, by, bw, bh, pid)
+                        with self._lock:
+                            hit = self._win_bounds_cache.get(window_id)
+                        if hit:
+                            return hit[1], hit[2], hit[3], hit[4], hit[5]
+            except Exception:
+                pass
+        if cached and (now_ts - cached[0]) < 5.0:
+            return cached[1], cached[2], cached[3], cached[4], cached[5]
         return None
+
+    def _get_window_bounds_cached(self, helper: str, window_id: str) -> tuple[float, float, float, float] | None:
+        meta = self._get_window_meta_cached(helper, window_id)
+        if not meta:
+            return None
+        return meta[0], meta[1], meta[2], meta[3]
 
     def _forward_via_cua_driver(self, sid: str, kind: str, payload: dict, helper: str) -> dict[str, Any] | None:
         cua_bin = self._cua_bin()
@@ -744,10 +800,36 @@ class RemoteScreenManager:
         mode = str(payload.get("mode") or "desktop").lower()
         win_id = str(payload.get("window_id") or "").strip()
         bx, by, bw, bh = 0.0, 0.0, sw, sh
+        win_pid = 0
         if mode == "window" and win_id:
-            wb = self._get_window_bounds_cached(helper, win_id)
-            if wb:
-                bx, by, bw, bh = wb
+            meta = self._get_window_meta_cached(helper, win_id, cua_bin=cua_bin)
+            if meta:
+                bx, by, bw, bh, win_pid = meta
+
+        def _bring_window_front_via_cua() -> bool:
+            if not (mode == "window" and win_id and win_pid > 0):
+                return False
+            try:
+                wid_int = int(win_id)
+            except ValueError:
+                return False
+            try:
+                res = subprocess.run(
+                    [cua_bin, "call", "bring_to_front"],
+                    input=json.dumps({"pid": win_pid, "window_id": wid_int}),
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                with self._lock:
+                    sess = self._sessions.get(sid)
+                    if sess:
+                        sess["_cua_focused_wid"] = win_id
+                        sess["_cua_focused_ts"] = time.time()
+                return res.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                return False
 
         def _to_px(ox, oy) -> tuple[int, int]:
             nx = float(ox if ox is not None else 0.0)
@@ -758,6 +840,25 @@ class RemoteScreenManager:
             else:
                 pt_x, pt_y = nx, ny
             return int(round(pt_x * sf)), int(round(pt_y * sf))
+
+        if kind == "focus_window":
+            ok = _bring_window_front_via_cua()
+            return {"ok": ok, "kind": kind, "backend": "cua_driver"}
+
+        if mode == "window" and win_id and kind in (
+            "click", "double_click", "right_click", "drag", "mouse_down",
+            "scroll", "key", "hotkey", "type_atomic", "secret_type"
+        ):
+            now_focus = time.time()
+            with self._lock:
+                sess = self._sessions.get(sid)
+                need_focus = (
+                    not sess
+                    or sess.get("_cua_focused_wid") != win_id
+                    or (now_focus - float(sess.get("_cua_focused_ts") or 0.0)) > 3.0
+                )
+            if need_focus and win_pid > 0:
+                _bring_window_front_via_cua()
 
         tool = ""
         args: dict[str, Any] = {}
@@ -830,11 +931,14 @@ class RemoteScreenManager:
                 dom = abs(dx)
             if dom <= 0.5:
                 return {"ok": True, "kind": kind, "backend": "cua_driver_noop"}
+            px, py = _to_px(payload.get("x", 0.5), payload.get("y", 0.5))
             tool = "scroll"
             args = {
                 "scope": "desktop",
+                "x": px,
+                "y": py,
                 "direction": direction,
-                "amount": max(1, min(15, int(round(dom / 28.0)))),
+                "amount": max(2, min(18, int(round(dom / 22.0)))),
                 "post_action_wait": "none",
             }
         elif kind == "key":

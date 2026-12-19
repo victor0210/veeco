@@ -21,10 +21,21 @@ enum OrientationHelper {
             .first else {
             return
         }
+        let refreshSupported: () -> Void = {
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                var vc = window.rootViewController?.presentedViewController
+                while let cur = vc {
+                    cur.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    vc = cur.presentedViewController
+                }
+            }
+        }
+        refreshSupported()
         let target: UIInterfaceOrientationMask = enabled ? .landscapeRight : .portrait
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
-        for window in scene.windows {
-            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        DispatchQueue.main.async {
+            refreshSupported()
         }
     }
 }

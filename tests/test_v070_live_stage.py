@@ -128,6 +128,43 @@ class TestV070LiveStage(unittest.TestCase):
             self.assertTrue(self.mgr._sessions[sid].get("_prefer_cua_input"))
         self.mgr.stop_session(sid)
 
+    def test_ultra_quality_profile_focus_window_and_targeted_cua_scroll(self) -> None:
+        self.assertIn("ultra", remote_screen.VALID_QUALITIES)
+        self.assertIn("focus_window", remote_screen.VALID_INPUT_KINDS)
+        prof_ultra = remote_screen._quality_profile("ultra")
+        self.assertGreaterEqual(prof_ultra["fps"], 24.0)
+        prof_auto = remote_screen._quality_profile("auto")
+        self.assertGreaterEqual(prof_auto["fps"], 20.0)
+
+        sess = self.mgr.start_session(mode="window", window_id="566", window_title="Feishu · 飞书", auto_stream=False)
+        sid = sess["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_helper_bin"] = "/bin/echo"
+            self.mgr._sessions[sid]["_prefer_cua_input"] = True
+            self.mgr._win_bounds_cache["566"] = (remote_screen.time.time(), 100.0, 50.0, 800.0, 600.0, 4242)
+        called: list[tuple[str, dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[1:3] == ["call", "get_screen_size"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout='{"width":1728,"height":1117,"scale_factor":2.0}', stderr="")
+            called.append((cmd[2], json.loads(kwargs.get("input") or "{}")))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":true}', stderr="")
+
+        with mock.patch.object(self.mgr, "_cua_bin", return_value="/usr/bin/fake-cua"), \
+             mock.patch("workbench.remote_screen.subprocess.run", side_effect=fake_run):
+            res_f = self.mgr.forward_input(sid, {"kind": "focus_window"})
+            self.assertTrue(res_f["ok"])
+            self.assertEqual(called[-1], ("bring_to_front", {"pid": 4242, "window_id": 566}))
+
+            res_s = self.mgr.forward_input(sid, {"kind": "scroll", "dx": 0, "dy": -120, "x": 0.5, "y": 0.5})
+            self.assertTrue(res_s["ok"])
+            self.assertEqual(called[-1][0], "scroll")
+            # Window bounds: (100, 50, 800, 600) @ scale 2.0 -> midpoint (500, 350) * 2 = (1000, 700)
+            self.assertEqual(called[-1][1]["x"], 1000)
+            self.assertEqual(called[-1][1]["y"], 700)
+            self.assertEqual(called[-1][1]["direction"], "down")
+        self.mgr.stop_session(sid)
+
     def test_http_live_stage_routes_no_unbound_local_error(self) -> None:
         import struct
         import tempfile

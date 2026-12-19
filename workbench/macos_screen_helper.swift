@@ -12,6 +12,8 @@ import AppKit
 import ApplicationServices
 import Carbon
 import CoreGraphics
+import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 import ScreenCaptureKit
@@ -64,6 +66,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
         let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
         let name = (w[kCGWindowName as String] as? String) ?? ""
         let wid = (w[kCGWindowNumber as String] as? Int) ?? 0
+        let pid = (w[kCGWindowOwnerPID as String] as? Int) ?? 0
         if wid <= 0 || owner.isEmpty { continue }
         if owner == "Window Server" || owner == "Dock" || owner == "Control Center" { continue }
         let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
@@ -74,6 +77,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
         if bw < 120 || bh < 90 { continue }
         out.append([
             "id": String(wid),
+            "pid": String(pid),
             "owner": owner,
             "title": name.isEmpty ? owner : "\(owner) · \(name)",
             "x": String(bx),
@@ -86,7 +90,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
     return out
 }
 
-func windowBounds(for windowId: CGWindowID) -> CGRect? {
+func windowOwnerAndBounds(for windowId: CGWindowID) -> (pid: pid_t, bounds: CGRect)? {
     guard windowId > 0 else { return nil }
     guard let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
           let w = info.first,
@@ -94,10 +98,85 @@ func windowBounds(for windowId: CGWindowID) -> CGRect? {
         return nil
     }
     var rect = CGRect.zero
-    if CGRectMakeWithDictionaryRepresentation(bounds as CFDictionary, &rect), rect.width > 1, rect.height > 1 {
-        return rect
+    guard CGRectMakeWithDictionaryRepresentation(bounds as CFDictionary, &rect), rect.width > 1, rect.height > 1 else {
+        return nil
     }
-    return nil
+    let pid = pid_t((w[kCGWindowOwnerPID as String] as? Int) ?? 0)
+    return (pid: pid, bounds: rect)
+}
+
+func windowBounds(for windowId: CGWindowID) -> CGRect? {
+    return windowOwnerAndBounds(for: windowId)?.bounds
+}
+
+func isTopmostLayer0Window(_ windowId: CGWindowID, pid: pid_t) -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        return false
+    }
+    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return false
+    }
+    for w in info {
+        let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+        if layer != 0 { continue }
+        let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+        if owner == "Window Server" || owner == "Dock" || owner == "Control Center" { continue }
+        let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
+        let bw = Int((bounds["Width"] as? Double) ?? 0)
+        let bh = Int((bounds["Height"] as? Double) ?? 0)
+        if bw < 120 || bh < 90 { continue }
+        let wid = (w[kCGWindowNumber as String] as? Int) ?? 0
+        return wid == Int(windowId)
+    }
+    return false
+}
+
+func ensureWindowFrontmost(_ windowId: CGWindowID) -> Bool {
+    guard windowId > 0, let info = windowOwnerAndBounds(for: windowId), info.pid > 0 else {
+        return false
+    }
+    if isTopmostLayer0Window(windowId, pid: info.pid) {
+        return true
+    }
+    _ = NSRunningApplication(processIdentifier: info.pid)?.activate()
+    let axApp = AXUIElementCreateApplication(info.pid)
+    _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+
+    var axWinRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &axWinRef) == .success,
+       let axWindows = axWinRef as? [AXUIElement], !axWindows.isEmpty {
+        var bestWin: AXUIElement?
+        var bestScore = Double.greatestFiniteMagnitude
+        for candidate in axWindows {
+            var posRef: CFTypeRef?
+            var sizeRef: CFTypeRef?
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            if AXUIElementCopyAttributeValue(candidate, kAXPositionAttribute as CFString, &posRef) == .success,
+               let pv = posRef {
+                AXValueGetValue(pv as! AXValue, .cgPoint, &pt)
+            }
+            if AXUIElementCopyAttributeValue(candidate, kAXSizeAttribute as CFString, &sizeRef) == .success,
+               let sv = sizeRef {
+                AXValueGetValue(sv as! AXValue, .cgSize, &sz)
+            }
+            let score = abs(Double(pt.x - info.bounds.origin.x))
+                + abs(Double(pt.y - info.bounds.origin.y))
+                + abs(Double(sz.width - info.bounds.size.width))
+                + abs(Double(sz.height - info.bounds.size.height))
+            if score < bestScore {
+                bestScore = score
+                bestWin = candidate
+            }
+        }
+        if let targetWin = bestWin ?? axWindows.first {
+            _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+            _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+            _ = AXUIElementSetAttributeValue(targetWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+    Thread.sleep(forTimeInterval: 0.032)
+    return true
 }
 
 func scaledDimensions(width: Int, height: Int, maxDim: Int) -> (Int, Int) {
@@ -252,7 +331,7 @@ func runPreflight() {
         accessibility: axOk,
         secure_input: secureInput,
         hid_idle_ms: currentHidIdleMs(),
-        codec_caps: ["jpeg", "stream_bin"],
+        codec_caps: ["jpeg", "stream_bin", "scstream_gpu"],
         displays: listDisplays(),
         windows: listWindows()
     )
@@ -282,7 +361,7 @@ func parseStreamOptions(_ args: [String]) -> StreamOptions {
         case "--mode": opts.mode = next; i += 2
         case "--display": opts.displayId = CGDirectDisplayID(UInt32(next) ?? CGMainDisplayID()); i += 2
         case "--window": opts.windowId = CGWindowID(UInt32(next) ?? 0); i += 2
-        case "--fps": opts.fps = max(0.5, min(15.0, Double(next) ?? 8.0)); i += 2
+        case "--fps": opts.fps = max(0.5, min(30.0, Double(next) ?? 15.0)); i += 2
         case "--max-dim": opts.maxDim = max(320, min(2560, Int(next) ?? 1440)); i += 2
         case "--quality": opts.quality = max(0.25, min(0.95, Double(next) ?? 0.72)); i += 2
         default: i += 1
@@ -301,10 +380,177 @@ func runSnapshot(args: [String]) {
     }
 }
 
-func runStream(args: [String]) {
-    let opts = parseStreamOptions(args)
+func frameFingerprint(_ jpg: Data) -> Int {
+    var hasher = Hasher()
+    hasher.combine(jpg.count)
+    let step = max(1, jpg.count / 96)
+    jpg.withUnsafeBytes { raw in
+        var idx = 0
+        while idx < raw.count {
+            hasher.combine(raw[idx])
+            idx += step
+        }
+    }
+    return hasher.finalize()
+}
+
+@discardableResult
+func writeLengthPrefixedFrame(_ jpg: Data, to out: FileHandle) -> Bool {
+    var lenBE = UInt32(jpg.count).bigEndian
+    let hdr = Data(bytes: &lenBE, count: 4)
+    do {
+        try out.write(contentsOf: hdr)
+        try out.write(contentsOf: jpg)
+        return true
+    } catch {
+        exit(0)
+    }
+}
+
+@available(macOS 14.0, *)
+final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let opts: StreamOptions
+    private let out: FileHandle
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let jpegOpts: [CIImageRepresentationOption: Any]
+    private let minEmitInterval: CFAbsoluteTime
+    private let sampleQueue = DispatchQueue(label: "veeco.scstream.gpu", qos: .userInteractive)
+    private let stateLock = NSLock()
+    private var lastFrameHash: Int = 0
+    private var lastFrameSize: Int = 0
+    private var lastEmitTime: CFAbsoluteTime = 0
+    private var emittedAny: Bool = false
+    private var stream: SCStream?
+    private let stopSem = DispatchSemaphore(value: 0)
+    private var failed = false
+
+    init(opts: StreamOptions, out: FileHandle) {
+        self.opts = opts
+        self.out = out
+        self.minEmitInterval = 0.82 / max(0.5, opts.fps)
+        self.jpegOpts = [
+            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): max(0.25, min(0.95, opts.quality))
+        ]
+        super.init()
+    }
+
+    func emitIfChanged(_ jpg: Data) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let h = frameFingerprint(jpg)
+        stateLock.lock()
+        let unchanged = emittedAny && h == lastFrameHash && jpg.count == lastFrameSize && (now - lastEmitTime) < 1.0
+        if unchanged {
+            stateLock.unlock()
+            return
+        }
+        lastFrameHash = h
+        lastFrameSize = jpg.count
+        lastEmitTime = now
+        emittedAny = true
+        stateLock.unlock()
+        writeLengthPrefixedFrame(jpg, to: out)
+    }
+
+    func run() -> Bool {
+        // Emit Frame #1 immediately so static screens appear in <60ms.
+        let cache = ShareableContentCache()
+        if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cache),
+           let jpg = encodeJPEG(cg, maxDim: opts.maxDim, quality: opts.quality) {
+            emitIfChanged(jpg)
+        }
+
+        let startSem = DispatchSemaphore(value: 0)
+        var started = false
+        Task.detached { [weak self] in
+            guard let self else { startSem.signal(); return }
+            do {
+                guard let content = await cache.get(forceRefresh: false) else {
+                    startSem.signal()
+                    return
+                }
+                let filter: SCContentFilter
+                let cfg = SCStreamConfiguration()
+                if self.opts.mode == "window", self.opts.windowId > 0 {
+                    let targetWin = content.windows.first(where: { $0.windowID == self.opts.windowId })
+                    guard let win = targetWin else {
+                        startSem.signal()
+                        return
+                    }
+                    filter = SCContentFilter(desktopIndependentWindow: win)
+                    let (sw, sh) = scaledDimensions(
+                        width: max(2, Int(win.frame.width * 2)),
+                        height: max(2, Int(win.frame.height * 2)),
+                        maxDim: self.opts.maxDim
+                    )
+                    cfg.width = sw
+                    cfg.height = sh
+                } else {
+                    let targetDisp = content.displays.first(where: { $0.displayID == self.opts.displayId }) ?? content.displays.first
+                    guard let disp = targetDisp else {
+                        startSem.signal()
+                        return
+                    }
+                    filter = SCContentFilter(display: disp, excludingWindows: [])
+                    let (sw, sh) = scaledDimensions(
+                        width: max(2, disp.width * 2),
+                        height: max(2, disp.height * 2),
+                        maxDim: self.opts.maxDim
+                    )
+                    cfg.width = sw
+                    cfg.height = sh
+                }
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
+                cfg.queueDepth = 3
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                cfg.showsCursor = true
+
+                let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.sampleQueue)
+                try await scStream.startCapture()
+                self.stream = scStream
+                started = true
+            } catch {
+                started = false
+            }
+            startSem.signal()
+        }
+        _ = startSem.wait(timeout: .now() + 3.0)
+        guard started else { return false }
+        stopSem.wait()
+        return !failed
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen else { return }
+        if let att = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let raw = att.first?[.status] as? Int,
+           let st = SCFrameStatus(rawValue: raw), st != .complete {
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        stateLock.lock()
+        let tooSoon = emittedAny && (now - lastEmitTime) < minEmitInterval
+        stateLock.unlock()
+        if tooSoon { return }
+
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        autoreleasepool {
+            let ciImg = CIImage(cvImageBuffer: pb)
+            if let jpg = ciContext.jpegRepresentation(of: ciImg, colorSpace: colorSpace, options: jpegOpts) {
+                emitIfChanged(jpg)
+            }
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        failed = true
+        stopSem.signal()
+    }
+}
+
+func runStreamPollingFallback(opts: StreamOptions, out: FileHandle) {
     let interval = 1.0 / opts.fps
-    let out = FileHandle.standardOutput
     var cacheObj: Any? = nil
     if #available(macOS 14.0, *) {
         cacheObj = ShareableContentCache()
@@ -319,24 +565,10 @@ func runStream(args: [String]) {
         if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cacheObj),
            let jpg = encodeJPEG(cg, maxDim: opts.maxDim, quality: opts.quality) {
             let now = CFAbsoluteTimeGetCurrent()
-            // Fast lightweight content fingerprint (size + sampled bytes) for static-screen dedup
-            var hasher = Hasher()
-            hasher.combine(jpg.count)
-            let step = max(1, jpg.count / 96)
-            jpg.withUnsafeBytes { raw in
-                var idx = 0
-                while idx < raw.count {
-                    hasher.combine(raw[idx])
-                    idx += step
-                }
-            }
-            let h = hasher.finalize()
+            let h = frameFingerprint(jpg)
             let unchanged = emittedAny && h == lastFrameHash && jpg.count == lastFrameSize && (now - lastEmitTime) < 1.0
             if !unchanged {
-                var lenBE = UInt32(jpg.count).bigEndian
-                let hdr = Data(bytes: &lenBE, count: 4)
-                out.write(hdr)
-                out.write(jpg)
+                writeLengthPrefixedFrame(jpg, to: out)
                 lastFrameHash = h
                 lastFrameSize = jpg.count
                 lastEmitTime = now
@@ -349,6 +581,18 @@ func runStream(args: [String]) {
             Thread.sleep(forTimeInterval: wait)
         }
     }
+}
+
+func runStream(args: [String]) {
+    let opts = parseStreamOptions(args)
+    let out = FileHandle.standardOutput
+    if #available(macOS 14.0, *) {
+        let runner = PersistentSCStreamRunner(opts: opts, out: out)
+        if runner.run() {
+            return
+        }
+    }
+    runStreamPollingFallback(opts: opts, out: out)
 }
 
 func emitJson(_ obj: [String: Any]) {
@@ -482,7 +726,7 @@ func runInput(args: [String]) {
     let dispId = CGDirectDisplayID(UInt32(rawDisp) ?? 0)
     let winId = CGWindowID(UInt32(rawWin) ?? 0)
 
-    let targetBounds: CGRect = {
+    var targetBounds: CGRect = {
         if mode == "window", winId > 0, let wb = windowBounds(for: winId) {
             return wb
         }
@@ -510,6 +754,23 @@ func runInput(args: [String]) {
             )
         }
         return CGPoint(x: nx, y: ny)
+    }
+
+    if kind == "focus_window" {
+        let ok = ensureWindowFrontmost(winId)
+        emitJson(["ok": ok, "kind": kind, "window_id": Int(winId)])
+        return
+    }
+
+    let interactiveKinds: Set<String> = [
+        "click", "double_click", "right_click", "mouse_down", "drag",
+        "scroll", "type_atomic", "secret_type", "key", "hotkey"
+    ]
+    if mode == "window", winId > 0, interactiveKinds.contains(kind) {
+        _ = ensureWindowFrontmost(winId)
+        if let wb = windowBounds(for: winId) {
+            targetBounds = wb
+        }
     }
 
     let evSrc = CGEventSource(stateID: .hidSystemState)
@@ -564,14 +825,27 @@ func runInput(args: [String]) {
         CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "scroll":
-        if obj["x"] != nil && obj["y"] != nil {
-            let pt = resolvePoint(obj["x"], obj["y"])
-            CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        }
+        let pt: CGPoint = (obj["x"] != nil && obj["y"] != nil)
+            ? resolvePoint(obj["x"], obj["y"])
+            : CGPoint(x: targetBounds.midX, y: targetBounds.midY)
+        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.004)
         let dy = Int32(parseDouble(obj["dy"]) ?? 0.0)
         let dx = Int32(parseDouble(obj["dx"]) ?? 0.0)
-        CGEvent(scrollWheelEvent2Source: evSrc, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        if let ev = CGEvent(scrollWheelEvent2Source: evSrc, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+            ev.location = pt
+            ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            ev.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy))
+            ev.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+            ev.setIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Int64(dy) << 16)
+            ev.setIntegerValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Int64(dx) << 16)
+            let lineY: Int64 = dy == 0 ? 0 : (dy > 0 ? max(1, Int64(dy / 10)) : min(-1, Int64(dy / 10)))
+            let lineX: Int64 = dx == 0 ? 0 : (dx > 0 ? max(1, Int64(dx / 10)) : min(-1, Int64(dx / 10)))
+            ev.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: lineY)
+            ev.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: lineX)
+            ev.post(tap: .cghidEventTap)
+        }
+        emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
     case "type_atomic", "secret_type":
         // Type Unicode directly via CGEvent keyboard events — never touches clipboard or logs text.
         let txt = (obj["text"] as? String) ?? ""
@@ -640,6 +914,7 @@ func runInput(args: [String]) {
     }
 }
 
+signal(SIGPIPE, SIG_IGN)
 let argv = Array(CommandLine.arguments.dropFirst())
 if argv.first == "preflight" {
     runPreflight()
