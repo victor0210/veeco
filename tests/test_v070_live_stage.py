@@ -52,7 +52,8 @@ class TestV070LiveStage(unittest.TestCase):
         seen = self.mgr.list_sessions()[0]
         self.assertGreaterEqual(seen["frame_seq"], 1)
 
-        out = self.mgr.forward_input(sid, {"kind": "secret_type", "text": "super-secret-123"})
+        with mock.patch.object(self.mgr, "_cua_bin", return_value=""):
+            out = self.mgr.forward_input(sid, {"kind": "secret_type", "text": "super-secret-123"})
         self.assertTrue(out["ok"])
         self.assertTrue(out["secret"])
         self.assertNotIn("super-secret-123", json.dumps(out))
@@ -100,6 +101,102 @@ class TestV070LiveStage(unittest.TestCase):
         src = Path(__file__).resolve().parent.parent / "workbench" / "macos_screen_helper.swift"
         res = subprocess.run(["swiftc", "-typecheck", str(src)], capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
+
+    def test_forward_input_falls_back_to_cua_on_accessibility_denied(self) -> None:
+        sess = self.mgr.start_session(mode="desktop")
+        sid = sess["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_helper_bin"] = "/bin/echo"
+        called: list[tuple[str, dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "/bin/echo":
+                return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":false,"error":"accessibility_permission_required"}\n', stderr="")
+            if cmd[1:3] == ["call", "get_screen_size"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout='{"width":1728,"height":1117,"scale_factor":2.0}', stderr="")
+            called.append((cmd[2], json.loads(kwargs.get("input") or "{}")))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":true}', stderr="")
+
+        with mock.patch.object(self.mgr, "_cua_bin", return_value="/usr/bin/fake-cua"), \
+             mock.patch("workbench.remote_screen.subprocess.run", side_effect=fake_run):
+            res = self.mgr.forward_input(sid, {"kind": "click", "x": 0.5, "y": 0.5})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["backend"], "cua_driver")
+            self.assertEqual(called[0][0], "click")
+            self.assertEqual(called[0][1]["x"], 1728)
+            self.assertEqual(called[0][1]["y"], 1117)
+            self.assertTrue(self.mgr._sessions[sid].get("_prefer_cua_input"))
+        self.mgr.stop_session(sid)
+
+    def test_http_live_stage_routes_no_unbound_local_error(self) -> None:
+        import struct
+        import tempfile
+        import threading
+        import urllib.request
+        from workbench import server as srv_mod
+        from workbench.store import Store, digest, now
+
+        with tempfile.TemporaryDirectory() as td:
+            st = Store(Path(td))
+            token = "tok-livestage-e2e-test-123456"
+            with st.tx() as db:
+                db.execute(
+                    "INSERT INTO sessions(id, token, name, until) VALUES(?,?,?,?)",
+                    ("s1", digest(token), "手机测试", now() + 3600),
+                )
+            httpd = srv_mod.ThreadingHTTPServer(("127.0.0.1", 0), srv_mod.handler(st, secure=False, local_desktop=False))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            orig_mgr = remote_screen.MANAGER
+            try:
+                base = f"http://127.0.0.1:{port}"
+                hdrs = {"Cookie": f"apliot={token}", "Content-Type": "application/json"}
+
+                req = urllib.request.Request(
+                    f"{base}/api/live-stage/start",
+                    data=json.dumps({"mode": "desktop", "keep_awake": False}).encode(),
+                    headers=hdrs,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    sid = json.loads(r.read().decode())["session"]["session_id"]
+
+                fake_jpg = b"\xff\xd8\xff\xe0hello-jpeg"
+                orig_mgr.publish_frame(sid, fake_jpg, mime="image/jpeg")
+
+                # Query-param frame route (previously crashed with UnboundLocalError on `parsed`)
+                req_f = urllib.request.Request(f"{base}/api/live-stage/frame?session_id={sid}", headers={"Cookie": f"apliot={token}"})
+                with urllib.request.urlopen(req_f, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(r.read(), fake_jpg)
+
+                # Query-param pilot status route (previously crashed with UnboundLocalError on `parsed`)
+                req_p = urllib.request.Request(f"{base}/api/live-stage/pilot?session_id={sid}", headers={"Cookie": f"apliot={token}"})
+                with urllib.request.urlopen(req_p, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertTrue(json.loads(r.read().decode())["ok"])
+
+                # Binary stream route (previously crashed with UnboundLocalError on `parsed`)
+                req_s = urllib.request.Request(f"{base}/api/live-stage/stream?session_id={sid}&format=bin", headers={"Cookie": f"apliot={token}"})
+                with urllib.request.urlopen(req_s, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    hdr = r.read(4)
+                    (flen,) = struct.unpack(">I", hdr)
+                    self.assertEqual(r.read(flen), fake_jpg)
+
+                req_stop = urllib.request.Request(
+                    f"{base}/api/live-stage/stop",
+                    data=json.dumps({"session_id": sid}).encode(),
+                    headers=hdrs,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_stop, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

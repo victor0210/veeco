@@ -425,6 +425,37 @@ final class ConnectionManager {
         Task { await resolveEndpoint(forceReconnect: true) }
     }
 
+    /// Auto-heal drifted LAN IP / cert fingerprint learned from an authenticated state payload
+    /// and silently upgrade from Cloud Relay to LAN when reachable.
+    func syncAuthenticatedTerminalInfo(_ term: TerminalInfo?) {
+        guard let term, term.lanListening, !term.lanURL.isEmpty, var current = profile else { return }
+        let cleanLan = PairPayload.normalizeBaseURL(term.lanURL)
+        guard !cleanLan.isEmpty, !RelayEndpoint.isInvalid(cleanLan) else { return }
+        let cleanFP = term.lanCertSHA256.lowercased().filter { $0.isHexDigit }
+        let lanChanged = current.lanURL.caseInsensitiveCompare(cleanLan) != .orderedSame
+        let fpChanged = (cleanFP.count == 64 && current.normalizedFingerprint != cleanFP)
+        if lanChanged || fpChanged {
+            current.lanURL = cleanLan
+            if cleanFP.count == 64 {
+                current.certSHA256 = cleanFP
+            }
+            profile = upsertHostInRoster(current)
+        }
+        guard current.preference != .tailscale, activeChannel != .lan, !isProbing else { return }
+        let probePin = (cleanFP.count == 64 ? cleanFP : current.normalizedFingerprint)
+        let probeRev = probeRevision
+        let client = api
+        Task { @MainActor [weak self] in
+            let health = await client.probeHealth(baseURLString: cleanLan, pinnedSHA256: probePin)
+            guard let self, self.probeRevision == probeRev, health == .ready,
+                  self.profile?.preference != .tailscale,
+                  let nextURL = URL(string: cleanLan) else { return }
+            self.activeURL = nextURL
+            self.activeChannel = .lan
+            self.lastWorkingBaseURL = cleanLan
+        }
+    }
+
     func unbindProfile() {
         let curID = profile?.stableID ?? ""
         if !curID.isEmpty && savedHosts.count > 1 {

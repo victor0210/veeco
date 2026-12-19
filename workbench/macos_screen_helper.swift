@@ -67,6 +67,8 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
         if wid <= 0 || owner.isEmpty { continue }
         if owner == "Window Server" || owner == "Dock" || owner == "Control Center" { continue }
         let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
+        let bx = Int((bounds["X"] as? Double) ?? 0)
+        let by = Int((bounds["Y"] as? Double) ?? 0)
         let bw = Int((bounds["Width"] as? Double) ?? 0)
         let bh = Int((bounds["Height"] as? Double) ?? 0)
         if bw < 120 || bh < 90 { continue }
@@ -74,6 +76,8 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
             "id": String(wid),
             "owner": owner,
             "title": name.isEmpty ? owner : "\(owner) · \(name)",
+            "x": String(bx),
+            "y": String(by),
             "width": String(bw),
             "height": String(bh),
         ])
@@ -508,10 +512,11 @@ func runInput(args: [String]) {
         return CGPoint(x: nx, y: ny)
     }
 
+    let evSrc = CGEventSource(stateID: .hidSystemState)
     switch kind {
     case "move":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "click", "double_click", "right_click":
         let pt = resolvePoint(obj["x"], obj["y"])
@@ -519,50 +524,53 @@ func runInput(args: [String]) {
         let downType: CGEventType = (kind == "right_click") ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = (kind == "right_click") ? .rightMouseUp : .leftMouseUp
         let taps = (kind == "double_click") ? 2 : 1
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: btn)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: btn)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.008)
         for c in 1...taps {
-            let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn)
-            let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: pt, mouseButton: btn)
+            let down = CGEvent(mouseEventSource: evSrc, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn)
+            let up = CGEvent(mouseEventSource: evSrc, mouseType: upType, mouseCursorPosition: pt, mouseButton: btn)
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
             up?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
             down?.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.010)
             up?.post(tap: .cghidEventTap)
+            if c < taps { Thread.sleep(forTimeInterval: 0.020) }
         }
         emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
     case "mouse_down":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "mouse_drag":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "mouse_up":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "drag":
         let startPt = resolvePoint(obj["from_x"] ?? obj["x"], obj["from_y"] ?? obj["y"])
         let endPt = resolvePoint(obj["to_x"] ?? obj["x"], obj["to_y"] ?? obj["y"])
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
         let steps = 6
         for s in 1...steps {
             let t = Double(s) / Double(steps)
             let p = CGPoint(x: startPt.x + (endPt.x - startPt.x) * t, y: startPt.y + (endPt.y - startPt.y) * t)
-            CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+            CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.012)
         }
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "scroll":
         if obj["x"] != nil && obj["y"] != nil {
             let pt = resolvePoint(obj["x"], obj["y"])
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+            CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         }
         let dy = Int32(parseDouble(obj["dy"]) ?? 0.0)
         let dx = Int32(parseDouble(obj["dx"]) ?? 0.0)
-        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
+        CGEvent(scrollWheelEvent2Source: evSrc, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "type_atomic", "secret_type":
         // Type Unicode directly via CGEvent keyboard events — never touches clipboard or logs text.
@@ -573,8 +581,8 @@ func runInput(args: [String]) {
         while idx < utf16.count {
             let end = min(utf16.count, idx + chunk)
             var slice = Array(utf16[idx..<end])
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+            let down = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: true)
+            let up = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: false)
             down?.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             up?.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             down?.post(tap: .cghidEventTap)
@@ -596,22 +604,24 @@ func runInput(args: [String]) {
             }
         }
         if let code = keyCode(for: kname) {
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+            let down = CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: true)
+            let up = CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: false)
             down?.flags = flags
             up?.flags = flags
             down?.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
             emitJson(["ok": true, "kind": kind])
         } else if kname.count == 1 {
             var u = Array(kname.utf16)
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
-            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+            let down = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: true)
+            let up = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: false)
             down?.flags = flags
             up?.flags = flags
             down?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
             up?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
             down?.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
             emitJson(["ok": true, "kind": kind])
         } else {
@@ -620,10 +630,10 @@ func runInput(args: [String]) {
     case "release_modifiers":
         // Safety release of all modifier keys and any dangling left mouse button on pilot stop/expiry.
         for code: CGKeyCode in [55, 56, 58, 59, 60, 61, 62] {
-            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
+            CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
         }
-        let loc = CGEvent(source: nil)?.location ?? .zero
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let loc = CGEvent(source: evSrc)?.location ?? .zero
+        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left)?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     default:
         emitJson(["ok": false, "error": "unsupported_kind"])

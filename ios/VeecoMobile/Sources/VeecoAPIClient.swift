@@ -123,6 +123,96 @@ private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @u
     }
 }
 
+struct LiveStageDecodedFrame: Sendable {
+    let image: UIImage
+    let byteCount: Int
+}
+
+private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let pinProvider: @Sendable () -> String
+    private let onFrame: @Sendable (LiveStageDecodedFrame) -> Void
+    private let onFinish: @Sendable (Error?) -> Void
+    private var buffer = Data()
+    private let maxFrameBytes = 8 * 1024 * 1024
+
+    init(
+        pinProvider: @escaping @Sendable () -> String,
+        onFrame: @escaping @Sendable (LiveStageDecodedFrame) -> Void,
+        onFinish: @escaping @Sendable (Error?) -> Void
+    ) {
+        self.pinProvider = pinProvider
+        self.onFrame = onFrame
+        self.onFinish = onFinish
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let host = challenge.protectionSpace.host
+        if CertificatePinning.evaluate(serverTrust: trust, host: host, pinnedSHA256: pinProvider()) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            completionHandler(.cancel)
+            onFinish(VeecoAPIError.serverError(status: http.statusCode, message: "实时流连接失败（HTTP \(http.statusCode)）"))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        buffer.append(data)
+        var latestPayload: Data?
+        var consumedTotal = 0
+        while buffer.count >= 4 {
+            let b0 = Int(buffer[buffer.startIndex])
+            let b1 = Int(buffer[buffer.startIndex + 1])
+            let b2 = Int(buffer[buffer.startIndex + 2])
+            let b3 = Int(buffer[buffer.startIndex + 3])
+            let flen = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            if flen <= 0 || flen > maxFrameBytes {
+                dataTask.cancel()
+                onFinish(VeecoAPIError.decodingFailed("帧头异常"))
+                return
+            }
+            if buffer.count < 4 + flen {
+                break
+            }
+            let start = buffer.startIndex + 4
+            let end = start + flen
+            latestPayload = buffer.subdata(in: start..<end)
+            consumedTotal += flen
+            buffer.removeSubrange(buffer.startIndex..<end)
+        }
+        if let payload = latestPayload, let rawImg = UIImage(data: payload) {
+            // Decode off the main thread so SwiftUI only blits a ready bitmap.
+            let ready = rawImg.preparingForDisplay() ?? rawImg
+            onFrame(LiveStageDecodedFrame(image: ready, byteCount: consumedTotal))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        onFinish(error)
+    }
+}
+
 final class VeecoAPIClient: @unchecked Sendable {
     private let baseURLProvider: @MainActor @Sendable () -> URL?
     private let pinProvider: @MainActor @Sendable () -> String
@@ -1819,63 +1909,91 @@ final class VeecoAPIClient: @unchecked Sendable {
         return data
     }
 
-    func streamLiveStageFrames(sessionId: String) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
+    func streamLiveStageFrames(sessionId: String) -> AsyncThrowingStream<LiveStageDecodedFrame, Error> {
+        let box = self.pinBox
+        final class StreamBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var session: URLSession?
+            private var finished = false
+
+            func attach(_ s: URLSession) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return false }
+                session = s
+                return true
+            }
+
+            func finish() -> (alreadyFinished: Bool, session: URLSession?) {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return (true, nil) }
+                finished = true
+                let s = session
+                session = nil
+                return (false, s)
+            }
+        }
+        return AsyncThrowingStream { continuation in
+            let state = StreamBox()
+            let finishOnce: @Sendable (Error?) -> Void = { err in
+                let res = state.finish()
+                guard !res.alreadyFinished else { return }
+                res.session?.invalidateAndCancel()
+                if let err {
+                    continuation.finish(throwing: err)
+                } else {
+                    continuation.finish()
+                }
+            }
+
+            let starter = Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else {
+                    finishOnce(nil)
+                    return
+                }
                 do {
-                    let req = try await buildRequest(
+                    let req = try await self.buildRequest(
                         path: "/api/live-stage/stream/\(sessionId)?format=bin",
                         extraHeaders: ["Accept": "application/octet-stream"],
                         timeout: 300
                     )
-                    let (bytes, response) = try await streamSession.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                        continuation.finish()
+                    if Task.isCancelled {
+                        finishOnce(nil)
                         return
                     }
-                    var iterator = bytes.makeAsyncIterator()
-                    while !Task.isCancelled {
-                        var hdr = [UInt8]()
-                        hdr.reserveCapacity(4)
-                        while hdr.count < 4 {
-                            guard let b = try await iterator.next() else {
-                                continuation.finish()
-                                return
-                            }
-                            hdr.append(b)
+                    let cfg = URLSessionConfiguration.ephemeral
+                    cfg.timeoutIntervalForRequest = 30
+                    cfg.timeoutIntervalForResource = 3600
+                    cfg.httpShouldSetCookies = false
+                    cfg.httpCookieAcceptPolicy = .never
+                    cfg.waitsForConnectivity = false
+                    let q = OperationQueue()
+                    q.maxConcurrentOperationCount = 1
+                    q.qualityOfService = .userInteractive
+                    let delegate = LiveStageStreamSessionDelegate(
+                        pinProvider: { box.get() },
+                        onFrame: { frame in
+                            continuation.yield(frame)
+                        },
+                        onFinish: { err in
+                            finishOnce(err)
                         }
-                        let flen = (Int(hdr[0]) << 24) | (Int(hdr[1]) << 16) | (Int(hdr[2]) << 8) | Int(hdr[3])
-                        guard flen > 0 && flen <= 8 * 1024 * 1024 else {
-                            continuation.finish()
-                            return
-                        }
-                        var buf = Data()
-                        buf.reserveCapacity(flen)
-                        var chunk = [UInt8]()
-                        chunk.reserveCapacity(min(flen, 65536))
-                        while buf.count + chunk.count < flen {
-                            guard let b = try await iterator.next() else {
-                                continuation.finish()
-                                return
-                            }
-                            chunk.append(b)
-                            if chunk.count >= 16384 {
-                                buf.append(contentsOf: chunk)
-                                chunk.removeAll(keepingCapacity: true)
-                            }
-                        }
-                        if !chunk.isEmpty {
-                            buf.append(contentsOf: chunk)
-                        }
-                        continuation.yield(buf)
+                    )
+                    let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: q)
+                    if !state.attach(session) {
+                        session.invalidateAndCancel()
+                        return
                     }
-                    continuation.finish()
+                    session.dataTask(with: req).resume()
                 } catch {
-                    continuation.finish(throwing: error)
+                    finishOnce(error)
                 }
             }
+
             continuation.onTermination = { _ in
-                task.cancel()
+                starter.cancel()
+                finishOnce(nil)
             }
         }
     }

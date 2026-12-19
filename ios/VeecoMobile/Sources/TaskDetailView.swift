@@ -154,7 +154,6 @@ struct TaskDetailView: View {
     @State private var liveElapsedAnchor: Date = Date()
     @State private var visibleHistoryLimit: Int = 40
     @State private var hasScrolledInitially = false
-    @State private var voice = VoiceInputController()
 
     @FocusState private var isFollowupFocused: Bool
 
@@ -985,7 +984,8 @@ struct TaskDetailView: View {
                                 .frame(height: 38)
                                 .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             VoiceMicButton(
-                                voice: voice,
+                                voice: store.voice,
+                                targetID: "task-question",
                                 text: $customQuestionAnswer,
                                 visualSize: 32,
                                 hitSize: 36,
@@ -999,7 +999,9 @@ struct TaskDetailView: View {
                                 onNotice: { msg, err in store.showToast(msg, isError: err) }
                             )
                             PrimaryCapsuleButton(title: "回复") {
-                                if voice.isRecording { customQuestionAnswer = voice.stop() }
+                                if store.voice.isRecording && store.voice.activeTargetID == "task-question" {
+                                    customQuestionAnswer = store.voice.stop()
+                                }
                                 let txt = customQuestionAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !txt.isEmpty else { return }
                                 isFollowupFocused = false
@@ -1307,7 +1309,8 @@ struct TaskDetailView: View {
                     }
 
                     VoiceMicButton(
-                        voice: voice,
+                        voice: store.voice,
+                        targetID: "task-followup",
                         text: $followupText,
                         visualSize: 32,
                         hitSize: 36,
@@ -1331,7 +1334,9 @@ struct TaskDetailView: View {
                         .accessibilityLabel("停止执行")
                     } else {
                         Button {
-                            if voice.isRecording { followupText = voice.stop() }
+                            if store.voice.isRecording && store.voice.activeTargetID == "task-followup" {
+                                followupText = store.voice.stop()
+                            }
                             Task { await submitFollowup(detail) }
                         } label: {
                             ComposerActionCircle(

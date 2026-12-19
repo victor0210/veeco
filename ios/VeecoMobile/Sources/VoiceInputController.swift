@@ -16,6 +16,7 @@ enum VoicePTTMode: Equatable {
 @Observable
 final class VoiceInputController {
     var isRecording: Bool = false
+    var activeTargetID: String = ""
     var mode: VoicePTTMode = .idle
     var audioLevel: CGFloat = 0
     var liveSegment: String = ""
@@ -27,8 +28,8 @@ final class VoiceInputController {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
     private var rolloverTask: Task<Void, Never>?
-    private var interruptionObserver: NSObjectProtocol?
-    private var resignObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
 
     private var basePrefix: String = ""
     private var committedText: String = ""
@@ -37,38 +38,57 @@ final class VoiceInputController {
     private var generation: Int = 0
     private var lastLevelEmit: TimeInterval = 0
 
-    init() {
-        speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
-        installObservers()
+    // Intentionally empty: SwiftUI @State(wrappedValue:) evaluates eagerly,
+    // so never touch SFSpeechRecognizer XPC or NotificationCenter in init().
+    init() {}
+
+    deinit {
+        if let obs = interruptionObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
-    private func installObservers() {
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            let type = typeVal.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
-            Task { @MainActor [weak self] in
-                guard let self, self.isRecording, type == .began else { return }
-                let draft = self.combinedText()
-                self.stopInternal(restoreAudio: false)
-                // Never auto-send on phone call / audio interruption — keep draft safely.
-                self.onInterruptedCallback?(draft)
+    private func installObserversIfNeeded() {
+        if interruptionObserver == nil {
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let type = typeVal.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecording, type == .began else { return }
+                    let draft = self.combinedText()
+                    self.stopInternal(restoreAudio: false)
+                    // Never auto-send on phone call / audio interruption — keep draft safely.
+                    self.onInterruptedCallback?(draft)
+                }
             }
         }
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isRecording else { return }
-                let draft = self.combinedText()
-                self.stopInternal(restoreAudio: true)
-                self.onInterruptedCallback?(draft)
+        if resignObserver == nil {
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecording else { return }
+                    let draft = self.combinedText()
+                    self.stopInternal(restoreAudio: true)
+                    self.onInterruptedCallback?(draft)
+                }
             }
+        }
+    }
+
+    private func removeObservers() {
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            interruptionObserver = nil
+        }
+        if let obs = resignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            resignObserver = nil
         }
     }
 
@@ -114,6 +134,7 @@ final class VoiceInputController {
     }
 
     func start(
+        targetID: String = "default",
         existingPrefix: String,
         initialMode: VoicePTTMode,
         onTranscript: @escaping (String) -> Void,
@@ -121,15 +142,20 @@ final class VoiceInputController {
     ) async -> Bool {
         if isRecording { stopInternal(restoreAudio: true) }
         guard await requestPermissions() else { return false }
+        if speechRecognizer == nil {
+            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
+        }
         guard let recognizer = speechRecognizer, recognizer.isAvailable else {
             errorMessage = "当前系统语音识别暂不可用"
             return false
         }
+        installObserversIfNeeded()
         basePrefix = existingPrefix
         committedText = ""
         liveSegment = ""
         onTranscriptCallback = onTranscript
         onInterruptedCallback = onInterrupted
+        activeTargetID = targetID
         mode = initialMode
         isRecording = true
         errorMessage = ""
@@ -268,8 +294,10 @@ final class VoiceInputController {
             engine.inputNode.removeTap(onBus: 0)
         }
         isRecording = false
+        activeTargetID = ""
         mode = .idle
         audioLevel = 0
+        removeObservers()
         if restoreAudio {
             Task.detached(priority: .utility) {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -289,6 +317,7 @@ private extension String {
 
 struct VoiceMicButton: View {
     @Bindable var voice: VoiceInputController
+    var targetID: String = "default"
     @Binding var text: String
     var visualSize: CGFloat = 34
     var hitSize: CGFloat = 44
@@ -305,9 +334,13 @@ struct VoiceMicButton: View {
     @State private var pttHintText = "松手发送 · 上滑取消 · 左滑编辑"
     @State private var startTask: Task<Void, Never>?
 
+    private var isActiveHere: Bool {
+        voice.isRecording && voice.activeTargetID == targetID
+    }
+
     var body: some View {
         ZStack {
-            if voice.isRecording {
+            if isActiveHere {
                 Circle()
                     .fill(activeColor.opacity(0.18))
                     .frame(width: visualSize + voice.audioLevel * 12, height: visualSize + voice.audioLevel * 12)
@@ -315,21 +348,21 @@ struct VoiceMicButton: View {
             }
             Circle()
                 .fill(
-                    voice.isRecording
+                    isActiveHere
                         ? activeColor
                         : (fillsWhenIdle ? Color.primary.opacity(0.065) : Color.clear)
                 )
                 .frame(width: visualSize, height: visualSize)
                 .overlay(
-                    Image(systemName: voice.isRecording ? "waveform" : "mic")
+                    Image(systemName: isActiveHere ? "waveform" : "mic")
                         .font(.system(size: visualSize * 0.46, weight: .semibold, design: .rounded))
-                        .foregroundStyle(voice.isRecording ? Color.white : foregroundColor)
+                        .foregroundStyle(isActiveHere ? Color.white : foregroundColor)
                 )
         }
         .frame(width: hitSize, height: hitSize)
         .contentShape(Rectangle())
         .overlay(alignment: .top) {
-            if isLongPressing && voice.isRecording {
+            if isLongPressing && isActiveHere {
                 pttOverlayBadge
                     .offset(y: -52)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -343,14 +376,14 @@ struct VoiceMicButton: View {
                         prePressDraft = text
                         isLongPressing = false
                         pttHintText = "松手发送 · 上滑取消 · 左滑编辑"
-                        // If already streaming dictation via tap, a tap stops it onEnded.
-                        guard !voice.isRecording else { return }
+                        guard !isActiveHere else { return }
                         startTask = Task { @MainActor in
                             try? await Task.sleep(nanoseconds: 270_000_000)
                             guard !Task.isCancelled, pressStartDate != nil else { return }
                             isLongPressing = true
                             Haptics.medium()
                             let ok = await voice.start(
+                                targetID: targetID,
                                 existingPrefix: prePressDraft,
                                 initialMode: .pttActive,
                                 onTranscript: { updated in text = updated },
@@ -367,7 +400,7 @@ struct VoiceMicButton: View {
                                 handlePermissionOrError()
                             }
                         }
-                    } else if isLongPressing && voice.isRecording {
+                    } else if isLongPressing && isActiveHere {
                         if val.translation.height < -44 {
                             voice.mode = .pttCancel
                             pttHintText = "松开取消发送"
@@ -409,14 +442,14 @@ struct VoiceMicButton: View {
                             }
                         }
                     } else if elapsed < 0.28 {
-                        // Quick tap: toggle streaming dictation mode.
-                        if voice.isRecording {
+                        if isActiveHere {
                             text = voice.stop()
                             Haptics.light()
                         } else {
                             Haptics.light()
                             Task { @MainActor in
                                 let ok = await voice.start(
+                                    targetID: targetID,
                                     existingPrefix: text,
                                     initialMode: .streamingDictation,
                                     onTranscript: { updated in text = updated },
@@ -431,7 +464,7 @@ struct VoiceMicButton: View {
                     }
                 }
         )
-        .accessibilityLabel(voice.isRecording ? "停止语音输入" : "语音输入")
+        .accessibilityLabel(isActiveHere ? "停止语音输入" : "语音输入")
         .accessibilityHint(accessibilityHintText)
     }
 

@@ -118,6 +118,7 @@ def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: b
 def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = None, compile_if_missing: bool = False) -> dict[str, Any]:
     """Check Screen Recording, Accessibility, Keep-Awake, displays/windows, and Cloud Relay v2 capability."""
     helper = ensure_screen_helper(data_root, compile_if_missing=compile_if_missing)
+    cua_bin = shutil.which("cua-driver") or (str(Path.home() / ".local/bin/cua-driver") if (Path.home() / ".local/bin/cua-driver").is_file() else "")
     info: dict[str, Any] = {
         "ok": True,
         "platform": sys.platform,
@@ -127,7 +128,7 @@ def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = 
         "hid_idle_ms": 0,
         "keep_awake_supported": bool(shutil.which("caffeinate")),
         "helper_compiled": bool(helper),
-        "cua_driver_available": bool(shutil.which("cua-driver") or (Path.home() / ".local/bin/cua-driver").is_file()),
+        "cua_driver_available": bool(cua_bin),
         "codec_caps": ["jpeg"],
         "displays": [],
         "windows": [],
@@ -145,6 +146,18 @@ def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = 
                     for k in ("screen_recording", "accessibility", "secure_input", "hid_idle_ms", "codec_caps", "displays", "windows"):
                         if k in parsed:
                             info[k] = parsed[k]
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    if (not info.get("accessibility") or not info.get("screen_recording")) and cua_bin:
+        try:
+            res = subprocess.run([cua_bin, "permissions", "status", "--json"], capture_output=True, text=True, timeout=3, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                pst = json.loads(res.stdout.strip())
+                if isinstance(pst, dict):
+                    if pst.get("accessibility"):
+                        info["accessibility"] = True
+                    if pst.get("screen_recording"):
+                        info["screen_recording"] = True
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
     return info
@@ -188,6 +201,8 @@ class RemoteScreenManager:
         self._sessions: dict[str, dict[str, Any]] = {}
         self._pilots: dict[str, dict[str, Any]] = {}
         self._spatial_cache: dict[str, dict[str, Any]] = {}
+        self._cua_metrics: tuple[float, float, float, float] = (0.0, 1728.0, 1117.0, 2.0)  # (ts, w, h, scale)
+        self._win_bounds_cache: dict[str, tuple[float, float, float, float, float]] = {}  # wid -> (ts, x, y, w, h)
 
     def _pop_expired_locked(self, now_ts: float) -> list[dict[str, Any]]:
         expired_ids = [sid for sid, s in self._sessions.items() if float(s.get("expires_at") or 0) <= now_ts]
@@ -663,6 +678,205 @@ class RemoteScreenManager:
         self.publish_frame(sid, raw, mime=mime)
         return raw
 
+    def _cua_bin(self) -> str:
+        hit = shutil.which("cua-driver")
+        if hit:
+            return hit
+        cand = Path.home() / ".local" / "bin" / "cua-driver"
+        return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else ""
+
+    def _get_cua_screen_metrics(self, cua_bin: str) -> tuple[float, float, float]:
+        now_ts = time.time()
+        with self._lock:
+            ts, w, h, sf = self._cua_metrics
+        if (now_ts - ts) < 30.0 and w > 10 and h > 10:
+            return w, h, sf
+        try:
+            res = subprocess.run([cua_bin, "call", "get_screen_size"], capture_output=True, text=True, timeout=3, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                obj = json.loads(res.stdout.strip())
+                if isinstance(obj, dict):
+                    nw = float(obj.get("width") or 1728.0)
+                    nh = float(obj.get("height") or 1117.0)
+                    nsf = float(obj.get("scale_factor") or 2.0)
+                    with self._lock:
+                        self._cua_metrics = (now_ts, nw, nh, nsf)
+                    return nw, nh, nsf
+        except Exception:
+            pass
+        return w, h, sf
+
+    def _get_window_bounds_cached(self, helper: str, window_id: str) -> tuple[float, float, float, float] | None:
+        if not window_id:
+            return None
+        now_ts = time.time()
+        with self._lock:
+            cached = self._win_bounds_cache.get(window_id)
+        if cached and (now_ts - cached[0]) < 5.0:
+            return cached[1], cached[2], cached[3], cached[4]
+        if helper and Path(helper).is_file():
+            try:
+                res = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=4, check=False)
+                if res.returncode == 0 and res.stdout.strip():
+                    obj = json.loads(res.stdout.strip().splitlines()[-1])
+                    for win in obj.get("windows") or []:
+                        wid = str(win.get("id") or "")
+                        if wid and "x" in win and "y" in win:
+                            bx = float(win.get("x") or 0)
+                            by = float(win.get("y") or 0)
+                            bw = float(win.get("width") or 0)
+                            bh = float(win.get("height") or 0)
+                            with self._lock:
+                                self._win_bounds_cache[wid] = (now_ts, bx, by, bw, bh)
+                    with self._lock:
+                        hit = self._win_bounds_cache.get(window_id)
+                    if hit:
+                        return hit[1], hit[2], hit[3], hit[4]
+            except Exception:
+                pass
+        return None
+
+    def _forward_via_cua_driver(self, sid: str, kind: str, payload: dict, helper: str) -> dict[str, Any] | None:
+        cua_bin = self._cua_bin()
+        if not cua_bin:
+            return None
+        sw, sh, sf = self._get_cua_screen_metrics(cua_bin)
+        mode = str(payload.get("mode") or "desktop").lower()
+        win_id = str(payload.get("window_id") or "").strip()
+        bx, by, bw, bh = 0.0, 0.0, sw, sh
+        if mode == "window" and win_id:
+            wb = self._get_window_bounds_cached(helper, win_id)
+            if wb:
+                bx, by, bw, bh = wb
+
+        def _to_px(ox, oy) -> tuple[int, int]:
+            nx = float(ox if ox is not None else 0.0)
+            ny = float(oy if oy is not None else 0.0)
+            if 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0:
+                pt_x = bx + nx * bw
+                pt_y = by + ny * bh
+            else:
+                pt_x, pt_y = nx, ny
+            return int(round(pt_x * sf)), int(round(pt_y * sf))
+
+        tool = ""
+        args: dict[str, Any] = {}
+        if kind in ("click", "double_click", "right_click"):
+            px, py = _to_px(payload.get("x"), payload.get("y"))
+            tool = "click"
+            args = {
+                "scope": "desktop",
+                "x": px,
+                "y": py,
+                "button": "right" if kind == "right_click" else "left",
+                "count": 2 if kind == "double_click" else 1,
+                "post_action_wait": "none",
+            }
+        elif kind == "move":
+            px, py = _to_px(payload.get("x"), payload.get("y"))
+            tool = "move_cursor"
+            args = {"scope": "desktop", "delivery_mode": "foreground", "x": px, "y": py}
+        elif kind == "drag":
+            sx, sy = _to_px(payload.get("from_x", payload.get("x")), payload.get("from_y", payload.get("y")))
+            ex, ey = _to_px(payload.get("to_x", payload.get("x")), payload.get("to_y", payload.get("y")))
+            tool = "drag"
+            args = {
+                "scope": "desktop",
+                "from_x": sx,
+                "from_y": sy,
+                "to_x": ex,
+                "to_y": ey,
+                "duration_ms": 150,
+                "steps": 8,
+                "post_action_wait": "none",
+            }
+        elif kind == "mouse_down":
+            px, py = _to_px(payload.get("x"), payload.get("y"))
+            with self._lock:
+                sess = self._sessions.get(sid)
+                if sess:
+                    sess["_drag_start"] = (px, py)
+            return {"ok": True, "kind": kind, "backend": "cua_driver_queued"}
+        elif kind == "mouse_drag":
+            px, py = _to_px(payload.get("x"), payload.get("y"))
+            tool = "move_cursor"
+            args = {"scope": "desktop", "delivery_mode": "foreground", "x": px, "y": py}
+        elif kind == "mouse_up":
+            px, py = _to_px(payload.get("x"), payload.get("y"))
+            with self._lock:
+                sess = self._sessions.get(sid)
+                start = sess.pop("_drag_start", None) if sess else None
+            if not start:
+                return {"ok": True, "kind": kind, "backend": "cua_driver_noop"}
+            tool = "drag"
+            args = {
+                "scope": "desktop",
+                "from_x": start[0],
+                "from_y": start[1],
+                "to_x": px,
+                "to_y": py,
+                "duration_ms": 160,
+                "steps": 10,
+                "post_action_wait": "none",
+            }
+        elif kind == "scroll":
+            dx = float(payload.get("dx") or 0.0)
+            dy = float(payload.get("dy") or 0.0)
+            if abs(dy) >= abs(dx):
+                direction = "up" if dy > 0 else "down"
+                dom = abs(dy)
+            else:
+                direction = "left" if dx > 0 else "right"
+                dom = abs(dx)
+            if dom <= 0.5:
+                return {"ok": True, "kind": kind, "backend": "cua_driver_noop"}
+            tool = "scroll"
+            args = {
+                "scope": "desktop",
+                "direction": direction,
+                "amount": max(1, min(15, int(round(dom / 28.0)))),
+                "post_action_wait": "none",
+            }
+        elif kind == "key":
+            tool = "press_key"
+            args = {"scope": "desktop", "key": str(payload.get("key") or ""), "post_action_wait": "none"}
+        elif kind == "hotkey":
+            mods = [str(m) for m in (payload.get("modifiers") or []) if m]
+            kname = str(payload.get("key") or "")
+            if mods and kname:
+                tool = "hotkey"
+                args = {"scope": "desktop", "keys": [*mods, kname], "post_action_wait": "none"}
+            else:
+                tool = "press_key"
+                args = {"scope": "desktop", "key": kname, "post_action_wait": "none"}
+        elif kind in ("type_atomic", "secret_type"):
+            tool = "type_text"
+            args = {"scope": "desktop", "text": str(payload.get("text") or ""), "post_action_wait": "none"}
+        elif kind == "release_modifiers":
+            with self._lock:
+                sess = self._sessions.get(sid)
+                if sess:
+                    sess.pop("_drag_start", None)
+            return {"ok": True, "kind": kind, "backend": "cua_driver"}
+        else:
+            return None
+
+        try:
+            # Pass JSON via stdin so secret_type payloads never appear in argv/ps!
+            res = subprocess.run(
+                [cua_bin, "call", tool],
+                input=json.dumps(args, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {"ok": True, "kind": kind, "backend": "cua_driver", "secret": kind == "secret_type"}
+            return {"ok": False, "kind": kind, "backend": "cua_driver", "error": (res.stderr or res.stdout or "cua_failed").strip()[:160]}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"ok": False, "kind": kind, "backend": "cua_driver", "error": str(exc)[:120]}
+
     def forward_input(self, session_id: str, action: dict, *, driver_fn=None) -> dict[str, Any]:
         sid = str(session_id or "").strip()
         now_ts = time.time()
@@ -670,6 +884,7 @@ class RemoteScreenManager:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             helper = str(sess.get("_helper_bin") or "") if sess else ""
+            prefer_cua = bool(sess.get("_prefer_cua_input")) if sess else False
             mode = str(sess.get("mode") or "desktop") if sess else "desktop"
             display_id = str(sess.get("display_id") or "") if sess else ""
             window_id = str(sess.get("window_id") or "") if sess else ""
@@ -696,7 +911,7 @@ class RemoteScreenManager:
             payload["window_id"] = window_id
         if driver_fn is not None:
             return driver_fn(kind, payload)
-        if helper and Path(helper).is_file():
+        if not prefer_cua and helper and Path(helper).is_file():
             try:
                 # Pass JSON via stdin (--stdin) so secret_type passwords/OTPs never appear in ps/argv!
                 res = subprocess.run(
@@ -711,9 +926,22 @@ class RemoteScreenManager:
                     parsed = json.loads(res.stdout.strip().splitlines()[-1])
                     if isinstance(parsed, dict):
                         parsed.pop("text", None)
+                        if parsed.get("ok"):
+                            return parsed
+                        if parsed.get("error") == "accessibility_permission_required":
+                            with self._lock:
+                                cur = self._sessions.get(sid)
+                                if cur:
+                                    cur["_prefer_cua_input"] = True
+                            cua_res = self._forward_via_cua_driver(sid, kind, payload, helper)
+                            if cua_res is not None:
+                                return cua_res
                         return parsed
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
+        cua_res = self._forward_via_cua_driver(sid, kind, payload, helper)
+        if cua_res is not None:
+            return cua_res
         return {"ok": True, "kind": kind, "forwarded": True, "secret": kind == "secret_type"}
 
     def _query_helper_guard(self, helper: str) -> tuple[int | None, bool | None]:

@@ -6024,7 +6024,7 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and (path == "/api/live-stage/frame" or path.startswith("/api/live-stage/frame/")):
                 with store.read() as db:
                     self.session(db)
-                sid = path.removeprefix("/api/live-stage/frame").strip("/") or str((parse_qs(parsed.query).get("session_id") or [""])[0]).strip()
+                sid = path.removeprefix("/api/live-stage/frame").strip("/") or str((parse_qs(parsed_url.query).get("session_id") or [""])[0]).strip()
                 raw = remote_screen.MANAGER.capture_frame(sid)
                 mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
                 self.reply(200, raw, mime, headers={**headers, "Cache-Control": "no-store"})
@@ -6032,10 +6032,9 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and (path == "/api/live-stage/stream" or path.startswith("/api/live-stage/stream/")):
                 with store.read() as db:
                     self.session(db)
-                qs = parse_qs(parsed.query)
+                qs = parse_qs(parsed_url.query)
                 sid = path.removeprefix("/api/live-stage/stream").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
                 fmt = str((qs.get("format") or ["bin"])[0]).strip().lower()
-                import struct as _struct
                 if fmt == "mjpeg":
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=veecoframe")
@@ -6058,7 +6057,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
                         self.wfile.write(hdr + first_frame + b"\r\n")
                     else:
-                        self.wfile.write(_struct.pack(">I", len(first_frame)) + first_frame)
+                        self.wfile.write(struct.pack(">I", len(first_frame)) + first_frame)
                     self.wfile.flush()
                 except (Problem, BrokenPipeError, ConnectionResetError, OSError):
                     return
@@ -6079,7 +6078,7 @@ def handler(store, secure=False, *, local_desktop=False):
                             self.wfile.write(hdr + frame + b"\r\n")
                         else:
                             # 4-byte BE uint32 length + raw frame bytes (zero base64 / zero blob URL)
-                            self.wfile.write(_struct.pack(">I", len(frame)) + frame)
+                            self.wfile.write(struct.pack(">I", len(frame)) + frame)
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         break
@@ -6087,7 +6086,7 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and (path == "/api/live-stage/pilot" or path.startswith("/api/live-stage/pilot/")):
                 with store.read() as db:
                     self.session(db)
-                qs = parse_qs(parsed.query)
+                qs = parse_qs(parsed_url.query)
                 sid = path.removeprefix("/api/live-stage/pilot").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
                 self.reply(200, remote_screen.MANAGER.get_pilot_status(sid), headers=headers)
                 return
@@ -8040,7 +8039,6 @@ def handler(store, secure=False, *, local_desktop=False):
             except (ValueError,KeyError,TypeError) as exc:
                 self.reply(400,{"error":"请求参数不完整或格式错误"})
             except Exception as exc:
-                import sqlite3
                 if isinstance(exc,sqlite3.IntegrityError):
                     self.reply(409,{"error":"关联对象不存在或名称重复"})
                 elif not isinstance(exc,(BrokenPipeError,ConnectionResetError)):

@@ -453,7 +453,6 @@ struct ChatTabView: View {
     @State private var showFileImporter = false
     @State private var showCameraPicker = false
     @State private var visibleMessageLimit: Int = 24
-    @State private var voice = VoiceInputController()
     @FocusState private var isComposerFocused: Bool
 
     private let quickPulseChips: [String] = [
@@ -1222,9 +1221,10 @@ struct ChatTabView: View {
                     .frame(minHeight: 44, alignment: .center)
 
                     // Right voice/send slot: empty -> clean Mic button; non-empty/recording -> Mic + Send
-                    if !canSend && !voice.isRecording && !busy {
+                    if !canSend && !(store.voice.isRecording && store.voice.activeTargetID == "bot-chat") && !busy {
                         VoiceMicButton(
-                            voice: voice,
+                            voice: store.voice,
+                            targetID: "bot-chat",
                             text: $draftText,
                             visualSize: 36,
                             hitSize: 44,
@@ -1236,7 +1236,8 @@ struct ChatTabView: View {
                         )
                     } else {
                         VoiceMicButton(
-                            voice: voice,
+                            voice: store.voice,
+                            targetID: "bot-chat",
                             text: $draftText,
                             visualSize: 32,
                             hitSize: 38,
@@ -1318,8 +1319,8 @@ struct ChatTabView: View {
     // MARK: - Actions & Uploads
 
     private func sendCurrentDraft() {
-        if voice.isRecording {
-            draftText = voice.stop()
+        if store.voice.isRecording && store.voice.activeTargetID == "bot-chat" {
+            draftText = store.voice.stop()
         }
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let atts = pendingAttachments
