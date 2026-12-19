@@ -394,7 +394,7 @@ def compact_session(db, kind: str, target_id: str) -> dict:
         from .store import task_turns
         turns = task_turns(db, tid, task_row=t, candidate_row=c)
         from . import semantic_compaction
-        summary = semantic_compaction.build_deterministic_summary(
+        summary = f"已压缩 {len(turns)} 轮对话上下文：\n" + semantic_compaction.build_deterministic_summary(
             goal_text=f"{c.get('title') or ''}\n{c.get('body') or ''}".strip(),
             messages=[
                 {
