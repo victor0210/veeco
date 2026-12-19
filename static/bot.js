@@ -7418,7 +7418,7 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
 }
 
 function _botStopSquareSvg(cls = 'bot-stop-sq-ico') {
-  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg>`;
+  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.75" fill="currentColor"/></svg>`;
 }
 
 function _collectBotActiveBgItems() {
@@ -7989,10 +7989,11 @@ function _renderTrackingRightHtml() {
         </div>`
       : '';
 
+    const showHealthPill = !(activity && verifyBadgeHtml);
     const statusBarHtml = `<div class="bot-node-status-bar is-${_botEsc(healthCode)}">
       <div class="bot-node-status-left">
         <span class="bot-node-status-pill is-${_botEsc(focusNode.status || 'running')}">${glyph}<span>${_botEsc(nodeStatusLabel)}</span></span>
-        <span class="bot-node-health-pill is-${_botEsc(healthCode)}"><span class="bot-health-dot" aria-hidden="true"></span><span>${_botEsc(healthLabel)}</span></span>
+        ${showHealthPill ? `<span class="bot-node-health-pill is-${_botEsc(healthCode)}"><span class="bot-health-dot" aria-hidden="true"></span><span>${_botEsc(healthLabel)}</span></span>` : ''}
         ${healthDetail ? `<span class="bot-node-health-detail">${_botEsc(healthDetail)}</span>` : ''}
       </div>
       ${dagProjMeta ? `<span class="bot-single-proj-tag" title="${_botEsc(mat.line_root_path || dagProjMeta)}">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(dagProjMeta)}</span></span>` : ''}

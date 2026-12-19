@@ -172,6 +172,7 @@ def verify(output):
                 page.locator("#close").click()
                 progress.write_text(json.dumps(dict(status="running", heartbeat_at=now(), completed=1300, total=3847)))
                 page.evaluate("() => refresh(true)")
+                expect(page.locator(".bot-node-status-bar .bot-node-health-pill")).to_have_count(0)
                 expect(page.locator(".bot-node-health-detail")).to_contain_text("1,300")
                 badge.click()
                 expect(summary).to_contain_text("1,300 / 3,847 项")
@@ -492,18 +493,20 @@ def verify_combined_async_and_running(output):
                         const proj = row.querySelector('.bot-row-proj').getBoundingClientRect();
                         const badge = row.querySelector('.task-background').getBoundingClientRect();
                         const pin = row.querySelector('.bot-row-pin-btn').getBoundingClientRect();
+                        const stop = row.querySelector('.bot-row-stop-btn')?.getBoundingClientRect();
                         return {
                             projWidth: proj.width,
                             titleToProj: proj.left - title.right,
                             projToBadge: badge.left - proj.right,
                             badgeToPin: pin.left - badge.right,
+                            pinToStop: stop ? (stop.left - pin.right) : 99,
                             overflow: row.scrollWidth - row.clientWidth,
                             height: row.getBoundingClientRect().height,
                         };
                     }"""
                 )
                 assert hover_geom["projWidth"] > 0 and hover_geom["titleToProj"] >= 0, hover_geom
-                assert hover_geom["projToBadge"] >= 4 and hover_geom["badgeToPin"] >= 2, hover_geom
+                assert hover_geom["projToBadge"] >= 4 and hover_geom["badgeToPin"] >= 2 and hover_geom["pinToStop"] >= 2, hover_geom
                 assert hover_geom["overflow"] <= 1 and hover_geom["height"] < 40, hover_geom
 
                 # 3) Background-only task in grp:running does NOT show foreground spinner, shows standalone tree-aligned activity
