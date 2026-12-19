@@ -5975,8 +5975,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.session(db)
                 relay_st = {}
                 try:
-                    from . import relay_client
-                    st = relay_client.get_status(store.root) if hasattr(relay_client, "get_status") else {}
+                    st = relay_client.get_relay_tunnel_status(store.root)
                     if isinstance(st, dict):
                         relay_st = {"version": st.get("relay_version") or 1, "capabilities": st.get("capabilities") or {}}
                 except Exception:
