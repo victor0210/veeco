@@ -364,7 +364,13 @@ def resolve_session_plan(
     last_ctx_tok = int(binding.get("last_context_tokens") or 0)
     last_ctx_win = int(binding.get("last_context_window") or 0)
     if last_ctx_win > 0 and last_ctx_tok > 0 and (last_ctx_tok / last_ctx_win) >= _context_headroom_ratio():
+        from . import semantic_compaction
+        pre_sum = semantic_compaction.consume_precompact(db, clean_tid, lane)
+        if not pre_sum and msgs:
+            pre_sum = semantic_compaction.build_deterministic_summary(messages=msgs)
         base_plan["reason_not_resumed"] = "context_near_limit"
+        if pre_sum:
+            base_plan["precompact_summary"] = pre_sum
         return base_plan
 
     last_round = int(binding.get("last_round") or 1)
@@ -496,4 +502,14 @@ def record_session_turn(
 
     data["lanes"][clean_lane] = entry
     _save_task_sessions(db, clean_tid, data)
+    # Pre-generate 5-section deterministic compaction checkpoint once context occupancy crosses 70%.
+    if ctx_win > 0 and ctx_tok > 0 and clean_msgs:
+        ratio = ctx_tok / float(ctx_win)
+        from . import semantic_compaction
+        if ratio >= semantic_compaction.PRECOMPACT_TRIGGER_RATIO:
+            try:
+                summary = semantic_compaction.build_deterministic_summary(messages=clean_msgs)
+                semantic_compaction.save_precompact(db, clean_tid, clean_lane, summary, msg_count=len(clean_msgs))
+            except Exception:
+                pass
     return entry

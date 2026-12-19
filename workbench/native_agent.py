@@ -109,10 +109,25 @@ def _fold_old_tool_results_inplace(
 class LocalWorkspaceTools:
     """Scoped, sandbox-aware local tools for Veeco Native Agent."""
 
-    def __init__(self, work_dir: Path, *, allow_write: bool = True, allow_shell: bool = True) -> None:
+    def __init__(
+        self,
+        work_dir: Path,
+        *,
+        allow_write: bool = True,
+        allow_shell: bool = True,
+        store_root: str = "",
+        line: str = "",
+        extra_read_roots: list[Path] | None = None,
+        still_owned: Callable[[], bool] | None = None,
+    ) -> None:
         self.root = work_dir.resolve()
         self.allow_write = bool(allow_write)
         self.allow_shell = bool(allow_shell)
+        self.store_root = str(store_root or "")
+        self.line = str(line or "")
+        self.extra_read_roots = [Path(p) for p in (extra_read_roots or [])]
+        self.still_owned = still_owned
+        self._advisor_calls = {"n": 0}
 
     def openai_specs(self) -> list[dict]:
         specs: list[dict] = [
@@ -160,6 +175,54 @@ class LocalWorkspaceTools:
                             "limit": {"type": "integer", "description": "Max matching lines (default 60)"},
                         },
                         "required": ["pattern"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_crop_zoom",
+                    "description": "Crop and zoom a region of an authorized local image for fine-grained visual inspection.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "image_path": {"type": "string"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "scale": {"type": "number", "description": "Zoom factor 1.0-4.0 (default 2.0)"},
+                        },
+                        "required": ["image_path", "x1", "y1", "x2", "y2"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_consult_advisor",
+                    "description": "Consult a stronger reasoning advisor once stuck on architecture or tricky debugging (max 3/stage).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "context_summary": {"type": "string"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_read_skill",
+                    "description": "Progressively read the full SKILL.md body for an authorized global or current-line skill slug.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "slug": {"type": "string"},
+                        },
+                        "required": ["slug"],
                     },
                 },
             },
@@ -346,6 +409,41 @@ class LocalWorkspaceTools:
                 )
                 combined = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
                 return proc.returncode == 0, _truncate_text(f"exit={proc.returncode}\n{combined.strip()}")
+
+            if name == "veeco_crop_zoom":
+                from . import agent_tools
+                res = agent_tools.crop_zoom_image(
+                    str(args.get("image_path") or ""),
+                    float(args.get("x1") or 0),
+                    float(args.get("y1") or 0),
+                    float(args.get("x2") or 0),
+                    float(args.get("y2") or 0),
+                    allowed_roots=[self.root, *self.extra_read_roots],
+                    output_dir=self.root / ".veeco_crops",
+                    scale=float(args.get("scale") or 2.0),
+                )
+                return bool(res.get("ok")), json.dumps(res, ensure_ascii=False)
+
+            if name == "veeco_consult_advisor":
+                from . import agent_tools
+                res = agent_tools.consult_advisor(
+                    str(args.get("question") or ""),
+                    str(args.get("context_summary") or ""),
+                    store_root=self.store_root,
+                    line=self.line,
+                    call_counter=self._advisor_calls,
+                    still_owned=self.still_owned,
+                )
+                return bool(res.get("ok")), json.dumps(res, ensure_ascii=False)
+
+            if name == "veeco_read_skill":
+                from . import agent_tools
+                res = agent_tools.read_authorized_skill(
+                    str(args.get("slug") or ""),
+                    line=self.line,
+                    store_root=self.store_root,
+                )
+                return bool(res.get("ok")), (str(res.get("content") or "") if res.get("ok") else str(res.get("error") or ""))
 
             return False, f"未知内置工具: {name}"
         except subprocess.TimeoutExpired:
@@ -874,7 +972,27 @@ def run_native_agent_stage(
             ws_path = None
     allow_write = effective_mode in ("full", "computer_use") and not last
     allow_shell = effective_mode in ("full", "computer_use") and not last
-    local_tools = LocalWorkspaceTools(ws_path, allow_write=allow_write, allow_shell=allow_shell) if (ws_path and flow != "quick" and not last) else None
+    _att_roots: list[Path] = []
+    for _att in (job.get("current_turn_attachments") or job.get("attachments") or []):
+        if isinstance(_att, dict) and _att.get("path"):
+            try:
+                _ap = Path(str(_att["path"])).expanduser().resolve()
+                _att_roots.append(_ap.parent if _ap.is_file() else _ap)
+            except OSError:
+                pass
+    local_tools = (
+        LocalWorkspaceTools(
+            ws_path,
+            allow_write=allow_write,
+            allow_shell=allow_shell,
+            store_root=str(store_root or ""),
+            line=str(job.get("line") or ""),
+            extra_read_roots=_att_roots,
+            still_owned=still_owned,
+        )
+        if (ws_path and flow != "quick" and not last)
+        else None
+    )
 
     hub_store = Store(store_root) if store_root else None
     has_hub = bool(hub_store and job.get("_mcp_has_hub_tools"))

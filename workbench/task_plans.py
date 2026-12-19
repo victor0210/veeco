@@ -393,18 +393,23 @@ def compact_session(db, kind: str, target_id: str) -> dict:
         c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
         from .store import task_turns
         turns = task_turns(db, tid, task_row=t, candidate_row=c)
-        key_points = []
-        for tr in turns[-6:]:
-            role = "用户" if tr["role"] == "user" else "助手"
-            snippet = " ".join(str(tr.get("text") or "").split())[:140]
-            if snippet:
-                key_points.append(f"- {role}（第{tr['round']}轮）：{snippet}")
-        summary = f"已压缩 {len(turns)} 轮对话上下文：\n" + ("\n".join(key_points) or f"- 任务：{c['title']}")
+        from . import semantic_compaction
+        summary = semantic_compaction.build_deterministic_summary(
+            goal_text=f"{c.get('title') or ''}\n{c.get('body') or ''}".strip(),
+            messages=[
+                {
+                    "role": ("user" if tr["role"] == "user" else "assistant"),
+                    "content": str(tr.get("text") or ""),
+                }
+                for tr in turns
+            ],
+        )
         event(db, tid, "material", f"【会话上下文压缩摘要】\n{summary}")
         event(db, tid, "compact", summary[:400])
         try:
             from . import task_sessions
             task_sessions.clear_task_sessions(db, tid)
+            semantic_compaction.consume_precompact(db, tid, "exec")
         except Exception:
             pass
         return {"ok": True, "kind": "task", "id": tid, "summary": summary}
@@ -412,20 +417,17 @@ def compact_session(db, kind: str, target_id: str) -> dict:
     thread = one(db, "SELECT * FROM agent_threads WHERE id=?", (tid,))
     msgs = rows(
         db,
-        "SELECT role,content,created FROM agent_messages WHERE thread=? ORDER BY created ASC,rowid ASC",
+        "SELECT rowid,role,content,created FROM agent_messages WHERE thread=? ORDER BY created ASC,rowid ASC",
         (tid,),
     )
-    snippets = []
-    for m in msgs[-8:]:
-        role = "用户" if m["role"] == "user" else "助手"
-        txt = " ".join(str(m.get("content") or "").split())[:120]
-        if txt:
-            snippets.append(f"- {role}：{txt}")
-    summary = f"**会话上下文压缩摘要**（已归拢近 {len(msgs)} 条消息）\n\n" + ("\n".join(snippets) or "当前会话暂无更多历史。")
-    db.execute(
-        "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
-        (uid(), tid, "assistant", summary, "compact", thread["model"], "[]", "[]", stamp),
+    from . import semantic_compaction
+    summary = semantic_compaction.build_deterministic_summary(
+        goal_text=str(thread.get("title") or ""),
+        messages=[{"role": str(m.get("role") or ""), "content": str(m.get("content") or "")} for m in msgs],
     )
+    upto_rowid = max((int(m.get("rowid") or 0) for m in msgs), default=0)
+    # Persist watermark in meta so agent_messages adjacency (used by intent_memory.record) stays intact.
+    semantic_compaction.save_thread_compact_watermark(db, tid, upto_rowid, summary)
     db.execute("UPDATE agent_threads SET updated=? WHERE id=?", (stamp, tid))
     from .agent_core import get_thread
-    return {"ok": True, "kind": "thread", "id": tid, "summary": summary, "thread": get_thread(db, tid)}
+    return {"ok": True, "kind": "thread", "id": tid, "summary": summary, "upto_rowid": upto_rowid, "thread": get_thread(db, tid)}

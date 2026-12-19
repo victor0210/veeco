@@ -65,27 +65,59 @@ def _is_safe_verifier_command(cmd: str) -> tuple[bool, list[str], str]:
     return False, [], "验证命令不在支持的项目检查范围内，转人工核验"
 
 
-def _run_verifier_command(argv: list[str], cwd: str, timeout_sec: float = 25.0) -> dict[str, Any]:
+def _verifier_timeout_for(argv: list[str], default_sec: float = 45.0) -> float:
+    joined = " ".join(argv).lower()
+    if "verify.sh" in joined or "go test ./..." in joined or "cargo test" in joined or "swift test" in joined or "npm test" in joined:
+        return 180.0
+    if "unittest" in joined or "pytest" in joined or "node --test" in joined:
+        return 60.0
+    return float(default_sec or 45.0)
+
+
+def _run_verifier_command(argv: list[str], cwd: str, timeout_sec: float | None = None) -> dict[str, Any]:
+    eff_timeout = _verifier_timeout_for(argv) if timeout_sec is None else float(timeout_sec)
     try:
         proc = subprocess.run(
             argv,
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=timeout_sec,
+            timeout=eff_timeout,
             check=False,
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-        tail = "\n".join(out.splitlines()[-8:])[:360]
+        if len(out) > 2400:
+            tail = out[:900] + f"\n…[中间省略 {len(out) - 2400} 字符]…\n" + out[-1500:]
+        else:
+            tail = out
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
             "output_tail": tail,
         }
     except subprocess.TimeoutExpired:
-        return {"ok": False, "returncode": -1, "output_tail": f"验证命令超过 {int(timeout_sec)}s 超时"}
+        return {"ok": False, "returncode": -1, "output_tail": f"验证命令超过 {int(eff_timeout)}s 超时"}
     except OSError as exc:
         return {"ok": False, "returncode": -1, "output_tail": f"命令执行失败：{exc}"}
+
+
+def _collect_bounded_diff_hunks(root_path: str, changed_files: list[str], max_chars: int = 8000) -> str:
+    if not root_path or not changed_files or not Path(root_path).is_dir():
+        return ""
+    try:
+        res = subprocess.run(
+            ["git", "-C", root_path, "diff", "--unified=2", "HEAD", "--", *changed_files[:12]],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        txt = (res.stdout or "").strip()
+        if res.returncode == 0 and txt:
+            return txt[:max_chars] + ("\n…[diff 已截断]" if len(txt) > max_chars else "")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
 
 
 def _check_canvas_review(spec):
@@ -204,6 +236,14 @@ def collect_goal_evidence_snapshot(db, store_root: Path | str | None, gid: str) 
         "all_artifacts": all_artifacts,
         "eval_provider_cfg": eval_prov,
         "eval_cli_spec": cli_spec,
+        "artifact_previews": [
+            {
+                "filename": a["filename"],
+                "task_id": a["task_id"],
+                "kind": a["kind"],
+            }
+            for a in all_artifacts[:10]
+        ],
     }
 
 
@@ -222,6 +262,8 @@ def _call_llm_rubric_evaluator(
         "改动文件样本": snapshot["all_changed_files"][:25],
         "改动行数": f"+{snapshot['total_added_lines']} -{snapshot['total_deleted_lines']}",
         "持久化产物": [a["filename"] for a in snapshot["all_artifacts"][:16]],
+        "真实代码Diff摘录": str(snapshot.get("diff_hunks") or "")[:8000],
+        "命令验证实证输出": list(snapshot.get("verifier_outputs") or [])[:8],
         "里程碑交付摘要": [
             {
                 "task_id": t["task_id"],
@@ -285,7 +327,7 @@ def _call_llm_rubric_evaluator(
                     "max_tokens": 1024,
                     "response_format": {"type": "json_object"},
                 },
-                timeout=18,
+                timeout=45,
             )
             ch = (resp.get("choices") or [{}])[0]
             raw_text = str((ch.get("message") or {}).get("content") or "").strip()
@@ -295,7 +337,7 @@ def _call_llm_rubric_evaluator(
             res = secretary_pulse._light_transport(
                 Path(snapshot["store_root"]),
                 cli_spec,
-                time.monotonic() + 20.0,
+                time.monotonic() + 60.0,
                 user_json,
                 sys_prompt,
                 "",
@@ -329,6 +371,10 @@ def evaluate_evidence_unlocked(
     remediation_hints: dict[str, str] = {}
     rubric_pending: list[dict[str, Any]] = []
     engines_used: list[str] = []
+    verifier_outputs: list[dict[str, Any]] = []
+    # Collect bounded real git diff hunks outside SQLite tx for rubric evidence.
+    if root_path and all_changed and not snapshot.get("diff_hunks"):
+        snapshot = {**snapshot, "diff_hunks": _collect_bounded_diff_hunks(root_path, all_changed, max_chars=8000)}
 
     for c in criteria:
         # Preserve explicit human sign-off unless user triggers manual reject
@@ -406,7 +452,7 @@ def evaluate_evidence_unlocked(
                 remediation_hints[c["id"]] = f"产出并保留真实持久化产物以满足：{c['text']}"
             continue
 
-        if kind == "command":
+        if kind in ("command", "repro_test"):
             if not verifier or not root_path or not Path(root_path).is_dir():
                 c["status"] = "need_human"
                 c["verified_by"] = ""
@@ -424,20 +470,33 @@ def evaluate_evidence_unlocked(
                 c["verified_by"] = ""
                 c["evidence"] = "验证路径超出项目范围，转人工核验"
                 continue
-            engines_used.append("deterministic:command")
+            if kind == "repro_test":
+                touched_tests = [p for p in all_changed if "test" in p.lower() or p.endswith(("_test.py", ".test.js", ".test.mjs"))]
+                if not touched_tests:
+                    c["status"] = "failed"
+                    c["verified_by"] = "deterministic"
+                    c["verified_at"] = stamp
+                    c["failure_streak"] = int(c.get("failure_streak") or 0) + 1
+                    msg = "repro_test 要求新增或修改真实回归测试文件，当前改动中未检测到测试文件"
+                    c["evidence"] = msg
+                    anti_proxy_warnings.append(f"[{c['id']}] {msg}")
+                    remediation_hints[c["id"]] = f"先补充可复现/防回归的单元测试文件，再确保 `{verifier}` 通过"
+                    continue
+            engines_used.append(f"deterministic:{kind}")
             cmd_res = _run_verifier_command(argv, root_path)
+            verifier_outputs.append({"id": c["id"], "cmd": verifier[:120], "ok": cmd_res["ok"], "rc": cmd_res["returncode"], "output": cmd_res["output_tail"][:1000]})
             c["verified_by"] = "deterministic"
             c["verified_at"] = stamp
             c["evidence_refs"] = [{"kind": "cmd", "id": verifier[:80], "label": f"exit {cmd_res['returncode']}"}]
             if cmd_res["ok"]:
                 c["status"] = "passed"
                 c["failure_streak"] = 0
-                c["evidence"] = f"命令 `{verifier}` 执行通过（exit 0）" + (f"：{cmd_res['output_tail'][:180]}" if cmd_res["output_tail"] else "")
+                c["evidence"] = f"命令 `{verifier}` 执行通过（exit 0）" + (f"：{cmd_res['output_tail'][:240]}" if cmd_res["output_tail"] else "")
             else:
                 c["status"] = "failed"
                 c["failure_streak"] = int(c.get("failure_streak") or 0) + 1
-                c["evidence"] = f"命令 `{verifier}` 失败（exit {cmd_res['returncode']}）：{cmd_res['output_tail'][:220]}"
-                remediation_hints[c["id"]] = f"修复导致 `{verifier}` 失败的问题：{cmd_res['output_tail'][:180]}"
+                c["evidence"] = f"命令 `{verifier}` 失败（exit {cmd_res['returncode']}）：{cmd_res['output_tail'][:300]}"
+                remediation_hints[c["id"]] = f"修复导致 `{verifier}` 失败的问题：{cmd_res['output_tail'][:240]}"
             continue
 
         # Default: rubric
@@ -445,6 +504,7 @@ def evaluate_evidence_unlocked(
 
     llm_summary = ""
     if rubric_pending:
+        snapshot = {**snapshot, "verifier_outputs": verifier_outputs}
         llm_res = _call_llm_rubric_evaluator(snapshot, rubric_pending, eval_fn=eval_fn)
         if llm_res and isinstance(llm_res.get("criteria"), dict):
             engines_used.append(str(llm_res.get("engine") or "evaluator"))
@@ -719,15 +779,17 @@ def apply_evaluation_and_replan(db, gid: str, eval_result: dict[str, Any]) -> di
         )
         return {"action": "review", "dispatched_task_id": "", "verdict": outcome_eval_payload["verdict"]}
 
-    # Case C: Failed criteria exist -> check stop conditions before auto-replan!
+    # Case C: Failed criteria exist -> check stop conditions (including stop_on_proxy_violation) before auto-replan!
     max_rounds = int(budget["max_replan_rounds"])
     used_rounds = int(budget["replan_rounds_used"])
     max_streak = int(budget["max_same_failure_streak"])
     streak_hit = any(int(c.get("failure_streak") or 0) >= max_streak for c in failed)
+    proxy_hit = bool(budget.get("stop_on_proxy_violation", True)) and bool(outcome_eval_payload["anti_proxy_warnings"])
     can_auto_replan = (
         spec.get("autonomy") == "auto"
         and used_rounds < max_rounds
         and not streak_hit
+        and not proxy_hit
     )
 
     # Persist evaluation snapshot first
@@ -756,9 +818,13 @@ def apply_evaluation_and_replan(db, gid: str, eval_result: dict[str, Any]) -> di
 
     # Stop condition hit (budget exhausted / repeated failure / checkpoint autonomy) -> escalate to 待拍板!
     stop_reason = (
-        f"同一验收标准连续 {max_streak} 轮未通过，已停止自动重试避免空耗"
-        if streak_hit
-        else (f"已达自动补课上限（{used_rounds}/{max_rounds} 轮）" if used_rounds >= max_rounds else "当前为确认模式")
+        f"触发反代理作弊护栏（stop_on_proxy_violation）：{outcome_eval_payload['anti_proxy_warnings'][0][:120]}"
+        if proxy_hit
+        else (
+            f"同一验收标准连续 {max_streak} 轮未通过，已停止自动重试避免空耗"
+            if streak_hit
+            else (f"已达自动补课上限（{used_rounds}/{max_rounds} 轮）" if used_rounds >= max_rounds else "当前为确认模式")
+        )
     )
     failed_preview = "\n".join(f"• {c['text']}：{c.get('evidence') or '未达标'}" for c in failed[:4])
     if not any(a.get("kind") == "replan_decision" and a.get("status") == "pending" for a in approvals):
@@ -920,15 +986,44 @@ def evaluate_goal(
     gid: str,
     *,
     eval_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    max_conflict_retries: int = 2,
 ) -> dict[str, Any]:
-    """Full 3-phase Goal Evaluation (read snapshot -> evaluate outside tx -> commit & replan)."""
-    with store.read() as db:
-        snap = collect_goal_evidence_snapshot(db, store.root, gid)
-    eval_res = evaluate_evidence_unlocked(snap, eval_fn=eval_fn)
-    with store.tx() as db:
-        outcome = apply_evaluation_and_replan(db, gid, eval_res)
-        detail = goals_plans.get_goal_detail(db, gid)
-    return {**outcome, "eval": eval_res, "goal": detail}
+    """Full 3-phase Goal Evaluation (read snapshot -> evaluate outside tx -> commit & replan) with 409 retry."""
+    last_exc: Problem | None = None
+    for attempt in range(max(1, int(max_conflict_retries or 0) + 1)):
+        with store.read() as db:
+            snap = collect_goal_evidence_snapshot(db, store.root, gid)
+        eval_res = evaluate_evidence_unlocked(snap, eval_fn=eval_fn)
+        try:
+            with store.tx() as db:
+                # Re-preserve explicit human passed verdicts committed concurrently during evaluation
+                cur_spec = db.execute("SELECT criteria_json FROM goal_specs WHERE goal=?", (str(gid or "").strip(),)).fetchone()
+                if cur_spec:
+                    cur_crit = {
+                        str(x.get("id") or ""): x
+                        for x in goals_plans._safe_json_loads(cur_spec["criteria_json"], [])
+                        if isinstance(x, dict)
+                    }
+                    merged_crit = []
+                    for c_ev in (eval_res.get("criteria") or []):
+                        c_live = cur_crit.get(str(c_ev.get("id") or ""))
+                        if c_live and c_live.get("verified_by") == "human" and c_live.get("status") == "passed":
+                            merged_crit.append(c_live)
+                        else:
+                            merged_crit.append(c_ev)
+                    eval_res = {**eval_res, "criteria": merged_crit}
+                outcome = apply_evaluation_and_replan(db, gid, eval_res)
+                detail = goals_plans.get_goal_detail(db, gid)
+            return {**outcome, "eval": eval_res, "goal": detail}
+        except Problem as exc:
+            if exc.status == 409 and attempt < max_conflict_retries:
+                last_exc = exc
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise Problem("专项评估冲突重试耗尽", 409)
 
 
 def schedule_goal_evaluation_async(
@@ -955,8 +1050,26 @@ def schedule_goal_evaluation_async(
                     wake_fn()
                 except Exception:
                     pass
-        except Exception:
-            pass
+        except Exception as exc:
+            import sys
+            print(f"[goal_evaluator] async eval failed for {clean_gid}: {exc}", file=sys.stderr, flush=True)
+            try:
+                with store.tx() as _edb:
+                    sp = _edb.execute("SELECT pm_feed_json FROM goal_specs WHERE goal=?", (clean_gid,)).fetchone()
+                    if sp is not None:
+                        pm_feed = goals_plans._normalize_pm_feed_list(goals_plans._safe_json_loads(sp["pm_feed_json"], []))
+                        st = now()
+                        pm_feed.append({
+                            "id": f"pm_{uid()[:8]}",
+                            "role": "vixi",
+                            "kind": "alert",
+                            "time_label": goals_plans._fmt_time_hm(st),
+                            "body": f"自动验收评估异常：{str(exc)[:200]}",
+                            "created": st,
+                        })
+                        _edb.execute("UPDATE goal_specs SET pm_feed_json=?, updated=? WHERE goal=?", (pack(pm_feed[-40:]), st, clean_gid))
+            except Exception:
+                pass
         finally:
             with _EVAL_LOCK:
                 _EVAL_INFLIGHT.discard(clean_gid)

@@ -654,6 +654,56 @@ class ScopedToolbox:
                 },
             },
         ]
+        base_tools.extend([
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_crop_zoom",
+                    "description": "裁剪并放大授权目录内的本地图片区域，用于查看 UI 细节、图表或小字。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "image_path": {"type": "string", "description": "本地图片路径（必须在工作区或任务授权目录内）"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "scale": {"type": "number", "description": "放大倍率 1.0–4.0（默认 2.0）"},
+                        },
+                        "required": ["image_path", "x1", "y1", "x2", "y2"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_consult_advisor",
+                    "description": "遇复杂架构取舍或棘手排障时向高阶推理顾问请求一次精简建议（单阶段最多 3 次）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "明确的具体问题"},
+                            "context_summary": {"type": "string", "description": "关键背景与已尝试动作摘要"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_read_skill",
+                    "description": "按需读取已授权全局或当前工作线技能的完整 SKILL.md（渐进式披露）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "slug": {"type": "string", "description": "技能 slug"},
+                        },
+                        "required": ["slug"],
+                    },
+                },
+            },
+        ])
         if self.task_id and self.exec_mode != "sandbox":
             base_tools.extend([
                 {
@@ -840,6 +890,38 @@ class ScopedToolbox:
             return self._veeco_org_directory(str(args.get("query") or ""))
         if name == "veeco_ask_peer":
             return self._veeco_ask_peer(args)
+        if name == "veeco_crop_zoom":
+            from . import agent_tools
+            roots = [Path(self.work_dir).resolve()] if getattr(self, "work_dir", "") else [Path.cwd().resolve()]
+            out_dir = roots[0] / ".veeco_crops"
+            return agent_tools.crop_zoom_image(
+                str(args.get("image_path") or ""),
+                float(args.get("x1") or 0),
+                float(args.get("y1") or 0),
+                float(args.get("x2") or 0),
+                float(args.get("y2") or 0),
+                allowed_roots=roots,
+                output_dir=out_dir,
+                scale=float(args.get("scale") or 2.0),
+            )
+        if name == "veeco_consult_advisor":
+            from . import agent_tools
+            if not hasattr(self, "_advisor_calls"):
+                self._advisor_calls = {"n": 0}
+            return agent_tools.consult_advisor(
+                str(args.get("question") or ""),
+                str(args.get("context_summary") or ""),
+                store_root=str(getattr(self.store, "root", "") or ""),
+                line=str(self.line or ""),
+                call_counter=self._advisor_calls,
+            )
+        if name == "veeco_read_skill":
+            from . import agent_tools
+            return agent_tools.read_authorized_skill(
+                str(args.get("slug") or ""),
+                line=str(self.line or ""),
+                store_root=str(getattr(self.store, "root", "") or ""),
+            )
         if self.task_id and self.exec_mode != "sandbox":
             if name == "veeco_local_browser_status":
                 return self._veeco_local_browser_act("list_state", {})
