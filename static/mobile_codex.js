@@ -2304,7 +2304,8 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       + '</div>'
       + '<canvas id="veecoLiveStageCanvas" class="live-stage-canvas" width="960" height="540"></canvas>'
       + '<div class="live-stage-pilot-bar">'
-      + '<input id="veecoLiveStagePilotInput" class="live-stage-pilot-input" type="text" placeholder="输入指令交由电脑端 Pilot 执行…" />'
+      + '<input id="veecoLiveStagePilotInput" class="live-stage-pilot-input" type="text" placeholder="输入或语音下发 Pilot 指令…" />'
+      + '<button type="button" class="btn-ghost btn-sm" id="veecoLiveStagePilotMic" aria-label="语音输入">语音</button>'
       + '<button type="button" class="primary btn-sm" id="veecoLiveStagePilotSend">发送</button>'
       + '</div>'
       + '<div class="modal-actions">'
@@ -2370,7 +2371,39 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       });
     }
     const pilotInput = document.getElementById('veecoLiveStagePilotInput');
+    const pilotMic = document.getElementById('veecoLiveStagePilotMic');
     const pilotSend = document.getElementById('veecoLiveStagePilotSend');
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (pilotMic && !SpeechRec) {
+      pilotMic.hidden = true;
+    } else if (pilotMic && SpeechRec) {
+      let rec = null;
+      pilotMic.addEventListener('click', () => {
+        if (rec) {
+          try { rec.stop(); } catch {}
+          rec = null;
+          pilotMic.textContent = '语音';
+          return;
+        }
+        rec = new SpeechRec();
+        rec.lang = 'zh-CN';
+        rec.interimResults = true;
+        pilotMic.textContent = '停止';
+        rec.onresult = (ev) => {
+          const text = Array.from(ev.results || []).map((r) => r[0]?.transcript || '').join('');
+          if (pilotInput) pilotInput.value = text;
+        };
+        rec.onend = () => {
+          rec = null;
+          pilotMic.textContent = '语音';
+        };
+        rec.onerror = () => {
+          rec = null;
+          pilotMic.textContent = '语音';
+        };
+        try { rec.start(); } catch { rec = null; pilotMic.textContent = '语音'; }
+      });
+    }
     const sendPilot = async (confirmed = false) => {
       const cmd = (pilotInput?.value || '').trim();
       if (!cmd) return;

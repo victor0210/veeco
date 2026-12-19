@@ -6,7 +6,7 @@ Hard invariants:
 - Full-screen (`mode="desktop"`) is enabled and default when starting Live Stage.
 - Secret input (`secret_type`) never logs payload text and never touches the clipboard.
 - Pilot checks `!secure_input` and pauses if physical HID idle `< 1200ms`.
-- Modifier keys are always released on stop/expiry.
+- Modifier keys and mouse buttons are always released on stop/expiry.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,17 +27,21 @@ from typing import Any
 from . import platform_os
 from .store import Problem
 
-IDLE_TIMEOUT_SEC = 180.0
-MIN_FRAME_INTERVAL = 0.25  # up to ~4 FPS adaptive JPEG default
+IDLE_TIMEOUT_SEC = 300.0  # 5 min so switching out for SMS OTP never drops the session
+MIN_FRAME_INTERVAL = 0.08  # up to ~12 FPS adaptive JPEG
 HID_IDLE_PAUSE_MS = 1200
 MAX_ACTIVE_SESSIONS = 4
 SPATIAL_CACHE_TTL_SEC = 45.0
+MAX_STREAM_FRAME_BYTES = 8 * 1024 * 1024
 VALID_MODES = ("desktop", "window", "browser")
 VALID_QUALITIES = ("auto", "hd", "smooth")
 VALID_INPUT_KINDS = (
     "click",
     "double_click",
     "right_click",
+    "mouse_down",
+    "mouse_drag",
+    "mouse_up",
     "drag",
     "move",
     "scroll",
@@ -52,32 +57,34 @@ VALID_INPUT_KINDS = (
 _HELPER_SRC = Path(__file__).with_name("macos_screen_helper.swift")
 _COMPILE_LOCK = threading.Lock()
 _COMPILED_BIN: str = ""
+_COMPILED_DIGEST: str = ""
 _DESTRUCTIVE_RE_WORDS = ("删除", "rm -rf", "清空", "格式化", "转账", "付款", "提交发布", "git push --force", "drop table")
 
 
 def _quality_profile(quality: str) -> dict[str, Any]:
     q = str(quality or "auto").strip().lower()
     if q == "hd":
-        return {"fps": 3.0, "max_dim": 1680, "quality": 0.82}
+        return {"fps": 6.0, "max_dim": 1920, "quality": 0.82}
     if q == "smooth":
-        return {"fps": 5.0, "max_dim": 1120, "quality": 0.60}
-    return {"fps": 4.0, "max_dim": 1360, "quality": 0.72}
+        return {"fps": 10.0, "max_dim": 1080, "quality": 0.56}
+    return {"fps": 8.0, "max_dim": 1440, "quality": 0.72}
 
 
 def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: bool = False) -> str:
-    """Return path to compiled macOS helper binary, lazily compiling outside SQLite tx when requested."""
-    global _COMPILED_BIN
+    """Return path to compiled macOS helper binary matching current source digest."""
+    global _COMPILED_BIN, _COMPILED_DIGEST
     if sys.platform != "darwin" or not _HELPER_SRC.is_file():
         return ""
-    if _COMPILED_BIN and Path(_COMPILED_BIN).is_file():
+    digest = hashlib.sha256(_HELPER_SRC.read_bytes()).hexdigest()[:8]
+    if _COMPILED_BIN and _COMPILED_DIGEST == digest and Path(_COMPILED_BIN).is_file():
         return _COMPILED_BIN
     if data_root is None:
         return ""
-    digest = hashlib.sha256(_HELPER_SRC.read_bytes()).hexdigest()[:8]
     out_dir = Path(data_root) / "bin"
     out_bin = out_dir / f"veeco-screen-helper-{digest}"
     if out_bin.is_file() and os.access(out_bin, os.X_OK):
         _COMPILED_BIN = str(out_bin)
+        _COMPILED_DIGEST = digest
         return _COMPILED_BIN
     if not compile_if_missing:
         return ""
@@ -87,6 +94,7 @@ def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: b
     with _COMPILE_LOCK:
         if out_bin.is_file() and os.access(out_bin, os.X_OK):
             _COMPILED_BIN = str(out_bin)
+            _COMPILED_DIGEST = digest
             return _COMPILED_BIN
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -100,15 +108,16 @@ def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: b
             if res.returncode == 0 and out_bin.is_file():
                 os.chmod(out_bin, 0o755)
                 _COMPILED_BIN = str(out_bin)
+                _COMPILED_DIGEST = digest
                 return _COMPILED_BIN
         except (OSError, subprocess.TimeoutExpired):
             pass
     return ""
 
 
-def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = None) -> dict[str, Any]:
+def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = None, compile_if_missing: bool = False) -> dict[str, Any]:
     """Check Screen Recording, Accessibility, Keep-Awake, displays/windows, and Cloud Relay v2 capability."""
-    helper = ensure_screen_helper(data_root, compile_if_missing=False)
+    helper = ensure_screen_helper(data_root, compile_if_missing=compile_if_missing)
     info: dict[str, Any] = {
         "ok": True,
         "platform": sys.platform,
@@ -141,6 +150,37 @@ def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = 
     return info
 
 
+def _terminate_proc(proc: subprocess.Popen | None, timeout: float = 1.0) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.0)
+    except Exception:
+        pass
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _read_exact(stream, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return b""
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 class RemoteScreenManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -155,6 +195,7 @@ class RemoteScreenManager:
         for sid in expired_ids:
             sess = self._sessions.pop(sid, None)
             if sess is not None:
+                sess["active"] = False
                 expired.append(sess)
             self._pilots.pop(sid, None)
         if self._spatial_cache:
@@ -170,17 +211,8 @@ class RemoteScreenManager:
     def _cleanup_session_resources(self, sess: dict[str, Any] | None) -> None:
         if not isinstance(sess, dict):
             return
-        proc = sess.pop("_caffeinate_proc", None)
-        if proc is not None:
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=1.0)
-            except Exception:
-                pass
+        _terminate_proc(sess.pop("_stream_proc", None), timeout=1.0)
+        _terminate_proc(sess.pop("_caffeinate_proc", None), timeout=1.0)
         helper = str(sess.get("_helper_bin") or "")
         if helper and sess.get("_had_input"):
             try:
@@ -194,6 +226,96 @@ class RemoteScreenManager:
                 )
             except Exception:
                 pass
+
+    def _start_or_restart_helper_stream(self, sid: str) -> None:
+        """Spawn persistent `veeco-screen-helper stream` outside lock for desktop/window modes."""
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return
+            old_proc = sess.pop("_stream_proc", None)
+            helper = str(sess.get("_helper_bin") or "")
+            mode = str(sess.get("mode") or "desktop")
+            display_id = str(sess.get("display_id") or "")
+            window_id = str(sess.get("window_id") or "")
+            quality = str(sess.get("quality") or "auto")
+            gen = int(sess.get("_stream_gen") or 0) + 1
+            sess["_stream_gen"] = gen
+        if old_proc is not None:
+            _terminate_proc(old_proc, timeout=1.0)
+        if not helper or not Path(helper).is_file() or mode not in ("desktop", "window"):
+            return
+        prof = _quality_profile(quality)
+        cmd = [
+            helper,
+            "stream",
+            "--mode",
+            mode,
+            "--fps",
+            str(prof["fps"]),
+            "--max-dim",
+            str(prof["max_dim"]),
+            "--quality",
+            str(prof["quality"]),
+        ]
+        if display_id:
+            cmd += ["--display", display_id]
+        if mode == "window" and window_id:
+            cmd += ["--window", window_id]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except OSError:
+            return
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active") or int(sess.get("_stream_gen") or 0) != gen:
+                stale = True
+            else:
+                sess["_stream_proc"] = proc
+                stale = False
+        if stale:
+            _terminate_proc(proc, timeout=1.0)
+            return
+
+        def _reader() -> None:
+            stdout = proc.stdout
+            if stdout is None:
+                return
+            try:
+                while True:
+                    hdr = _read_exact(stdout, 4)
+                    if len(hdr) < 4:
+                        break
+                    (flen,) = struct.unpack(">I", hdr)
+                    if flen <= 0 or flen > MAX_STREAM_FRAME_BYTES:
+                        break
+                    jpg = _read_exact(stdout, flen)
+                    if len(jpg) < flen:
+                        break
+                    with self._cond:
+                        cur = self._sessions.get(sid)
+                        if not cur or not cur.get("active") or int(cur.get("_stream_gen") or 0) != gen:
+                            break
+                        cur["last_frame_bytes"] = jpg
+                        cur["last_frame_mime"] = "image/jpeg"
+                        cur["last_frame_ts"] = time.time()
+                        cur["frame_seq"] = int(cur.get("frame_seq") or 0) + 1
+                        self._cond.notify_all()
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    cur = self._sessions.get(sid)
+                    if cur and cur.get("_stream_proc") is proc:
+                        cur.pop("_stream_proc", None)
+                _terminate_proc(proc, timeout=0.5)
+
+        threading.Thread(target=_reader, name=f"veeco-ls-{sid[:6]}-{gen}", daemon=True).start()
 
     def _public(self, s: dict[str, Any], now_ts: float) -> dict[str, Any]:
         pilot = self._pilots.get(s["session_id"])
@@ -215,6 +337,8 @@ class RemoteScreenManager:
             "remaining_sec": max(0, int(s["expires_at"] - now_ts)),
             "pilot_active": bool(pilot and pilot.get("active")),
             "pilot_status": str((pilot or {}).get("status") or "idle"),
+            "pilot_summary": str((pilot or {}).get("summary") or ""),
+            "stream_active": s.get("_stream_proc") is not None,
             "active": True,
         }
 
@@ -233,6 +357,7 @@ class RemoteScreenManager:
         keep_awake: bool = False,
         ttl_seconds: float = IDLE_TIMEOUT_SEC,
         data_root: Path | None = None,
+        auto_stream: bool = True,
     ) -> dict[str, Any]:
         raw_mode = str(mode or "desktop").strip().lower()
         clean_mode = raw_mode if raw_mode in VALID_MODES else "desktop"
@@ -246,14 +371,15 @@ class RemoteScreenManager:
                 caff_proc = subprocess.Popen(["caffeinate", "-di"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 caff_proc = None
-        helper_bin = ensure_screen_helper(data_root, compile_if_missing=False) if data_root else ""
+        helper_bin = ensure_screen_helper(data_root, compile_if_missing=bool(data_root)) if data_root else ""
         with self._cond:
             expired = self._pop_expired_locked(now_ts)
             if len(self._sessions) >= MAX_ACTIVE_SESSIONS:
-                # Terminate spawned caffeinate before rejecting
                 if caff_proc is not None:
                     expired.append({"_caffeinate_proc": caff_proc})
                 too_many = True
+                sid = ""
+                pub = None
             else:
                 too_many = False
                 sid = secrets.token_hex(8)
@@ -267,7 +393,7 @@ class RemoteScreenManager:
                     "window_title": str(window_title or "").strip()[:160],
                     "slot": str(slot or "shared").strip()[:40] or "shared",
                     "quality": clean_q,
-                    "codec": "jpeg" if str(codec or "jpeg").lower() != "h264" else "jpeg",
+                    "codec": "jpeg",
                     "keep_awake": bool(keep_awake and caff_proc is not None),
                     "created": int(now_ts),
                     "last_activity": now_ts,
@@ -279,7 +405,10 @@ class RemoteScreenManager:
                     "frame_seq": 0,
                     "active": True,
                     "_helper_bin": helper_bin,
+                    "_data_root": str(data_root) if data_root else "",
                     "_caffeinate_proc": caff_proc,
+                    "_stream_proc": None,
+                    "_stream_gen": 0,
                     "_had_input": False,
                 }
                 self._sessions[sid] = sess
@@ -288,6 +417,9 @@ class RemoteScreenManager:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if too_many:
             raise Problem(f"同时开启的实时界面会话已达上限（{MAX_ACTIVE_SESSIONS}）", 429)
+        if auto_stream and helper_bin and clean_mode in ("desktop", "window"):
+            self._start_or_restart_helper_stream(sid)
+        assert pub is not None
         return pub
 
     def switch_session(
@@ -300,9 +432,11 @@ class RemoteScreenManager:
         window_title: str | None = None,
         slot: str | None = None,
         quality: str | None = None,
+        auto_stream: bool = True,
     ) -> dict[str, Any]:
         sid = str(session_id or "").strip()
         now_ts = time.time()
+        restart_stream = False
         with self._cond:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
@@ -310,18 +444,31 @@ class RemoteScreenManager:
                 pub = None
             else:
                 if mode is not None and str(mode).strip().lower() in VALID_MODES:
-                    sess["mode"] = str(mode).strip().lower()
+                    next_mode = str(mode).strip().lower()
+                    if next_mode != sess["mode"]:
+                        sess["mode"] = next_mode
+                        restart_stream = True
                 if display_id is not None:
-                    sess["display_id"] = str(display_id).strip()[:40]
+                    next_disp = str(display_id).strip()[:40]
+                    if next_disp != sess["display_id"]:
+                        sess["display_id"] = next_disp
+                        restart_stream = True
                 if window_id is not None:
-                    sess["window_id"] = str(window_id).strip()[:40]
+                    next_wid = str(window_id).strip()[:40]
+                    if next_wid != sess["window_id"]:
+                        sess["window_id"] = next_wid
+                        restart_stream = True
                 if window_title is not None:
                     sess["window_title"] = str(window_title).strip()[:160]
                 if slot is not None:
                     sess["slot"] = str(slot).strip()[:40] or "shared"
                 if quality is not None and str(quality).strip().lower() in VALID_QUALITIES:
-                    sess["quality"] = str(quality).strip().lower()
+                    next_q = str(quality).strip().lower()
+                    if next_q != sess["quality"]:
+                        sess["quality"] = next_q
+                        restart_stream = True
                 sess["last_frame_ts"] = 0.0
+                sess["last_frame_bytes"] = b""
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
                 self._cond.notify_all()
@@ -330,12 +477,16 @@ class RemoteScreenManager:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if pub is None:
             raise Problem("实时界面会话已结束或不存在", 404)
+        if auto_stream and restart_stream:
+            self._start_or_restart_helper_stream(sid)
         return pub
 
     def stop_session(self, session_id: str) -> dict[str, Any]:
         sid = str(session_id or "").strip()
         with self._cond:
             sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                sess["active"] = False
             self._pilots.pop(sid, None)
             self._cond.notify_all()
         if not sess:
@@ -353,6 +504,17 @@ class RemoteScreenManager:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         return out
 
+    def touch_session(self, session_id: str) -> bool:
+        sid = str(session_id or "").strip()
+        now_ts = time.time()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return False
+            sess["last_activity"] = now_ts
+            sess["expires_at"] = now_ts + sess["ttl"]
+            return True
+
     def publish_frame(self, session_id: str, frame_bytes: bytes, *, mime: str = "image/jpeg") -> int:
         sid = str(session_id or "").strip()
         now_ts = time.time()
@@ -368,48 +530,69 @@ class RemoteScreenManager:
             self._cond.notify_all()
             return seq
 
-    def wait_next_frame(self, session_id: str, after_seq: int, timeout: float = 2.0) -> tuple[int, bytes, str]:
+    def wait_next_frame(self, session_id: str, after_seq: int, timeout: float = 1.5) -> tuple[int, bytes, str]:
         sid = str(session_id or "").strip()
-        deadline = time.monotonic() + max(0.1, min(float(timeout or 2.0), 10.0))
+        deadline = time.monotonic() + max(0.05, min(float(timeout or 1.5), 10.0))
         with self._cond:
             while True:
                 sess = self._sessions.get(sid)
-                if not sess:
+                if not sess or not sess.get("active"):
                     raise Problem("实时界面会话已结束", 410)
                 cur_seq = int(sess.get("frame_seq") or 0)
                 if cur_seq > after_seq and sess.get("last_frame_bytes"):
+                    now_ts = time.time()
+                    sess["last_activity"] = now_ts
+                    sess["expires_at"] = now_ts + sess["ttl"]
                     return cur_seq, bytes(sess["last_frame_bytes"]), str(sess.get("last_frame_mime") or "image/jpeg")
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     return cur_seq, b"", str(sess.get("last_frame_mime") or "image/jpeg")
                 self._cond.wait(timeout=rem)
 
+    def current_frame_seq(self, session_id: str) -> int:
+        with self._lock:
+            sess = self._sessions.get(str(session_id or "").strip())
+            return int(sess.get("frame_seq") or 0) if sess else 0
+
     def capture_frame(self, session_id: str, *, capture_fn=None) -> bytes:
         sid = str(session_id or "").strip()
         now_ts = time.time()
-        with self._lock:
+        with self._cond:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             if not sess:
                 missing = True
                 cached_bytes = b""
+                stream_running = False
+                helper = ""
                 mode = ""
+                display_id = ""
+                window_id = ""
                 win_title = ""
                 slot_val = "shared"
+                quality = "auto"
             else:
                 missing = False
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
-                prof = _quality_profile(sess.get("quality", "auto"))
+                stream_running = sess.get("_stream_proc") is not None
+                helper = str(sess.get("_helper_bin") or "")
+                mode = str(sess.get("mode") or "desktop")
+                display_id = str(sess.get("display_id") or "")
+                window_id = str(sess.get("window_id") or "")
+                win_title = str(sess.get("window_title") or "") if mode == "window" else ""
+                slot_val = str(sess.get("slot") or "shared")
+                quality = str(sess.get("quality") or "auto")
+                if stream_running and not sess.get("last_frame_bytes"):
+                    self._cond.wait(timeout=0.9)
+                prof = _quality_profile(quality)
                 min_interval = 1.0 / float(prof["fps"])
+                fresh_window = 2.0 if stream_running else min(MIN_FRAME_INTERVAL, min_interval)
                 cached_bytes = (
-                    sess["last_frame_bytes"]
-                    if (sess["last_frame_bytes"] and (now_ts - float(sess["last_frame_ts"] or 0.0)) < min(MIN_FRAME_INTERVAL, min_interval))
+                    bytes(sess["last_frame_bytes"])
+                    if (sess.get("last_frame_bytes") and (stream_running or (now_ts - float(sess.get("last_frame_ts") or 0.0)) < fresh_window))
                     else b""
                 )
-                mode = sess["mode"]
-                win_title = sess["window_title"] if mode == "window" else ""
-                slot_val = sess.get("slot") or "shared"
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if missing:
@@ -421,7 +604,6 @@ class RemoteScreenManager:
             raw = capture_fn(win_title)
             mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
         elif mode == "browser":
-            # Pull latest frame from embedded/headless Chromium pool if available; fallback to desktop snapshot.
             raw = b""
             mime = "image/jpeg"
             try:
@@ -430,6 +612,20 @@ class RemoteScreenManager:
                     raw = browser_pool.capture_slot_jpeg(slot_val) or b""
             except Exception:
                 raw = b""
+            if not raw and helper and Path(helper).is_file():
+                prof = _quality_profile(quality)
+                try:
+                    res = subprocess.run(
+                        [helper, "snapshot", "--mode", "desktop", "--max-dim", str(prof["max_dim"]), "--quality", str(prof["quality"])],
+                        capture_output=True,
+                        timeout=4,
+                        check=False,
+                    )
+                    if res.returncode == 0 and res.stdout[:2] == b"\xff\xd8":
+                        raw = res.stdout
+                        mime = "image/jpeg"
+                except (OSError, subprocess.TimeoutExpired):
+                    raw = b""
             if not raw:
                 with tempfile.TemporaryDirectory(prefix="veeco-rscreen-") as td:
                     out_png = Path(td) / "frame.png"
@@ -439,13 +635,30 @@ class RemoteScreenManager:
                     raw = out_png.read_bytes()
                     mime = "image/png"
         else:
-            with tempfile.TemporaryDirectory(prefix="veeco-rscreen-") as td:
-                out_png = Path(td) / "frame.png"
-                ok = platform_os.capture_screen_png(out_png, window_title=win_title)
-                if not ok or not out_png.is_file():
-                    raise Problem("系统屏幕录制权限未授权或当前环境不支持抓屏", 503)
-                raw = out_png.read_bytes()
-                mime = "image/png"
+            raw = b""
+            mime = "image/jpeg"
+            if helper and Path(helper).is_file():
+                prof = _quality_profile(quality)
+                cmd = [helper, "snapshot", "--mode", mode, "--max-dim", str(prof["max_dim"]), "--quality", str(prof["quality"])]
+                if display_id:
+                    cmd += ["--display", display_id]
+                if mode == "window" and window_id:
+                    cmd += ["--window", window_id]
+                try:
+                    res = subprocess.run(cmd, capture_output=True, timeout=4, check=False)
+                    if res.returncode == 0 and res.stdout[:2] == b"\xff\xd8":
+                        raw = res.stdout
+                        mime = "image/jpeg"
+                except (OSError, subprocess.TimeoutExpired):
+                    raw = b""
+            if not raw:
+                with tempfile.TemporaryDirectory(prefix="veeco-rscreen-") as td:
+                    out_png = Path(td) / "frame.png"
+                    ok = platform_os.capture_screen_png(out_png, window_title=win_title)
+                    if not ok or not out_png.is_file():
+                        raise Problem("系统屏幕录制权限未授权或当前环境不支持抓屏", 503)
+                    raw = out_png.read_bytes()
+                    mime = "image/png"
 
         self.publish_frame(sid, raw, mime=mime)
         return raw
@@ -457,6 +670,9 @@ class RemoteScreenManager:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             helper = str(sess.get("_helper_bin") or "") if sess else ""
+            mode = str(sess.get("mode") or "desktop") if sess else "desktop"
+            display_id = str(sess.get("display_id") or "") if sess else ""
+            window_id = str(sess.get("window_id") or "") if sess else ""
             if sess:
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
@@ -472,6 +688,12 @@ class RemoteScreenManager:
         if kind == "type":
             kind = "type_atomic"
         payload = {**dict(action or {}), "kind": kind}
+        if "mode" not in payload:
+            payload["mode"] = mode
+        if display_id and "display_id" not in payload:
+            payload["display_id"] = display_id
+        if window_id and "window_id" not in payload:
+            payload["window_id"] = window_id
         if driver_fn is not None:
             return driver_fn(kind, payload)
         if helper and Path(helper).is_file():
@@ -488,12 +710,125 @@ class RemoteScreenManager:
                 if res.returncode == 0 and res.stdout.strip():
                     parsed = json.loads(res.stdout.strip().splitlines()[-1])
                     if isinstance(parsed, dict):
-                        # Never echo secret_type text back to caller or logs!
                         parsed.pop("text", None)
                         return parsed
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
         return {"ok": True, "kind": kind, "forwarded": True, "secret": kind == "secret_type"}
+
+    def _query_helper_guard(self, helper: str) -> tuple[int | None, bool | None]:
+        if not helper or not Path(helper).is_file():
+            return None, None
+        try:
+            res = subprocess.run(
+                [helper, "input", "--stdin"],
+                input='{"kind":"last_hid_idle_ms"}',
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                obj = json.loads(res.stdout.strip().splitlines()[-1])
+                return int(obj.get("hid_idle_ms") or 9999), bool(obj.get("secure_input"))
+        except Exception:
+            pass
+        return None, None
+
+    def get_pilot_status(self, session_id: str) -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            pilot = dict(self._pilots.get(sid) or {})
+            helper = str((sess or {}).get("_helper_bin") or "")
+        if not sess:
+            raise Problem("实时界面会话已结束或不存在", 410)
+        secure_input = False
+        if helper and Path(helper).is_file():
+            _, sec = self._query_helper_guard(helper)
+            secure_input = bool(sec)
+        return {
+            "ok": True,
+            "session_id": sid,
+            "ts": int(time.time() * 1000),
+            "secure_input": secure_input,
+            "pilot": {
+                "active": bool(pilot.get("active")),
+                "status": str(pilot.get("status") or "idle"),
+                "summary": str(pilot.get("summary") or ""),
+                "instruction": str(pilot.get("instruction") or ""),
+                "updated": int(pilot.get("updated") or 0),
+            },
+        }
+
+    def _run_pilot_worker(self, sid: str, cmd: str, run_token: int, data_root: str) -> None:
+        def _set_status(active: bool, status: str, summary: str) -> None:
+            with self._lock:
+                cur = self._pilots.get(sid)
+                if not cur or int(cur.get("run_token") or 0) != run_token:
+                    return
+                cur.update(active=active, status=status, summary=str(summary or "")[:160], updated=int(time.time()))
+
+        def _still_owned() -> bool:
+            with self._lock:
+                sess = self._sessions.get(sid)
+                cur = self._pilots.get(sid)
+                if not sess or not sess.get("active") or not cur:
+                    return False
+                if not cur.get("active") or int(cur.get("run_token") or 0) != run_token:
+                    return False
+                helper = str(sess.get("_helper_bin") or "")
+            if helper and Path(helper).is_file():
+                idle_ms, sec = self._query_helper_guard(helper)
+                if sec:
+                    _set_status(False, "paused_secure_input", "检测到密码/安全输入框，Pilot 已自动避让")
+                    return False
+                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS:
+                    _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
+                    return False
+            return True
+
+        try:
+            _set_status(True, "running", f"正在解析指令：{cmd[:48]}")
+            from . import cua, providers
+            from .store import Store
+
+            if not data_root or not cua.driver_bin():
+                _set_status(False, "queued_no_driver", "已记录指令；本机未检测到 Cua Driver，请直接触控/听写操作")
+                return
+
+            st = Store.open_existing(Path(data_root)) if hasattr(Store, "open_existing") else Store(Path(data_root))
+            active_provider = None
+            try:
+                with st.read() as db:
+                    prov_list = providers.list_providers(db, st.root) if hasattr(providers, "list_providers") else []
+                    active_provider = next(
+                        (p for p in prov_list if isinstance(p, dict) and p.get("enabled") and p.get("has_key")),
+                        None,
+                    )
+            except Exception:
+                active_provider = None
+
+            if not active_provider:
+                _set_status(False, "queued_no_provider", "已记录指令；未配置带 Key 的模型，可转至 Bot 对话或直接语音输入")
+                return
+
+            job = {"id": f"pilot-{sid[:6]}", "line": "personal", "runner": str(active_provider.get("id") or "provider")}
+            res = cua.run_provider_computer_use(
+                job,
+                f"用户正在手机上通过 Veeco 远程查看电脑实时画面，请执行这条简短桌面操控指令并简洁回报结果：\n{cmd}",
+                True,
+                _still_owned,
+                provider_cfg=active_provider,
+                on_progress=lambda txt: _set_status(True, "running", txt),
+                max_steps=5,
+                use_cua=True,
+                store_root=Path(data_root),
+            )
+            final_text = str((res or {}).get("result") or (res or {}).get("summary") or "指令已执行完成").strip()
+            _set_status(False, "done", final_text[:140])
+        except Exception as exc:
+            _set_status(False, "error", f"Pilot 执行中断：{str(exc)[:100]}")
 
     def run_pilot_command(
         self,
@@ -503,6 +838,7 @@ class RemoteScreenManager:
         confirmed: bool = False,
         hid_idle_ms: int | None = None,
         secure_input: bool | None = None,
+        async_execute: bool = False,
     ) -> dict[str, Any]:
         """Freefall-inspired voice/text Pilot over Live Stage with safety & HID-idle guards."""
         sid = str(session_id or "").strip()
@@ -514,38 +850,25 @@ class RemoteScreenManager:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             helper = str(sess.get("_helper_bin") or "") if sess else ""
+            data_root = str(sess.get("_data_root") or "") if sess else ""
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
             raise Problem("实时界面会话已结束或不存在", 404)
 
-        # Safety check 1: physical HID activity & secure password field guard
         eff_idle = hid_idle_ms
         eff_secure = secure_input
         if (eff_idle is None or eff_secure is None) and helper and Path(helper).is_file():
-            try:
-                res = subprocess.run(
-                    [helper, "input", "--stdin"],
-                    input='{"kind":"last_hid_idle_ms"}',
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                    check=False,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    obj = json.loads(res.stdout.strip().splitlines()[-1])
-                    if eff_idle is None:
-                        eff_idle = int(obj.get("hid_idle_ms") or 9999)
-                    if eff_secure is None:
-                        eff_secure = bool(obj.get("secure_input"))
-            except Exception:
-                pass
+            q_idle, q_sec = self._query_helper_guard(helper)
+            if eff_idle is None:
+                eff_idle = q_idle
+            if eff_secure is None:
+                eff_secure = q_sec
         if eff_secure:
-            return {"ok": False, "status": "paused_secure_input", "reason": "当前聚焦密码/安全输入框，Pilot 已自动避让；请使用安全输入面板或手动输入"}
+            return {"ok": False, "status": "paused_secure_input", "reason": "当前聚焦密码/安全输入框，Pilot 已自动避让；请使用键盘抽屉里的安全输入"}
         if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS:
             return {"ok": False, "status": "paused_user_active", "reason": f"检测到本机键鼠刚有操作（{eff_idle}ms 前），Pilot 已礼让暂停"}
 
-        # Safety check 2: destructive dry-run confirmation gate
         lower_cmd = cmd.lower()
         if not confirmed and any(w in lower_cmd for w in _DESTRUCTIVE_RE_WORDS):
             return {
@@ -555,23 +878,39 @@ class RemoteScreenManager:
                 "instruction": cmd[:200],
             }
 
-        # 45s spatial anchor cache lookup (locked & bounded)
         cache_key = f"{sid}:{hashlib.sha256(lower_cmd.encode('utf-8')).hexdigest()[:10]}"
         now_cache = time.time()
+        run_token = int(now_cache * 1000)
         with self._lock:
             cached = self._spatial_cache.get(cache_key)
             cache_hit = bool(cached and (now_cache - float(cached.get("ts") or 0)) < SPATIAL_CACHE_TTL_SEC)
-            self._pilots[sid] = {"active": True, "status": "ready", "instruction": cmd[:200], "updated": int(now_cache), "cache_hit": cache_hit}
+            self._pilots[sid] = {
+                "active": True,
+                "status": "running" if async_execute else "ready",
+                "summary": f"已接收：{cmd[:48]}",
+                "instruction": cmd[:200],
+                "updated": int(now_cache),
+                "cache_hit": cache_hit,
+                "run_token": run_token,
+            }
             if not cache_hit:
                 if len(self._spatial_cache) > 256:
                     stale = [k for k, v in self._spatial_cache.items() if (now_cache - float(v.get("ts") or 0)) >= SPATIAL_CACHE_TTL_SEC]
                     for k in stale:
                         self._spatial_cache.pop(k, None)
                 self._spatial_cache[cache_key] = {"ts": now_cache, "instruction": cmd[:120]}
+
+        if async_execute:
+            threading.Thread(
+                target=self._run_pilot_worker,
+                args=(sid, cmd, run_token, data_root),
+                name=f"veeco-pilot-{sid[:6]}",
+                daemon=True,
+            ).start()
         return {
             "ok": True,
             "session_id": sid,
-            "status": "queued",
+            "status": "running" if async_execute else "queued",
             "cache_hit": cache_hit,
             "instruction": cmd[:200],
         }

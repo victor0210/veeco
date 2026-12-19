@@ -1756,28 +1756,56 @@ final class VeecoAPIClient: @unchecked Sendable {
         try await performJSON(LiveStagePreflightResponse.self, path: "/api/live-stage/preflight", method: "GET")
     }
 
-    func startLiveStage(taskId: String = "", lineId: String = "personal", mode: String = "desktop", quality: String = "auto", keepAwake: Bool = true) async throws -> LiveStageSession {
+    func startLiveStage(
+        taskId: String = "",
+        lineId: String = "personal",
+        mode: String = "desktop",
+        displayId: String = "",
+        windowId: String = "",
+        windowTitle: String = "",
+        quality: String = "auto",
+        keepAwake: Bool = true
+    ) async throws -> LiveStageSession {
+        var body: [String: Any] = [
+            "task_id": taskId,
+            "line_id": lineId,
+            "mode": mode,
+            "quality": quality,
+            "keep_awake": keepAwake,
+        ]
+        if !displayId.isEmpty { body["display_id"] = displayId }
+        if !windowId.isEmpty { body["window_id"] = windowId }
+        if !windowTitle.isEmpty { body["window_title"] = windowTitle }
         let resp: LiveStageStartResponse = try await performJSON(
             LiveStageStartResponse.self,
             path: "/api/live-stage/start",
             method: "POST",
-            body: [
-                "task_id": taskId,
-                "line_id": lineId,
-                "mode": mode,
-                "quality": quality,
-                "keep_awake": keepAwake,
-            ]
+            body: body
         )
         return resp.session
     }
 
-    func switchLiveStage(sessionId: String, mode: String, quality: String) async throws -> LiveStageSession {
+    func switchLiveStage(
+        sessionId: String,
+        mode: String,
+        quality: String,
+        displayId: String = "",
+        windowId: String = "",
+        windowTitle: String = ""
+    ) async throws -> LiveStageSession {
+        var body: [String: Any] = [
+            "session_id": sessionId,
+            "mode": mode,
+            "quality": quality,
+        ]
+        body["display_id"] = displayId
+        body["window_id"] = windowId
+        body["window_title"] = windowTitle
         let resp: LiveStageStartResponse = try await performJSON(
             LiveStageStartResponse.self,
             path: "/api/live-stage/switch",
             method: "POST",
-            body: ["session_id": sessionId, "mode": mode, "quality": quality]
+            body: body
         )
         return resp.session
     }
@@ -1787,14 +1815,91 @@ final class VeecoAPIClient: @unchecked Sendable {
     }
 
     func fetchLiveStageFrame(sessionId: String) async throws -> Data {
-        let (data, _) = try await performRaw(path: "/api/live-stage/frame/\(sessionId)", method: "GET")
+        let (data, _) = try await performRaw(path: "/api/live-stage/frame/\(sessionId)", method: "GET", timeout: 10)
         return data
+    }
+
+    func streamLiveStageFrames(sessionId: String) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try await buildRequest(
+                        path: "/api/live-stage/stream/\(sessionId)?format=bin",
+                        extraHeaders: ["Accept": "application/octet-stream"],
+                        timeout: 300
+                    )
+                    let (bytes, response) = try await streamSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                        continuation.finish()
+                        return
+                    }
+                    var iterator = bytes.makeAsyncIterator()
+                    while !Task.isCancelled {
+                        var hdr = [UInt8]()
+                        hdr.reserveCapacity(4)
+                        while hdr.count < 4 {
+                            guard let b = try await iterator.next() else {
+                                continuation.finish()
+                                return
+                            }
+                            hdr.append(b)
+                        }
+                        let flen = (Int(hdr[0]) << 24) | (Int(hdr[1]) << 16) | (Int(hdr[2]) << 8) | Int(hdr[3])
+                        guard flen > 0 && flen <= 8 * 1024 * 1024 else {
+                            continuation.finish()
+                            return
+                        }
+                        var buf = Data()
+                        buf.reserveCapacity(flen)
+                        var chunk = [UInt8]()
+                        chunk.reserveCapacity(min(flen, 65536))
+                        while buf.count + chunk.count < flen {
+                            guard let b = try await iterator.next() else {
+                                continuation.finish()
+                                return
+                            }
+                            chunk.append(b)
+                            if chunk.count >= 16384 {
+                                buf.append(contentsOf: chunk)
+                                chunk.removeAll(keepingCapacity: true)
+                            }
+                        }
+                        if !chunk.isEmpty {
+                            buf.append(contentsOf: chunk)
+                        }
+                        continuation.yield(buf)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    func pingLiveStage(sessionId: String) async throws -> (rttMs: Int, pilotActive: Bool, pilotStatus: String, pilotSummary: String, secureInput: Bool) {
+        let t0 = Date()
+        let (data, _) = try await performRaw(path: "/api/live-stage/pilot?session_id=\(sessionId)", method: "GET", timeout: 6)
+        let rtt = max(1, Int(Date().timeIntervalSince(t0) * 1000.0))
+        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let sec = (obj["secure_input"] as? Bool) ?? false
+        let pilot = (obj["pilot"] as? [String: Any]) ?? [:]
+        return (
+            rttMs: rtt,
+            pilotActive: (pilot["active"] as? Bool) ?? false,
+            pilotStatus: (pilot["status"] as? String) ?? "idle",
+            pilotSummary: (pilot["summary"] as? String) ?? "",
+            secureInput: sec
+        )
     }
 
     func sendLiveStageInput(sessionId: String, payload: [String: Any]) async throws {
         var body = payload
         body["session_id"] = sessionId
-        _ = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body)
+        _ = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body, timeout: 8)
     }
 
     func sendLiveStagePilot(sessionId: String, instruction: String, confirmed: Bool = false) async throws -> [String: Any] {
@@ -1804,6 +1909,10 @@ final class VeecoAPIClient: @unchecked Sendable {
             body: ["session_id": sessionId, "instruction": instruction, "confirmed": confirmed]
         )
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    func stopLiveStagePilot(sessionId: String) async throws {
+        _ = try await performRaw(path: "/api/live-stage/pilot/stop", method: "POST", body: ["session_id": sessionId])
     }
 
     func handbackLiveStage(sessionId: String, taskId: String) async throws {

@@ -35,6 +35,11 @@ struct ContentView: View {
                     .allowsHitTesting(false)
                     .zIndex(99)
             }
+
+            if store.liveStage.isActive {
+                LiveStageOverlayView()
+                    .zIndex(90)
+            }
         }
         .tint(.primary)
         .sheet(isPresented: $conn.showScanner) {
@@ -46,6 +51,7 @@ struct ContentView: View {
             ManualConfigSheet()
         }
         .onChange(of: scenePhase) { _, phase in
+            store.liveStage.handleScenePhase(phase, api: store.api)
             if phase == .active {
                 store.endBackgroundLiveSync()
                 store.liveActivity.refreshActivityStatusFromSystem()

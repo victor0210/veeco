@@ -5980,7 +5980,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         relay_st = {"version": st.get("relay_version") or 1, "capabilities": st.get("capabilities") or {}}
                 except Exception:
                     relay_st = {}
-                pf = remote_screen.run_preflight(store.root, relay_health=relay_st)
+                pf = remote_screen.run_preflight(store.root, relay_health=relay_st, compile_if_missing=True)
                 self.reply(200, {**pf, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
             if post and path == "/api/live-stage/start":
@@ -6049,11 +6049,29 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.send_header(hk, hv)
                 self.end_headers()
                 deadline = time.monotonic() + 300.0
+                last_seq = 0
+                try:
+                    first_frame = remote_screen.MANAGER.capture_frame(sid)
+                    last_seq = remote_screen.MANAGER.current_frame_seq(sid)
+                    mime = "image/jpeg" if first_frame[:2] == b"\xff\xd8" else "image/png"
+                    if fmt == "mjpeg":
+                        hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
+                        self.wfile.write(hdr + first_frame + b"\r\n")
+                    else:
+                        self.wfile.write(_struct.pack(">I", len(first_frame)) + first_frame)
+                    self.wfile.flush()
+                except (Problem, BrokenPipeError, ConnectionResetError, OSError):
+                    return
                 while time.monotonic() < deadline:
                     try:
-                        frame = remote_screen.MANAGER.capture_frame(sid)
+                        seq, frame, _mime = remote_screen.MANAGER.wait_next_frame(sid, after_seq=last_seq, timeout=1.5)
                     except Problem:
                         break
+                    if not frame:
+                        if not remote_screen.MANAGER.touch_session(sid):
+                            break
+                        continue
+                    last_seq = seq
                     mime = "image/jpeg" if frame[:2] == b"\xff\xd8" else "image/png"
                     try:
                         if fmt == "mjpeg":
@@ -6065,7 +6083,13 @@ def handler(store, secure=False, *, local_desktop=False):
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         break
-                    time.sleep(0.28)
+                return
+            if not post and (path == "/api/live-stage/pilot" or path.startswith("/api/live-stage/pilot/")):
+                with store.read() as db:
+                    self.session(db)
+                qs = parse_qs(parsed.query)
+                sid = path.removeprefix("/api/live-stage/pilot").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
+                self.reply(200, remote_screen.MANAGER.get_pilot_status(sid), headers=headers)
                 return
             if post and path == "/api/live-stage/input":
                 with store.read() as db:
@@ -6081,6 +6105,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     sid,
                     str(data.get("instruction") or ""),
                     confirmed=bool(data.get("confirmed")),
+                    async_execute=True,
                 )
                 self.reply(200, res, headers=headers)
                 return

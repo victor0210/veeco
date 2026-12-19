@@ -157,6 +157,10 @@ enum Haptics {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
+    @MainActor static func medium() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
     @MainActor static func success() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }

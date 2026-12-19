@@ -1,5 +1,8 @@
+import Observation
 import SwiftUI
 import UIKit
+
+// MARK: - Models
 
 struct LiveStageSession: Codable, Identifiable, Sendable {
     var id: String { sessionId }
@@ -26,12 +29,22 @@ struct LiveStageStartResponse: Codable, Sendable {
     let session: LiveStageSession
 }
 
+struct LiveStageWindowItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let owner: String
+    let title: String
+    let width: Int
+    let height: Int
+}
+
 struct LiveStagePreflightResponse: Codable, Sendable {
     let ok: Bool
     let screenRecording: Bool?
     let accessibility: Bool?
     let secureInput: Bool?
     let keepAwakeSupported: Bool?
+    let displays: [[String: String]]?
+    let windows: [[String: String]]?
     let relay: LiveStageRelayCaps?
 
     enum CodingKeys: String, CodingKey {
@@ -40,6 +53,8 @@ struct LiveStagePreflightResponse: Codable, Sendable {
         case accessibility
         case secureInput = "secure_input"
         case keepAwakeSupported = "keep_awake_supported"
+        case displays
+        case windows
         case relay
     }
 }
@@ -54,31 +69,1860 @@ struct LiveStageRelayCaps: Codable, Sendable {
     }
 }
 
+enum LiveStagePresentation: Equatable {
+    case closed
+    case fullscreen
+    case pip
+    case pipTuckedRight
+}
+
+enum LiveStageTouchMode: String, CaseIterable, Identifiable {
+    case trackpad
+    case direct
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .trackpad: return "触控板"
+        case .direct: return "直点"
+        }
+    }
+}
+
+// MARK: - Global Resident Controller
+
+@MainActor
+@Observable
+final class LiveStageController {
+    var presentation: LiveStagePresentation = .closed
+    var session: LiveStageSession?
+    var frameImage: UIImage?
+    var mode: String = "desktop"
+    var quality: String = "auto"
+    var keepAwake: Bool = true
+    var selectedWindowId: String = ""
+    var selectedWindowTitle: String = ""
+    var availableWindows: [LiveStageWindowItem] = []
+    var taskId: String = ""
+    var lineId: String = "personal"
+
+    var isConnecting: Bool = false
+    var isLandscape: Bool = false
+    var statusText: String = ""
+    var errorMessage: String = ""
+
+    // Telemetry
+    var rttMs: Int = 0
+    var fps: Double = 0
+    var kbps: Int = 0
+    var secureInputActive: Bool = false
+    var pilotActive: Bool = false
+    var pilotSummary: String = ""
+
+    // Normalized virtual cursor (0..1) for Trackpad mode
+    var cursorX: CGFloat = 0.5
+    var cursorY: CGFloat = 0.5
+    var lastTapRipple: (id: UUID, x: CGFloat, y: CGFloat)?
+
+    // Trackpad UI feedback
+    var showTrackpadHint: Bool = true
+
+    private var streamTask: Task<Void, Never>?
+    private var telemetryTask: Task<Void, Never>?
+    private var lastFrameDecodedAt: TimeInterval = 0
+    private var frameCountWindow: Int = 0
+    private var bytesWindow: Int = 0
+    private var windowStartAt: TimeInterval = 0
+    private var highRttStreak: Int = 0
+    private var lowRttStreak: Int = 0
+    private var lastMoveSendAt: TimeInterval = 0
+    private var lastScrollSendAt: TimeInterval = 0
+    private var pendingScrollDX: Double = 0
+    private var pendingScrollDY: Double = 0
+    private var effectiveQuality: String = "auto"
+    private weak var lastAPI: VeecoAPIClient?
+
+    var isActive: Bool { presentation != .closed }
+
+    var sourceLabel: String {
+        switch mode {
+        case "window":
+            if !selectedWindowTitle.isEmpty {
+                return selectedWindowTitle.count > 12
+                    ? String(selectedWindowTitle.prefix(12)) + "…"
+                    : selectedWindowTitle
+            }
+            return "单窗口"
+        case "browser":
+            return "隔离浏览器"
+        default:
+            return "全屏桌面"
+        }
+    }
+
+    var latencyToneColor: Color {
+        if rttMs <= 0 { return .secondary }
+        if rttMs < 80 { return VeecoPalette.ok }
+        if rttMs < 200 { return VeecoPalette.warn }
+        return VeecoPalette.danger
+    }
+
+    var telemetryCompactLabel: String {
+        if rttMs <= 0 {
+            return session != nil ? "连接中" : "离线"
+        }
+        if fps >= 0.5 {
+            return "\(rttMs)ms · \(Int(round(fps)))fps"
+        }
+        return "\(rttMs)ms"
+    }
+
+    func open(taskId: String = "", lineId: String = "personal", api: VeecoAPIClient) {
+        self.lastAPI = api
+        let effectiveLine = lineId.isEmpty ? "personal" : lineId
+        if isActive && session != nil {
+            if !taskId.isEmpty { self.taskId = taskId }
+            presentation = .fullscreen
+            return
+        }
+        self.taskId = taskId
+        self.lineId = effectiveLine
+        presentation = .fullscreen
+        Task { await startOrRestartSession(api: api) }
+    }
+
+    func minimizeToPiP() {
+        if isLandscape {
+            isLandscape = false
+            OrientationHelper.setLandscape(false)
+        }
+        presentation = .pip
+    }
+
+    func expandFromPiP() {
+        presentation = .fullscreen
+    }
+
+    func toggleLandscape() {
+        let next = !isLandscape
+        isLandscape = next
+        OrientationHelper.setLandscape(next)
+    }
+
+    func handleScenePhase(_ phase: ScenePhase, api: VeecoAPIClient) {
+        self.lastAPI = api
+        guard isActive else { return }
+        if phase == .background {
+            streamTask?.cancel()
+            streamTask = nil
+            telemetryTask?.cancel()
+            telemetryTask = nil
+        } else if phase == .active, let sid = session?.sessionId {
+            startStreamLoop(sessionId: sid, api: api)
+            startTelemetryLoop(sessionId: sid, api: api)
+        }
+    }
+
+    func refreshPreflight(api: VeecoAPIClient) async {
+        guard let pf = try? await api.liveStagePreflight() else { return }
+        secureInputActive = pf.secureInput ?? false
+        let items = (pf.windows ?? []).compactMap { dict -> LiveStageWindowItem? in
+            guard let id = dict["id"], !id.isEmpty else { return nil }
+            let owner = dict["owner"] ?? ""
+            let title = dict["title"] ?? owner
+            let w = Int(dict["width"] ?? "") ?? 0
+            let h = Int(dict["height"] ?? "") ?? 0
+            return LiveStageWindowItem(id: id, owner: owner, title: title, width: w, height: h)
+        }
+        availableWindows = items
+    }
+
+    func startOrRestartSession(api: VeecoAPIClient) async {
+        self.lastAPI = api
+        streamTask?.cancel()
+        telemetryTask?.cancel()
+        isConnecting = true
+        errorMessage = ""
+        statusText = "正在连接…"
+        effectiveQuality = quality
+
+        async let pfTask: Void = refreshPreflight(api: api)
+        do {
+            let started = try await api.startLiveStage(
+                taskId: taskId,
+                lineId: lineId,
+                mode: mode,
+                windowId: mode == "window" ? selectedWindowId : "",
+                windowTitle: mode == "window" ? selectedWindowTitle : "",
+                quality: quality,
+                keepAwake: keepAwake
+            )
+            await pfTask
+            session = started
+            statusText = "已连接"
+            errorMessage = ""
+            startStreamLoop(sessionId: started.sessionId, api: api)
+            startTelemetryLoop(sessionId: started.sessionId, api: api)
+        } catch {
+            await pfTask
+            errorMessage = error.localizedDescription
+            statusText = "连接失败"
+        }
+        isConnecting = false
+    }
+
+    func switchSource(mode nextMode: String, window: LiveStageWindowItem? = nil, api: VeecoAPIClient) async {
+        self.lastAPI = api
+        mode = nextMode
+        if let window {
+            selectedWindowId = window.id
+            selectedWindowTitle = window.title
+        } else if nextMode != "window" {
+            selectedWindowId = ""
+            selectedWindowTitle = ""
+        }
+        cursorX = 0.5
+        cursorY = 0.5
+        guard let sid = session?.sessionId else {
+            await startOrRestartSession(api: api)
+            return
+        }
+        do {
+            let updated = try await api.switchLiveStage(
+                sessionId: sid,
+                mode: nextMode,
+                quality: effectiveQuality,
+                windowId: nextMode == "window" ? selectedWindowId : "",
+                windowTitle: nextMode == "window" ? selectedWindowTitle : ""
+            )
+            session = updated
+            statusText = "已切换至\(sourceLabel)"
+        } catch {
+            await startOrRestartSession(api: api)
+        }
+    }
+
+    func switchQuality(_ nextQuality: String, api: VeecoAPIClient) async {
+        quality = nextQuality
+        effectiveQuality = nextQuality
+        guard let sid = session?.sessionId else { return }
+        if let updated = try? await api.switchLiveStage(
+            sessionId: sid,
+            mode: mode,
+            quality: nextQuality,
+            windowId: mode == "window" ? selectedWindowId : "",
+            windowTitle: mode == "window" ? selectedWindowTitle : ""
+        ) {
+            session = updated
+        }
+    }
+
+    func toggleKeepAwake(api: VeecoAPIClient) async {
+        keepAwake.toggle()
+        await startOrRestartSession(api: api)
+    }
+
+    func disconnectAndClose(api: VeecoAPIClient) async {
+        if isLandscape {
+            isLandscape = false
+            OrientationHelper.setLandscape(false)
+        }
+        streamTask?.cancel()
+        streamTask = nil
+        telemetryTask?.cancel()
+        telemetryTask = nil
+        let sid = session?.sessionId
+        session = nil
+        frameImage = nil
+        presentation = .closed
+        pilotActive = false
+        pilotSummary = ""
+        rttMs = 0
+        fps = 0
+        kbps = 0
+        taskId = ""
+        if let sid {
+            try? await api.stopLiveStage(sessionId: sid)
+        }
+    }
+
+    func handbackAndClose(api: VeecoAPIClient) async {
+        if isLandscape {
+            isLandscape = false
+            OrientationHelper.setLandscape(false)
+        }
+        let sid = session?.sessionId
+        let tid = taskId
+        streamTask?.cancel()
+        streamTask = nil
+        telemetryTask?.cancel()
+        telemetryTask = nil
+        session = nil
+        frameImage = nil
+        presentation = .closed
+        pilotActive = false
+        pilotSummary = ""
+        taskId = ""
+        if let sid {
+            try? await api.handbackLiveStage(sessionId: sid, taskId: tid)
+        }
+    }
+
+    private func startStreamLoop(sessionId: String, api: VeecoAPIClient) {
+        streamTask?.cancel()
+        windowStartAt = Date().timeIntervalSinceReferenceDate
+        frameCountWindow = 0
+        bytesWindow = 0
+
+        streamTask = Task { @MainActor [weak self] in
+            var consecutiveStreamErrors = 0
+            while !Task.isCancelled {
+                guard let self, self.isActive else { break }
+                var receivedAny = false
+                do {
+                    for try await frameData in api.streamLiveStageFrames(sessionId: sessionId) {
+                        if Task.isCancelled { break }
+                        receivedAny = true
+                        consecutiveStreamErrors = 0
+                        self.ingestFrame(data: frameData)
+                    }
+                } catch {
+                    consecutiveStreamErrors += 1
+                }
+                if Task.isCancelled || !self.isActive { break }
+
+                // Fallback single-frame pull if persistent stream ended or timed out.
+                do {
+                    let data = try await api.fetchLiveStageFrame(sessionId: sessionId)
+                    self.ingestFrame(data: data)
+                    consecutiveStreamErrors = 0
+                } catch {
+                    consecutiveStreamErrors += 1
+                    if consecutiveStreamErrors >= 4 {
+                        // Session likely expired after >5 min idle: silently restart once.
+                        if self.errorMessage.isEmpty {
+                            self.statusText = "正在恢复画面…"
+                        }
+                        await self.startOrRestartSession(api: api)
+                        return
+                    }
+                }
+                if !receivedAny {
+                    try? await Task.sleep(nanoseconds: 280_000_000)
+                }
+            }
+        }
+    }
+
+    private func ingestFrame(data: Data) {
+        let now = Date().timeIntervalSinceReferenceDate
+        // Throttle image decoding while minimized to PiP (~2fps) to save battery
+        let isMinimized = (presentation == .pip || presentation == .pipTuckedRight)
+        if isMinimized && (now - lastFrameDecodedAt) < 0.45 {
+            return
+        }
+        guard let ui = UIImage(data: data) else { return }
+        lastFrameDecodedAt = now
+        frameImage = ui
+        errorMessage = ""
+
+        frameCountWindow += 1
+        bytesWindow += data.count
+        let dt = now - windowStartAt
+        if dt >= 1.0 {
+            fps = Double(frameCountWindow) / dt
+            kbps = Int((Double(bytesWindow) * 8.0 / 1000.0) / dt)
+            frameCountWindow = 0
+            bytesWindow = 0
+            windowStartAt = now
+        }
+    }
+
+    private func startTelemetryLoop(sessionId: String, api: VeecoAPIClient) {
+        telemetryTask?.cancel()
+        telemetryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isActive else { break }
+                if let res = try? await api.pingLiveStage(sessionId: sessionId) {
+                    self.rttMs = res.rttMs
+                    self.pilotActive = res.pilotActive
+                    self.secureInputActive = res.secureInput
+                    if !res.pilotSummary.isEmpty {
+                        self.pilotSummary = res.pilotSummary
+                    }
+                    // Adaptive quality when set to "auto"
+                    if self.quality == "auto" {
+                        if res.rttMs > 240 {
+                            self.highRttStreak += 1
+                            self.lowRttStreak = 0
+                            if self.highRttStreak >= 3 && self.effectiveQuality != "smooth" {
+                                self.effectiveQuality = "smooth"
+                                _ = try? await api.switchLiveStage(
+                                    sessionId: sessionId,
+                                    mode: self.mode,
+                                    quality: "smooth",
+                                    windowId: self.mode == "window" ? self.selectedWindowId : "",
+                                    windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
+                                )
+                            }
+                        } else if res.rttMs < 90 {
+                            self.lowRttStreak += 1
+                            self.highRttStreak = 0
+                            if self.lowRttStreak >= 5 && self.effectiveQuality != "auto" {
+                                self.effectiveQuality = "auto"
+                                _ = try? await api.switchLiveStage(
+                                    sessionId: sessionId,
+                                    mode: self.mode,
+                                    quality: "auto",
+                                    windowId: self.mode == "window" ? self.selectedWindowId : "",
+                                    windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
+                                )
+                            }
+                        } else {
+                            self.highRttStreak = 0
+                            self.lowRttStreak = 0
+                        }
+                    }
+                }
+                let sleepNs: UInt64 = self.pilotActive ? 1_200_000_000 : 2_800_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
+            }
+        }
+    }
+
+    // MARK: - Input Forwarding
+
+    func triggerRipple(x: CGFloat, y: CGFloat) {
+        let id = UUID()
+        lastTapRipple = (id: id, x: x, y: y)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            if self?.lastTapRipple?.id == id {
+                self?.lastTapRipple = nil
+            }
+        }
+    }
+
+    func moveCursor(toX nx: CGFloat, y ny: CGFloat, sendRemote: Bool = true) {
+        let cx = max(0, min(1, nx))
+        let cy = max(0, min(1, ny))
+        cursorX = cx
+        cursorY = cy
+        if showTrackpadHint { showTrackpadHint = false }
+        guard sendRemote, let sid = session?.sessionId, let api = lastAPI else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - lastMoveSendAt < 0.04 { return }
+        lastMoveSendAt = now
+        Task { try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": "move", "x": Double(cx), "y": Double(cy)]) }
+    }
+
+    func sendClick(kind: String = "click", x: CGFloat? = nil, y: CGFloat? = nil) {
+        let cx = max(0, min(1, x ?? cursorX))
+        let cy = max(0, min(1, y ?? cursorY))
+        cursorX = cx
+        cursorY = cy
+        triggerRipple(x: cx, y: cy)
+        Haptics.light()
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        Task { try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)]) }
+    }
+
+    func sendMouseState(kind: String, x: CGFloat, y: CGFloat) {
+        let cx = max(0, min(1, x))
+        let cy = max(0, min(1, y))
+        cursorX = cx
+        cursorY = cy
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        Task { try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)]) }
+    }
+
+    func sendScroll(dx: Double, dy: Double) {
+        pendingScrollDX += dx
+        pendingScrollDY += dy
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - lastScrollSendAt < 0.045 { return }
+        lastScrollSendAt = now
+        let sendX = Int(pendingScrollDX.rounded())
+        let sendY = Int(pendingScrollDY.rounded())
+        pendingScrollDX = 0
+        pendingScrollDY = 0
+        guard (sendX != 0 || sendY != 0), let sid = session?.sessionId, let api = lastAPI else { return }
+        Task {
+            try? await api.sendLiveStageInput(
+                sessionId: sid,
+                payload: ["kind": "scroll", "dx": sendX, "dy": sendY, "x": Double(cursorX), "y": Double(cursorY)]
+            )
+        }
+    }
+
+    func sendKey(_ key: String, modifiers: [String] = []) {
+        Haptics.light()
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        let kind = modifiers.isEmpty ? "key" : "hotkey"
+        let mods = modifiers
+        Task {
+            var payload: [String: Any] = ["kind": kind, "key": key]
+            if !mods.isEmpty { payload["modifiers"] = mods }
+            try? await api.sendLiveStageInput(sessionId: sid, payload: payload)
+        }
+    }
+
+    func sendText(_ text: String, secret: Bool = false) {
+        guard !text.isEmpty, let sid = session?.sessionId, let api = lastAPI else { return }
+        Haptics.light()
+        let kind = secret ? "secret_type" : "type_atomic"
+        Task {
+            try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "text": text])
+        }
+    }
+
+    func sendPilot(instruction: String, confirmed: Bool = false) async -> (confirmRequired: Bool, message: String) {
+        let cmd = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty, let sid = session?.sessionId, let api = lastAPI else {
+            return (false, "当前会话未就绪")
+        }
+        do {
+            let res = try await api.sendLiveStagePilot(sessionId: sid, instruction: cmd, confirmed: confirmed)
+            if res["status"] as? String == "confirm_required" {
+                return (true, cmd)
+            }
+            if res["ok"] as? Bool == true {
+                pilotActive = true
+                pilotSummary = "已下发：\(cmd.prefix(40))"
+                return (false, "Pilot 已接收指令")
+            }
+            let reason = (res["reason"] as? String) ?? "Pilot 暂已避让"
+            pilotSummary = reason
+            return (false, reason)
+        } catch {
+            return (false, "指令发送失败")
+        }
+    }
+
+    func stopPilot() {
+        pilotActive = false
+        pilotSummary = ""
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        Task { try? await api.stopLiveStagePilot(sessionId: sid) }
+    }
+}
+
+// MARK: - UIKit UIScrollView Viewport (Zero Snap-Back, Exact Image-Space Coords, Trackpad + Direct)
+
+struct LiveStageViewport: UIViewRepresentable {
+    let image: UIImage?
+    let touchMode: LiveStageTouchMode
+    let cursorX: CGFloat
+    let cursorY: CGFloat
+    let ripple: (id: UUID, x: CGFloat, y: CGFloat)?
+    let onMoveCursor: (CGFloat, CGFloat) -> Void
+    let onClick: (String, CGFloat, CGFloat) -> Void
+    let onMouseState: (String, CGFloat, CGFloat) -> Void
+    let onScroll: (Double, Double) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> LiveStageScrollHost {
+        let host = LiveStageScrollHost()
+        host.scrollView.delegate = context.coordinator
+        host.configureGestures(target: context.coordinator)
+        return host
+    }
+
+    func updateUIView(_ uiView: LiveStageScrollHost, context: Context) {
+        context.coordinator.parent = self
+        uiView.updateImage(image)
+        uiView.setTouchMode(touchMode)
+        uiView.updateCursor(visible: touchMode == .trackpad, nx: cursorX, ny: cursorY)
+        uiView.updateRipple(ripple)
+    }
+
+    final class LiveStageScrollHost: UIView {
+        let scrollView = UIScrollView()
+        let imageView = UIImageView()
+        let cursorView = UIImageView()
+        let rippleView = UIView()
+
+        private var lastRippleID: UUID?
+        private var lastBoundsSize: CGSize = .zero
+        private var lastImageSize: CGSize = .zero
+
+        // Gestures
+        var directTap: UITapGestureRecognizer!
+        var directDoubleTap: UITapGestureRecognizer!
+        var directLongPress: UILongPressGestureRecognizer!
+        var trackpadPan: UIPanGestureRecognizer!
+        var trackpadTap: UITapGestureRecognizer!
+        var trackpadTwoFingerTap: UITapGestureRecognizer!
+        var trackpadTwoFingerScroll: UIPanGestureRecognizer!
+        var trackpadDoubleTapDrag: UILongPressGestureRecognizer!
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            clipsToBounds = true
+
+            scrollView.minimumZoomScale = 1.0
+            scrollView.maximumZoomScale = 5.0
+            scrollView.showsHorizontalScrollIndicator = false
+            scrollView.showsVerticalScrollIndicator = false
+            scrollView.bouncesZoom = true
+            scrollView.decelerationRate = .normal
+            scrollView.backgroundColor = .clear
+            scrollView.contentInsetAdjustmentBehavior = .never
+            addSubview(scrollView)
+
+            imageView.contentMode = .scaleToFill
+            imageView.isUserInteractionEnabled = true
+            imageView.backgroundColor = .clear
+            scrollView.addSubview(imageView)
+
+            let arrowConfig = UIImage.SymbolConfiguration(pointSize: 18, weight: .bold)
+            let arrowImg = UIImage(systemName: "cursorarrow", withConfiguration: arrowConfig)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            cursorView.image = arrowImg
+            cursorView.layer.shadowColor = UIColor.black.cgColor
+            cursorView.layer.shadowOpacity = 0.9
+            cursorView.layer.shadowRadius = 2.0
+            cursorView.layer.shadowOffset = CGSize(width: 0, height: 1)
+            cursorView.frame = CGRect(x: 0, y: 0, width: 22, height: 22)
+            cursorView.isUserInteractionEnabled = false
+            imageView.addSubview(cursorView)
+
+            rippleView.frame = CGRect(x: 0, y: 0, width: 26, height: 26)
+            rippleView.layer.cornerRadius = 13
+            rippleView.layer.borderColor = UIColor.systemBlue.cgColor
+            rippleView.layer.borderWidth = 2.2
+            rippleView.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.22)
+            rippleView.alpha = 0
+            rippleView.isUserInteractionEnabled = false
+            imageView.addSubview(rippleView)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func configureGestures(target: Coordinator) {
+            directDoubleTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectDoubleTap(_:)))
+            directDoubleTap.numberOfTapsRequired = 2
+            imageView.addGestureRecognizer(directDoubleTap)
+
+            directTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectTap(_:)))
+            directTap.numberOfTapsRequired = 1
+            directTap.require(toFail: directDoubleTap)
+            imageView.addGestureRecognizer(directTap)
+
+            directLongPress = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectLongPress(_:)))
+            directLongPress.minimumPressDuration = 0.35
+            imageView.addGestureRecognizer(directLongPress)
+
+            trackpadPan = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.handleTrackpadPan(_:)))
+            trackpadPan.minimumNumberOfTouches = 1
+            trackpadPan.maximumNumberOfTouches = 1
+            trackpadPan.delegate = target
+            addGestureRecognizer(trackpadPan)
+
+            trackpadTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleTrackpadTap(_:)))
+            trackpadTap.numberOfTapsRequired = 1
+            trackpadTap.numberOfTouchesRequired = 1
+            addGestureRecognizer(trackpadTap)
+
+            trackpadTwoFingerTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleTrackpadTwoFingerTap(_:)))
+            trackpadTwoFingerTap.numberOfTapsRequired = 1
+            trackpadTwoFingerTap.numberOfTouchesRequired = 2
+            addGestureRecognizer(trackpadTwoFingerTap)
+
+            trackpadTwoFingerScroll = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.handleTrackpadScroll(_:)))
+            trackpadTwoFingerScroll.minimumNumberOfTouches = 2
+            trackpadTwoFingerScroll.maximumNumberOfTouches = 2
+            trackpadTwoFingerScroll.delegate = target
+            addGestureRecognizer(trackpadTwoFingerScroll)
+
+            trackpadDoubleTapDrag = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.handleTrackpadDrag(_:)))
+            trackpadDoubleTapDrag.numberOfTapsRequired = 1
+            trackpadDoubleTapDrag.minimumPressDuration = 0.16
+            trackpadDoubleTapDrag.delegate = target
+            addGestureRecognizer(trackpadDoubleTapDrag)
+        }
+
+        func setTouchMode(_ mode: LiveStageTouchMode) {
+            let isTrackpad = (mode == .trackpad)
+            scrollView.panGestureRecognizer.isEnabled = !isTrackpad
+            directTap.isEnabled = !isTrackpad
+            directDoubleTap.isEnabled = !isTrackpad
+            directLongPress.isEnabled = !isTrackpad
+
+            trackpadPan.isEnabled = isTrackpad
+            trackpadTap.isEnabled = isTrackpad
+            trackpadTwoFingerTap.isEnabled = isTrackpad
+            trackpadTwoFingerScroll.isEnabled = isTrackpad
+            trackpadDoubleTapDrag.isEnabled = isTrackpad
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if scrollView.frame != bounds {
+                scrollView.frame = bounds
+            }
+            if bounds.size != lastBoundsSize {
+                lastBoundsSize = bounds.size
+                refitImageIfNeeded(force: true)
+            }
+        }
+
+        func updateImage(_ img: UIImage?) {
+            imageView.image = img
+            guard let img, img.size.width > 0, img.size.height > 0 else { return }
+            if img.size != lastImageSize {
+                lastImageSize = img.size
+                refitImageIfNeeded(force: false)
+            }
+        }
+
+        func refitImageIfNeeded(force: Bool) {
+            guard bounds.width > 1, bounds.height > 1 else { return }
+            let sz = lastImageSize.width > 0 ? lastImageSize : CGSize(width: 16, height: 10)
+            let fitScale = min(bounds.width / sz.width, bounds.height / sz.height)
+            let fitW = sz.width * fitScale
+            let fitH = sz.height * fitScale
+            if force || abs(imageView.bounds.width - fitW) > 1 || abs(imageView.bounds.height - fitH) > 1 {
+                let prevZoom = scrollView.zoomScale
+                scrollView.zoomScale = 1.0
+                imageView.frame = CGRect(x: 0, y: 0, width: fitW, height: fitH)
+                scrollView.contentSize = CGSize(width: fitW, height: fitH)
+                centerContent()
+                if prevZoom > 1.02 && !force {
+                    scrollView.setZoomScale(min(prevZoom, scrollView.maximumZoomScale), animated: false)
+                    centerContent()
+                }
+            }
+        }
+
+        func centerContent() {
+            let bSize = scrollView.bounds.size
+            let cSize = scrollView.contentSize
+            let ox = max(0, (bSize.width - cSize.width) * 0.5)
+            let oy = max(0, (bSize.height - cSize.height) * 0.5)
+            scrollView.contentInset = UIEdgeInsets(top: oy, left: ox, bottom: oy, right: ox)
+        }
+
+        func updateCursor(visible: Bool, nx: CGFloat, ny: CGFloat) {
+            cursorView.isHidden = !visible || imageView.bounds.width < 10
+            guard !cursorView.isHidden else { return }
+            let z = max(1.0, scrollView.zoomScale)
+            let inv = 1.0 / z
+            cursorView.transform = CGAffineTransform(scaleX: inv, y: inv)
+            // Anchor arrow tip directly at (nx * width, ny * height)
+            let px = nx * imageView.bounds.width
+            let py = ny * imageView.bounds.height
+            let scaled = 22.0 * inv
+            cursorView.center = CGPoint(x: px + scaled * 0.25, y: py + scaled * 0.35)
+        }
+
+        func updateRipple(_ ripple: (id: UUID, x: CGFloat, y: CGFloat)?) {
+            guard let ripple else { return }
+            if ripple.id == lastRippleID { return }
+            lastRippleID = ripple.id
+            let px = ripple.x * imageView.bounds.width
+            let py = ripple.y * imageView.bounds.height
+            let inv = 1.0 / max(1.0, scrollView.zoomScale)
+            rippleView.center = CGPoint(x: px, y: py)
+            rippleView.transform = CGAffineTransform(scaleX: 0.4 * inv, y: 0.4 * inv)
+            rippleView.alpha = 1.0
+            UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut]) {
+                self.rippleView.transform = CGAffineTransform(scaleX: 1.55 * inv, y: 1.55 * inv)
+                self.rippleView.alpha = 0
+            }
+        }
+
+        func edgeAutoPan(nx: CGFloat, ny: CGFloat) {
+            guard scrollView.zoomScale > 1.02 else { return }
+            let px = nx * imageView.bounds.width * scrollView.zoomScale
+            let py = ny * imageView.bounds.height * scrollView.zoomScale
+            let vis = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
+            let margin: CGFloat = 34
+            var next = scrollView.contentOffset
+            if px < vis.minX + margin { next.x -= (vis.minX + margin - px) * 0.35 }
+            else if px > vis.maxX - margin { next.x += (px - (vis.maxX - margin)) * 0.35 }
+            if py < vis.minY + margin { next.y -= (vis.minY + margin - py) * 0.35 }
+            else if py > vis.maxY - margin { next.y += (py - (vis.maxY - margin)) * 0.35 }
+            let minX = -scrollView.contentInset.left
+            let minY = -scrollView.contentInset.top
+            let maxX = max(minX, scrollView.contentSize.width - scrollView.bounds.width + scrollView.contentInset.right)
+            let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.contentInset.bottom)
+            next.x = max(minX, min(maxX, next.x))
+            next.y = max(minY, min(maxY, next.y))
+            scrollView.setContentOffset(next, animated: false)
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        var parent: LiveStageViewport
+        private var lastPanPoint: CGPoint = .zero
+        private var lastScrollPoint: CGPoint = .zero
+        private var isDraggingMouse = false
+
+        init(_ parent: LiveStageViewport) {
+            self.parent = parent
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            scrollView.subviews.first
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            (scrollView.superview as? LiveStageScrollHost)?.centerContent()
+            (scrollView.superview as? LiveStageScrollHost)?.updateCursor(
+                visible: parent.touchMode == .trackpad,
+                nx: parent.cursorX,
+                ny: parent.cursorY
+            )
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            // Allow 2-finger pinch zoom simultaneously with 2-finger trackpad scroll only when separated clearly.
+            false
+        }
+
+        private func normalizedPoint(from gr: UIGestureRecognizer) -> (CGFloat, CGFloat)? {
+            guard let imgView = gr.view else { return nil }
+            let pt = gr.location(in: imgView)
+            guard imgView.bounds.width > 1, imgView.bounds.height > 1 else { return nil }
+            let nx = max(0, min(1, pt.x / imgView.bounds.width))
+            let ny = max(0, min(1, pt.y / imgView.bounds.height))
+            return (nx, ny)
+        }
+
+        @objc func handleDirectTap(_ gr: UITapGestureRecognizer) {
+            guard let (nx, ny) = normalizedPoint(from: gr) else { return }
+            parent.onClick("click", nx, ny)
+        }
+
+        @objc func handleDirectDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard let (nx, ny) = normalizedPoint(from: gr) else { return }
+            parent.onClick("double_click", nx, ny)
+        }
+
+        @objc func handleDirectLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard gr.state == .began, let (nx, ny) = normalizedPoint(from: gr) else { return }
+            Haptics.medium()
+            parent.onClick("right_click", nx, ny)
+        }
+
+        private func moveByDelta(_ delta: CGPoint, host: LiveStageScrollHost?) {
+            let speed = hypot(delta.x, delta.y)
+            let accel: CGFloat = min(2.4, max(0.85, 0.9 + speed * 0.04))
+            let denomW = max(240, host?.imageView.bounds.width ?? 360) * max(1.0, (host?.scrollView.zoomScale ?? 1.0) * 0.7)
+            let denomH = max(160, host?.imageView.bounds.height ?? 240) * max(1.0, (host?.scrollView.zoomScale ?? 1.0) * 0.7)
+            let nx = max(0, min(1, parent.cursorX + (delta.x * accel) / denomW))
+            let ny = max(0, min(1, parent.cursorY + (delta.y * accel) / denomH))
+            parent.onMoveCursor(nx, ny)
+            host?.edgeAutoPan(nx: nx, ny: ny)
+        }
+
+        @objc func handleTrackpadPan(_ gr: UIPanGestureRecognizer) {
+            guard let host = gr.view as? LiveStageScrollHost else { return }
+            let loc = gr.location(in: host)
+            if gr.state == .began {
+                lastPanPoint = loc
+                return
+            }
+            if gr.state == .changed {
+                let d = CGPoint(x: loc.x - lastPanPoint.x, y: loc.y - lastPanPoint.y)
+                lastPanPoint = loc
+                moveByDelta(d, host: host)
+            }
+        }
+
+        @objc func handleTrackpadTap(_ gr: UITapGestureRecognizer) {
+            parent.onClick("click", parent.cursorX, parent.cursorY)
+        }
+
+        @objc func handleTrackpadTwoFingerTap(_ gr: UITapGestureRecognizer) {
+            Haptics.medium()
+            parent.onClick("right_click", parent.cursorX, parent.cursorY)
+        }
+
+        @objc func handleTrackpadScroll(_ gr: UIPanGestureRecognizer) {
+            guard let host = gr.view else { return }
+            let loc = gr.location(in: host)
+            if gr.state == .began {
+                lastScrollPoint = loc
+                return
+            }
+            if gr.state == .changed {
+                let dx = Double(loc.x - lastScrollPoint.x) * 2.2
+                let dy = Double(loc.y - lastScrollPoint.y) * 2.2
+                lastScrollPoint = loc
+                parent.onScroll(dx, dy)
+            }
+        }
+
+        @objc func handleTrackpadDrag(_ gr: UILongPressGestureRecognizer) {
+            guard let host = gr.view as? LiveStageScrollHost else { return }
+            let loc = gr.location(in: host)
+            switch gr.state {
+            case .began:
+                lastPanPoint = loc
+                isDraggingMouse = true
+                Haptics.light()
+                parent.onMouseState("mouse_down", parent.cursorX, parent.cursorY)
+            case .changed:
+                guard isDraggingMouse else { return }
+                let d = CGPoint(x: loc.x - lastPanPoint.x, y: loc.y - lastPanPoint.y)
+                lastPanPoint = loc
+                moveByDelta(d, host: host)
+                parent.onMouseState("mouse_drag", parent.cursorX, parent.cursorY)
+            default:
+                if isDraggingMouse {
+                    isDraggingMouse = false
+                    parent.onMouseState("mouse_up", parent.cursorX, parent.cursorY)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Dedicated Lower Thumb Trackpad Surface (PortraitErgonomic Zone)
+
+struct LiveStageThumbPad: UIViewRepresentable {
+    let onMoveDelta: (CGFloat, CGFloat) -> Void
+    let onClick: (String) -> Void
+    let onMouseState: (String) -> Void
+    let onScroll: (Double, Double) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        v.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTouchesRequired = 1
+        v.addGestureRecognizer(tap)
+
+        let twoTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoTap(_:)))
+        twoTap.numberOfTouchesRequired = 2
+        v.addGestureRecognizer(twoTap)
+
+        let scroll = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleScroll(_:)))
+        scroll.minimumNumberOfTouches = 2
+        scroll.maximumNumberOfTouches = 2
+        v.addGestureRecognizer(scroll)
+
+        let drag = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDrag(_:)))
+        drag.numberOfTapsRequired = 1
+        drag.minimumPressDuration = 0.16
+        v.addGestureRecognizer(drag)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: LiveStageThumbPad
+        private var lastPt: CGPoint = .zero
+        private var lastScrollPt: CGPoint = .zero
+        private var dragging = false
+
+        init(_ parent: LiveStageThumbPad) { self.parent = parent }
+
+        @objc func handlePan(_ gr: UIPanGestureRecognizer) {
+            let loc = gr.location(in: gr.view)
+            if gr.state == .began { lastPt = loc; return }
+            if gr.state == .changed {
+                let d = CGPoint(x: loc.x - lastPt.x, y: loc.y - lastPt.y)
+                lastPt = loc
+                parent.onMoveDelta(d.x, d.y)
+            }
+        }
+
+        @objc func handleTap(_ gr: UITapGestureRecognizer) {
+            parent.onClick("click")
+        }
+
+        @objc func handleTwoTap(_ gr: UITapGestureRecognizer) {
+            Haptics.medium()
+            parent.onClick("right_click")
+        }
+
+        @objc func handleScroll(_ gr: UIPanGestureRecognizer) {
+            let loc = gr.location(in: gr.view)
+            if gr.state == .began { lastScrollPt = loc; return }
+            if gr.state == .changed {
+                let dx = Double(loc.x - lastScrollPt.x) * 2.4
+                let dy = Double(loc.y - lastScrollPt.y) * 2.4
+                lastScrollPt = loc
+                parent.onScroll(dx, dy)
+            }
+        }
+
+        @objc func handleDrag(_ gr: UILongPressGestureRecognizer) {
+            let loc = gr.location(in: gr.view)
+            switch gr.state {
+            case .began:
+                lastPt = loc
+                dragging = true
+                Haptics.light()
+                parent.onMouseState("mouse_down")
+            case .changed:
+                guard dragging else { return }
+                let d = CGPoint(x: loc.x - lastPt.x, y: loc.y - lastPt.y)
+                lastPt = loc
+                parent.onMoveDelta(d.x, d.y)
+                parent.onMouseState("mouse_drag")
+            default:
+                if dragging {
+                    dragging = false
+                    parent.onMouseState("mouse_up")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Root Resident Overlay (Fullscreen Portrait / Landscape + Magnetic Draggable PiP)
+
+struct LiveStageOverlayView: View {
+    @Environment(WorkbenchStore.self) private var store
+    @AppStorage("veeco.livestage.touchMode") private var touchModeRaw: String = LiveStageTouchMode.trackpad.rawValue
+
+    @State private var showKeyboardDrawer = false
+    @State private var showPilotBar = false
+    @State private var macInputText = ""
+    @State private var secretMode = false
+    @State private var pilotText = ""
+    @State private var pendingConfirmInstruction: String?
+    @State private var hudDimmed = false
+    @State private var hudFadeTask: Task<Void, Never>?
+
+    @State private var macVoice = VoiceInputController()
+    @State private var pilotVoice = VoiceInputController()
+
+    // PiP position state
+    @State private var pipCenter: CGPoint = .zero
+    @State private var pipDragStart: CGPoint?
+    @State private var keyboardHeight: CGFloat = 0
+
+    private var ls: LiveStageController { store.liveStage }
+
+    private var touchMode: LiveStageTouchMode {
+        get { LiveStageTouchMode(rawValue: touchModeRaw) ?? .trackpad }
+        nonmutating set { touchModeRaw = newValue.rawValue }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                switch ls.presentation {
+                case .closed:
+                    EmptyView()
+                case .fullscreen:
+                    fullscreenStage(geo: geo)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                case .pip:
+                    floatingPiP(geo: geo)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                case .pipTuckedRight:
+                    tuckedRightHandle(geo: geo)
+                        .transition(.move(edge: .trailing))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: ls.presentation)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let screenH = UIScreen.main.bounds.height
+                let h = max(0, screenH - endFrame.origin.y)
+                withAnimation(.easeOut(duration: 0.22)) {
+                    keyboardHeight = h
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.22)) {
+                    keyboardHeight = 0
+                }
+            }
+        }
+        .alert("确认高危操作", isPresented: Binding(
+            get: { pendingConfirmInstruction != nil },
+            set: { if !$0 { pendingConfirmInstruction = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingConfirmInstruction = nil }
+            Button("确认执行", role: .destructive) {
+                if let instr = pendingConfirmInstruction {
+                    pendingConfirmInstruction = nil
+                    Task {
+                        let res = await ls.sendPilot(instruction: instr, confirmed: true)
+                        store.showToast(res.message)
+                    }
+                }
+            }
+        } message: {
+            Text(pendingConfirmInstruction ?? "")
+        }
+    }
+
+    // MARK: - Fullscreen Stage (Portrait 2-bar + Thumb Trackpad | Landscape 100% Immersive HUD)
+
+    @ViewBuilder
+    private func fullscreenStage(geo: GeometryProxy) -> some View {
+        let isWide = ls.isLandscape || geo.size.width > geo.size.height
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if isWide {
+                ZStack(alignment: .top) {
+                    viewportLayer
+                        .ignoresSafeArea(edges: .bottom)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 1) { bumpLandscapeHud() }
+
+                    landscapeHudPill
+                        .padding(.top, 10)
+                        .opacity(hudDimmed ? 0.36 : 1.0)
+                        .animation(.easeOut(duration: 0.25), value: hudDimmed)
+                        .onAppear { bumpLandscapeHud() }
+                }
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 8) {
+                        if showKeyboardDrawer { keyboardDrawer }
+                        if showPilotBar { pilotInputBar }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 10)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    portraitTopBar
+
+                    // Edge-to-edge 16:10 display pinned cleanly below top bar
+                    ZStack(alignment: .bottomTrailing) {
+                        let targetH = min(geo.size.height * 0.48, max(240, geo.size.width * 0.65))
+                        viewportLayer
+                            .frame(maxWidth: .infinity)
+                            .frame(height: targetH)
+                            .background(Color(white: 0.08))
+
+                        if ls.frameImage != nil {
+                            Button {
+                                Haptics.selection()
+                                ls.toggleLandscape()
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.black.opacity(0.55), in: Circle())
+                            }
+                            .padding(10)
+                            .accessibilityLabel("横屏全屏查看")
+                        }
+                    }
+
+                    // Ergonomic lower area: dedicated Thumb Trackpad in trackpad mode
+                    ZStack {
+                        Color(white: 0.06)
+                        if touchMode == .trackpad {
+                            LiveStageThumbPad(
+                                onMoveDelta: { dx, dy in
+                                    let speed = hypot(dx, dy)
+                                    let accel = min(2.4, max(0.9, 0.95 + speed * 0.04))
+                                    ls.moveCursor(toX: ls.cursorX + (dx * accel) / 360.0, y: ls.cursorY + (dy * accel) / 240.0)
+                                },
+                                onClick: { kind in ls.sendClick(kind: kind) },
+                                onMouseState: { kind in ls.sendMouseState(kind: kind, x: ls.cursorX, y: ls.cursorY) },
+                                onScroll: { dx, dy in ls.sendScroll(dx: dx, dy: dy) }
+                            )
+                            if ls.showTrackpadHint {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "hand.draw")
+                                        .font(.title3.weight(.light))
+                                        .foregroundStyle(.white.opacity(0.32))
+                                    Text("单指移光标 · 轻点左键 · 双击按住拖拽 · 双指滚动 / 右键")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.36))
+                                        .multilineTextAlignment(.center)
+                                }
+                                .allowsHitTesting(false)
+                            }
+                        } else {
+                            Text("直点模式：单指点击画面 · 长按右键 · 双指缩放")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.3))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if ls.pilotActive || !ls.pilotSummary.isEmpty {
+                        pilotStatusStrip
+                    }
+
+                    if !ls.taskId.isEmpty {
+                        takeoverStrip
+                    }
+
+                    if showKeyboardDrawer {
+                        keyboardDrawer
+                    }
+
+                    if showPilotBar {
+                        pilotInputBar
+                    }
+
+                    portraitBottomDock
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var viewportLayer: some View {
+        ZStack {
+            if ls.frameImage != nil {
+                LiveStageViewport(
+                    image: ls.frameImage,
+                    touchMode: touchMode,
+                    cursorX: ls.cursorX,
+                    cursorY: ls.cursorY,
+                    ripple: ls.lastTapRipple,
+                    onMoveCursor: { nx, ny in ls.moveCursor(toX: nx, y: ny) },
+                    onClick: { kind, nx, ny in ls.sendClick(kind: kind, x: nx, y: ny) },
+                    onMouseState: { kind, nx, ny in ls.sendMouseState(kind: kind, x: nx, y: ny) },
+                    onScroll: { dx, dy in ls.sendScroll(dx: dx, dy: dy) }
+                )
+            } else if !ls.errorMessage.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
+                        .font(.title2)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text(ls.errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button("重试连接") {
+                        Task { await ls.startOrRestartSession(api: store.api) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text(ls.statusText.isEmpty ? "正在连接电脑实时画面…" : ls.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+        }
+    }
+
+    // MARK: - Single Top Bar (Portrait)
+
+    private var portraitTopBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                Haptics.selection()
+                ls.minimizeToPiP()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.12), in: Circle())
+            }
+            .accessibilityLabel("缩小为悬浮小窗")
+
+            Spacer(minLength: 4)
+
+            sourceAndTelemetryMenu
+
+            Spacer(minLength: 4)
+
+            Button {
+                Haptics.light()
+                Task { await ls.disconnectAndClose(api: store.api) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.12), in: Circle())
+            }
+            .accessibilityLabel("关闭并断开远程画面")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(Color.black)
+    }
+
+    private var sourceAndTelemetryMenu: some View {
+        Menu {
+            Section("画面源") {
+                Button {
+                    Task { await ls.switchSource(mode: "desktop", api: store.api) }
+                } label: {
+                    Label("全屏桌面", systemImage: ls.mode == "desktop" ? "checkmark" : "display")
+                }
+                Button {
+                    Task { await ls.switchSource(mode: "browser", api: store.api) }
+                } label: {
+                    Label("隔离浏览器", systemImage: ls.mode == "browser" ? "checkmark" : "globe")
+                }
+            }
+            if !ls.availableWindows.isEmpty {
+                Section("切换打开的窗口") {
+                    ForEach(ls.availableWindows.prefix(12)) { win in
+                        let selected = ls.mode == "window" && ls.selectedWindowId == win.id
+                        Button {
+                            Task { await ls.switchSource(mode: "window", window: win, api: store.api) }
+                        } label: {
+                            Label(win.title, systemImage: selected ? "checkmark" : "macwindow")
+                        }
+                    }
+                }
+            }
+            Section("画质与电源") {
+                Button { Task { await ls.switchQuality("auto", api: store.api) } } label: {
+                    Label("自动画质", systemImage: ls.quality == "auto" ? "checkmark" : "sparkles")
+                }
+                Button { Task { await ls.switchQuality("hd", api: store.api) } } label: {
+                    Label("高清清晰", systemImage: ls.quality == "hd" ? "checkmark" : "4k.tv")
+                }
+                Button { Task { await ls.switchQuality("smooth", api: store.api) } } label: {
+                    Label("流畅省流", systemImage: ls.quality == "smooth" ? "checkmark" : "speedometer")
+                }
+                Button { Task { await ls.toggleKeepAwake(api: store.api) } } label: {
+                    Label(ls.keepAwake ? "已开启防休眠" : "开启防休眠", systemImage: ls.keepAwake ? "checkmark.circle.fill" : "moon.zzz")
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(ls.latencyToneColor)
+                    .frame(width: 7, height: 7)
+                Text(ls.sourceLabel)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.4))
+                Text(ls.telemetryCompactLabel)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Color.white.opacity(0.12), in: Capsule())
+        }
+        .onTapGesture {
+            Task { await ls.refreshPreflight(api: store.api) }
+        }
+    }
+
+    // MARK: - Contextual Strips
+
+    private var pilotStatusStrip: some View {
+        HStack(spacing: 8) {
+            if ls.pilotActive {
+                ProgressView().controlSize(.mini).tint(VeecoPalette.info)
+            } else {
+                Image(systemName: "sparkles").font(.caption2).foregroundStyle(VeecoPalette.info)
+            }
+            Text(ls.pilotSummary.isEmpty ? "Pilot 执行中…" : ls.pilotSummary)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
+            Spacer()
+            if ls.pilotActive {
+                Button("中止") { ls.stopPilot() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color(white: 0.11))
+    }
+
+    private var takeoverStrip: some View {
+        HStack(spacing: 8) {
+            Circle().fill(VeecoPalette.warn).frame(width: 6, height: 6)
+            Text("任务人工接管中")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Button {
+                Haptics.success()
+                Task { await ls.handbackAndClose(api: store.api) }
+            } label: {
+                Label("交还继续", systemImage: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(VeecoPalette.ok, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color(white: 0.10))
+    }
+
+    // MARK: - Single Bottom Dock (3 Clear Controls: Mode | Keyboard/Dictation/Secret | Pilot Voice)
+
+    private var portraitBottomDock: some View {
+        HStack(spacing: 10) {
+            // 1. Trackpad / Direct Toggle
+            HStack(spacing: 2) {
+                ForEach(LiveStageTouchMode.allCases) { m in
+                    let active = touchMode == m
+                    Button {
+                        Haptics.selection()
+                        touchMode = m
+                    } label: {
+                        Text(m.label)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color.black : Color.white.opacity(0.75))
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(active ? Color.white : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Color.white.opacity(0.12), in: Capsule())
+
+            Spacer(minLength: 4)
+
+            // 2. Mac Keyboard / Voice Dictation / Secure Password Drawer
+            Button {
+                Haptics.light()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    showKeyboardDrawer.toggle()
+                    if showKeyboardDrawer { showPilotBar = false }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: ls.secureInputActive ? "lock.fill" : "keyboard")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ls.secureInputActive ? VeecoPalette.warn : (showKeyboardDrawer ? .black : .white))
+                    Text("键盘")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(showKeyboardDrawer ? .black : .white)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(showKeyboardDrawer ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            // 3. AI Pilot Bar (Tap to open, Hold mic inside or PTT directly)
+            Button {
+                Haptics.light()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    showPilotBar.toggle()
+                    if showPilotBar { showKeyboardDrawer = false }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(showPilotBar ? .black : VeecoPalette.info)
+                    Text("Pilot")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(showPilotBar ? .black : .white)
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 38)
+                .background(showPilotBar ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.black)
+    }
+
+    // MARK: - Inline Mac Keyboard + Dictation + Secure Input Drawer
+
+    private var keyboardDrawer: some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    hotkeyChip("Esc") { ls.sendKey("escape") }
+                    hotkeyChip("Tab") { ls.sendKey("tab") }
+                    hotkeyChip("⌘C") { ls.sendKey("c", modifiers: ["cmd"]) }
+                    hotkeyChip("⌘V") { ls.sendKey("v", modifiers: ["cmd"]) }
+                    hotkeyChip("⌘Z") { ls.sendKey("z", modifiers: ["cmd"]) }
+                    hotkeyChip("⌘A") { ls.sendKey("a", modifiers: ["cmd"]) }
+                    hotkeyChip("⌫") { ls.sendKey("backspace") }
+                    hotkeyChip("⏎") { ls.sendKey("enter") }
+                    Button {
+                        Haptics.selection()
+                        secretMode.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: secretMode ? "lock.fill" : "lock.open")
+                                .font(.caption2)
+                            Text(secretMode ? "密码直注" : "普通")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(secretMode ? .black : .white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(secretMode ? VeecoPalette.warn : Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+            }
+
+            HStack(spacing: 6) {
+                Group {
+                    if secretMode {
+                        SecureField("输入密码或验证码（直注 Mac，不进剪贴板）", text: $macInputText)
+                    } else {
+                        TextField("输入或语音直输 Mac 焦点框…", text: $macInputText)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color.white.opacity(0.12), in: Capsule())
+                .submitLabel(.send)
+                .onSubmit { flushMacInput() }
+
+                if !secretMode {
+                    VoiceMicButton(
+                        voice: macVoice,
+                        text: $macInputText,
+                        visualSize: 32,
+                        hitSize: 38,
+                        fillsWhenIdle: true,
+                        foregroundColor: .white,
+                        accessibilityHintText: "轻点听写或长按直接打字到电脑焦点框",
+                        onAutoSend: { txt in
+                            ls.sendText(txt, secret: false)
+                            macInputText = ""
+                        },
+                        onNotice: { msg, err in store.showToast(msg, isError: err) }
+                    )
+                }
+
+                Button {
+                    flushMacInput()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 34, height: 34)
+                        .background(macInputText.isEmpty ? Color.white.opacity(0.35) : Color.white, in: Circle())
+                }
+                .disabled(macInputText.isEmpty)
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 8)
+        .background(Color(white: 0.11))
+    }
+
+    private func flushMacInput() {
+        if macVoice.isRecording {
+            macInputText = macVoice.stop()
+        }
+        let txt = macInputText
+        guard !txt.isEmpty else { return }
+        macInputText = ""
+        ls.sendText(txt, secret: secretMode)
+        if secretMode { store.showToast("已安全直注输入") }
+    }
+
+    // MARK: - Inline Pilot Voice/Text Command Bar
+
+    private var pilotInputBar: some View {
+        HStack(spacing: 6) {
+            TextField("对电脑 Pilot 下语音/文字指令…", text: $pilotText)
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color.white.opacity(0.12), in: Capsule())
+                .submitLabel(.send)
+                .onSubmit { flushPilotInput() }
+
+            VoiceMicButton(
+                voice: pilotVoice,
+                text: $pilotText,
+                visualSize: 32,
+                hitSize: 38,
+                fillsWhenIdle: true,
+                foregroundColor: VeecoPalette.info,
+                accessibilityHintText: "轻点听写或长按语音指挥 Pilot 操作电脑",
+                onAutoSend: { cmd in
+                    pilotText = ""
+                    Task {
+                        let res = await ls.sendPilot(instruction: cmd)
+                        if res.confirmRequired {
+                            pendingConfirmInstruction = res.message
+                        } else {
+                            store.showToast(res.message)
+                        }
+                    }
+                },
+                onNotice: { msg, err in store.showToast(msg, isError: err) }
+            )
+
+            Button {
+                flushPilotInput()
+            } label: {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .frame(width: 34, height: 34)
+                    .background(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.white.opacity(0.35) : VeecoPalette.info, in: Circle())
+            }
+            .disabled(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(white: 0.11))
+    }
+
+    private func flushPilotInput() {
+        if pilotVoice.isRecording {
+            pilotText = pilotVoice.stop()
+        }
+        let cmd = pilotText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        pilotText = ""
+        Task {
+            let res = await ls.sendPilot(instruction: cmd)
+            if res.confirmRequired {
+                pendingConfirmInstruction = res.message
+            } else {
+                store.showToast(res.message)
+            }
+        }
+    }
+
+    private func hotkeyChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color.white.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Landscape Single Floating HUD Pill
+
+    private var landscapeHudPill: some View {
+        HStack(spacing: 10) {
+            Button {
+                bumpLandscapeHud()
+                ls.minimizeToPiP()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .bold))
+            }
+            HStack(spacing: 4) {
+                Circle().fill(ls.latencyToneColor).frame(width: 6, height: 6)
+                Text(ls.telemetryCompactLabel)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+            }
+            Button {
+                bumpLandscapeHud()
+                touchMode = (touchMode == .trackpad) ? .direct : .trackpad
+            } label: {
+                Text(touchMode.label)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.2), in: Capsule())
+            }
+            Button {
+                bumpLandscapeHud()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showKeyboardDrawer.toggle()
+                    if showKeyboardDrawer { showPilotBar = false }
+                }
+            } label: {
+                Image(systemName: ls.secureInputActive ? "lock.fill" : "keyboard")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            Button {
+                bumpLandscapeHud()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showPilotBar.toggle()
+                    if showPilotBar { showKeyboardDrawer = false }
+                }
+            } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(VeecoPalette.info)
+            }
+            Button {
+                ls.toggleLandscape()
+            } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(.ultraThinMaterial.opacity(0.9), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+    }
+
+    private func bumpLandscapeHud() {
+        hudDimmed = false
+        hudFadeTask?.cancel()
+        hudFadeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled {
+                hudDimmed = true
+            }
+        }
+    }
+
+    // MARK: - Magnetic Draggable Floating PiP (Default Top-Right Below Header + Keyboard Avoidance)
+
+    private func floatingPiP(geo: GeometryProxy) -> some View {
+        let pipW: CGFloat = 168
+        let pipH: CGFloat = 105
+        let safeTop = max(geo.safeAreaInsets.top, 44) + 54
+        let safeBottom = max(geo.size.height - max(keyboardHeight, geo.safeAreaInsets.bottom) - 104, safeTop + pipH)
+        let defaultPos = CGPoint(x: geo.size.width - pipW * 0.5 - 12, y: safeTop + pipH * 0.5)
+        let rawPos = pipCenter == .zero ? defaultPos : pipCenter
+        // Automatically float above keyboard if overlapping lower screen
+        let effY = (keyboardHeight > 0 && rawPos.y > safeBottom - pipH * 0.5)
+            ? (safeTop + pipH * 0.5)
+            : min(max(rawPos.y, safeTop + pipH * 0.5), safeBottom - pipH * 0.5)
+        // Never overlap left-edge swipe-back zone (x < 24)
+        let effX = min(max(rawPos.x, 24 + pipW * 0.5), geo.size.width - pipW * 0.5 - 8)
+
+        return ZStack(alignment: .topTrailing) {
+            ZStack {
+                Color.black
+                if let img = ls.frameImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    ProgressView().controlSize(.small).tint(.white)
+                }
+            }
+            .frame(width: pipW, height: pipH)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.9)
+            )
+            .shadow(color: Color.black.opacity(0.32), radius: 12, y: 5)
+            .overlay(alignment: .topLeading) {
+                Circle()
+                    .fill(ls.latencyToneColor)
+                    .frame(width: 7, height: 7)
+                    .padding(7)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.selection()
+                ls.expandFromPiP()
+            }
+
+            Button {
+                Haptics.light()
+                Task { await ls.disconnectAndClose(api: store.api) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Color.black.opacity(0.65), in: Circle())
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭悬浮实时画面")
+        }
+        .position(x: effX, y: effY)
+        .gesture(
+            DragGesture()
+                .onChanged { val in
+                    if pipDragStart == nil { pipDragStart = CGPoint(x: effX, y: effY) }
+                    let start = pipDragStart ?? defaultPos
+                    pipCenter = CGPoint(x: start.x + val.translation.width, y: start.y + val.translation.height)
+                }
+                .onEnded { val in
+                    pipDragStart = nil
+                    let endX = (pipCenter == .zero ? defaultPos.x : pipCenter.x)
+                    if endX > geo.size.width - pipW * 0.18 || val.predictedEndTranslation.width > 90 {
+                        Haptics.selection()
+                        ls.presentation = .pipTuckedRight
+                    } else {
+                        let snapX = endX < geo.size.width * 0.5
+                            ? (24 + pipW * 0.5)
+                            : (geo.size.width - pipW * 0.5 - 12)
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            pipCenter = CGPoint(x: snapX, y: effY)
+                        }
+                    }
+                }
+        )
+    }
+
+    private func tuckedRightHandle(geo: GeometryProxy) -> some View {
+        let safeY = max(geo.safeAreaInsets.top + 110, min(pipCenter.y == 0 ? 220 : pipCenter.y, geo.size.height - 160))
+        return Button {
+            Haptics.selection()
+            ls.presentation = .pip
+        } label: {
+            VStack(spacing: 4) {
+                Circle().fill(ls.latencyToneColor).frame(width: 6, height: 6)
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 28, height: 64)
+            .background(Color.black.opacity(0.84), in: UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12))
+            .overlay(
+                UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12)
+                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7)
+            )
+            .shadow(color: Color.black.opacity(0.28), radius: 8, x: -2, y: 2)
+        }
+        .buttonStyle(.plain)
+        .position(x: geo.size.width - 14, y: safeY)
+        .accessibilityLabel("展开电脑实时小窗")
+    }
+}
+
+// MARK: - Compatibility Wrapper
+
 struct LiveStageSheet: View {
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-
     let taskId: String
     let lineId: String
-
-    @State private var mode: String = "desktop"
-    @State private var quality: String = "auto"
-    @State private var session: LiveStageSession?
-    @State private var frameImage: UIImage?
-    @State private var isLoading: Bool = false
-    @State private var statusText: String = "正在连接全屏实时界面…"
-    @State private var errorMessage: String = ""
-    @State private var keepAwake: Bool = true
-    @State private var rightClickMode: Bool = false
-
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var panOffset: CGSize = .zero
-
-    @State private var pilotText: String = ""
-    @State private var showSecretSheet: Bool = false
-    @State private var secretInputText: String = ""
-    @State private var pendingConfirmInstruction: String?
-    @State private var pollTask: Task<Void, Never>?
 
     init(taskId: String = "", lineId: String = "personal") {
         self.taskId = taskId
@@ -86,349 +1930,9 @@ struct LiveStageSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                Picker("画面模式", selection: $mode) {
-                    Text("全屏桌面").tag("desktop")
-                    Text("单窗口").tag("window")
-                    Text("浏览器").tag("browser")
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .onChange(of: mode) { _, next in
-                    Task { await switchMode(next) }
-                }
-
-                // Live Canvas Viewer with Pinch-Zoom & Tap Coordinate Forwarding
-                GeometryReader { geo in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color(.secondarySystemBackground))
-                        if let img = frameImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .scaleEffect(zoomScale)
-                                .offset(panOffset)
-                                .gesture(
-                                    MagnificationGesture()
-                                        .onChanged { val in
-                                            zoomScale = max(1.0, min(4.0, val))
-                                        }
-                                )
-                                .simultaneousGesture(
-                                    DragGesture()
-                                        .onChanged { val in
-                                            if zoomScale > 1.05 {
-                                                panOffset = val.translation
-                                            }
-                                        }
-                                        .onEnded { _ in
-                                            if zoomScale <= 1.05 {
-                                                panOffset = .zero
-                                            }
-                                        }
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture { loc in
-                                    let imgSize = img.size
-                                    let boxSize = geo.size
-                                    guard imgSize.width > 0, imgSize.height > 0, boxSize.width > 0, boxSize.height > 0 else { return }
-                                    let fitScale = min(boxSize.width / imgSize.width, boxSize.height / imgSize.height)
-                                    let drawW = imgSize.width * fitScale
-                                    let drawH = imgSize.height * fitScale
-                                    let ox = (boxSize.width - drawW) / 2.0
-                                    let oy = (boxSize.height - drawH) / 2.0
-                                    let unzoomedX = ((loc.x - ox - panOffset.width) - drawW / 2.0) / max(1.0, zoomScale) + drawW / 2.0
-                                    let unzoomedY = ((loc.y - oy - panOffset.height) - drawH / 2.0) / max(1.0, zoomScale) + drawH / 2.0
-                                    let nx = max(0, min(1, unzoomedX / max(1, drawW)))
-                                    let ny = max(0, min(1, unzoomedY / max(1, drawH)))
-                                    Task { await sendTap(nx: nx, ny: ny) }
-                                }
-                        } else if !errorMessage.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                                Text(errorMessage)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 20)
-                                Button("重试连接") {
-                                    Task { await startSession() }
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                        } else {
-                            ProgressView(statusText)
-                                .font(.footnote)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, 12)
-                }
-
-                // Control Bar: Keybar, Right-Click toggle, Secret Input, Zoom reset
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Button(rightClickMode ? "右键中" : "左键") {
-                            rightClickMode.toggle()
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(rightClickMode ? .orange : .accentColor)
-
-                        Button("Enter") { Task { await sendKey("enter") } }
-                            .buttonStyle(.bordered)
-                        Button("Esc") { Task { await sendKey("escape") } }
-                            .buttonStyle(.bordered)
-                        Button("Tab") { Task { await sendKey("tab") } }
-                            .buttonStyle(.bordered)
-                        Button("上滚") { Task { await sendScroll(dy: 220) } }
-                            .buttonStyle(.bordered)
-                        Button("下滚") { Task { await sendScroll(dy: -220) } }
-                            .buttonStyle(.bordered)
-                        Button("安全输入") { showSecretSheet = true }
-                            .buttonStyle(.bordered)
-                        if zoomScale > 1.05 {
-                            Button("重置缩放") {
-                                zoomScale = 1.0
-                                panOffset = .zero
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-
-                // Voice/Text Pilot Bar
-                HStack(spacing: 8) {
-                    TextField("输入指令交由电脑端 Pilot 执行…", text: $pilotText)
-                        .textFieldStyle(.roundedBorder)
-                        .submitLabel(.send)
-                        .onSubmit {
-                            Task { await sendPilot(confirmed: false) }
-                        }
-                    Button("发送") {
-                        Task { await sendPilot(confirmed: false) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session == nil)
-                }
-                .padding(.horizontal, 16)
-
-                HStack {
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("交还 Agent") {
-                        Task { await handbackAndClose() }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.green)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-            }
-            .navigationTitle("电脑实时界面")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
-                        Task {
-                            await stopSession()
-                            dismiss()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("自动画质") { quality = "auto"; Task { await switchQuality("auto") } }
-                        Button("高清画质") { quality = "hd"; Task { await switchQuality("hd") } }
-                        Button("流畅省流") { quality = "smooth"; Task { await switchQuality("smooth") } }
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                }
-            }
-            .sheet(isPresented: $showSecretSheet) {
-                NavigationStack {
-                    Form {
-                        Section {
-                            SecureField("输入密码或验证码（直传，不进剪贴板与日志）", text: $secretInputText)
-                        } footer: {
-                            Text("内容仅通过安全键盘事件注入电脑端当前焦点输入框。")
-                        }
-                    }
-                    .navigationTitle("安全输入")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") {
-                                secretInputText = ""
-                                showSecretSheet = false
-                            }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("发送") {
-                                let txt = secretInputText
-                                secretInputText = ""
-                                showSecretSheet = false
-                                Task { await sendSecret(txt) }
-                            }
-                            .disabled(secretInputText.isEmpty)
-                        }
-                    }
-                }
-                .presentationDetents([.fraction(0.35)])
-            }
-            .alert("确认高危操作", isPresented: Binding(
-                get: { pendingConfirmInstruction != nil },
-                set: { if !$0 { pendingConfirmInstruction = nil } }
-            )) {
-                Button("取消", role: .cancel) { pendingConfirmInstruction = nil }
-                Button("确认执行", role: .destructive) {
-                    if let instr = pendingConfirmInstruction {
-                        pilotText = instr
-                        pendingConfirmInstruction = nil
-                        Task { await sendPilot(confirmed: true) }
-                    }
-                }
-            } message: {
-                Text(pendingConfirmInstruction ?? "")
-            }
+        Color.clear.onAppear {
+            store.liveStage.open(taskId: taskId, lineId: lineId, api: store.api)
+            dismiss()
         }
-        .task {
-            await startSession()
-        }
-        .onDisappear {
-            pollTask?.cancel()
-            pollTask = nil
-            if let sid = session?.sessionId {
-                session = nil
-                Task { try? await store.api.stopLiveStage(sessionId: sid) }
-            }
-        }
-    }
-
-    private func startSession() async {
-        isLoading = true
-        errorMessage = ""
-        statusText = "正在开启\(mode == "desktop" ? "全屏" : mode)实时画面…"
-        do {
-            let started = try await store.api.startLiveStage(
-                taskId: taskId,
-                lineId: lineId,
-                mode: mode,
-                quality: quality,
-                keepAwake: keepAwake
-            )
-            session = started
-            statusText = "已连接 · \(mode == "desktop" ? "全屏桌面" : (mode == "window" ? "单窗口" : "浏览器"))"
-            startPolling(sessionId: started.sessionId)
-        } catch {
-            errorMessage = error.localizedDescription
-            statusText = "连接失败"
-        }
-        isLoading = false
-    }
-
-    private func startPolling(sessionId: String) {
-        pollTask?.cancel()
-        pollTask = Task {
-            while !Task.isCancelled {
-                do {
-                    let data = try await store.api.fetchLiveStageFrame(sessionId: sessionId)
-                    if let ui = UIImage(data: data) {
-                        frameImage = ui
-                        errorMessage = ""
-                    }
-                } catch {
-                    if errorMessage.isEmpty {
-                        statusText = "帧更新等待中…"
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 350_000_000)
-            }
-        }
-    }
-
-    private func switchMode(_ next: String) async {
-        guard let sid = session?.sessionId else { return }
-        do {
-            let updated = try await store.api.switchLiveStage(sessionId: sid, mode: next, quality: quality)
-            session = updated
-            statusText = "已切换至\(next == "desktop" ? "全屏桌面" : (next == "window" ? "单窗口" : "浏览器"))"
-        } catch {
-            statusText = "切换失败"
-        }
-    }
-
-    private func switchQuality(_ next: String) async {
-        guard let sid = session?.sessionId else { return }
-        do {
-            session = try await store.api.switchLiveStage(sessionId: sid, mode: mode, quality: next)
-            statusText = "画质：\(next)"
-        } catch {}
-    }
-
-    private func sendTap(nx: Double, ny: Double) async {
-        guard let sid = session?.sessionId else { return }
-        let kind = rightClickMode ? "right_click" : "click"
-        try? await store.api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": nx, "y": ny])
-    }
-
-    private func sendKey(_ key: String) async {
-        guard let sid = session?.sessionId else { return }
-        try? await store.api.sendLiveStageInput(sessionId: sid, payload: ["kind": "key", "key": key])
-    }
-
-    private func sendScroll(dy: Int) async {
-        guard let sid = session?.sessionId else { return }
-        try? await store.api.sendLiveStageInput(sessionId: sid, payload: ["kind": "scroll", "dy": dy])
-    }
-
-    private func sendSecret(_ text: String) async {
-        guard let sid = session?.sessionId else { return }
-        try? await store.api.sendLiveStageInput(sessionId: sid, payload: ["kind": "secret_type", "text": text])
-        statusText = "已安全注入输入"
-    }
-
-    private func sendPilot(confirmed: Bool) async {
-        guard let sid = session?.sessionId else { return }
-        let cmd = pilotText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return }
-        do {
-            let res = try await store.api.sendLiveStagePilot(sessionId: sid, instruction: cmd, confirmed: confirmed)
-            if res["status"] as? String == "confirm_required" {
-                pendingConfirmInstruction = cmd
-            } else if res["ok"] as? Bool == true {
-                pilotText = ""
-                statusText = "Pilot 已接收指令"
-            } else {
-                statusText = (res["reason"] as? String) ?? "Pilot 暂已避让"
-            }
-        } catch {
-            statusText = "指令发送失败"
-        }
-    }
-
-    private func stopSession() async {
-        pollTask?.cancel()
-        pollTask = nil
-        if let sid = session?.sessionId {
-            try? await store.api.stopLiveStage(sessionId: sid)
-            session = nil
-        }
-    }
-
-    private func handbackAndClose() async {
-        pollTask?.cancel()
-        pollTask = nil
-        if let sid = session?.sessionId {
-            try? await store.api.handbackLiveStage(sessionId: sid, taskId: taskId)
-        }
-        dismiss()
     }
 }

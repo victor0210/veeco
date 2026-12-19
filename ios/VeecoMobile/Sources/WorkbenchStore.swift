@@ -17,6 +17,7 @@ final class WorkbenchStore {
     let connection: ConnectionManager
     var api: VeecoAPIClient { connection.api }
     let liveActivity = LiveActivityManager()
+    let liveStage = LiveStageController()
 
     var state: WorkbenchState = .empty
     var crossHostAttention: [CrossHostAttentionItem] = []
