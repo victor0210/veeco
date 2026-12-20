@@ -1036,10 +1036,24 @@ class RemoteScreenManager:
         if not isinstance(sess, dict):
             return
         _terminate_proc(sess.pop("_stream_proc", None), timeout=1.0)
-        _terminate_proc(sess.pop("_input_proc", None), timeout=0.6)
+        input_proc = sess.pop("_input_proc", None)
+        had_input = bool(sess.get("_had_input"))
+        released_via_loop = False
+        if input_proc is not None and had_input and input_proc.poll() is None and input_proc.stdin is not None:
+            try:
+                input_proc.stdin.write(b'{"kind":"release_modifiers"}\n')
+                input_proc.stdin.flush()
+                if input_proc.stdout is not None:
+                    ready, _, _ = select.select([input_proc.stdout], [], [], 0.35)
+                    if ready:
+                        input_proc.stdout.readline()
+                released_via_loop = True
+            except OSError:
+                released_via_loop = False
+        _terminate_proc(input_proc, timeout=0.6)
         _terminate_proc(sess.pop("_caffeinate_proc", None), timeout=1.0)
         helper = str(sess.get("_helper_bin") or "")
-        if helper and sess.get("_had_input"):
+        if not released_via_loop and helper and had_input and Path(helper).is_file() and os.access(helper, os.X_OK):
             try:
                 subprocess.run(
                     [helper, "input", "--stdin"],
@@ -2363,6 +2377,29 @@ class RemoteScreenManager:
             return cua_res
         return {"ok": True, "kind": kind, "forwarded": True, "secret": kind == "secret_type"}
 
+    def _query_session_hid_state(self, sid: str, helper: str) -> dict[str, Any]:
+        """Query passive physical HID tap status via persistent input-loop, falling back to legacy guard."""
+        if sid and helper and Path(helper).is_file() and os.access(helper, os.X_OK):
+            res = self._send_via_input_loop(sid, helper, {"kind": "hid_status"})
+            if isinstance(res, dict) and res.get("ok"):
+                return {
+                    "hid_idle_ms": int(res.get("hid_idle_ms") if res.get("hid_idle_ms") is not None else 9999),
+                    "physical_idle_ms": int(res.get("physical_idle_ms") if res.get("physical_idle_ms") is not None else 9999),
+                    "tap_active": bool(res.get("tap_active")),
+                    "physical_esc_ts": float(res.get("physical_esc_ts") or 0.0),
+                    "physical_esc_count": int(res.get("physical_esc_count") or 0),
+                    "secure_input": bool(res.get("secure_input")),
+                }
+        idle_ms, sec = self._query_helper_guard(helper)
+        return {
+            "hid_idle_ms": idle_ms,
+            "physical_idle_ms": idle_ms,
+            "tap_active": False,
+            "physical_esc_ts": 0.0,
+            "physical_esc_count": 0,
+            "secure_input": sec,
+        }
+
     def _query_helper_guard(self, helper: str) -> tuple[int | None, bool | None]:
         if not helper or not Path(helper).is_file():
             return None, None
@@ -2624,6 +2661,12 @@ class RemoteScreenManager:
                 cur = self._pilots.get(sid)
                 if not cur or int(cur.get("run_token") or 0) != run_token:
                     return
+                if (
+                    not cur.get("active")
+                    and cur.get("status") in ("stopped_physical_esc", "paused_secure_input", "paused_user_active")
+                    and status not in ("stopped_physical_esc", "paused_secure_input", "paused_user_active")
+                ):
+                    return
                 cur.update(
                     active=active,
                     status=status,
@@ -2642,6 +2685,14 @@ class RemoteScreenManager:
                 if sess:
                     sess["_last_synthetic_ts"] = time.time()
 
+        with self._lock:
+            init_sess = self._sessions.get(sid)
+            init_helper = str((init_sess or {}).get("_helper_bin") or "")
+        start_esc_count = 0
+        if init_helper and Path(init_helper).is_file():
+            init_hid = self._query_session_hid_state(sid, init_helper)
+            start_esc_count = int(init_hid.get("physical_esc_count") or 0)
+
         def _still_owned() -> bool:
             with self._lock:
                 sess = self._sessions.get(sid)
@@ -2654,13 +2705,25 @@ class RemoteScreenManager:
                 last_syn = float(sess.get("_last_synthetic_ts") or 0.0)
                 local_yield_on = bool(self._policy.get("local_yield", False))
             if helper and Path(helper).is_file():
-                idle_ms, sec = self._query_helper_guard(helper)
-                if sec:
+                hid_state = self._query_session_hid_state(sid, helper)
+                if hid_state.get("secure_input"):
                     _set_status(False, "paused_secure_input", "检测到密码/安全输入框，Pilot 已自动避让")
                     return False
-                if local_yield_on and idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 4.0:
-                    _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
+                # Physical Esc emergency stop is always active regardless of local_yield.
+                if int(hid_state.get("physical_esc_count") or 0) > start_esc_count:
+                    _set_status(False, "stopped_physical_esc", "检测到本机实体 Esc，已紧急停止 Pilot")
                     return False
+                if local_yield_on:
+                    if hid_state.get("tap_active"):
+                        phys_idle = hid_state.get("physical_idle_ms")
+                        if phys_idle is not None and int(phys_idle) < HID_IDLE_PAUSE_MS:
+                            _set_status(False, "paused_user_active", f"本机实体键鼠刚有操作（{phys_idle}ms 前），Pilot 已礼让暂停")
+                            return False
+                    else:
+                        idle_ms = hid_state.get("hid_idle_ms")
+                        if idle_ms is not None and int(idle_ms) < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 4.0:
+                            _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
+                            return False
             return True
 
         def _record_cooldown(eng_id: str, err_msg: str, is_billing: bool) -> None:
@@ -3111,16 +3174,19 @@ class RemoteScreenManager:
 
         eff_idle = hid_idle_ms
         eff_secure = secure_input
+        tap_active = False
         if (eff_idle is None or eff_secure is None) and helper and Path(helper).is_file():
-            q_idle, q_sec = self._query_helper_guard(helper)
+            hid_state = self._query_session_hid_state(sid, helper)
+            tap_active = bool(hid_state.get("tap_active"))
             if eff_idle is None:
-                eff_idle = q_idle
+                eff_idle = hid_state.get("physical_idle_ms") if tap_active else hid_state.get("hid_idle_ms")
             if eff_secure is None:
-                eff_secure = q_sec
+                eff_secure = hid_state.get("secure_input")
         if eff_secure:
             return {"ok": False, "status": "paused_secure_input", "reason": "当前聚焦密码/安全输入框，Pilot 已自动避让；请使用键盘抽屉里的安全输入"}
-        if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS and (
-            hid_idle_ms is not None or (local_yield_on and (time.time() - last_syn) > 2.8)
+        if eff_idle is not None and int(eff_idle) < HID_IDLE_PAUSE_MS and (
+            hid_idle_ms is not None
+            or (local_yield_on and (tap_active or (time.time() - last_syn) > 2.8))
         ):
             return {"ok": False, "status": "paused_user_active", "reason": f"检测到本机键鼠刚有操作（{eff_idle}ms 前），Pilot 已礼让暂停"}
 
@@ -3201,18 +3267,20 @@ class RemoteScreenManager:
             self._pilots.pop(sid, None)
             sess = self._sessions.get(sid)
             helper = str((sess or {}).get("_helper_bin") or "")
-        if helper and Path(helper).is_file():
-            try:
-                subprocess.run(
-                    [helper, "input", "--stdin"],
-                    input='{"kind":"release_modifiers"}',
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                    check=False,
-                )
-            except Exception:
-                pass
+        if helper and Path(helper).is_file() and os.access(helper, os.X_OK):
+            res = self._send_via_input_loop(sid, helper, {"kind": "release_modifiers"})
+            if not (isinstance(res, dict) and res.get("ok")):
+                try:
+                    subprocess.run(
+                        [helper, "input", "--stdin"],
+                        input='{"kind":"release_modifiers"}',
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                        check=False,
+                    )
+                except Exception:
+                    pass
         return {"ok": True, "session_id": sid, "pilot_active": False}
 
 

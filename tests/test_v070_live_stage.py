@@ -845,6 +845,103 @@ class TestV070LiveStage(unittest.TestCase):
             self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=False)
             self.mgr.stop_session(sid)
 
+    def test_pilot_physical_esc_emergency_stop(self) -> None:
+        from unittest.mock import patch
+
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        run_token = 9001
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_helper_bin"] = __file__
+            self.mgr._pilots[sid] = {
+                "active": True,
+                "status": "running",
+                "summary": "running",
+                "instruction": "打开浏览器",
+                "run_token": run_token,
+            }
+        hid_seq = [
+            {"hid_idle_ms": 5000, "physical_idle_ms": 5000, "tap_active": True, "physical_esc_ts": 0.0, "physical_esc_count": 1, "secure_input": False},
+            {"hid_idle_ms": 50, "physical_idle_ms": 50, "tap_active": True, "physical_esc_ts": 10.0, "physical_esc_count": 2, "secure_input": False},
+        ]
+        try:
+            self.assertFalse(self.mgr.get_policy()["local_yield"])
+            with (
+                patch.object(self.mgr, "_query_session_hid_state", side_effect=hid_seq),
+                patch.object(self.mgr, "_query_helper_preflight", return_value={"windows": []}),
+                patch.object(remote_screen, "resolve_pilot_engine", return_value={"ready": True, "id": "mock", "label": "Mock", "kind": "model", "provider_cfg": {}}),
+                patch.object(remote_screen, "_run_pilot_fast_router", return_value=None),
+                patch("workbench.cua.run_provider_computer_use", side_effect=lambda *args, **kwargs: (self.assertFalse(args[3]()), {"error": "cancelled"})[1]),
+            ):
+                self.mgr._run_pilot_worker(sid, "打开浏览器", run_token, "")
+            st = self.mgr.get_pilot_status(sid)["pilot"]
+            self.assertFalse(st["active"])
+            self.assertEqual(st["status"], "stopped_physical_esc")
+            self.assertIn("Esc", st["summary"])
+        finally:
+            self.mgr.stop_session(sid)
+
+    def test_pilot_physical_tap_distinguishes_synthetic_from_real_input(self) -> None:
+        from unittest.mock import patch
+
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_helper_bin"] = __file__
+            self.mgr._sessions[sid]["_last_synthetic_ts"] = 0.0
+        try:
+            self.mgr.set_policy(local_yield=True)
+            # Synthetic event lowered global hid_idle_ms to 40ms, but tap says physical_idle_ms is huge -> must NOT pause
+            with patch.object(
+                self.mgr,
+                "_query_session_hid_state",
+                return_value={
+                    "hid_idle_ms": 40,
+                    "physical_idle_ms": 999999,
+                    "tap_active": True,
+                    "physical_esc_ts": 0.0,
+                    "physical_esc_count": 0,
+                    "secure_input": False,
+                },
+            ):
+                r_syn = self.mgr.run_pilot_command(sid, "打开浏览器", hid_idle_ms=None, async_execute=False)
+                self.assertTrue(r_syn.get("ok"))
+                self.assertNotEqual(r_syn.get("status"), "paused_user_active")
+
+            # Real physical HID event lowered physical_idle_ms to 100ms -> MUST pause
+            with patch.object(
+                self.mgr,
+                "_query_session_hid_state",
+                return_value={
+                    "hid_idle_ms": 100,
+                    "physical_idle_ms": 100,
+                    "tap_active": True,
+                    "physical_esc_ts": 0.0,
+                    "physical_esc_count": 0,
+                    "secure_input": False,
+                },
+            ):
+                r_phys = self.mgr.run_pilot_command(sid, "打开浏览器", hid_idle_ms=None, async_execute=False)
+                self.assertFalse(r_phys.get("ok"))
+                self.assertEqual(r_phys.get("status"), "paused_user_active")
+        finally:
+            self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=False)
+            self.mgr.stop_session(sid)
+
+    def test_swift_helper_tier1_hid_markers_present(self) -> None:
+        from pathlib import Path
+
+        src = Path(remote_screen._HELPER_SRC).read_text(encoding="utf-8")
+        for token in (
+            "VEECO_SYNTHETIC_EVENT_TAG",
+            "postSyntheticEvent",
+            "PhysicalHidMonitor",
+            "eventSourceUnixProcessID",
+            "releaseAllModifiersAndButtons",
+            "hid_status",
+        ):
+            self.assertIn(token, src)
+
 
 if __name__ == "__main__":
     unittest.main()

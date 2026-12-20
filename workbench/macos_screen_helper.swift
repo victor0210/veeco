@@ -1381,20 +1381,269 @@ func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos
     return (isInput, isSecure, roleStr, pt, sz)
 }
 
+private let VEECO_SYNTHETIC_EVENT_TAG: Int64 = 0x56454543  // "VEEC"
+
+@inline(__always)
+func postSyntheticEvent(_ ev: CGEvent?) {
+    guard let ev = ev else { return }
+    ev.setIntegerValueField(.eventSourceUserData, value: VEECO_SYNTHETIC_EVENT_TAG)
+    ev.post(tap: .cghidEventTap)
+}
+
+func releaseAllModifiersAndButtons(evSrc: CGEventSource? = CGEventSource(stateID: .privateState)) {
+    guard AXIsProcessTrusted() else { return }
+    for code: CGKeyCode in [54, 55, 56, 58, 59, 60, 61, 62] {
+        postSyntheticEvent(CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: false))
+    }
+    let loc = CGEvent(source: evSrc)?.location ?? .zero
+    postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left))
+}
+
+final class DirtyInputTracker {
+    private let lock = NSLock()
+    private var dirty: Bool = false
+    private var lastDirtyTs: CFAbsoluteTime = 0
+
+    func markDirty() {
+        lock.lock()
+        dirty = true
+        lastDirtyTs = CFAbsoluteTimeGetCurrent()
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        dirty = false
+        lastDirtyTs = 0
+        lock.unlock()
+    }
+
+    func shouldAutoRelease(timeoutSec: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard dirty && lastDirtyTs > 0 else { return false }
+        if (CFAbsoluteTimeGetCurrent() - lastDirtyTs) > timeoutSec {
+            dirty = false
+            lastDirtyTs = 0
+            return true
+        }
+        return false
+    }
+
+    func consumeDirty() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard dirty else { return false }
+        dirty = false
+        lastDirtyTs = 0
+        return true
+    }
+}
+
+final class PhysicalHidMonitor {
+    private let lock = NSLock()
+    private var thread: Thread?
+    private var runLoop: CFRunLoop?
+    fileprivate var eventTap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private var started: Bool = false
+    private var stopped: Bool = false
+    private var tapActive: Bool = false
+    private var lastPhysicalInputTs: CFAbsoluteTime = 0
+    private var lastPhysicalPt: CGPoint? = nil
+    private var lastPhysicalEscTs: CFAbsoluteTime = 0
+    private var physicalEscCount: Int = 0
+
+    func start() {
+        lock.lock()
+        guard !started && !stopped else {
+            lock.unlock()
+            return
+        }
+        started = true
+        lock.unlock()
+
+        let t = Thread { [weak self] in
+            self?.runTapLoop()
+        }
+        t.name = "veeco-physical-hid-tap"
+        t.qualityOfService = .userInteractive
+        lock.lock()
+        thread = t
+        lock.unlock()
+        t.start()
+    }
+
+    private func runTapLoop() {
+        let mask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.rightMouseDown.rawValue) |
+            (1 << CGEventType.otherMouseDown.rawValue) |
+            (1 << CGEventType.mouseMoved.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.scrollWheel.rawValue)
+
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let callback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo = userInfo else {
+                return Unmanaged.passUnretained(event)
+            }
+            let monitor = Unmanaged<PhysicalHidMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+            monitor.handleEvent(type: type, event: event)
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: refcon
+        ) else {
+            lock.lock()
+            tapActive = false
+            lock.unlock()
+            return
+        }
+
+        guard let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            lock.lock()
+            tapActive = false
+            lock.unlock()
+            return
+        }
+
+        let rl = CFRunLoopGetCurrent()
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            CFMachPortInvalidate(tap)
+            return
+        }
+        eventTap = tap
+        tapSource = src
+        runLoop = rl
+        tapActive = true
+        lock.unlock()
+
+        CFRunLoopAddSource(rl, src, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        CFRunLoopRun()
+
+        CGEvent.tapEnable(tap: tap, enable: false)
+        CFRunLoopRemoveSource(rl, src, .commonModes)
+        CFMachPortInvalidate(tap)
+        lock.lock()
+        tapActive = false
+        eventTap = nil
+        tapSource = nil
+        runLoop = nil
+        lock.unlock()
+    }
+
+    private func handleEvent(type: CGEventType, event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock()
+            let tap = eventTap
+            lock.unlock()
+            if let tap = tap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return
+        }
+        // Filter out all synthetic events (Veeco-tagged and any process-injected CGEvent).
+        if event.getIntegerValueField(.eventSourceUserData) == VEECO_SYNTHETIC_EVENT_TAG {
+            return
+        }
+        if event.getIntegerValueField(.eventSourceUnixProcessID) > 0 {
+            return
+        }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        defer { lock.unlock() }
+        switch type {
+        case .mouseMoved:
+            let cur = event.location
+            if let prev = lastPhysicalPt {
+                if hypot(cur.x - prev.x, cur.y - prev.y) > 28.0 {
+                    lastPhysicalPt = cur
+                    lastPhysicalInputTs = now
+                }
+            } else {
+                lastPhysicalPt = cur
+            }
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel:
+            lastPhysicalPt = event.location
+            lastPhysicalInputTs = now
+        case .keyDown:
+            lastPhysicalInputTs = now
+            let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            if keycode == 53 && event.flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty {
+                lastPhysicalEscTs = now
+                physicalEscCount += 1
+            }
+        default:
+            break
+        }
+    }
+
+    func snapshot() -> (tapActive: Bool, physicalIdleMs: Int, physicalEscTs: Double, physicalEscCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let idleMs: Int
+        if tapActive && lastPhysicalInputTs > 0 {
+            idleMs = max(0, Int((CFAbsoluteTimeGetCurrent() - lastPhysicalInputTs) * 1000.0))
+        } else {
+            idleMs = 999_999
+        }
+        return (tapActive, idleMs, lastPhysicalEscTs, physicalEscCount)
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let rl = runLoop
+        let tap = eventTap
+        lock.unlock()
+        if let tap = tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let rl = rl {
+            CFRunLoopStop(rl)
+        }
+    }
+}
+
 struct LocalYieldState {
     var lastSyntheticTs: CFAbsoluteTime = 0
     var lastSyntheticPt: CGPoint? = nil
     var yieldUntil: CFAbsoluteTime = 0
+    var hasDirtyInput: Bool = false
 }
 
 func executeInputObject(
     _ obj: [String: Any],
     cachedFocus: inout (wid: CGWindowID, ts: CFAbsoluteTime),
-    yieldState: inout LocalYieldState
+    yieldState: inout LocalYieldState,
+    monitor: PhysicalHidMonitor? = nil,
+    dirtyTracker: DirtyInputTracker? = nil
 ) -> [String: Any] {
     let kind = ((obj["kind"] as? String) ?? "").lowercased()
-    if kind == "last_hid_idle_ms" {
-        return ["ok": true, "hid_idle_ms": currentHidIdleMs(), "secure_input": IsSecureEventInputEnabled()]
+    if kind == "hid_status" || kind == "last_hid_idle_ms" {
+        let snap = monitor?.snapshot() ?? (tapActive: false, physicalIdleMs: currentHidIdleMs(), physicalEscTs: 0.0, physicalEscCount: 0)
+        return [
+            "ok": true,
+            "hid_idle_ms": currentHidIdleMs(),
+            "physical_idle_ms": snap.tapActive ? snap.physicalIdleMs : currentHidIdleMs(),
+            "tap_active": snap.tapActive,
+            "physical_esc_ts": snap.physicalEscTs,
+            "physical_esc_count": snap.physicalEscCount,
+            "secure_input": IsSecureEventInputEnabled(),
+        ]
     }
     if kind == "locate_input" {
         let info = detectFocusedTextInput()
@@ -1427,17 +1676,23 @@ func executeInputObject(
             yieldState.yieldUntil = 0
         } else if yieldEnabled {
             let now = CFAbsoluteTimeGetCurrent()
-            let idleMs = currentHidIdleMs()
-            let caseA = idleMs < 600 && (now - yieldState.lastSyntheticTs) > 0.65
-            var caseB = false
-            if let lastPt = yieldState.lastSyntheticPt,
-               (now - yieldState.lastSyntheticTs) < 2.5,
-               idleMs < 450,
-               let curPt = CGEvent(source: nil)?.location {
-                let dist = hypot(curPt.x - lastPt.x, curPt.y - lastPt.y)
-                caseB = dist > 28.0
+            let triggered: Bool
+            if let snap = monitor?.snapshot(), snap.tapActive {
+                triggered = snap.physicalIdleMs < 600
+            } else {
+                let idleMs = currentHidIdleMs()
+                let caseA = idleMs < 600 && (now - yieldState.lastSyntheticTs) > 0.65
+                var caseB = false
+                if let lastPt = yieldState.lastSyntheticPt,
+                   (now - yieldState.lastSyntheticTs) < 2.5,
+                   idleMs < 450,
+                   let curPt = CGEvent(source: nil)?.location {
+                    let dist = hypot(curPt.x - lastPt.x, curPt.y - lastPt.y)
+                    caseB = dist > 28.0
+                }
+                triggered = caseA || caseB
             }
-            if caseA || caseB {
+            if triggered {
                 yieldState.yieldUntil = max(yieldState.yieldUntil, now + 3.0)
             }
             if now < yieldState.yieldUntil {
@@ -1452,10 +1707,14 @@ func executeInputObject(
         }
     }
 
-    func markSynthetic(point: CGPoint? = nil) {
+    func markSynthetic(point: CGPoint? = nil, dirty: Bool = false) {
         yieldState.lastSyntheticTs = CFAbsoluteTimeGetCurrent()
         if let p = point {
             yieldState.lastSyntheticPt = CGEvent(source: nil)?.location ?? p
+        }
+        if dirty {
+            yieldState.hasDirtyInput = true
+            dirtyTracker?.markDirty()
         }
     }
 
@@ -1527,7 +1786,7 @@ func executeInputObject(
     switch kind {
     case "move":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left))
         markSynthetic(point: pt)
         return ["ok": true, "kind": kind]
     case "click", "double_click", "right_click":
@@ -1536,16 +1795,16 @@ func executeInputObject(
         let downType: CGEventType = (kind == "right_click") ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = (kind == "right_click") ? .rightMouseUp : .leftMouseUp
         let taps = (kind == "double_click") ? 2 : 1
-        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: btn)?.post(tap: .cghidEventTap)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: btn))
         Thread.sleep(forTimeInterval: 0.008)
         for c in 1...taps {
             let down = CGEvent(mouseEventSource: evSrc, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn)
             let up = CGEvent(mouseEventSource: evSrc, mouseType: upType, mouseCursorPosition: pt, mouseButton: btn)
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
             up?.setIntegerValueField(.mouseEventClickState, value: Int64(c))
-            down?.post(tap: .cghidEventTap)
+            postSyntheticEvent(down)
             Thread.sleep(forTimeInterval: 0.010)
-            up?.post(tap: .cghidEventTap)
+            postSyntheticEvent(up)
             if c < taps { Thread.sleep(forTimeInterval: 0.020) }
         }
         markSynthetic(point: pt)
@@ -1565,47 +1824,52 @@ func executeInputObject(
         return ["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)]
     case "mouse_down":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left))
         Thread.sleep(forTimeInterval: 0.004)
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
-        ev?.post(tap: .cghidEventTap)
-        markSynthetic(point: pt)
+        postSyntheticEvent(ev)
+        markSynthetic(point: pt, dirty: true)
         return ["ok": true, "kind": kind]
     case "mouse_drag":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
-        ev?.post(tap: .cghidEventTap)
-        markSynthetic(point: pt)
+        postSyntheticEvent(ev)
+        markSynthetic(point: pt, dirty: true)
         return ["ok": true, "kind": kind]
     case "mouse_up":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
-        ev?.post(tap: .cghidEventTap)
+        postSyntheticEvent(ev)
         markSynthetic(point: pt)
+        yieldState.hasDirtyInput = false
+        dirtyTracker?.clear()
         return ["ok": true, "kind": kind]
     case "drag":
         let startPt = resolvePoint(obj["from_x"] ?? obj["x"], obj["from_y"] ?? obj["y"])
         let endPt = resolvePoint(obj["to_x"] ?? obj["x"], obj["to_y"] ?? obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        markSynthetic(point: startPt, dirty: true)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left))
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: startPt, mouseButton: .left))
         let steps = 6
         for s in 1...steps {
             let t = Double(s) / Double(steps)
             let p = CGPoint(x: startPt.x + (endPt.x - startPt.x) * t, y: startPt.y + (endPt.y - startPt.y) * t)
-            CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+            postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
             Thread.sleep(forTimeInterval: 0.012)
         }
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left))
         markSynthetic(point: endPt)
+        yieldState.hasDirtyInput = false
+        dirtyTracker?.clear()
         return ["ok": true, "kind": kind]
     case "scroll":
         let pt: CGPoint = (obj["x"] != nil && obj["y"] != nil)
             ? resolvePoint(obj["x"], obj["y"])
             : CGPoint(x: targetBounds.midX, y: targetBounds.midY)
-        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        postSyntheticEvent(CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left))
         Thread.sleep(forTimeInterval: 0.004)
         let dy = Int32(parseDouble(obj["dy"]) ?? 0.0)
         let dx = Int32(parseDouble(obj["dx"]) ?? 0.0)
@@ -1620,7 +1884,7 @@ func executeInputObject(
             let lineX: Int64 = dx == 0 ? 0 : (dx > 0 ? max(1, Int64(dx / 10)) : min(-1, Int64(dx / 10)))
             ev.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: lineY)
             ev.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: lineX)
-            ev.post(tap: .cghidEventTap)
+            postSyntheticEvent(ev)
         }
         markSynthetic(point: pt)
         return ["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)]
@@ -1637,8 +1901,8 @@ func executeInputObject(
             let up = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: false)
             down?.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             up?.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-            down?.post(tap: .cghidEventTap)
-            up?.post(tap: .cghidEventTap)
+            postSyntheticEvent(down)
+            postSyntheticEvent(up)
             idx = end
         }
         markSynthetic()
@@ -1657,16 +1921,18 @@ func executeInputObject(
             }
         }
         if let code = keyCode(for: kname) {
+            markSynthetic(dirty: true)
             let down = CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: true)
             let up = CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: false)
             down?.flags = flags
             up?.flags = flags
-            down?.post(tap: .cghidEventTap)
+            postSyntheticEvent(down)
             Thread.sleep(forTimeInterval: 0.008)
-            up?.post(tap: .cghidEventTap)
+            postSyntheticEvent(up)
             markSynthetic()
             return ["ok": true, "kind": kind]
         } else if kname.count == 1 {
+            markSynthetic(dirty: true)
             var u = Array(kname.utf16)
             let down = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: true)
             let up = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: false)
@@ -1674,20 +1940,18 @@ func executeInputObject(
             up?.flags = flags
             down?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
             up?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-            down?.post(tap: .cghidEventTap)
+            postSyntheticEvent(down)
             Thread.sleep(forTimeInterval: 0.008)
-            up?.post(tap: .cghidEventTap)
+            postSyntheticEvent(up)
             markSynthetic()
             return ["ok": true, "kind": kind]
         }
         return ["ok": false, "error": "unsupported_key"]
     case "release_modifiers":
         // Safety release of all modifier keys and any dangling left mouse button on pilot stop/expiry.
-        for code: CGKeyCode in [55, 56, 58, 59, 60, 61, 62] {
-            CGEvent(keyboardEventSource: evSrc, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
-        }
-        let loc = CGEvent(source: evSrc)?.location ?? .zero
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left)?.post(tap: .cghidEventTap)
+        releaseAllModifiersAndButtons(evSrc: evSrc)
+        yieldState.hasDirtyInput = false
+        dirtyTracker?.clear()
         return ["ok": true, "kind": kind]
     default:
         return ["ok": false, "error": "unsupported_kind"]
@@ -1717,6 +1981,57 @@ func runInput(args: [String]) {
 func runInputLoop() {
     var cachedFocus: (wid: CGWindowID, ts: CFAbsoluteTime) = (0, 0)
     var yieldState = LocalYieldState()
+    let monitor = PhysicalHidMonitor()
+    let dirtyTracker = DirtyInputTracker()
+    monitor.start()
+
+    let watchdogQueue = DispatchQueue(label: "veeco-input-watchdog")
+    let watchdog = DispatchSource.makeTimerSource(queue: watchdogQueue)
+    watchdog.schedule(deadline: .now() + 3.0, repeating: 3.0)
+    watchdog.setEventHandler {
+        if dirtyTracker.shouldAutoRelease(timeoutSec: 15.0) {
+            releaseAllModifiersAndButtons()
+        }
+    }
+    watchdog.resume()
+
+    let cleanupOnceLock = NSLock()
+    var cleanedUp = false
+    func cleanup() {
+        cleanupOnceLock.lock()
+        let shouldRun = !cleanedUp
+        cleanedUp = true
+        cleanupOnceLock.unlock()
+        guard shouldRun else { return }
+        watchdog.cancel()
+        if dirtyTracker.consumeDirty() {
+            releaseAllModifiersAndButtons()
+        }
+        monitor.stop()
+    }
+
+    signal(SIGINT, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    let sigIntSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: watchdogQueue)
+    sigIntSrc.setEventHandler {
+        cleanup()
+        exit(0)
+    }
+    sigIntSrc.resume()
+    let sigTermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: watchdogQueue)
+    sigTermSrc.setEventHandler {
+        cleanup()
+        exit(0)
+    }
+    sigTermSrc.resume()
+
+    defer {
+        sigIntSrc.cancel()
+        sigTermSrc.cancel()
+        cleanup()
+        fflush(stdout)
+    }
+
     while let line = readLine(strippingNewline: true) {
         autoreleasepool {
             guard !line.isEmpty,
@@ -1726,7 +2041,7 @@ func runInputLoop() {
                 fflush(stdout)
                 return
             }
-            emitJson(executeInputObject(obj, cachedFocus: &cachedFocus, yieldState: &yieldState))
+            emitJson(executeInputObject(obj, cachedFocus: &cachedFocus, yieldState: &yieldState, monitor: monitor, dirtyTracker: dirtyTracker))
             fflush(stdout)
         }
     }
