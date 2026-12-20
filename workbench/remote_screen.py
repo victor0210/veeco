@@ -1033,10 +1033,10 @@ class RemoteScreenManager:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if too_many:
             raise Problem(f"同时开启的实时界面会话已达上限（{MAX_ACTIVE_SESSIONS}）", 429)
+        if auto_stream and clean_mode == "window" and str(window_id or "").strip():
+            self._focus_session_window_sync(sid)
         if auto_stream and helper_bin and clean_mode in ("desktop", "window"):
             self._start_or_restart_helper_stream(sid)
-        if auto_stream and clean_mode == "window" and str(window_id or "").strip():
-            self._focus_session_window_async(sid)
         assert pub is not None
         return pub
 
@@ -1112,10 +1112,18 @@ class RemoteScreenManager:
         if pub is None:
             raise Problem("实时界面会话已结束或不存在", 404)
         if auto_stream and restart_stream:
+            if pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
+                self._focus_session_window_sync(sid)
             self._start_or_restart_helper_stream(sid)
-        if auto_stream and pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
+        elif auto_stream and pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
             self._focus_session_window_async(sid)
         return pub
+
+    def _focus_session_window_sync(self, sid: str) -> None:
+        try:
+            self.forward_input(sid, {"kind": "focus_window"})
+        except Exception:
+            pass
 
     def _focus_session_window_async(self, sid: str) -> None:
         def _run() -> None:

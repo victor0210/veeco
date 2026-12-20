@@ -374,6 +374,7 @@ class TestV070LiveStage(unittest.TestCase):
             ],
         }
         with mock.patch.object(self.mgr, "_query_helper_preflight", return_value=after_pf), \
+             mock.patch.object(self.mgr, "_focus_session_window_sync"), \
              mock.patch.object(self.mgr, "_focus_session_window_async"):
             self.mgr._auto_follow_frontmost_window(sid, "/bin/echo", prev_mode="window", prev_win_id="566", before_pf=before_pf)
         cur = self.mgr.get_pilot_status(sid)
@@ -384,6 +385,7 @@ class TestV070LiveStage(unittest.TestCase):
         # From isolated browser mode, opening desktop Chrome switches session to Chrome window
         self.mgr.switch_session(sid, mode="browser", window_id="", window_title="", auto_stream=False)
         with mock.patch.object(self.mgr, "_query_helper_preflight", return_value=after_pf), \
+             mock.patch.object(self.mgr, "_focus_session_window_sync"), \
              mock.patch.object(self.mgr, "_focus_session_window_async"):
             self.mgr._auto_follow_frontmost_window(sid, "/bin/echo", prev_mode="browser", prev_win_id="", before_pf=before_pf)
         cur2 = self.mgr.get_pilot_status(sid)

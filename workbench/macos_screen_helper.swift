@@ -126,6 +126,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
     var seenPids = Set<Int>()
 
     // Pass 1: Current Space in exact front-to-back z-order, 2-pass ghost dedup.
+    var seenOwners = Set<String>()
     if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
         let parsed = info.compactMap { capturableWindowInfo($0, allowOffScreen: false) }
         let titledPids = Set(parsed.filter { !$0.name.isEmpty && $0.pid > 0 }.map(\.pid))
@@ -136,6 +137,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
             if seenWids.contains(item.wid) { continue }
             seenWids.insert(item.wid)
             if item.pid > 0 { seenPids.insert(item.pid) }
+            seenOwners.insert(item.owner.lowercased())
             out.append([
                 "id": String(item.wid),
                 "pid": String(item.pid),
@@ -158,6 +160,7 @@ func listWindows(limit: Int = 25) -> [[String: String]] {
         for w in allInfo {
             guard let item = capturableWindowInfo(w, allowOffScreen: true) else { continue }
             if item.pid <= 0 || seenWids.contains(item.wid) || seenPids.contains(item.pid) { continue }
+            if item.owner.lowercased() == "veeco" && seenOwners.contains("veeco") { continue }
             if item.name.isEmpty || item.width < 360 || item.height < 240 { continue }
             if let app = NSRunningApplication(processIdentifier: pid_t(item.pid)) {
                 if app.activationPolicy != .regular && item.owner != "Veeco" { continue }
@@ -366,12 +369,20 @@ func captureFrame(
         final class Box: @unchecked Sendable {
             let lock = NSLock()
             var image: CGImage?
+            var finished: Bool = false
         }
+        // Ensure CoreGraphics server connection is initialized before SCContentFilter on CLI startup.
+        _ = CGMainDisplayID()
         let cache = (contentCache as? ShareableContentCache) ?? ShareableContentCache()
         let box = Box()
         let sem = DispatchSemaphore(value: 0)
         Task.detached {
-            defer { sem.signal() }
+            defer {
+                box.lock.lock()
+                box.finished = true
+                box.lock.unlock()
+                sem.signal()
+            }
             var content = await cache.get(forceRefresh: false)
             if content == nil { return }
             let filter: SCContentFilter
@@ -389,8 +400,8 @@ func captureFrame(
                     height: max(2, Int(targetWin.frame.height * 2)),
                     maxDim: maxDim
                 )
-                cfg.width = sw
-                cfg.height = sh
+                cfg.width = max(2, sw & ~1)
+                cfg.height = max(2, sh & ~1)
             } else {
                 var disp = content?.displays.first(where: { $0.displayID == displayId }) ?? content?.displays.first
                 if disp == nil {
@@ -404,8 +415,8 @@ func captureFrame(
                     height: max(2, targetDisp.height * 2),
                     maxDim: maxDim
                 )
-                cfg.width = sw
-                cfg.height = sh
+                cfg.width = max(2, sw & ~1)
+                cfg.height = max(2, sh & ~1)
             }
             cfg.showsCursor = true
             let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
@@ -413,7 +424,20 @@ func captureFrame(
             box.image = img
             box.lock.unlock()
         }
-        _ = sem.wait(timeout: .now() + 2.5)
+        // CRITICAL: SCScreenshotManager internally hops to DispatchQueue.main, so blocking the
+        // main thread on sem.wait() deadlocks for the full 2.5s timeout! Pump RunLoop.main instead.
+        if Thread.isMainThread {
+            let deadline = Date(timeIntervalSinceNow: 2.5)
+            while Date() < deadline {
+                box.lock.lock()
+                let isDone = box.finished
+                box.lock.unlock()
+                if isDone { break }
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+            }
+        } else {
+            _ = sem.wait(timeout: .now() + 2.5)
+        }
         box.lock.lock()
         let result = box.image
         box.lock.unlock()
@@ -623,7 +647,7 @@ final class HardwareH264Encoder: @unchecked Sendable {
         return s
     }
 
-    func encode(_ pb: CVPixelBuffer, forceKey: Bool = false) {
+    func encode(_ pb: CVPixelBuffer, forceKey: Bool = false, flush: Bool = false) {
         let w = CVPixelBufferGetWidth(pb)
         let h = CVPixelBufferGetHeight(pb)
         guard w >= 2, h >= 2, let s = configureIfNeeded(width: w, height: h) else { return }
@@ -655,9 +679,13 @@ final class HardwareH264Encoder: @unchecked Sendable {
             }
             self.emitEncodedSample(sb)
         }
+        if flush {
+            VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
+        }
     }
 
-    func encodeCGImage(_ cg: CGImage, forceKey: Bool = true) {
+    @discardableResult
+    func encodeCGImage(_ cg: CGImage, forceKey: Bool = true) -> CVPixelBuffer? {
         let w = max(2, cg.width & ~1)
         let h = max(2, cg.height & ~1)
         var pbOpt: CVPixelBuffer?
@@ -668,7 +696,7 @@ final class HardwareH264Encoder: @unchecked Sendable {
         ]
         guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pbOpt) == kCVReturnSuccess,
               let pb = pbOpt else {
-            return
+            return nil
         }
         CVPixelBufferLockBaseAddress(pb, [])
         if let base = CVPixelBufferGetBaseAddress(pb) {
@@ -687,7 +715,8 @@ final class HardwareH264Encoder: @unchecked Sendable {
             }
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
-        encode(pb, forceKey: forceKey)
+        encode(pb, forceKey: forceKey, flush: true)
+        return pb
     }
 
     private func emitEncodedSample(_ sb: CMSampleBuffer) {
@@ -845,7 +874,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                         let latest = self.lastPixelBuffer
                         self.stateLock.unlock()
                         if let latest {
-                            enc.encode(latest, forceKey: true)
+                            enc.encode(latest, forceKey: true, flush: true)
                         }
                     }
                 } else if trimmed.hasPrefix("B ") {
@@ -863,11 +892,15 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
     func run() -> Bool {
         startStdinControlReader()
 
-        // Emit Frame #1 immediately so static screens appear in <60ms.
+        // Emit Frame #1 immediately so static screens appear in <100ms.
         let cache = ShareableContentCache()
         if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cache) {
             if let enc = h264Encoder {
-                enc.encodeCGImage(cg, forceKey: true)
+                if let pb = enc.encodeCGImage(cg, forceKey: true) {
+                    stateLock.lock()
+                    lastPixelBuffer = pb
+                    stateLock.unlock()
+                }
             } else if let jpg = encodeJPEG(cg, maxDim: opts.maxDim, quality: opts.quality) {
                 emitIfChanged(jpg)
             }
@@ -877,58 +910,70 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
         var started = false
         Task.detached { [weak self] in
             guard let self else { startSem.signal(); return }
-            do {
-                guard let content = await cache.get(forceRefresh: false) else {
-                    startSem.signal()
-                    return
-                }
-                let filter: SCContentFilter
-                let cfg = SCStreamConfiguration()
-                if self.opts.mode == "window", self.opts.windowId > 0 {
-                    let targetWin = content.windows.first(where: { $0.windowID == self.opts.windowId })
-                    guard let win = targetWin else {
-                        startSem.signal()
-                        return
+            let maxAttempts = (self.opts.mode == "window") ? 3 : 1
+            for attempt in 0..<maxAttempts {
+                do {
+                    guard let content = await cache.get(forceRefresh: attempt > 0) else {
+                        if attempt + 1 < maxAttempts {
+                            try? await Task.sleep(nanoseconds: 180_000_000)
+                            continue
+                        }
+                        break
                     }
-                    filter = SCContentFilter(desktopIndependentWindow: win)
-                    let (sw, sh) = scaledDimensions(
-                        width: max(2, Int(win.frame.width * 2)),
-                        height: max(2, Int(win.frame.height * 2)),
-                        maxDim: self.opts.maxDim
-                    )
-                    cfg.width = max(2, sw & ~1)
-                    cfg.height = max(2, sh & ~1)
-                } else {
-                    let targetDisp = content.displays.first(where: { $0.displayID == self.opts.displayId }) ?? content.displays.first
-                    guard let disp = targetDisp else {
-                        startSem.signal()
-                        return
+                    let filter: SCContentFilter
+                    let cfg = SCStreamConfiguration()
+                    if self.opts.mode == "window", self.opts.windowId > 0 {
+                        let targetWin = content.windows.first(where: { $0.windowID == self.opts.windowId })
+                        guard let win = targetWin else {
+                            if attempt + 1 < maxAttempts {
+                                try? await Task.sleep(nanoseconds: 180_000_000)
+                                continue
+                            }
+                            break
+                        }
+                        filter = SCContentFilter(desktopIndependentWindow: win)
+                        let (sw, sh) = scaledDimensions(
+                            width: max(2, Int(win.frame.width * 2)),
+                            height: max(2, Int(win.frame.height * 2)),
+                            maxDim: self.opts.maxDim
+                        )
+                        cfg.width = max(2, sw & ~1)
+                        cfg.height = max(2, sh & ~1)
+                    } else {
+                        let targetDisp = content.displays.first(where: { $0.displayID == self.opts.displayId }) ?? content.displays.first
+                        guard let disp = targetDisp else {
+                            break
+                        }
+                        filter = SCContentFilter(display: disp, excludingWindows: [])
+                        let (sw, sh) = scaledDimensions(
+                            width: max(2, disp.width * 2),
+                            height: max(2, disp.height * 2),
+                            maxDim: self.opts.maxDim
+                        )
+                        cfg.width = max(2, sw & ~1)
+                        cfg.height = max(2, sh & ~1)
                     }
-                    filter = SCContentFilter(display: disp, excludingWindows: [])
-                    let (sw, sh) = scaledDimensions(
-                        width: max(2, disp.width * 2),
-                        height: max(2, disp.height * 2),
-                        maxDim: self.opts.maxDim
-                    )
-                    cfg.width = max(2, sw & ~1)
-                    cfg.height = max(2, sh & ~1)
-                }
-                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
-                cfg.queueDepth = 3
-                cfg.pixelFormat = kCVPixelFormatType_32BGRA
-                cfg.showsCursor = true
+                    cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
+                    cfg.queueDepth = 3
+                    cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                    cfg.showsCursor = true
 
-                let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
-                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.sampleQueue)
-                try await scStream.startCapture()
-                self.stream = scStream
-                started = true
-            } catch {
-                started = false
+                    let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+                    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.sampleQueue)
+                    try await scStream.startCapture()
+                    self.stream = scStream
+                    started = true
+                    break
+                } catch {
+                    started = false
+                    if attempt + 1 < maxAttempts {
+                        try? await Task.sleep(nanoseconds: 180_000_000)
+                    }
+                }
             }
             startSem.signal()
         }
-        _ = startSem.wait(timeout: .now() + 3.0)
+        _ = startSem.wait(timeout: .now() + 3.5)
         guard started else {
             h264Encoder?.invalidate()
             return false

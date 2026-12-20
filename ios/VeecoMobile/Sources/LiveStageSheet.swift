@@ -475,6 +475,8 @@ final class LiveStageController {
         }
         cursorX = 0.5
         cursorY = 0.5
+        fps = 0
+        lastFrameDecodedAt = 0
         isZoomedIn = false
         actualZoomScale = 1.0
         zoomCommandToken += 1
@@ -724,6 +726,9 @@ final class LiveStageController {
                     }
                 }
                 if let res = try? await api.pingLiveStage(sessionId: sessionId) {
+                    if self.lastFrameDecodedAt > 0 && (Date().timeIntervalSinceReferenceDate - self.lastFrameDecodedAt) > 1.8 {
+                        self.fps = 0
+                    }
                     let wasPilotActive = self.pilotActive
                     var sourceChanged = false
                     self.rttMs = res.rttMs
