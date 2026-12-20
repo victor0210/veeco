@@ -728,10 +728,13 @@ class TestV070LiveStage(unittest.TestCase):
         assert rec_adj is not None
         self.assertEqual(rec_adj["reason"], "recovery")
 
-        # Privacy policy enforcement & local_yield passthrough
+        # Privacy policy enforcement & local_yield passthrough (default off to avoid false blocks)
         s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
         sid = s["session_id"]
         captured_payloads: list[dict] = []
+        self.mgr.forward_input(sid, {"kind": "click", "x": 0.5, "y": 0.5}, driver_fn=lambda k, p: (captured_payloads.append(p) or {"ok": True}))
+        self.assertFalse(captured_payloads[-1]["local_yield_enabled"])
+        self.mgr.set_policy(local_yield=True)
         self.mgr.forward_input(sid, {"kind": "click", "x": 0.5, "y": 0.5}, driver_fn=lambda k, p: (captured_payloads.append(p) or {"ok": True}))
         self.assertTrue(captured_payloads[-1]["local_yield_enabled"])
 
@@ -754,7 +757,7 @@ class TestV070LiveStage(unittest.TestCase):
         with self.assertRaises(Problem) as ctx:
             self.mgr.start_session(mode="desktop", auto_stream=False)
         self.assertEqual(ctx.exception.status, 403)
-        self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=True)
+        self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=False)
 
     def test_set_stream_fps_writes_F_command(self) -> None:
         import io
@@ -811,6 +814,36 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertEqual(st["server_v264_seq"], 5)
         self.assertEqual(st["lag_frames"], 16)
         self.mgr.stop_session(sid)
+
+    def test_pilot_local_yield_default_off_avoids_false_hid_pause(self) -> None:
+        from unittest.mock import patch
+
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_helper_bin"] = __file__
+            self.mgr._sessions[sid]["_last_synthetic_ts"] = 0.0
+        try:
+            self.assertFalse(self.mgr.get_policy()["local_yield"])
+            with patch.object(self.mgr, "_query_helper_guard", return_value=(80, False)):
+                # Default local_yield=False: live guard returning recent HID event must NOT pause Pilot
+                r_default = self.mgr.run_pilot_command(sid, "打开浏览器", hid_idle_ms=None, async_execute=False)
+                self.assertNotEqual(r_default.get("status"), "paused_user_active")
+                self.assertTrue(r_default.get("ok"))
+
+                # Explicit caller/test hid_idle_ms guard still enforces paused_user_active
+                r_explicit = self.mgr.run_pilot_command(sid, "打开浏览器", secure_input=False, hid_idle_ms=400, async_execute=False)
+                self.assertFalse(r_explicit.get("ok"))
+                self.assertEqual(r_explicit.get("status"), "paused_user_active")
+
+                # Opt-in local_yield=True restores HID idle yield on stale synthetic ts
+                self.mgr.set_policy(local_yield=True)
+                r_yield = self.mgr.run_pilot_command(sid, "打开浏览器", hid_idle_ms=None, async_execute=False)
+                self.assertFalse(r_yield.get("ok"))
+                self.assertEqual(r_yield.get("status"), "paused_user_active")
+        finally:
+            self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=False)
+            self.mgr.stop_session(sid)
 
 
 if __name__ == "__main__":

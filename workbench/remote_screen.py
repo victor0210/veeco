@@ -963,7 +963,7 @@ class RemoteScreenManager:
         self._sessions: dict[str, dict[str, Any]] = {}
         self._pilots: dict[str, dict[str, Any]] = {}
         self._spatial_cache: dict[str, dict[str, Any]] = {}
-        self._policy: dict[str, bool] = {"allow_view": True, "allow_control": True, "local_yield": True}
+        self._policy: dict[str, bool] = {"allow_view": True, "allow_control": True, "local_yield": False}
         self._cua_metrics: tuple[float, float, float, float] = (0.0, 1728.0, 1117.0, 2.0)  # (ts, w, h, scale)
         self._win_bounds_cache: dict[str, tuple[float, float, float, float, float, int]] = {}  # wid -> (ts, x, y, w, h, pid)
 
@@ -2287,7 +2287,7 @@ class RemoteScreenManager:
             display_id = str(sess.get("display_id") or "") if sess else ""
             window_id = str(sess.get("window_id") or "") if sess else ""
             allow_ctrl = bool(self._policy.get("allow_control", True))
-            local_yield_enabled = bool(self._policy.get("local_yield", True))
+            local_yield_enabled = bool(self._policy.get("local_yield", False))
             if sess:
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
@@ -2652,12 +2652,13 @@ class RemoteScreenManager:
                     return False
                 helper = str(sess.get("_helper_bin") or "")
                 last_syn = float(sess.get("_last_synthetic_ts") or 0.0)
+                local_yield_on = bool(self._policy.get("local_yield", False))
             if helper and Path(helper).is_file():
                 idle_ms, sec = self._query_helper_guard(helper)
                 if sec:
                     _set_status(False, "paused_secure_input", "检测到密码/安全输入框，Pilot 已自动避让")
                     return False
-                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 4.0:
+                if local_yield_on and idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 4.0:
                     _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
                     return False
             return True
@@ -3096,6 +3097,7 @@ class RemoteScreenManager:
             sess_line = str(sess.get("line_id") or "personal") if sess else "personal"
             last_syn = float(sess.get("_last_synthetic_ts") or 0.0) if sess else 0.0
             allow_ctrl = bool(self._policy.get("allow_control", True))
+            local_yield_on = bool(self._policy.get("local_yield", False))
             prev_pilot_snap = dict(self._pilots.get(sid) or {})
             if sess is not None and raw_eng:
                 sess["_pilot_engine"] = clean_eng
@@ -3117,7 +3119,9 @@ class RemoteScreenManager:
                 eff_secure = q_sec
         if eff_secure:
             return {"ok": False, "status": "paused_secure_input", "reason": "当前聚焦密码/安全输入框，Pilot 已自动避让；请使用键盘抽屉里的安全输入"}
-        if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS and (hid_idle_ms is not None or (time.time() - last_syn) > 2.8):
+        if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS and (
+            hid_idle_ms is not None or (local_yield_on and (time.time() - last_syn) > 2.8)
+        ):
             return {"ok": False, "status": "paused_user_active", "reason": f"检测到本机键鼠刚有操作（{eff_idle}ms 前），Pilot 已礼让暂停"}
 
         risk_reason = _is_high_risk_instruction(cmd)

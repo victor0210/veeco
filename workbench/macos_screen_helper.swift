@@ -1420,7 +1420,7 @@ func executeInputObject(
         "move", "click", "double_click", "right_click", "mouse_down", "mouse_drag",
         "mouse_up", "drag", "scroll", "type_atomic", "secret_type", "key", "hotkey",
     ]
-    let yieldEnabled = (obj["local_yield_enabled"] as? Bool) ?? true
+    let yieldEnabled = (obj["local_yield_enabled"] as? Bool) ?? false
     let forceTakeover = (obj["force_takeover"] as? Bool) ?? false
     if yieldCheckKinds.contains(kind) {
         if forceTakeover {
