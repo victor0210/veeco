@@ -810,12 +810,18 @@ class RemoteScreenManager:
                 pass
 
     def _start_or_restart_helper_stream(self, sid: str) -> None:
-        """Spawn persistent `veeco-screen-helper stream` outside lock for desktop/window modes."""
+        """Spawn persistent `veeco-screen-helper stream` outside lock (strictly 1 stream max)."""
+        other_procs: list[subprocess.Popen] = []
         with self._lock:
             sess = self._sessions.get(sid)
             if not sess or not sess.get("active"):
                 return
             old_proc = sess.pop("_stream_proc", None)
+            # Single-stream replayd guard: macOS caps concurrent SCStreams per binary at 2 and hangs on 3+.
+            for other_sid, other_s in self._sessions.items():
+                if other_sid != sid and other_s.get("_stream_proc") is not None:
+                    other_procs.append(other_s.pop("_stream_proc"))
+                    other_s["_stream_gen"] = int(other_s.get("_stream_gen") or 0) + 1
             helper = str(sess.get("_helper_bin") or "")
             mode = str(sess.get("mode") or "desktop")
             display_id = str(sess.get("display_id") or "")
@@ -829,8 +835,10 @@ class RemoteScreenManager:
             sess["last_keyframe_bytes"] = b""
             sess["last_keyframe_seq"] = 0
             sess["_last_keyframe_req_ts"] = 0.0
+        for op in other_procs:
+            _terminate_proc(op, timeout=0.6)
         if old_proc is not None:
-            _terminate_proc(old_proc, timeout=1.0)
+            _terminate_proc(old_proc, timeout=0.8)
         if not helper or not Path(helper).is_file() or mode not in ("desktop", "window"):
             return
         prof = _quality_profile(quality, fps=fps, codec=codec)
@@ -962,6 +970,7 @@ class RemoteScreenManager:
         keep_awake: bool = False,
         ttl_seconds: float = IDLE_TIMEOUT_SEC,
         data_root: Path | None = None,
+        replace_session_id: str = "",
         auto_stream: bool = True,
     ) -> dict[str, Any]:
         raw_mode = str(mode or "desktop").strip().lower()
@@ -980,8 +989,15 @@ class RemoteScreenManager:
             except OSError:
                 caff_proc = None
         helper_bin = ensure_screen_helper(data_root, compile_if_missing=bool(data_root)) if data_root else ""
+        replaced_sess: dict[str, Any] | None = None
+        rep_sid = str(replace_session_id or "").strip()
         with self._cond:
             expired = self._pop_expired_locked(now_ts)
+            if rep_sid and rep_sid in self._sessions:
+                replaced_sess = self._sessions.pop(rep_sid, None)
+                if replaced_sess is not None:
+                    replaced_sess["active"] = False
+                self._pilots.pop(rep_sid, None)
             if len(self._sessions) >= MAX_ACTIVE_SESSIONS:
                 if caff_proc is not None:
                     expired.append({"_caffeinate_proc": caff_proc})
@@ -1016,6 +1032,8 @@ class RemoteScreenManager:
                     "_h264_ring": deque(maxlen=60),
                     "_stream_ctrl_lock": threading.Lock(),
                     "_last_keyframe_req_ts": 0.0,
+                    "_stream_clients": 0,
+                    "_idle_reap_gen": 0,
                     "frame_seq": 0,
                     "active": True,
                     "_helper_bin": helper_bin,
@@ -1029,6 +1047,8 @@ class RemoteScreenManager:
                 }
                 self._sessions[sid] = sess
                 pub = self._public(sess, now_ts)
+        if replaced_sess is not None:
+            self._cleanup_session_resources(replaced_sess)
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if too_many:
@@ -1057,12 +1077,16 @@ class RemoteScreenManager:
         sid = str(session_id or "").strip()
         now_ts = time.time()
         restart_stream = False
+        prev_mode = ""
+        prev_codec = ""
         with self._cond:
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             if not sess:
                 pub = None
             else:
+                prev_mode = str(sess.get("mode") or "desktop")
+                prev_codec = str(sess.get("codec") or "jpeg")
                 if mode is not None and str(mode).strip().lower() in VALID_MODES:
                     next_mode = str(mode).strip().lower()
                     if next_mode != sess["mode"]:
@@ -1114,10 +1138,94 @@ class RemoteScreenManager:
         if auto_stream and restart_stream:
             if pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
                 self._focus_session_window_sync(sid)
-            self._start_or_restart_helper_stream(sid)
+            hot_ok = False
+            if (
+                prev_mode in ("desktop", "window")
+                and pub["mode"] in ("desktop", "window")
+                and pub["codec"] == prev_codec
+            ):
+                hot_ok = self._hot_switch_helper_stream(sid)
+            if not hot_ok:
+                self._start_or_restart_helper_stream(sid)
         elif auto_stream and pub["mode"] == "window" and str(pub.get("window_id") or "").strip():
             self._focus_session_window_async(sid)
         return pub
+
+    def _hot_switch_helper_stream(self, sid: str) -> bool:
+        """Hot-switch an active SCStream in place over stdin (~30ms vs ~1s process respawn)."""
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return False
+            proc = sess.get("_stream_proc")
+            ctrl_lock = sess.get("_stream_ctrl_lock")
+            mode = str(sess.get("mode") or "desktop")
+            display_id = str(sess.get("display_id") or "0") or "0"
+            window_id = str(sess.get("window_id") or "0") or "0"
+            quality = str(sess.get("quality") or "auto")
+            fps = int(sess.get("fps") or DEFAULT_FPS)
+            codec = str(sess.get("codec") or "jpeg")
+        if proc is None or proc.stdin is None or proc.poll() is not None or mode not in ("desktop", "window"):
+            return False
+        if ctrl_lock is None:
+            return False
+        prof = _quality_profile(quality, fps=fps, codec=codec)
+        cmd_line = f"S {mode} {display_id} {window_id} {prof['max_dim']} {prof['fps']} {prof['bitrate_kbps']} {prof['quality']}\n".encode("ascii")
+        with ctrl_lock:
+            try:
+                proc.stdin.write(cmd_line)
+                proc.stdin.flush()
+                return True
+            except OSError:
+                return False
+
+    def register_stream_client(self, session_id: str) -> None:
+        sid = str(session_id or "").strip()
+        need_wake = False
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return
+            sess["_stream_clients"] = int(sess.get("_stream_clients") or 0) + 1
+            sess["_idle_reap_gen"] = int(sess.get("_idle_reap_gen") or 0) + 1
+            if (
+                sess.get("_stream_proc") is None
+                and str(sess.get("mode") or "desktop") in ("desktop", "window")
+                and str(sess.get("_helper_bin") or "")
+            ):
+                need_wake = True
+        if need_wake:
+            self._start_or_restart_helper_stream(sid)
+
+    def unregister_stream_client(self, session_id: str, *, idle_grace_sec: float = 6.0) -> None:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return
+            cur_clients = max(0, int(sess.get("_stream_clients") or 0) - 1)
+            sess["_stream_clients"] = cur_clients
+            if cur_clients > 0:
+                return
+            reap_gen = int(sess.get("_idle_reap_gen") or 0) + 1
+            sess["_idle_reap_gen"] = reap_gen
+
+        def _reap_if_idle() -> None:
+            time.sleep(max(0.2, idle_grace_sec))
+            proc_to_kill = None
+            with self._lock:
+                cur = self._sessions.get(sid)
+                if (
+                    cur
+                    and cur.get("active")
+                    and int(cur.get("_stream_clients") or 0) == 0
+                    and int(cur.get("_idle_reap_gen") or 0) == reap_gen
+                ):
+                    proc_to_kill = cur.pop("_stream_proc", None)
+            if proc_to_kill is not None:
+                _terminate_proc(proc_to_kill, timeout=0.6)
+
+        threading.Thread(target=_reap_if_idle, name=f"veeco-ls-reap-{sid[:6]}", daemon=True).start()
 
     def _focus_session_window_sync(self, sid: str) -> None:
         try:

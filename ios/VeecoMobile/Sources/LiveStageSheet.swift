@@ -432,6 +432,7 @@ final class LiveStageController {
         statusText = "正在连接…"
         effectiveQuality = (quality == "auto" && isOnCloudRelay) ? "smooth" : quality
 
+        let prevSid = session?.sessionId ?? ""
         async let pfTask: Void = refreshPreflight(api: api)
         do {
             let started = try await api.startLiveStage(
@@ -443,7 +444,8 @@ final class LiveStageController {
                 quality: effectiveQuality,
                 fps: targetFps,
                 codec: activeCodec,
-                keepAwake: keepAwake
+                keepAwake: keepAwake,
+                replaceSessionId: prevSid
             )
             await pfTask
             session = started

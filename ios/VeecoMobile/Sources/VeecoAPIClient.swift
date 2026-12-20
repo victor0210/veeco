@@ -1890,7 +1890,8 @@ final class VeecoAPIClient: @unchecked Sendable {
         quality: String = "auto",
         fps: Int = 10,
         codec: String = "h264",
-        keepAwake: Bool = true
+        keepAwake: Bool = true,
+        replaceSessionId: String = ""
     ) async throws -> LiveStageSession {
         var body: [String: Any] = [
             "task_id": taskId,
@@ -1901,6 +1902,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "codec": codec,
             "keep_awake": keepAwake,
         ]
+        if !replaceSessionId.isEmpty { body["replace_session_id"] = replaceSessionId }
         if !displayId.isEmpty { body["display_id"] = displayId }
         if !windowId.isEmpty { body["window_id"] = windowId }
         if !windowTitle.isEmpty { body["window_title"] = windowTitle }

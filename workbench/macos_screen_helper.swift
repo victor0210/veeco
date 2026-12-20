@@ -550,7 +550,7 @@ func writeLengthPrefixedFrame(_ jpg: Data, to out: FileHandle) -> Bool {
 @available(macOS 14.0, *)
 final class HardwareH264Encoder: @unchecked Sendable {
     private let out: FileHandle
-    private let fps: Double
+    private var fps: Double
     private var bitrateKbps: Int
     private var session: VTCompressionSession?
     private var width: Int = 0
@@ -558,6 +558,7 @@ final class HardwareH264Encoder: @unchecked Sendable {
     private var seq: UInt32 = 0
     private var ptsCounter: Int64 = 0
     private var forceNextKeyframe = true
+    private var flushNextKeyframe = false
     private let lock = NSLock()
     private let onEmitted: (() -> Void)?
 
@@ -572,10 +573,22 @@ final class HardwareH264Encoder: @unchecked Sendable {
         invalidate()
     }
 
-    func requestKeyframe() {
+    func requestKeyframe(flush: Bool = false) {
         lock.lock()
         forceNextKeyframe = true
+        if flush { flushNextKeyframe = true }
         lock.unlock()
+    }
+
+    func updateFps(_ newFps: Double) {
+        let clamped = max(1.0, min(60.0, newFps))
+        lock.lock()
+        fps = clamped
+        let s = session
+        lock.unlock()
+        guard let s else { return }
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: clamped as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(15, Int(clamped * 2.0)) as CFNumber)
     }
 
     func updateBitrate(_ kbps: Int) {
@@ -654,7 +667,9 @@ final class HardwareH264Encoder: @unchecked Sendable {
 
         lock.lock()
         let wantKey = forceKey || forceNextKeyframe || seq == 0
+        let shouldFlush = flush || flushNextKeyframe
         forceNextKeyframe = false
+        flushNextKeyframe = false
         let ptsVal = ptsCounter
         ptsCounter += 1
         lock.unlock()
@@ -679,7 +694,7 @@ final class HardwareH264Encoder: @unchecked Sendable {
             }
             self.emitEncodedSample(sb)
         }
-        if flush {
+        if shouldFlush {
             VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
         }
     }
@@ -800,14 +815,16 @@ final class HardwareH264Encoder: @unchecked Sendable {
 
 @available(macOS 14.0, *)
 final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate {
-    private let opts: StreamOptions
+    private var opts: StreamOptions
     private let out: FileHandle
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
-    private let jpegOpts: [CIImageRepresentationOption: Any]
-    private let minEmitInterval: CFAbsoluteTime
+    private var jpegOpts: [CIImageRepresentationOption: Any]
+    private var minEmitInterval: CFAbsoluteTime
     private let sampleQueue = DispatchQueue(label: "veeco.scstream.gpu", qos: .userInteractive)
     private let stateLock = NSLock()
+    private let contentCache = ShareableContentCache()
+    private var hotSwitchGen: Int = 0
     private var lastFrameHash: Int = 0
     private var lastFrameSize: Int = 0
     private var lastEmitTime: CFAbsoluteTime = 0
@@ -861,13 +878,142 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
         writeLengthPrefixedFrame(jpg, to: out)
     }
 
+    private func performHotSwitch(
+        mode: String,
+        displayId: CGDirectDisplayID,
+        windowId: CGWindowID,
+        maxDim: Int,
+        fps: Double,
+        bitrateKbps: Int,
+        quality: Double
+    ) {
+        let clampedFps = max(0.5, min(30.0, fps))
+        let clampedDim = max(320, min(2560, maxDim))
+        let clampedQ = max(0.25, min(0.95, quality))
+        let clampedBr = max(250, min(12000, bitrateKbps))
+
+        stateLock.lock()
+        opts.mode = mode
+        opts.displayId = displayId
+        opts.windowId = windowId
+        opts.maxDim = clampedDim
+        opts.fps = clampedFps
+        opts.bitrateKbps = clampedBr
+        opts.quality = clampedQ
+        minEmitInterval = 0.72 / clampedFps
+        jpegOpts = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): clampedQ]
+        hotSwitchGen += 1
+        let myGen = hotSwitchGen
+        lastEmitTime = 0
+        emittedAny = false
+        lastFrameHash = 0
+        lastFrameSize = 0
+        pendingPixelBuffer = nil
+        lastPixelBuffer = nil
+        let scStream = stream
+        stateLock.unlock()
+
+        h264Encoder?.updateBitrate(clampedBr)
+        h264Encoder?.updateFps(clampedFps)
+        h264Encoder?.requestKeyframe(flush: true)
+
+        guard let scStream else { return }
+        let cache = self.contentCache
+        Task.detached { [weak self] in
+            guard let self else { return }
+            var appliedFilter: SCContentFilter?
+            var appliedCfg: SCStreamConfiguration?
+            for attempt in 0..<3 {
+                self.stateLock.lock()
+                let isStale = (self.hotSwitchGen != myGen)
+                self.stateLock.unlock()
+                if isStale { return }
+
+                var content = await cache.get(forceRefresh: attempt > 0)
+                guard content != nil else {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    continue
+                }
+                let filter: SCContentFilter
+                let cfg = SCStreamConfiguration()
+                if mode == "window", windowId > 0 {
+                    var win = content?.windows.first(where: { $0.windowID == windowId })
+                    if win == nil {
+                        content = await cache.get(forceRefresh: true)
+                        win = content?.windows.first(where: { $0.windowID == windowId })
+                    }
+                    guard let targetWin = win else {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        continue
+                    }
+                    filter = SCContentFilter(desktopIndependentWindow: targetWin)
+                    let (sw, sh) = scaledDimensions(
+                        width: max(2, Int(targetWin.frame.width * 2)),
+                        height: max(2, Int(targetWin.frame.height * 2)),
+                        maxDim: clampedDim
+                    )
+                    cfg.width = max(2, sw & ~1)
+                    cfg.height = max(2, sh & ~1)
+                } else {
+                    var disp = content?.displays.first(where: { $0.displayID == displayId }) ?? content?.displays.first
+                    if disp == nil {
+                        content = await cache.get(forceRefresh: true)
+                        disp = content?.displays.first(where: { $0.displayID == displayId }) ?? content?.displays.first
+                    }
+                    guard let targetDisp = disp else { return }
+                    filter = SCContentFilter(display: targetDisp, excludingWindows: [])
+                    let (sw, sh) = scaledDimensions(
+                        width: max(2, targetDisp.width * 2),
+                        height: max(2, targetDisp.height * 2),
+                        maxDim: clampedDim
+                    )
+                    cfg.width = max(2, sw & ~1)
+                    cfg.height = max(2, sh & ~1)
+                }
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(clampedFps.rounded()))))
+                cfg.queueDepth = 3
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                cfg.showsCursor = true
+                do {
+                    try await scStream.updateContentFilter(filter)
+                    try await scStream.updateConfiguration(cfg)
+                    appliedFilter = filter
+                    appliedCfg = cfg
+                    break
+                } catch {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
+            }
+            // Fallback for 100% static windows that don't repaint within 140ms of hot-switch.
+            if let f = appliedFilter, let c = appliedCfg {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                self.stateLock.lock()
+                let needSnapshot = (self.hotSwitchGen == myGen && !self.emittedAny)
+                self.stateLock.unlock()
+                if needSnapshot, let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) {
+                    if let enc = self.h264Encoder {
+                        if let pb = enc.encodeCGImage(img, forceKey: true) {
+                            self.stateLock.lock()
+                            if self.hotSwitchGen == myGen {
+                                self.lastPixelBuffer = pb
+                            }
+                            self.stateLock.unlock()
+                        }
+                    } else if let jpg = encodeJPEG(img, maxDim: clampedDim, quality: clampedQ) {
+                        self.emitIfChanged(jpg)
+                    }
+                }
+            }
+        }
+    }
+
     private func startStdinControlReader() {
         let thread = Thread { [weak self] in
             while let line = readLine(strippingNewline: true) {
                 guard let self else { return }
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed == "K" {
-                    self.h264Encoder?.requestKeyframe()
+                    self.h264Encoder?.requestKeyframe(flush: true)
                     self.sampleQueue.async { [weak self] in
                         guard let self, let enc = self.h264Encoder else { return }
                         self.stateLock.lock()
@@ -882,6 +1028,19 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                     if let kbps = Int(valStr) {
                         self.h264Encoder?.updateBitrate(kbps)
                     }
+                } else if trimmed.hasPrefix("S ") {
+                    // Format: S <mode> <displayId> <windowId> <maxDim> <fps> <bitrateKbps> <quality>
+                    let parts = trimmed.split(separator: " ")
+                    if parts.count >= 8 {
+                        let m = String(parts[1]).lowercased() == "window" ? "window" : "desktop"
+                        let did = CGDirectDisplayID(UInt32(parts[2]) ?? CGMainDisplayID())
+                        let wid = CGWindowID(UInt32(parts[3]) ?? 0)
+                        let md = Int(parts[4]) ?? 1440
+                        let fp = Double(parts[5]) ?? 20.0
+                        let br = Int(parts[6]) ?? 1800
+                        let q = Double(parts[7]) ?? 0.60
+                        self.performHotSwitch(mode: m, displayId: did, windowId: wid, maxDim: md, fps: fp, bitrateKbps: br, quality: q)
+                    }
                 }
             }
         }
@@ -893,7 +1052,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
         startStdinControlReader()
 
         // Emit Frame #1 immediately so static screens appear in <100ms.
-        let cache = ShareableContentCache()
+        let cache = self.contentCache
         if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cache) {
             if let enc = h264Encoder {
                 if let pb = enc.encodeCGImage(cg, forceKey: true) {

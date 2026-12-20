@@ -6000,6 +6000,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     keep_awake=bool(data.get("keep_awake")),
                     ttl_seconds=float(data.get("ttl_seconds") or remote_screen.IDLE_TIMEOUT_SEC),
                     data_root=store.root,
+                    replace_session_id=str(data.get("replace_session_id") or ""),
                 )
                 self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
@@ -6057,54 +6058,58 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.end_headers()
                 deadline = time.monotonic() + 300.0
                 last_seq = 0
+                remote_screen.MANAGER.register_stream_client(sid)
                 try:
-                    if fmt == "mjpeg":
-                        first_frame = remote_screen.MANAGER.capture_frame(sid)
-                        last_seq = remote_screen.MANAGER.current_frame_seq(sid)
-                        mime = "image/jpeg" if first_frame[:2] == b"\xff\xd8" else "image/png"
-                        hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
-                        self.wfile.write(hdr + first_frame + b"\r\n")
-                    else:
-                        last_seq, first_frame, _mime = remote_screen.MANAGER.get_initial_stream_frame(sid)
-                        self.wfile.write(struct.pack(">I", len(first_frame)) + first_frame)
-                    self.wfile.flush()
-                except (Problem, BrokenPipeError, ConnectionResetError, OSError):
-                    return
-                while time.monotonic() < deadline:
-                    if fmt == "mjpeg":
-                        try:
-                            seq, frame, _mime = remote_screen.MANAGER.wait_next_frame(sid, after_seq=last_seq, timeout=1.5)
-                        except Problem:
-                            break
-                        if not frame:
-                            if not remote_screen.MANAGER.touch_session(sid):
+                    try:
+                        if fmt == "mjpeg":
+                            first_frame = remote_screen.MANAGER.capture_frame(sid)
+                            last_seq = remote_screen.MANAGER.current_frame_seq(sid)
+                            mime = "image/jpeg" if first_frame[:2] == b"\xff\xd8" else "image/png"
+                            hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
+                            self.wfile.write(hdr + first_frame + b"\r\n")
+                        else:
+                            last_seq, first_frame, _mime = remote_screen.MANAGER.get_initial_stream_frame(sid)
+                            self.wfile.write(struct.pack(">I", len(first_frame)) + first_frame)
+                        self.wfile.flush()
+                    except (Problem, BrokenPipeError, ConnectionResetError, OSError):
+                        return
+                    while time.monotonic() < deadline:
+                        if fmt == "mjpeg":
+                            try:
+                                seq, frame, _mime = remote_screen.MANAGER.wait_next_frame(sid, after_seq=last_seq, timeout=1.5)
+                            except Problem:
                                 break
-                            continue
-                        last_seq = seq
-                        mime = "image/jpeg" if frame[:2] == b"\xff\xd8" else "image/png"
-                        try:
-                            hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(frame)}\r\n\r\n".encode("ascii")
-                            self.wfile.write(hdr + frame + b"\r\n")
-                            self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError, OSError):
-                            break
-                    else:
-                        try:
-                            seq, frames, _mime = remote_screen.MANAGER.wait_next_stream_frames(sid, after_seq=last_seq, timeout=1.5)
-                        except Problem:
-                            break
-                        if not frames:
-                            if not remote_screen.MANAGER.touch_session(sid):
+                            if not frame:
+                                if not remote_screen.MANAGER.touch_session(sid):
+                                    break
+                                continue
+                            last_seq = seq
+                            mime = "image/jpeg" if frame[:2] == b"\xff\xd8" else "image/png"
+                            try:
+                                hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                                self.wfile.write(hdr + frame + b"\r\n")
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
                                 break
-                            continue
-                        last_seq = seq
-                        try:
-                            # 4-byte BE uint32 length + raw frame bytes (V264 H.264 or JPEG, zero base64)
-                            for frame in frames:
-                                self.wfile.write(struct.pack(">I", len(frame)) + frame)
-                            self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError, OSError):
-                            break
+                        else:
+                            try:
+                                seq, frames, _mime = remote_screen.MANAGER.wait_next_stream_frames(sid, after_seq=last_seq, timeout=1.5)
+                            except Problem:
+                                break
+                            if not frames:
+                                if not remote_screen.MANAGER.touch_session(sid):
+                                    break
+                                continue
+                            last_seq = seq
+                            try:
+                                # 4-byte BE uint32 length + raw frame bytes (V264 H.264 or JPEG, zero base64)
+                                for frame in frames:
+                                    self.wfile.write(struct.pack(">I", len(frame)) + frame)
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                break
+                finally:
+                    remote_screen.MANAGER.unregister_stream_client(sid)
                 return
             if post and path == "/api/live-stage/keyframe":
                 with store.read() as db:

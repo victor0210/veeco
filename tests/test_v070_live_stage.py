@@ -637,6 +637,57 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertEqual(ws._ctrl_waiters, 0)
         self.assertTrue(hasattr(ws, "_send_cond"))
 
+    def test_hot_switch_sends_stdin_command_and_single_stream_guard(self) -> None:
+        import io
+        fake_stdin = io.BytesIO()
+
+        class FakeProc:
+            def __init__(self, st):
+                self.stdin = st
+                self.stdout = None
+                self.stderr = None
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        s1 = self.mgr.start_session(mode="desktop", codec="h264", quality="auto", fps=20, auto_stream=False)
+        sid1 = s1["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid1]["_stream_proc"] = FakeProc(fake_stdin)
+            self.mgr._sessions[sid1]["_helper_bin"] = "/bin/echo"
+
+        # Hot-switch desktop -> window -> desktop writes "S ..." WITHOUT respawning subprocess.Popen
+        with mock.patch.object(self.mgr, "_focus_session_window_sync"), \
+             mock.patch("workbench.remote_screen.subprocess.Popen") as m_popen:
+            self.mgr.switch_session(sid1, mode="window", window_id="949", window_title="WeChat · Weixin", auto_stream=True)
+            self.mgr.switch_session(sid1, mode="desktop", window_id="", window_title="", auto_stream=True)
+            m_popen.assert_not_called()
+
+        written = fake_stdin.getvalue().decode("ascii")
+        self.assertIn("S window 0 949 1440 20.0 2200 0.6\n", written)
+        self.assertIn("S desktop 0 0 1440 20.0 2200 0.6\n", written)
+
+        # Stream client refcount tracking
+        self.mgr.register_stream_client(sid1)
+        self.mgr.register_stream_client(sid1)
+        self.assertEqual(self.mgr._sessions[sid1]["_stream_clients"], 2)
+        self.mgr.unregister_stream_client(sid1, idle_grace_sec=10.0)
+        self.assertEqual(self.mgr._sessions[sid1]["_stream_clients"], 1)
+
+        # replace_session_id atomically removes the old session
+        s2 = self.mgr.start_session(mode="desktop", codec="h264", replace_session_id=sid1, auto_stream=False)
+        sid2 = s2["session_id"]
+        ids = [x["session_id"] for x in self.mgr.list_sessions()]
+        self.assertNotIn(sid1, ids)
+        self.assertIn(sid2, ids)
+        self.mgr.stop_session(sid2)
+
 
 if __name__ == "__main__":
     unittest.main()
