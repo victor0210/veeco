@@ -690,7 +690,9 @@ func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos
         _ = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
     }
     guard let el = focused else {
-        return (sysSecure, sysSecure, sysSecure ? "SecureInput" : "", .zero, .zero)
+        // Never force-open the mobile keyboard when no actual text element has AX focus
+        // (e.g. Terminal Secure Keyboard Entry keeps IsSecureEventInputEnabled() == true globally).
+        return (false, sysSecure, "", .zero, .zero)
     }
     let axEl = el as! AXUIElement
     var roleRef: CFTypeRef?
@@ -713,16 +715,11 @@ func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos
     var valueSettable = DarwinBoolean(false)
     _ = AXUIElementIsAttributeSettable(axEl, kAXValueAttribute as CFString, &valueSettable)
     let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
-    let nonTextRoles: Set<String> = [
-        "AXSlider", "AXCheckBox", "AXRadioButton", "AXScrollBar",
-        "AXPopUpButton", "AXMenuButton", "AXColorWell", "AXValueIndicator",
-        "AXSplitter", "AXProgressIndicator", "AXBusyIndicator",
-    ]
-    let isSecure = sysSecure || subroleStr == "AXSecureTextField"
+    let isSecure = sysSecure && (textRoles.contains(roleStr) || subroleStr == "AXSecureTextField" || editableBool)
+        || subroleStr == "AXSecureTextField"
     let isInput = isSecure
         || textRoles.contains(roleStr)
         || editableBool
-        || (valueSettable.boolValue && !nonTextRoles.contains(roleStr) && !roleStr.isEmpty)
     return (isInput, isSecure, roleStr, pt, sz)
 }
 

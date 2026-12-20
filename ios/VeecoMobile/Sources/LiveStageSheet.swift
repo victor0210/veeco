@@ -214,8 +214,10 @@ final class LiveStageController {
         if rttMs <= 0 {
             return session != nil ? "已连通 · \(targetFps)fps" : "离线"
         }
-        let shownFps = fps >= 2.5 ? Int(round(fps)) : targetFps
-        return "\(rttMs)ms · \(shownFps)fps"
+        if fps >= 0.5 {
+            return "\(rttMs)ms · \(Int(round(fps)))fps"
+        }
+        return "\(rttMs)ms · 空闲"
     }
 
     func open(taskId: String = "", lineId: String = "personal", api: VeecoAPIClient) {
@@ -292,6 +294,10 @@ final class LiveStageController {
     }
 
     private func releaseDragIfNeeded() {
+        if isDirectDraggingNow {
+            isDirectDraggingNow = false
+            endDirectDrag(atX: cursorX, y: cursorY)
+        }
         if isDragLocked {
             isDragLocked = false
             sendMouseState(kind: "mouse_up", x: cursorX, y: cursorY)
@@ -577,6 +583,12 @@ final class LiveStageController {
                     self.rttMs = res.rttMs
                     self.pilotActive = res.pilotActive
                     self.secureInputActive = res.secureInput
+                    if !res.windowId.isEmpty && res.windowId != self.selectedWindowId && self.mode == "window" {
+                        self.selectedWindowId = res.windowId
+                        if !res.windowTitle.isEmpty {
+                            self.selectedWindowTitle = res.windowTitle
+                        }
+                    }
                     if !res.pilotSummary.isEmpty {
                         self.pilotSummary = res.pilotSummary
                     }
@@ -1063,10 +1075,10 @@ struct LiveStageViewport: UIViewRepresentable {
             directTwoFingerTap.numberOfTouchesRequired = 2
             imageView.addGestureRecognizer(directTwoFingerTap)
 
-            // Press-hold 0.22s = instant 1:1 live mouse_down -> mouse_drag -> mouse_up (sliders, selection, window move).
+            // Press-hold 0.28s = instant 1:1 live mouse_down -> mouse_drag -> mouse_up (sliders, selection, window move).
             directHoldDrag = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectHoldDrag(_:)))
-            directHoldDrag.minimumPressDuration = 0.22
-            directHoldDrag.allowableMovement = 14
+            directHoldDrag.minimumPressDuration = 0.28
+            directHoldDrag.allowableMovement = 10
             directHoldDrag.delegate = target
             imageView.addGestureRecognizer(directHoldDrag)
 
@@ -1276,6 +1288,17 @@ struct LiveStageViewport: UIViewRepresentable {
             self.parent = parent
         }
 
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let imgView = gestureRecognizer.view,
+               let host = imgView.superview?.superview as? LiveStageScrollHost,
+               gestureRecognizer === host.directScrollPan {
+                if host.directHoldDrag.state == .began || host.directHoldDrag.state == .changed {
+                    return false
+                }
+            }
+            return true
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -1332,6 +1355,7 @@ struct LiveStageViewport: UIViewRepresentable {
             guard let (nx, ny) = normalizedPoint(from: gr) else { return }
             switch gr.state {
             case .began:
+                (gr.view?.superview?.superview as? LiveStageScrollHost)?.updateRipple((id: UUID(), x: nx, y: ny))
                 parent.onDirectDragBegin(nx, ny)
             case .changed:
                 parent.onDirectDragMove(nx, ny)
@@ -1356,10 +1380,10 @@ struct LiveStageViewport: UIViewRepresentable {
             }
         }
 
-        @objc func handleDirectScrollPan(_ gr: UIPanGestureRecognizer) {
+        private func handleDirectScrollCommon(_ gr: UIPanGestureRecognizer, checkPinchTouches: Bool) {
             guard let imgView = gr.view else { return }
             if let host = imgView.superview?.superview as? LiveStageScrollHost {
-                if host.scrollView.isZooming || (host.scrollView.pinchGestureRecognizer?.numberOfTouches ?? 0) >= 2 {
+                if host.scrollView.isZooming || (checkPinchTouches && (host.scrollView.pinchGestureRecognizer?.numberOfTouches ?? 0) >= 2) {
                     directScrollAnchor = nil
                     return
                 }
@@ -1380,25 +1404,12 @@ struct LiveStageViewport: UIViewRepresentable {
             }
         }
 
+        @objc func handleDirectScrollPan(_ gr: UIPanGestureRecognizer) {
+            handleDirectScrollCommon(gr, checkPinchTouches: true)
+        }
+
         @objc func handleDirectTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
-            guard let imgView = gr.view else { return }
-            if let host = imgView.superview?.superview as? LiveStageScrollHost, host.scrollView.isZooming {
-                return
-            }
-            let loc = gr.location(in: imgView)
-            if gr.state == .began {
-                lastDirectScrollPoint = loc
-                directScrollAnchor = normalizedPoint(from: gr)
-                return
-            }
-            if gr.state == .changed {
-                let dx = Double(loc.x - lastDirectScrollPoint.x) * 2.4
-                let dy = Double(loc.y - lastDirectScrollPoint.y) * 2.4
-                lastDirectScrollPoint = loc
-                parent.onScrollAt(dx, dy, directScrollAnchor?.0, directScrollAnchor?.1)
-            } else if gr.state == .ended || gr.state == .cancelled {
-                directScrollAnchor = nil
-            }
+            handleDirectScrollCommon(gr, checkPinchTouches: false)
         }
 
         private func moveByDelta(_ delta: CGPoint, host: LiveStageScrollHost?) {
@@ -1659,15 +1670,13 @@ struct LiveDirectKeyInputProxy: UIViewRepresentable {
             let sentinel = LiveDirectKeyInputProxy.sentinel
             if cur == sentinel { return }
 
-            if cur.count < sentinel.count {
+            let cleaned = cur.replacingOccurrences(of: "\u{200B}", with: "")
+            if !cleaned.isEmpty {
+                parent.onCommitText(cleaned, parent.isSecure)
+            } else if cur.count < sentinel.count {
                 let now = Date().timeIntervalSinceReferenceDate
                 if (now - lastBackspaceAt) > 0.04 {
                     parent.onKey("backspace")
-                }
-            } else {
-                let cleaned = cur.replacingOccurrences(of: "\u{200B}", with: "")
-                if !cleaned.isEmpty {
-                    parent.onCommitText(cleaned, parent.isSecure)
                 }
             }
             suppressChange = true
@@ -1733,8 +1742,11 @@ struct LiveStageOverlayView: View {
             .animation(.easeOut(duration: 0.2), value: ls.presentation)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                 guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-                let screenH = UIScreen.main.bounds.height
-                let h = max(0, screenH - endFrame.origin.y)
+                let sceneH = UIApplication.shared.connectedScenes
+                    .compactMap({ $0 as? UIWindowScene })
+                    .flatMap(\.windows)
+                    .first(where: \.isKeyWindow)?.bounds.height ?? geo.size.height
+                let h = max(0, sceneH - endFrame.origin.y)
                 withAnimation(.easeOut(duration: 0.22)) {
                     keyboardHeight = h
                 }
@@ -1813,31 +1825,31 @@ struct LiveStageOverlayView: View {
                         .animation(.easeOut(duration: 0.22), value: hudDimmed)
                         .onAppear { bumpLandscapeHud() }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if !showPilotBar && !ls.isLiveKeyboardFocused && !showKeyboardDrawer {
-                        Button {
-                            Haptics.selection()
-                            ls.setLandscape(false)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("退出全屏")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.90), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(14)
-                        .accessibilityLabel("退出横屏全屏")
-                    }
-                }
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 8) {
+                        if !ls.inputErrorMessage.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(VeecoPalette.warn)
+                                Text(ls.inputErrorMessage)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("忽略") { ls.inputErrorMessage = "" }
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.92), in: Capsule())
+                        }
+                        if ls.pilotActive || !ls.pilotSummary.isEmpty {
+                            pilotStatusStrip
+                                .clipShape(Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+                        }
                         if ls.isLiveKeyboardFocused && !showKeyboardDrawer { liveKeyAccessoryBar }
                         if showKeyboardDrawer { keyboardDrawer }
                         if showPilotBar { pilotInputBar }
@@ -2506,7 +2518,7 @@ struct LiveStageOverlayView: View {
                 hotkeyChip("⌘C") { ls.sendKey("c", modifiers: ["cmd"]) }
                 hotkeyChip("⌘V") { ls.sendKey("v", modifiers: ["cmd"]) }
                 hotkeyChip("⏎") { ls.enqueueLiveKey("enter") }
-                hotkeyChip("粘贴板") {
+                hotkeyChip("批量输入") {
                     ls.isLiveKeyboardFocused = false
                     showKeyboardDrawer = true
                 }
@@ -2651,15 +2663,7 @@ struct LiveStageOverlayView: View {
                 accessibilityHintText: "轻点听写或长按语音指挥 Pilot 操作电脑",
                 onAutoSend: { cmd in
                     pilotText = ""
-                    Task {
-                        let res = await ls.sendPilot(instruction: cmd)
-                        if res.confirmRequired {
-                            pendingConfirmInstruction = res.message
-                            pendingConfirmSummary = "检测到高危/不可逆操作，请二次确认"
-                        } else {
-                            store.showToast(res.message)
-                        }
-                    }
+                    submitPilotInstruction(cmd)
                 },
                 onNotice: { msg, err in store.showToast(msg, isError: err) }
             )
@@ -2695,21 +2699,29 @@ struct LiveStageOverlayView: View {
         .padding(.vertical, 4)
     }
 
-    private func flushPilotInput() {
-        if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
-            pilotText = store.voice.stop()
-        }
-        let cmd = pilotText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func submitPilotInstruction(_ raw: String) {
+        let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty else { return }
-        pilotText = ""
+        pendingConfirmInstruction = nil
+        pendingConfirmSummary = ""
         Task {
             let res = await ls.sendPilot(instruction: cmd)
             if res.confirmRequired {
                 pendingConfirmInstruction = res.message
+                pendingConfirmSummary = "检测到删除、不可逆或高危操作，请二次确认后再执行"
             } else {
                 store.showToast(res.message)
             }
         }
+    }
+
+    private func flushPilotInput() {
+        if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
+            pilotText = store.voice.stop()
+        }
+        let cmd = pilotText
+        pilotText = ""
+        submitPilotInstruction(cmd)
     }
 
     private func hotkeyChip(_ title: String, action: @escaping () -> Void) -> some View {
@@ -2755,10 +2767,30 @@ struct LiveStageOverlayView: View {
                     .frame(minHeight: 36)
                     .contentShape(Rectangle())
             }
+            if touchMode == .direct {
+                Button {
+                    bumpLandscapeHud()
+                    Haptics.selection()
+                    ls.isDirectDragMode.toggle()
+                } label: {
+                    Image(systemName: ls.isDirectDragMode ? "lock.fill" : "hand.draw")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(ls.isDirectDragMode ? .black : .white)
+                        .frame(width: 32, height: 28)
+                        .background(ls.isDirectDragMode ? VeecoPalette.info : Color.clear, in: Capsule())
+                        .frame(minWidth: 36, minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(ls.isDirectDragMode ? "退出拖拽模式" : "开启拖拽模式")
+            }
             Button {
                 bumpLandscapeHud()
                 showPilotBar = false
-                ls.isLiveKeyboardFocused.toggle()
+                if showKeyboardDrawer {
+                    showKeyboardDrawer = false
+                } else {
+                    ls.isLiveKeyboardFocused.toggle()
+                }
             } label: {
                 Image(systemName: ls.secureInputActive ? "lock.fill" : "keyboard")
                     .font(.system(size: 13.5, weight: .semibold))

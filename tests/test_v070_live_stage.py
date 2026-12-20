@@ -195,14 +195,31 @@ class TestV070LiveStage(unittest.TestCase):
         # Normal reversible command proceeds directly
         r_open = self.mgr.run_pilot_command(sid, "打开我的飞书", secure_input=False, hid_idle_ms=5000)
         self.assertTrue(r_open["ok"])
-        # Destructive file/project commands require secondary confirmation
-        for bad_cmd in ("删除我的旧项目", "帮我删掉桌面的文件", "git reset --hard HEAD~1"):
+        # Destructive / irreversible / outbound-send commands require secondary confirmation
+        for bad_cmd in ("删除我的旧项目", "帮我删掉桌面的文件", "git reset --hard HEAD~1", "给老板发邮件说我明天请假"):
             r_bad = self.mgr.run_pilot_command(sid, bad_cmd, secure_input=False, hid_idle_ms=5000)
             self.assertFalse(r_bad["ok"], msg=bad_cmd)
             self.assertEqual(r_bad["status"], "confirm_required", msg=bad_cmd)
         # Confirmed bypasses gate
         r_conf = self.mgr.run_pilot_command(sid, "删除我的旧项目", confirmed=True, secure_input=False, hid_idle_ms=5000)
         self.assertTrue(r_conf["ok"])
+        # get_pilot_status exposes active window_id/window_title for iOS auto-follow sync
+        pst = self.mgr.get_pilot_status(sid)
+        self.assertIn("window_id", pst)
+        self.assertIn("window_title", pst)
+        # Respect disabled CLIs and prefer ready API provider over disabled CLI
+        with mock.patch.object(agents, "computer_use_capabilities", return_value=fake_caps), \
+             mock.patch.object(providers, "list_providers", return_value={
+                 "enabled_cli_agents": [],
+                 "default_engine": {},
+                 "items": [{"id": "openai", "label": "OpenAI", "enabled": True, "ready": True}],
+             }):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                eng_p = remote_screen.resolve_pilot_engine(Path(td))
+                self.assertTrue(eng_p["ready"])
+                self.assertEqual(eng_p["kind"], "provider")
+                self.assertEqual(eng_p["id"], "openai")
         self.mgr.stop_session(sid)
 
     def test_http_live_stage_routes_no_unbound_local_error(self) -> None:

@@ -2009,7 +2009,9 @@ final class VeecoAPIClient: @unchecked Sendable {
         pilotSummary: String,
         pilotInstruction: String,
         pilotConfirmId: String,
-        secureInput: Bool
+        secureInput: Bool,
+        windowId: String,
+        windowTitle: String
     ) {
         let t0 = Date()
         let (data, _) = try await performRaw(path: "/api/live-stage/pilot?session_id=\(sessionId)", method: "GET", timeout: 6)
@@ -2024,7 +2026,9 @@ final class VeecoAPIClient: @unchecked Sendable {
             pilotSummary: (pilot["summary"] as? String) ?? "",
             pilotInstruction: (pilot["instruction"] as? String) ?? "",
             pilotConfirmId: (pilot["confirm_id"] as? String) ?? "",
-            secureInput: sec
+            secureInput: sec,
+            windowId: (obj["window_id"] as? String) ?? "",
+            windowTitle: (obj["window_title"] as? String) ?? ""
         )
     }
 

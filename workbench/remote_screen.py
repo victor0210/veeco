@@ -62,11 +62,13 @@ _COMPILE_LOCK = threading.Lock()
 _COMPILED_BIN: str = ""
 _COMPILED_DIGEST: str = ""
 _DESTRUCTIVE_RE_WORDS = (
-    "删除", "删掉", "移除", "清空", "格式化", "销毁", "卸载",
+    "删除", "删掉", "移除", "清空", "格式化", "销毁", "卸载", "擦除", "覆盖写入",
     "转账", "付款", "支付", "购买", "下单", "提交发布", "发版",
+    "发消息", "发邮件", "发送消息", "发送邮件", "群发",
     "修改密码", "重置密码", "关机", "重启电脑",
     "rm ", "rm -", "rmdir", "unlink", "trash", "delete ", "remove ",
-    "wipe ", "format ", "drop table", "git reset --hard", "git clean",
+    "wipe ", "format ", "erase", "overwrite", "factory reset",
+    "send email", "send message", "drop table", "git reset --hard", "git clean",
     "git push --force", "force push", "shutdown", "reboot",
 )
 
@@ -135,13 +137,6 @@ def resolve_pilot_engine(data_root: Path | str | None) -> dict[str, Any]:
             if cand in enabled_cli:
                 chosen_cli = cand
                 break
-        if not chosen_cli:
-            for cand in ("codex", "claude", "antigravity"):
-                if cand in supported:
-                    chosen_cli = cand
-                    break
-        if not chosen_cli and supported:
-            chosen_cli = supported[0]
 
     if chosen_cli:
         return {
@@ -162,6 +157,18 @@ def resolve_pilot_engine(data_root: Path | str | None) -> dict[str, Any]:
                 "provider_cfg": p,
                 "cua_available": bool((caps.get("driver") or {}).get("available")),
             }
+
+    # Only fall back to detected-but-not-explicitly-enabled CLI if the user didn't pass a config list.
+    if not prov_info and supported:
+        for cand in ("codex", "claude", "antigravity"):
+            if cand in supported:
+                return {
+                    "ready": True,
+                    "kind": "cli",
+                    "id": cand,
+                    "label": label_map.get(cand, cand),
+                    "cua_available": bool((caps.get("driver") or {}).get("available")),
+                }
 
     return {
         "ready": False,
@@ -1233,6 +1240,9 @@ class RemoteScreenManager:
             "session_id": sid,
             "ts": int(time.time() * 1000),
             "secure_input": secure_input,
+            "mode": str(sess.get("mode") or "desktop"),
+            "window_id": str(sess.get("window_id") or ""),
+            "window_title": str(sess.get("window_title") or ""),
             "pilot": {
                 "active": bool(pilot.get("active")),
                 "status": str(pilot.get("status") or "idle"),
@@ -1292,7 +1302,7 @@ class RemoteScreenManager:
                 if sec:
                     _set_status(False, "paused_secure_input", "检测到密码/安全输入框，Pilot 已自动避让")
                     return False
-                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 2.2:
+                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 4.0:
                     _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
                     return False
             return True
@@ -1514,6 +1524,7 @@ class RemoteScreenManager:
             sess = self._sessions.get(sid)
             helper = str(sess.get("_helper_bin") or "") if sess else ""
             data_root = str(sess.get("_data_root") or "") if sess else ""
+            last_syn = float(sess.get("_last_synthetic_ts") or 0.0) if sess else 0.0
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
@@ -1529,7 +1540,7 @@ class RemoteScreenManager:
                 eff_secure = q_sec
         if eff_secure:
             return {"ok": False, "status": "paused_secure_input", "reason": "当前聚焦密码/安全输入框，Pilot 已自动避让；请使用键盘抽屉里的安全输入"}
-        if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS:
+        if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS and (hid_idle_ms is not None or (time.time() - last_syn) > 2.8):
             return {"ok": False, "status": "paused_user_active", "reason": f"检测到本机键鼠刚有操作（{eff_idle}ms 前），Pilot 已礼让暂停"}
 
         risk_reason = _is_high_risk_instruction(cmd)
@@ -1538,7 +1549,7 @@ class RemoteScreenManager:
                 "ok": False,
                 "status": "confirm_required",
                 "reason": risk_reason,
-                "instruction": cmd[:200],
+                "instruction": cmd[:500],
             }
 
         cache_key = f"{sid}:{hashlib.sha256(cmd.lower().encode('utf-8')).hexdigest()[:10]}"
@@ -1551,7 +1562,7 @@ class RemoteScreenManager:
                 "active": True,
                 "status": "running" if async_execute else "ready",
                 "summary": f"已接收：{cmd[:48]}",
-                "instruction": cmd[:200],
+                "instruction": cmd[:500],
                 "confirm_id": "",
                 "updated": int(now_cache),
                 "cache_hit": cache_hit,
@@ -1577,7 +1588,7 @@ class RemoteScreenManager:
             "session_id": sid,
             "status": "running" if async_execute else "queued",
             "cache_hit": cache_hit,
-            "instruction": cmd[:200],
+            "instruction": cmd[:500],
         }
 
     def stop_pilot(self, session_id: str) -> dict[str, Any]:
