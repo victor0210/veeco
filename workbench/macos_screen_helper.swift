@@ -346,7 +346,7 @@ struct StreamOptions {
     var mode = "desktop"
     var displayId = CGMainDisplayID()
     var windowId: CGWindowID = 0
-    var fps = 8.0
+    var fps = 10.0
     var maxDim = 1440
     var quality = 0.72
 }
@@ -361,7 +361,7 @@ func parseStreamOptions(_ args: [String]) -> StreamOptions {
         case "--mode": opts.mode = next; i += 2
         case "--display": opts.displayId = CGDirectDisplayID(UInt32(next) ?? CGMainDisplayID()); i += 2
         case "--window": opts.windowId = CGWindowID(UInt32(next) ?? 0); i += 2
-        case "--fps": opts.fps = max(0.5, min(30.0, Double(next) ?? 15.0)); i += 2
+        case "--fps": opts.fps = max(0.5, min(30.0, Double(next) ?? 10.0)); i += 2
         case "--max-dim": opts.maxDim = max(320, min(2560, Int(next) ?? 1440)); i += 2
         case "--quality": opts.quality = max(0.25, min(0.95, Double(next) ?? 0.72)); i += 2
         default: i += 1
@@ -428,7 +428,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
     init(opts: StreamOptions, out: FileHandle) {
         self.opts = opts
         self.out = out
-        self.minEmitInterval = 0.82 / max(0.5, opts.fps)
+        self.minEmitInterval = 0.88 / max(0.5, opts.fps)
         self.jpegOpts = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): max(0.25, min(0.95, opts.quality))
         ]
@@ -501,7 +501,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                     cfg.height = sh
                 }
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
-                cfg.queueDepth = 3
+                cfg.queueDepth = 4
                 cfg.pixelFormat = kCVPixelFormatType_32BGRA
                 cfg.showsCursor = true
 
@@ -673,6 +673,59 @@ func keyCode(for name: String) -> CGKeyCode? {
     }
 }
 
+func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos: CGPoint, size: CGSize) {
+    let sysSecure = IsSecureEventInputEnabled()
+    var focused: CFTypeRef?
+    if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, frontPid > 0 {
+        let axApp = AXUIElementCreateApplication(frontPid)
+        // Enable lazy accessibility tree in Electron / Chromium apps (Feishu, Chrome, Cursor, etc.).
+        _ = AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let err = AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focused)
+        if err != .success || focused == nil {
+            focused = nil
+        }
+    }
+    if focused == nil {
+        let sys = AXUIElementCreateSystemWide()
+        _ = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
+    }
+    guard let el = focused else {
+        return (sysSecure, sysSecure, sysSecure ? "SecureInput" : "", .zero, .zero)
+    }
+    let axEl = el as! AXUIElement
+    var roleRef: CFTypeRef?
+    var subroleRef: CFTypeRef?
+    var editableRef: CFTypeRef?
+    var posRef: CFTypeRef?
+    var sizeRef: CFTypeRef?
+    AXUIElementCopyAttributeValue(axEl, kAXRoleAttribute as CFString, &roleRef)
+    AXUIElementCopyAttributeValue(axEl, kAXSubroleAttribute as CFString, &subroleRef)
+    AXUIElementCopyAttributeValue(axEl, "AXEditable" as CFString, &editableRef)
+    AXUIElementCopyAttributeValue(axEl, kAXPositionAttribute as CFString, &posRef)
+    AXUIElementCopyAttributeValue(axEl, kAXSizeAttribute as CFString, &sizeRef)
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    if let pv = posRef { AXValueGetValue(pv as! AXValue, .cgPoint, &pt) }
+    if let sv = sizeRef { AXValueGetValue(sv as! AXValue, .cgSize, &sz) }
+    let roleStr = (roleRef as? String) ?? ""
+    let subroleStr = (subroleRef as? String) ?? ""
+    let editableBool = (editableRef as? Bool) ?? ((editableRef as? NSNumber)?.boolValue ?? false)
+    var valueSettable = DarwinBoolean(false)
+    _ = AXUIElementIsAttributeSettable(axEl, kAXValueAttribute as CFString, &valueSettable)
+    let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+    let nonTextRoles: Set<String> = [
+        "AXSlider", "AXCheckBox", "AXRadioButton", "AXScrollBar",
+        "AXPopUpButton", "AXMenuButton", "AXColorWell", "AXValueIndicator",
+        "AXSplitter", "AXProgressIndicator", "AXBusyIndicator",
+    ]
+    let isSecure = sysSecure || subroleStr == "AXSecureTextField"
+    let isInput = isSecure
+        || textRoles.contains(roleStr)
+        || editableBool
+        || (valueSettable.boolValue && !nonTextRoles.contains(roleStr) && !roleStr.isEmpty)
+    return (isInput, isSecure, roleStr, pt, sz)
+}
+
 func runInput(args: [String]) {
     let raw: Data
     if args.contains("--stdin") {
@@ -694,24 +747,20 @@ func runInput(args: [String]) {
         return
     }
     if kind == "locate_input" {
-        let sys = AXUIElementCreateSystemWide()
-        var focused: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
-        if err == .success, let el = focused {
-            let axEl = el as! AXUIElement
-            var role: CFTypeRef?
-            var pos: CFTypeRef?
-            var size: CFTypeRef?
-            AXUIElementCopyAttributeValue(axEl, kAXRoleAttribute as CFString, &role)
-            AXUIElementCopyAttributeValue(axEl, kAXPositionAttribute as CFString, &pos)
-            AXUIElementCopyAttributeValue(axEl, kAXSizeAttribute as CFString, &size)
-            var pt = CGPoint.zero
-            var sz = CGSize.zero
-            if let pv = pos { AXValueGetValue(pv as! AXValue, .cgPoint, &pt) }
-            if let sv = size { AXValueGetValue(sv as! AXValue, .cgSize, &sz) }
-            emitJson(["ok": true, "role": (role as? String) ?? "", "x": pt.x, "y": pt.y, "w": sz.width, "h": sz.height])
+        let info = detectFocusedTextInput()
+        if !info.role.isEmpty || info.focused {
+            emitJson([
+                "ok": true,
+                "role": info.role,
+                "focused_input": info.focused,
+                "secure_field": info.secure,
+                "x": info.pos.x,
+                "y": info.pos.y,
+                "w": info.size.width,
+                "h": info.size.height,
+            ])
         } else {
-            emitJson(["ok": false, "error": "no_focused_element"])
+            emitJson(["ok": false, "error": "no_focused_element", "focused_input": false, "secure_field": false])
         }
         return
     }
@@ -773,7 +822,7 @@ func runInput(args: [String]) {
         }
     }
 
-    let evSrc = CGEventSource(stateID: .hidSystemState)
+    let evSrc = CGEventSource(stateID: .privateState)
     switch kind {
     case "move":
         let pt = resolvePoint(obj["x"], obj["y"])
@@ -797,18 +846,40 @@ func runInput(args: [String]) {
             up?.post(tap: .cghidEventTap)
             if c < taps { Thread.sleep(forTimeInterval: 0.020) }
         }
-        emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
+        if kind != "right_click" {
+            Thread.sleep(forTimeInterval: 0.035)
+            let focusInfo = detectFocusedTextInput()
+            emitJson([
+                "ok": true,
+                "kind": kind,
+                "px": Int(pt.x),
+                "py": Int(pt.y),
+                "focused_input": focusInfo.focused,
+                "secure_field": focusInfo.secure,
+                "focused_role": focusInfo.role,
+            ])
+        } else {
+            emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
+        }
     case "mouse_down":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.004)
+        let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
+        ev?.setIntegerValueField(.mouseEventClickState, value: 1)
+        ev?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "mouse_drag":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)
+        ev?.setIntegerValueField(.mouseEventClickState, value: 1)
+        ev?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "mouse_up":
         let pt = resolvePoint(obj["x"], obj["y"])
-        CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
+        ev?.setIntegerValueField(.mouseEventClickState, value: 1)
+        ev?.post(tap: .cghidEventTap)
         emitJson(["ok": true, "kind": kind])
     case "drag":
         let startPt = resolvePoint(obj["from_x"] ?? obj["x"], obj["from_y"] ?? obj["y"])

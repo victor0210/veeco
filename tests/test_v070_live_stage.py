@@ -131,13 +131,18 @@ class TestV070LiveStage(unittest.TestCase):
     def test_ultra_quality_profile_focus_window_and_targeted_cua_scroll(self) -> None:
         self.assertIn("ultra", remote_screen.VALID_QUALITIES)
         self.assertIn("focus_window", remote_screen.VALID_INPUT_KINDS)
-        prof_ultra = remote_screen._quality_profile("ultra")
-        self.assertGreaterEqual(prof_ultra["fps"], 24.0)
-        prof_auto = remote_screen._quality_profile("auto")
-        self.assertGreaterEqual(prof_auto["fps"], 20.0)
+        prof_default = remote_screen._quality_profile("auto")
+        self.assertEqual(prof_default["fps"], 10.0)
+        prof_30 = remote_screen._quality_profile("auto", fps=30)
+        self.assertEqual(prof_30["fps"], 30.0)
+        prof_clamp = remote_screen._quality_profile("auto", fps=99)
+        self.assertEqual(prof_clamp["fps"], 30.0)
 
-        sess = self.mgr.start_session(mode="window", window_id="566", window_title="Feishu · 飞书", auto_stream=False)
+        sess = self.mgr.start_session(mode="window", window_id="566", window_title="Feishu · 飞书", fps=20, auto_stream=False)
         sid = sess["session_id"]
+        self.assertEqual(sess["fps"], 20)
+        sw = self.mgr.switch_session(sid, fps=30, auto_stream=False)
+        self.assertEqual(sw["fps"], 30)
         with self.mgr._lock:
             self.mgr._sessions[sid]["_helper_bin"] = "/bin/echo"
             self.mgr._sessions[sid]["_prefer_cua_input"] = True
@@ -156,13 +161,48 @@ class TestV070LiveStage(unittest.TestCase):
             self.assertTrue(res_f["ok"])
             self.assertEqual(called[-1], ("bring_to_front", {"pid": 4242, "window_id": 566}))
 
-            res_s = self.mgr.forward_input(sid, {"kind": "scroll", "dx": 0, "dy": -120, "x": 0.5, "y": 0.5})
+            res_s = self.mgr.forward_input(sid, {"kind": "scroll", "dx": 40, "dy": -120, "x": 0.5, "y": 0.5})
             self.assertTrue(res_s["ok"])
+            # 2D scroll fires dominant vertical axis first, then horizontal axis at the exact window midpoint.
+            self.assertEqual(called[-2][0], "scroll")
+            self.assertEqual(called[-2][1]["x"], 1000)
+            self.assertEqual(called[-2][1]["y"], 700)
+            self.assertEqual(called[-2][1]["direction"], "down")
             self.assertEqual(called[-1][0], "scroll")
-            # Window bounds: (100, 50, 800, 600) @ scale 2.0 -> midpoint (500, 350) * 2 = (1000, 700)
-            self.assertEqual(called[-1][1]["x"], 1000)
-            self.assertEqual(called[-1][1]["y"], 700)
-            self.assertEqual(called[-1][1]["direction"], "down")
+            self.assertEqual(called[-1][1]["direction"], "left")
+        self.mgr.stop_session(sid)
+
+    def test_pilot_engine_discovery_and_risk_confirmation_gate(self) -> None:
+        from workbench import agents, providers
+        fake_prov_dict = {
+            "enabled_cli_agents": ["codex", "claude"],
+            "default_engine": {"agent": "codex"},
+            "items": [],
+        }
+        fake_caps = {"supported": ["antigravity", "codex", "claude"], "driver": {"available": True}}
+        with mock.patch.object(agents, "computer_use_capabilities", return_value=fake_caps), \
+             mock.patch.object(providers, "list_providers", return_value=fake_prov_dict):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                eng = remote_screen.resolve_pilot_engine(Path(td))
+                self.assertTrue(eng["ready"])
+                self.assertEqual(eng["kind"], "cli")
+                self.assertEqual(eng["id"], "codex")
+                self.assertEqual(eng["label"], "Codex")
+
+        sess = self.mgr.start_session(mode="desktop", auto_stream=False)
+        sid = sess["session_id"]
+        # Normal reversible command proceeds directly
+        r_open = self.mgr.run_pilot_command(sid, "打开我的飞书", secure_input=False, hid_idle_ms=5000)
+        self.assertTrue(r_open["ok"])
+        # Destructive file/project commands require secondary confirmation
+        for bad_cmd in ("删除我的旧项目", "帮我删掉桌面的文件", "git reset --hard HEAD~1"):
+            r_bad = self.mgr.run_pilot_command(sid, bad_cmd, secure_input=False, hid_idle_ms=5000)
+            self.assertFalse(r_bad["ok"], msg=bad_cmd)
+            self.assertEqual(r_bad["status"], "confirm_required", msg=bad_cmd)
+        # Confirmed bypasses gate
+        r_conf = self.mgr.run_pilot_command(sid, "删除我的旧项目", confirmed=True, secure_input=False, hid_idle_ms=5000)
+        self.assertTrue(r_conf["ok"])
         self.mgr.stop_session(sid)
 
     def test_http_live_stage_routes_no_unbound_local_error(self) -> None:

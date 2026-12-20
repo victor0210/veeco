@@ -5995,6 +5995,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     window_title=str(data.get("window_title") or ""),
                     slot=str(data.get("slot") or "shared"),
                     quality=str(data.get("quality") or "auto"),
+                    fps=data.get("fps"),
                     keep_awake=bool(data.get("keep_awake")),
                     ttl_seconds=float(data.get("ttl_seconds") or remote_screen.IDLE_TIMEOUT_SEC),
                     data_root=store.root,
@@ -6012,6 +6013,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     window_title=data.get("window_title"),
                     slot=data.get("slot"),
                     quality=data.get("quality"),
+                    fps=data.get("fps"),
                 )
                 self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return

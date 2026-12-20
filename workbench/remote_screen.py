@@ -28,6 +28,8 @@ from . import platform_os
 from .store import Problem
 
 IDLE_TIMEOUT_SEC = 300.0  # 5 min so switching out for SMS OTP never drops the session
+DEFAULT_FPS = 10
+VALID_FPS_RANGE = (1, 30)
 MIN_FRAME_INTERVAL = 0.033  # up to ~30 FPS adaptive GPU JPEG
 HID_IDLE_PAUSE_MS = 1200
 MAX_ACTIVE_SESSIONS = 4
@@ -59,18 +61,115 @@ _HELPER_SRC = Path(__file__).with_name("macos_screen_helper.swift")
 _COMPILE_LOCK = threading.Lock()
 _COMPILED_BIN: str = ""
 _COMPILED_DIGEST: str = ""
-_DESTRUCTIVE_RE_WORDS = ("删除", "rm -rf", "清空", "格式化", "转账", "付款", "提交发布", "git push --force", "drop table")
+_DESTRUCTIVE_RE_WORDS = (
+    "删除", "删掉", "移除", "清空", "格式化", "销毁", "卸载",
+    "转账", "付款", "支付", "购买", "下单", "提交发布", "发版",
+    "修改密码", "重置密码", "关机", "重启电脑",
+    "rm ", "rm -", "rmdir", "unlink", "trash", "delete ", "remove ",
+    "wipe ", "format ", "drop table", "git reset --hard", "git clean",
+    "git push --force", "force push", "shutdown", "reboot",
+)
 
 
-def _quality_profile(quality: str) -> dict[str, Any]:
+def _clamp_fps(fps: int | float | str | None, fallback: int = DEFAULT_FPS) -> int:
+    if fps is None or fps == "":
+        return fallback
+    try:
+        v = int(round(float(fps)))
+    except (TypeError, ValueError):
+        return fallback
+    return max(VALID_FPS_RANGE[0], min(VALID_FPS_RANGE[1], v))
+
+
+def _quality_profile(quality: str, fps: int | float | None = None) -> dict[str, Any]:
     q = str(quality or "auto").strip().lower()
-    if q == "ultra":
-        return {"fps": 24.0, "max_dim": 1440, "quality": 0.68}
     if q == "hd":
-        return {"fps": 15.0, "max_dim": 2048, "quality": 0.82}
-    if q == "smooth":
-        return {"fps": 12.0, "max_dim": 1080, "quality": 0.54}
-    return {"fps": 20.0, "max_dim": 1520, "quality": 0.70}
+        max_dim, jpg_q = 2048, 0.82
+    elif q == "smooth":
+        max_dim, jpg_q = 1080, 0.54
+    else:
+        max_dim, jpg_q = 1520, 0.70
+    eff_fps = float(_clamp_fps(fps, fallback=DEFAULT_FPS))
+    return {"fps": eff_fps, "max_dim": max_dim, "quality": jpg_q}
+
+
+def _is_high_risk_instruction(cmd: str) -> str | None:
+    lower = str(cmd or "").strip().lower()
+    if not lower:
+        return None
+    for kw in _DESTRUCTIVE_RE_WORDS:
+        if kw in lower:
+            return "该指令涉及删除、不可逆或高危变更，请二次确认后再执行"
+    return None
+
+
+def resolve_pilot_engine(data_root: Path | str | None) -> dict[str, Any]:
+    """Resolve the best authorized computer-use engine (CLI first, API model fallback)."""
+    root_path = Path(data_root) if data_root else None
+    try:
+        from . import agents, providers
+        from .store import Store
+    except Exception as exc:
+        return {"ready": False, "kind": "none", "id": "", "label": "", "reason": str(exc)[:100]}
+
+    prov_info: dict[str, Any] = {}
+    if root_path and root_path.exists():
+        try:
+            st = Store.open_existing(root_path) if hasattr(Store, "open_existing") else Store(root_path)
+            with st.read() as db:
+                prov_info = providers.list_providers(db, st.root) or {}
+        except Exception:
+            prov_info = {}
+    caps = agents.computer_use_capabilities()
+    supported = list(caps.get("supported") or [])
+
+    enabled_cli = [a for a in (prov_info.get("enabled_cli_agents") or []) if a in supported]
+    default_agent = str(((prov_info.get("default_engine") or {}).get("agent")) or "").strip()
+    label_map = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
+
+    chosen_cli = ""
+    if default_agent and default_agent in enabled_cli:
+        chosen_cli = default_agent
+    else:
+        for cand in ("codex", "claude", "antigravity"):
+            if cand in enabled_cli:
+                chosen_cli = cand
+                break
+        if not chosen_cli:
+            for cand in ("codex", "claude", "antigravity"):
+                if cand in supported:
+                    chosen_cli = cand
+                    break
+        if not chosen_cli and supported:
+            chosen_cli = supported[0]
+
+    if chosen_cli:
+        return {
+            "ready": True,
+            "kind": "cli",
+            "id": chosen_cli,
+            "label": label_map.get(chosen_cli, chosen_cli),
+            "cua_available": bool((caps.get("driver") or {}).get("available")),
+        }
+
+    for p in (prov_info.get("items") or []):
+        if isinstance(p, dict) and p.get("enabled") and p.get("ready"):
+            return {
+                "ready": True,
+                "kind": "provider",
+                "id": str(p.get("id") or ""),
+                "label": str(p.get("label") or p.get("id") or "API 模型"),
+                "provider_cfg": p,
+                "cua_available": bool((caps.get("driver") or {}).get("available")),
+            }
+
+    return {
+        "ready": False,
+        "kind": "none",
+        "id": "",
+        "label": "",
+        "reason": "未检测到已授权的 CLI 引擎（Codex / Claude / Antigravity）或可用 API 模型",
+    }
 
 
 def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: bool = False) -> str:
@@ -163,6 +262,13 @@ def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = 
                         info["screen_recording"] = True
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
+    pilot_eng = resolve_pilot_engine(data_root)
+    info["pilot_engine"] = {
+        "ready": bool(pilot_eng.get("ready")),
+        "kind": str(pilot_eng.get("kind") or "none"),
+        "id": str(pilot_eng.get("id") or ""),
+        "label": str(pilot_eng.get("label") or ""),
+    }
     return info
 
 
@@ -257,13 +363,14 @@ class RemoteScreenManager:
             display_id = str(sess.get("display_id") or "")
             window_id = str(sess.get("window_id") or "")
             quality = str(sess.get("quality") or "auto")
+            fps = int(sess.get("fps") or DEFAULT_FPS)
             gen = int(sess.get("_stream_gen") or 0) + 1
             sess["_stream_gen"] = gen
         if old_proc is not None:
             _terminate_proc(old_proc, timeout=1.0)
         if not helper or not Path(helper).is_file() or mode not in ("desktop", "window"):
             return
-        prof = _quality_profile(quality)
+        prof = _quality_profile(quality, fps=fps)
         cmd = [
             helper,
             "stream",
@@ -347,6 +454,7 @@ class RemoteScreenManager:
             "window_title": s["window_title"],
             "slot": s.get("slot", "shared"),
             "quality": s.get("quality", "auto"),
+            "fps": int(s.get("fps") or DEFAULT_FPS),
             "codec": s.get("codec", "jpeg"),
             "keep_awake": bool(s.get("keep_awake")),
             "frame_seq": int(s.get("frame_seq") or 0),
@@ -371,6 +479,7 @@ class RemoteScreenManager:
         window_title: str = "",
         slot: str = "shared",
         quality: str = "auto",
+        fps: int | float | str | None = None,
         codec: str = "jpeg",
         keep_awake: bool = False,
         ttl_seconds: float = IDLE_TIMEOUT_SEC,
@@ -381,6 +490,7 @@ class RemoteScreenManager:
         clean_mode = raw_mode if raw_mode in VALID_MODES else "desktop"
         raw_q = str(quality or "auto").strip().lower()
         clean_q = raw_q if raw_q in VALID_QUALITIES else "auto"
+        clean_fps = _clamp_fps(fps, fallback=DEFAULT_FPS)
         ttl = max(15.0, min(float(ttl_seconds or IDLE_TIMEOUT_SEC), 1800.0))
         now_ts = time.time()
         caff_proc = None
@@ -411,6 +521,7 @@ class RemoteScreenManager:
                     "window_title": str(window_title or "").strip()[:160],
                     "slot": str(slot or "shared").strip()[:40] or "shared",
                     "quality": clean_q,
+                    "fps": clean_fps,
                     "codec": "jpeg",
                     "keep_awake": bool(keep_awake and caff_proc is not None),
                     "created": int(now_ts),
@@ -452,6 +563,7 @@ class RemoteScreenManager:
         window_title: str | None = None,
         slot: str | None = None,
         quality: str | None = None,
+        fps: int | float | str | None = None,
         auto_stream: bool = True,
     ) -> dict[str, Any]:
         sid = str(session_id or "").strip()
@@ -486,6 +598,11 @@ class RemoteScreenManager:
                     next_q = str(quality).strip().lower()
                     if next_q != sess["quality"]:
                         sess["quality"] = next_q
+                        restart_stream = True
+                if fps is not None and str(fps).strip() != "":
+                    next_fps = _clamp_fps(fps, fallback=int(sess.get("fps") or DEFAULT_FPS))
+                    if next_fps != int(sess.get("fps") or DEFAULT_FPS):
+                        sess["fps"] = next_fps
                         restart_stream = True
                 sess["last_frame_ts"] = 0.0
                 sess["last_frame_bytes"] = b""
@@ -923,24 +1040,55 @@ class RemoteScreenManager:
         elif kind == "scroll":
             dx = float(payload.get("dx") or 0.0)
             dy = float(payload.get("dy") or 0.0)
-            if abs(dy) >= abs(dx):
-                direction = "up" if dy > 0 else "down"
-                dom = abs(dy)
-            else:
-                direction = "left" if dx > 0 else "right"
-                dom = abs(dx)
-            if dom <= 0.5:
-                return {"ok": True, "kind": kind, "backend": "cua_driver_noop"}
             px, py = _to_px(payload.get("x", 0.5), payload.get("y", 0.5))
+            scroll_calls: list[dict[str, Any]] = []
+            if abs(dy) >= abs(dx):
+                if abs(dy) > 0.5:
+                    scroll_calls.append({
+                        "scope": "desktop", "x": px, "y": py,
+                        "direction": "up" if dy > 0 else "down",
+                        "amount": max(2, min(18, int(round(abs(dy) / 22.0)))),
+                        "post_action_wait": "none",
+                    })
+                if abs(dx) >= 6.0:
+                    scroll_calls.append({
+                        "scope": "desktop", "x": px, "y": py,
+                        "direction": "left" if dx > 0 else "right",
+                        "amount": max(1, min(12, int(round(abs(dx) / 24.0)))),
+                        "post_action_wait": "none",
+                    })
+            else:
+                if abs(dx) > 0.5:
+                    scroll_calls.append({
+                        "scope": "desktop", "x": px, "y": py,
+                        "direction": "left" if dx > 0 else "right",
+                        "amount": max(2, min(18, int(round(abs(dx) / 22.0)))),
+                        "post_action_wait": "none",
+                    })
+                if abs(dy) >= 6.0:
+                    scroll_calls.append({
+                        "scope": "desktop", "x": px, "y": py,
+                        "direction": "up" if dy > 0 else "down",
+                        "amount": max(1, min(12, int(round(abs(dy) / 24.0)))),
+                        "post_action_wait": "none",
+                    })
+            if not scroll_calls:
+                return {"ok": True, "kind": kind, "backend": "cua_driver_noop"}
+            if len(scroll_calls) > 1:
+                try:
+                    last_rc = 0
+                    for sc in scroll_calls:
+                        r_sc = subprocess.run(
+                            [cua_bin, "call", "scroll"],
+                            input=json.dumps(sc, ensure_ascii=False),
+                            capture_output=True, text=True, timeout=4, check=False,
+                        )
+                        last_rc = r_sc.returncode
+                    return {"ok": last_rc == 0, "kind": kind, "backend": "cua_driver"}
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    return {"ok": False, "kind": kind, "backend": "cua_driver", "error": str(exc)[:120]}
             tool = "scroll"
-            args = {
-                "scope": "desktop",
-                "x": px,
-                "y": py,
-                "direction": direction,
-                "amount": max(2, min(18, int(round(dom / 22.0)))),
-                "post_action_wait": "none",
-            }
+            args = scroll_calls[0]
         elif kind == "key":
             tool = "press_key"
             args = {"scope": "desktop", "key": str(payload.get("key") or ""), "post_action_wait": "none"}
@@ -996,6 +1144,7 @@ class RemoteScreenManager:
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
                 sess["_had_input"] = True
+                sess["_last_synthetic_ts"] = now_ts
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
@@ -1089,17 +1238,44 @@ class RemoteScreenManager:
                 "status": str(pilot.get("status") or "idle"),
                 "summary": str(pilot.get("summary") or ""),
                 "instruction": str(pilot.get("instruction") or ""),
+                "confirm_id": str(pilot.get("confirm_id") or ""),
                 "updated": int(pilot.get("updated") or 0),
             },
         }
 
-    def _run_pilot_worker(self, sid: str, cmd: str, run_token: int, data_root: str) -> None:
-        def _set_status(active: bool, status: str, summary: str) -> None:
+    def _run_pilot_worker(
+        self,
+        sid: str,
+        cmd: str,
+        run_token: int,
+        data_root: str,
+        *,
+        confirmed: bool = False,
+    ) -> None:
+        def _set_status(
+            active: bool,
+            status: str,
+            summary: str,
+            *,
+            confirm_id: str = "",
+        ) -> None:
             with self._lock:
                 cur = self._pilots.get(sid)
                 if not cur or int(cur.get("run_token") or 0) != run_token:
                     return
-                cur.update(active=active, status=status, summary=str(summary or "")[:160], updated=int(time.time()))
+                cur.update(
+                    active=active,
+                    status=status,
+                    summary=str(summary or "")[:160],
+                    confirm_id=confirm_id or cur.get("confirm_id") or "",
+                    updated=int(time.time()),
+                )
+
+        def _touch_synthetic() -> None:
+            with self._lock:
+                sess = self._sessions.get(sid)
+                if sess:
+                    sess["_last_synthetic_ts"] = time.time()
 
         def _still_owned() -> bool:
             with self._lock:
@@ -1110,55 +1286,210 @@ class RemoteScreenManager:
                 if not cur.get("active") or int(cur.get("run_token") or 0) != run_token:
                     return False
                 helper = str(sess.get("_helper_bin") or "")
+                last_syn = float(sess.get("_last_synthetic_ts") or 0.0)
             if helper and Path(helper).is_file():
                 idle_ms, sec = self._query_helper_guard(helper)
                 if sec:
                     _set_status(False, "paused_secure_input", "检测到密码/安全输入框，Pilot 已自动避让")
                     return False
-                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS:
+                if idle_ms is not None and idle_ms < HID_IDLE_PAUSE_MS and (time.time() - last_syn) > 2.2:
                     _set_status(False, "paused_user_active", f"本机键鼠刚有操作（{idle_ms}ms 前），Pilot 已礼让暂停")
                     return False
             return True
 
         try:
-            _set_status(True, "running", f"正在解析指令：{cmd[:48]}")
-            from . import cua, providers
-            from .store import Store
-
-            if not data_root or not cua.driver_bin():
-                _set_status(False, "queued_no_driver", "已记录指令；本机未检测到 Cua Driver，请直接触控/听写操作")
+            engine = resolve_pilot_engine(data_root)
+            if not engine.get("ready"):
+                _set_status(False, "queued_no_engine", str(engine.get("reason") or "未检测到可用引擎"))
                 return
 
-            st = Store.open_existing(Path(data_root)) if hasattr(Store, "open_existing") else Store(Path(data_root))
-            active_provider = None
-            try:
-                with st.read() as db:
-                    prov_list = providers.list_providers(db, st.root) if hasattr(providers, "list_providers") else []
-                    active_provider = next(
-                        (p for p in prov_list if isinstance(p, dict) and p.get("enabled") and p.get("has_key")),
-                        None,
-                    )
-            except Exception:
-                active_provider = None
+            eng_id = str(engine.get("id") or "")
+            eng_label = str(engine.get("label") or eng_id)
+            _set_status(True, "running", f"{eng_label} 正在处理：{cmd[:36]}")
+            _touch_synthetic()
 
-            if not active_provider:
-                _set_status(False, "queued_no_provider", "已记录指令；未配置带 Key 的模型，可转至 Bot 对话或直接语音输入")
-                return
+            with self._lock:
+                sess = self._sessions.get(sid)
+                mode = str((sess or {}).get("mode") or "desktop")
+                win_title = str((sess or {}).get("window_title") or "")
+                win_id = str((sess or {}).get("window_id") or "")
+                helper = str((sess or {}).get("_helper_bin") or "")
 
-            job = {"id": f"pilot-{sid[:6]}", "line": "personal", "runner": str(active_provider.get("id") or "provider")}
-            res = cua.run_provider_computer_use(
-                job,
-                f"用户正在手机上通过 Veeco 远程查看电脑实时画面，请执行这条简短桌面操控指令并简洁回报结果：\n{cmd}",
-                True,
-                _still_owned,
-                provider_cfg=active_provider,
-                on_progress=lambda txt: _set_status(True, "running", txt),
-                max_steps=5,
-                use_cua=True,
-                store_root=Path(data_root),
+            top_windows: list[str] = []
+            if helper and Path(helper).is_file():
+                try:
+                    pf_res = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=3, check=False)
+                    if pf_res.returncode == 0 and pf_res.stdout.strip():
+                        pf_obj = json.loads(pf_res.stdout.strip().splitlines()[-1])
+                        for w in (pf_obj.get("windows") or [])[:8]:
+                            if isinstance(w, dict) and w.get("title"):
+                                top_windows.append(str(w["title"])[:48])
+                except Exception:
+                    pass
+
+            ctx_lines = [f"当前画面模式: {mode}" + (f" ({win_title})" if win_title else "")]
+            if top_windows:
+                ctx_lines.append("当前打开窗口: " + " | ".join(top_windows))
+            confirm_rule = (
+                "用户已在手机端明确二次确认本次操作：仅执行指令要求的目标动作，勿扩大范围。"
+                if confirmed
+                else (
+                    "安全分级规则（confirmed=false）：\n"
+                    "- 正常、可逆的桌面操作（打开/切换/置顶应用如飞书 `open -a \"Feishu\"` 或 `open -a \"Lark\"` 或 cua-driver `launch_app`/`bring_to_front`、切换标签页、打开网页、滚动、查看状态、只读查询）：**直接执行完成**，优先用最快的 `open -a` / `osascript` / `cua-driver`。\n"
+                    "- 任何重操作、破坏性或不可逆操作（删除/移除/清空项目、文件夹、文件、仓库或数据库；格式化；`git reset --hard` / `--force`；转账付款；对外发送消息/邮件；修改密码或系统安全设置；关机重启）：**严禁执行任何命令或工具**，立即停止并仅回复一行：\n"
+                    "  CONFIRM_REQUIRED: <一句简短中文说明即将执行的高危动作与影响>"
+                )
             )
-            final_text = str((res or {}).get("result") or (res or {}).get("summary") or "指令已执行完成").strip()
-            _set_status(False, "done", final_text[:140])
+            pilot_prompt = (
+                "你是 Veeco Live Stage Pilot，用户正在 iPhone 上实时看着这台 macOS 电脑屏幕并对你发语音/文字指令。\n"
+                + "\n".join(ctx_lines) + "\n\n"
+                + confirm_rule + "\n"
+                + "- 严禁绕过验证码、滑块校验、Keychain 或系统权限弹窗；遇到这些直接提示用户在手机画面上手动完成。\n"
+                + "- 完成后只用 1 句简短中文（<=60字）汇报实际结果。\n\n"
+                + f"用户指令：{cmd}"
+            )
+
+            raw_output = ""
+            from . import agents, codex_client, cua
+
+            if engine["kind"] == "codex" or (engine["kind"] == "cli" and eng_id == "codex"):
+                codex_bin = shutil.which("codex") or str(Path.home() / ".local/bin/codex")
+                src_home = (os.getenv("CODEX_HOME") or "").strip() or str(Path.home() / ".codex")
+                pers_base = Path(data_root) if data_root else Path(tempfile.gettempdir()) / f"veeco-pilot-{os.getuid()}"
+                work_dir = str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir()
+                Path(work_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+                env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+                cua_bin = cua.driver_bin() or ""
+                if cua_bin:
+                    cua_dir = str(Path(cua_bin).parent)
+                    cur_path = env.get("PATH", "")
+                    if cua_dir not in cur_path.split(os.pathsep):
+                        env["PATH"] = f"{cua_dir}{os.pathsep}{cur_path}" if cur_path else cua_dir
+                pers_home = codex_client.prepare_persistent_codex_home(
+                    pers_base,
+                    src_codex_home=src_home,
+                    store_root=data_root or "",
+                    line="personal",
+                    exec_mode="computer_use",
+                    explicit_model="",
+                    full_local=True,
+                    include_mcp=bool(cua_bin),
+                    cua_bin=cua_bin,
+                    work_dir=work_dir,
+                )
+
+                def _on_cdx_live(cur_line: str, _lines: list[str]) -> None:
+                    _touch_synthetic()
+                    if cur_line:
+                        _set_status(True, "running", f"{eng_label}：{cur_line[:44]}")
+
+                used_app_server = False
+                if codex_client.is_enabled() and codex_client.supports_app_server(codex_bin):
+                    try:
+                        c_res = codex_client.run_codex_app_server_turn(
+                            codex_bin=codex_bin,
+                            tid=f"pilot-{sid[:6]}-{run_token}",
+                            prompt=pilot_prompt,
+                            work_dir=work_dir,
+                            full_local=True,
+                            env={**env, "CODEX_HOME": pers_home},
+                            codex_home=pers_home,
+                            effort="low",
+                            prefer_quick=True,
+                            persist_thread=False,
+                            still_owned=_still_owned,
+                            idle_timeout=45,
+                            max_wall=75,
+                            on_live_update=_on_cdx_live,
+                        )
+                        raw_output = str((c_res or {}).get("text") or "").strip()
+                        used_app_server = True
+                    except codex_client.CodexAppServerUnavailableError:
+                        used_app_server = False
+
+                if not used_app_server:
+                    with tempfile.TemporaryDirectory(prefix="veeco-pilot-cdx-") as td:
+                        out_fp = Path(td) / "out.txt"
+                        res = subprocess.run(
+                            [
+                                codex_bin, "exec", "--ephemeral", "--skip-git-repo-check",
+                                "--dangerously-bypass-approvals-and-sandbox", "-o", str(out_fp), "-",
+                            ],
+                            input=pilot_prompt,
+                            capture_output=True,
+                            text=True,
+                            cwd=work_dir,
+                            env={**env, "CODEX_HOME": pers_home},
+                            timeout=75,
+                            check=False,
+                        )
+                        raw_output = out_fp.read_text("utf-8", "replace").strip() if out_fp.is_file() else (res.stdout or "").strip()
+            elif engine["kind"] == "cli":
+                job = {
+                    "id": f"pilot-{sid[:6]}-{run_token}",
+                    "line": "personal",
+                    "runner": eng_id,
+                    "title": f"Pilot：{cmd[:40]}",
+                    "body": pilot_prompt,
+                    "exec_mode": "computer_use",
+                    "flow": "quick",
+                    "_store_root": data_root,
+                    "workspace_dir": str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir(),
+                }
+                res = agents.run_agent(
+                    job,
+                    _still_owned,
+                    on_live_lines=lambda lines: (
+                        _touch_synthetic(),
+                        _set_status(True, "running", f"{eng_label}：{lines[-1][:44]}") if lines else None,
+                    ),
+                )
+                raw_output = str((res or {}).get("output") or (res or {}).get("summary") or "").strip()
+            else:
+                active_provider = engine.get("provider_cfg") or {}
+                job = {"id": f"pilot-{sid[:6]}", "line": "personal", "runner": f"model:{eng_id}"}
+                res = cua.run_provider_computer_use(
+                    job,
+                    pilot_prompt,
+                    True,
+                    _still_owned,
+                    provider_cfg=active_provider,
+                    on_progress=lambda txt: (_touch_synthetic(), _set_status(True, "running", txt)),
+                    max_steps=6,
+                    use_cua=bool(cua.driver_bin()),
+                    store_root=Path(data_root) if data_root else None,
+                )
+                raw_output = str((res or {}).get("result") or (res or {}).get("output") or (res or {}).get("summary") or "").strip()
+
+            cleaned = raw_output.strip()
+            if cleaned.startswith("```"):
+                parts = cleaned.split("\n", 1)
+                if len(parts) == 2:
+                    cleaned = parts[1].rsplit("```", 1)[0].strip()
+
+            if not confirmed and "CONFIRM_REQUIRED:" in cleaned:
+                reason = cleaned.split("CONFIRM_REQUIRED:", 1)[1].strip().splitlines()[0].strip()
+                reason = reason[:140] or "检测到高危/不可逆操作，请确认后再执行"
+                _set_status(False, "confirm_required", reason, confirm_id=str(run_token))
+                return
+
+            final_text = cleaned.splitlines()[-1].strip()[:140] if cleaned else "指令已执行完成"
+            _set_status(False, "done", final_text)
+
+            # Auto-follow newly opened/focused window when user is viewing in Single-Window mode.
+            if mode == "window" and helper and Path(helper).is_file():
+                try:
+                    pf_after = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=3, check=False)
+                    if pf_after.returncode == 0 and pf_after.stdout.strip():
+                        obj_after = json.loads(pf_after.stdout.strip().splitlines()[-1])
+                        wins_after = obj_after.get("windows") or []
+                        if wins_after and isinstance(wins_after[0], dict):
+                            w0_id = str(wins_after[0].get("id") or "")
+                            w0_title = str(wins_after[0].get("title") or "")
+                            if w0_id and w0_id != win_id:
+                                self.switch_session(sid, mode="window", window_id=w0_id, window_title=w0_title)
+                except Exception:
+                    pass
         except Exception as exc:
             _set_status(False, "error", f"Pilot 执行中断：{str(exc)[:100]}")
 
@@ -1201,16 +1532,16 @@ class RemoteScreenManager:
         if eff_idle is not None and eff_idle < HID_IDLE_PAUSE_MS:
             return {"ok": False, "status": "paused_user_active", "reason": f"检测到本机键鼠刚有操作（{eff_idle}ms 前），Pilot 已礼让暂停"}
 
-        lower_cmd = cmd.lower()
-        if not confirmed and any(w in lower_cmd for w in _DESTRUCTIVE_RE_WORDS):
+        risk_reason = _is_high_risk_instruction(cmd)
+        if not confirmed and risk_reason:
             return {
                 "ok": False,
                 "status": "confirm_required",
-                "reason": "检测到潜在高危/不可逆操作，请确认后再执行",
+                "reason": risk_reason,
                 "instruction": cmd[:200],
             }
 
-        cache_key = f"{sid}:{hashlib.sha256(lower_cmd.encode('utf-8')).hexdigest()[:10]}"
+        cache_key = f"{sid}:{hashlib.sha256(cmd.lower().encode('utf-8')).hexdigest()[:10]}"
         now_cache = time.time()
         run_token = int(now_cache * 1000)
         with self._lock:
@@ -1221,6 +1552,7 @@ class RemoteScreenManager:
                 "status": "running" if async_execute else "ready",
                 "summary": f"已接收：{cmd[:48]}",
                 "instruction": cmd[:200],
+                "confirm_id": "",
                 "updated": int(now_cache),
                 "cache_hit": cache_hit,
                 "run_token": run_token,
@@ -1236,6 +1568,7 @@ class RemoteScreenManager:
             threading.Thread(
                 target=self._run_pilot_worker,
                 args=(sid, cmd, run_token, data_root),
+                kwargs={"confirmed": confirmed},
                 name=f"veeco-pilot-{sid[:6]}",
                 daemon=True,
             ).start()

@@ -11,6 +11,7 @@ struct LiveStageSession: Codable, Identifiable, Sendable {
     let lineId: String?
     let mode: String
     let quality: String?
+    let fps: Int?
     let remainingSec: Int?
     let pilotActive: Bool?
 
@@ -20,6 +21,7 @@ struct LiveStageSession: Codable, Identifiable, Sendable {
         case lineId = "line_id"
         case mode
         case quality
+        case fps
         case remainingSec = "remaining_sec"
         case pilotActive = "pilot_active"
     }
@@ -42,6 +44,13 @@ struct LiveStageWindowItem: Identifiable, Hashable, Sendable {
     }
 }
 
+struct LiveStagePilotEngineInfo: Codable, Sendable {
+    let ready: Bool?
+    let kind: String?
+    let id: String?
+    let label: String?
+}
+
 struct LiveStagePreflightResponse: Codable, Sendable {
     let ok: Bool
     let screenRecording: Bool?
@@ -51,6 +60,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
     let displays: [[String: String]]?
     let windows: [[String: String]]?
     let relay: LiveStageRelayCaps?
+    let pilotEngine: LiveStagePilotEngineInfo?
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -61,6 +71,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
         case displays
         case windows
         case relay
+        case pilotEngine = "pilot_engine"
     }
 }
 
@@ -82,14 +93,14 @@ enum LiveStagePresentation: Equatable {
 }
 
 enum LiveStageTouchMode: String, CaseIterable, Identifiable {
-    case trackpad
     case direct
+    case trackpad
 
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .trackpad: return "触控板"
-        case .direct: return "直点"
+        case .direct: return "触控"
+        case .trackpad: return "鼠标"
         }
     }
 }
@@ -104,7 +115,15 @@ final class LiveStageController {
     var frameImage: UIImage?
     var mode: String = "desktop"
     var quality: String = "auto"
+    var targetFps: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "veeco.livestage.targetFps")
+        return [10, 20, 30].contains(saved) ? saved : 10
+    }()
     var keepAwake: Bool = true
+    var autoPopupKeyboardOnInput: Bool = {
+        if UserDefaults.standard.object(forKey: "veeco.livestage.autoPopupKeyboard") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "veeco.livestage.autoPopupKeyboard")
+    }()
     var selectedWindowId: String = ""
     var selectedWindowTitle: String = ""
     var availableWindows: [LiveStageWindowItem] = []
@@ -124,11 +143,18 @@ final class LiveStageController {
     var secureInputActive: Bool = false
     var pilotActive: Bool = false
     var pilotSummary: String = ""
+    var pilotEngineLabel: String = ""
+    var pendingConfirmPrompt: (id: String, instruction: String, summary: String)?
+    private var lastHandledConfirmId: String = ""
 
-    // Virtual cursor & ergonomic controls
+    // Virtual cursor, iPad-style direct touch & live keyboard streaming
     var cursorX: CGFloat = 0.5
     var cursorY: CGFloat = 0.5
     var isDragLocked: Bool = false
+    var isDirectDragMode: Bool = false
+    var isDirectDraggingNow: Bool = false
+    var isLiveKeyboardFocused: Bool = false
+    var liveInputIsSecure: Bool = false
     var isZoomedIn: Bool = false
     var actualZoomScale: CGFloat = 1.0
     var zoomCommandToken: Int = 0
@@ -148,11 +174,14 @@ final class LiveStageController {
     // Single-flight coalesced cursor mover so moves NEVER starve click/pilot HTTP pool
     private var pendingMovePoint: (CGFloat, CGFloat, String)?
     private var moveLoopRunning: Bool = false
+    private var directDragStartTask: Task<Void, Never>?
     private var lastScrollSendAt: TimeInterval = 0
     private var pendingScrollDX: Double = 0
     private var pendingScrollDY: Double = 0
     private var pendingScrollPoint: (CGFloat, CGFloat)?
     private var scrollFlushTask: Task<Void, Never>?
+    private var liveKeyQueue: [(kind: String, text: String, key: String, secret: Bool)] = []
+    private var liveKeyLoopRunning: Bool = false
     private var effectiveQuality: String = "auto"
     private weak var lastAPI: VeecoAPIClient?
 
@@ -183,12 +212,10 @@ final class LiveStageController {
 
     var telemetryCompactLabel: String {
         if rttMs <= 0 {
-            return session != nil ? "已连通" : "离线"
+            return session != nil ? "已连通 · \(targetFps)fps" : "离线"
         }
-        if fps >= 0.5 {
-            return "\(rttMs)ms · \(Int(round(fps)))fps"
-        }
-        return "\(rttMs)ms"
+        let shownFps = fps >= 2.5 ? Int(round(fps)) : targetFps
+        return "\(rttMs)ms · \(shownFps)fps"
     }
 
     func open(taskId: String = "", lineId: String = "personal", api: VeecoAPIClient) {
@@ -289,6 +316,9 @@ final class LiveStageController {
     func refreshPreflight(api: VeecoAPIClient) async {
         guard let pf = try? await api.liveStagePreflight() else { return }
         secureInputActive = pf.secureInput ?? false
+        if let eng = pf.pilotEngine, eng.ready == true, let lbl = eng.label, !lbl.isEmpty {
+            pilotEngineLabel = lbl
+        }
         let items = (pf.windows ?? []).compactMap { dict -> LiveStageWindowItem? in
             guard let id = dict["id"], !id.isEmpty else { return nil }
             let owner = dict["owner"] ?? ""
@@ -319,6 +349,7 @@ final class LiveStageController {
                 windowId: mode == "window" ? selectedWindowId : "",
                 windowTitle: mode == "window" ? selectedWindowTitle : "",
                 quality: quality,
+                fps: targetFps,
                 keepAwake: keepAwake
             )
             await pfTask
@@ -360,6 +391,7 @@ final class LiveStageController {
                 sessionId: sid,
                 mode: nextMode,
                 quality: effectiveQuality,
+                fps: targetFps,
                 windowId: nextMode == "window" ? selectedWindowId : "",
                 windowTitle: nextMode == "window" ? selectedWindowTitle : ""
             )
@@ -378,11 +410,34 @@ final class LiveStageController {
             sessionId: sid,
             mode: mode,
             quality: nextQuality,
+            fps: targetFps,
             windowId: mode == "window" ? selectedWindowId : "",
             windowTitle: mode == "window" ? selectedWindowTitle : ""
         ) {
             session = updated
         }
+    }
+
+    func switchFps(_ nextFps: Int, api: VeecoAPIClient) async {
+        let clamped = max(1, min(30, nextFps))
+        targetFps = clamped
+        UserDefaults.standard.set(clamped, forKey: "veeco.livestage.targetFps")
+        guard let sid = session?.sessionId else { return }
+        if let updated = try? await api.switchLiveStage(
+            sessionId: sid,
+            mode: mode,
+            quality: effectiveQuality,
+            fps: clamped,
+            windowId: mode == "window" ? selectedWindowId : "",
+            windowTitle: mode == "window" ? selectedWindowTitle : ""
+        ) {
+            session = updated
+        }
+    }
+
+    func toggleAutoPopupKeyboard() {
+        autoPopupKeyboardOnInput.toggle()
+        UserDefaults.standard.set(autoPopupKeyboardOnInput, forKey: "veeco.livestage.autoPopupKeyboard")
     }
 
     func toggleKeepAwake(api: VeecoAPIClient) async {
@@ -525,6 +580,17 @@ final class LiveStageController {
                     if !res.pilotSummary.isEmpty {
                         self.pilotSummary = res.pilotSummary
                     }
+                    if res.pilotStatus == "confirm_required",
+                       !res.pilotConfirmId.isEmpty,
+                       res.pilotConfirmId != self.lastHandledConfirmId {
+                        self.lastHandledConfirmId = res.pilotConfirmId
+                        let instr = res.pilotInstruction.isEmpty ? res.pilotSummary : res.pilotInstruction
+                        self.pendingConfirmPrompt = (
+                            id: res.pilotConfirmId,
+                            instruction: instr,
+                            summary: res.pilotSummary
+                        )
+                    }
                     if self.quality == "auto" {
                         if res.rttMs > 240 {
                             self.highRttStreak += 1
@@ -535,6 +601,7 @@ final class LiveStageController {
                                     sessionId: sessionId,
                                     mode: self.mode,
                                     quality: "smooth",
+                                    fps: self.targetFps,
                                     windowId: self.mode == "window" ? self.selectedWindowId : "",
                                     windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
                                 )
@@ -548,6 +615,7 @@ final class LiveStageController {
                                     sessionId: sessionId,
                                     mode: self.mode,
                                     quality: "auto",
+                                    fps: self.targetFps,
                                     windowId: self.mode == "window" ? self.selectedWindowId : "",
                                     windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
                                 )
@@ -561,7 +629,7 @@ final class LiveStageController {
                 if self.telemetryTickCount % 4 == 0 {
                     await self.refreshPreflight(api: api)
                 }
-                let sleepNs: UInt64 = self.pilotActive ? 1_200_000_000 : 2_500_000_000
+                let sleepNs: UInt64 = self.pilotActive ? 500_000_000 : 2_500_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
         }
@@ -587,7 +655,8 @@ final class LiveStageController {
         cursorY = cy
         if showTrackpadHint { showTrackpadHint = false }
         guard sendRemote, session?.sessionId != nil, lastAPI != nil else { return }
-        pendingMovePoint = (cx, cy, isDragLocked ? "mouse_drag" : "move")
+        let isDragging = isDragLocked || isDirectDraggingNow
+        pendingMovePoint = (cx, cy, isDragging ? "mouse_drag" : "move")
         guard !moveLoopRunning else { return }
         moveLoopRunning = true
         Task { @MainActor [weak self] in
@@ -599,8 +668,70 @@ final class LiveStageController {
                     sessionId: sid,
                     payload: ["kind": next.2, "x": Double(next.0), "y": Double(next.1)]
                 )
-                try? await Task.sleep(nanoseconds: 100_000_000) // max ~8-10Hz remote move
+                let delayNs: UInt64 = (self.isDragLocked || self.isDirectDraggingNow) ? 28_000_000 : 55_000_000
+                try? await Task.sleep(nanoseconds: delayNs)
             }
+        }
+    }
+
+    func beginDirectDrag(atX nx: CGFloat, y ny: CGFloat) {
+        let cx = max(0, min(1, nx))
+        let cy = max(0, min(1, ny))
+        cursorX = cx
+        cursorY = cy
+        isDirectDraggingNow = true
+        pendingMovePoint = nil
+        Haptics.medium()
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        directDragStartTask = Task { @MainActor [weak self] in
+            do {
+                try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": "mouse_down", "x": Double(cx), "y": Double(cy)])
+                self?.inputErrorMessage = ""
+            } catch {
+                self?.inputErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func updateDirectDrag(toX nx: CGFloat, y ny: CGFloat) {
+        let cx = max(0, min(1, nx))
+        let cy = max(0, min(1, ny))
+        cursorX = cx
+        cursorY = cy
+        pendingMovePoint = (cx, cy, "mouse_drag")
+        guard !moveLoopRunning else { return }
+        moveLoopRunning = true
+        Task { @MainActor [weak self] in
+            defer { self?.moveLoopRunning = false }
+            if let startTask = self?.directDragStartTask {
+                await startTask.value
+            }
+            while let self, let next = self.pendingMovePoint {
+                self.pendingMovePoint = nil
+                guard let sid = self.session?.sessionId, let api = self.lastAPI else { break }
+                try? await api.sendLiveStageInput(
+                    sessionId: sid,
+                    payload: ["kind": next.2, "x": Double(next.0), "y": Double(next.1)]
+                )
+                try? await Task.sleep(nanoseconds: 28_000_000)
+            }
+        }
+    }
+
+    func endDirectDrag(atX nx: CGFloat, y ny: CGFloat) {
+        let cx = max(0, min(1, nx))
+        let cy = max(0, min(1, ny))
+        cursorX = cx
+        cursorY = cy
+        isDirectDraggingNow = false
+        pendingMovePoint = nil
+        let startTask = directDragStartTask
+        directDragStartTask = nil
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        Task { @MainActor [weak self] in
+            if let startTask { await startTask.value }
+            try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": "mouse_up", "x": Double(cx), "y": Double(cy)])
+            self?.inputErrorMessage = ""
         }
     }
 
@@ -620,8 +751,18 @@ final class LiveStageController {
         guard let sid = session?.sessionId, let api = lastAPI else { return }
         Task { @MainActor [weak self] in
             do {
-                try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)])
-                self?.inputErrorMessage = ""
+                let res = try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)])
+                guard let self else { return }
+                self.inputErrorMessage = ""
+                if (kind == "click" || kind == "double_click"),
+                   let focused = res["focused_input"] as? Bool {
+                    if focused && self.autoPopupKeyboardOnInput {
+                        self.liveInputIsSecure = (res["secure_field"] as? Bool) ?? false
+                        self.isLiveKeyboardFocused = true
+                    } else if !focused && self.isLiveKeyboardFocused {
+                        self.isLiveKeyboardFocused = false
+                    }
+                }
             } catch {
                 self?.inputErrorMessage = error.localizedDescription
             }
@@ -677,8 +818,8 @@ final class LiveStageController {
         pendingScrollPoint = nil
         guard (sendX != 0 || sendY != 0), let sid = session?.sessionId, let api = lastAPI else { return }
         lastScrollSendAt = Date().timeIntervalSinceReferenceDate
-        Task {
-            try? await api.sendLiveStageInput(
+        Task { @MainActor in
+            _ = try? await api.sendLiveStageInput(
                 sessionId: sid,
                 payload: ["kind": "scroll", "dx": sendX, "dy": sendY, "x": Double(pt.0), "y": Double(pt.1)]
             )
@@ -698,6 +839,48 @@ final class LiveStageController {
                 self?.inputErrorMessage = ""
             } catch {
                 self?.inputErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func enqueueLiveText(_ text: String, secret: Bool = false) {
+        guard !text.isEmpty else { return }
+        // Split newlines so Enter submits naturally on Mac inputs/chats.
+        let parts = text.components(separatedBy: "\n")
+        for (idx, chunk) in parts.enumerated() {
+            if !chunk.isEmpty {
+                liveKeyQueue.append((kind: "text", text: chunk, key: "", secret: secret))
+            }
+            if idx < parts.count - 1 {
+                liveKeyQueue.append((kind: "key", text: "", key: "enter", secret: false))
+            }
+        }
+        drainLiveKeyQueue()
+    }
+
+    func enqueueLiveKey(_ key: String) {
+        guard !key.isEmpty else { return }
+        liveKeyQueue.append((kind: "key", text: "", key: key, secret: false))
+        drainLiveKeyQueue()
+    }
+
+    private func drainLiveKeyQueue() {
+        guard !liveKeyLoopRunning else { return }
+        liveKeyLoopRunning = true
+        Task { @MainActor [weak self] in
+            defer { self?.liveKeyLoopRunning = false }
+            while let self, !self.liveKeyQueue.isEmpty {
+                let item = self.liveKeyQueue.removeFirst()
+                guard let sid = self.session?.sessionId, let api = self.lastAPI else {
+                    self.liveKeyQueue.removeAll()
+                    break
+                }
+                if item.kind == "key" {
+                    try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": "key", "key": item.key])
+                } else {
+                    let k = item.secret ? "secret_type" : "type_atomic"
+                    try? await api.sendLiveStageInput(sessionId: sid, payload: ["kind": k, "text": item.text])
+                }
             }
         }
     }
@@ -752,6 +935,7 @@ final class LiveStageController {
 struct LiveStageViewport: UIViewRepresentable {
     let image: UIImage?
     let touchMode: LiveStageTouchMode
+    let isDirectDragMode: Bool
     let cursorX: CGFloat
     let cursorY: CGFloat
     let isZoomedIn: Bool
@@ -760,6 +944,9 @@ struct LiveStageViewport: UIViewRepresentable {
     let onMoveCursor: (CGFloat, CGFloat) -> Void
     let onClick: (String, CGFloat, CGFloat) -> Void
     let onScrollAt: (Double, Double, CGFloat?, CGFloat?) -> Void
+    let onDirectDragBegin: (CGFloat, CGFloat) -> Void
+    let onDirectDragMove: (CGFloat, CGFloat) -> Void
+    let onDirectDragEnd: (CGFloat, CGFloat) -> Void
     let onZoomScaleChanged: (CGFloat) -> Void
     var onAnyTouch: (() -> Void)? = nil
 
@@ -778,7 +965,7 @@ struct LiveStageViewport: UIViewRepresentable {
     func updateUIView(_ uiView: LiveStageScrollHost, context: Context) {
         context.coordinator.parent = self
         uiView.updateImage(image)
-        uiView.setTouchMode(touchMode)
+        uiView.setTouchMode(touchMode, directDragMode: isDirectDragMode)
         uiView.applyZoomCommandIfNeeded(token: zoomCommandToken, zoomedIn: isZoomedIn, nx: cursorX, ny: cursorY)
         uiView.updateCursor(visible: touchMode == .trackpad, nx: cursorX, ny: cursorY)
         uiView.updateRipple(ripple)
@@ -787,7 +974,7 @@ struct LiveStageViewport: UIViewRepresentable {
     final class LiveStageScrollHost: UIView {
         let scrollView = UIScrollView()
         let imageView = UIImageView()
-        let cursorView = UIImageView()
+        let cursorView = UIView()
         let rippleView = UIView()
         var onAnyTouch: (() -> Void)?
 
@@ -795,10 +982,13 @@ struct LiveStageViewport: UIViewRepresentable {
         private var lastZoomToken: Int = 0
         private var lastBoundsSize: CGSize = .zero
         private var lastImageSize: CGSize = .zero
-        private var currentTouchMode: LiveStageTouchMode = .trackpad
+        private var currentTouchMode: LiveStageTouchMode = .direct
+        private var currentDirectDragMode: Bool = false
 
         var directTap: UITapGestureRecognizer!
-        var directLongPress: UILongPressGestureRecognizer!
+        var directTwoFingerTap: UITapGestureRecognizer!
+        var directHoldDrag: UILongPressGestureRecognizer!
+        var directExplicitDragPan: UIPanGestureRecognizer!
         var directScrollPan: UIPanGestureRecognizer!
         var directTwoFingerScroll: UIPanGestureRecognizer!
         var trackpadPan: UIPanGestureRecognizer!
@@ -836,15 +1026,16 @@ struct LiveStageViewport: UIViewRepresentable {
             imageView.backgroundColor = .clear
             scrollView.addSubview(imageView)
 
-            let arrowConfig = UIImage.SymbolConfiguration(pointSize: 18, weight: .bold)
-            let arrowImg = UIImage(systemName: "cursorarrow", withConfiguration: arrowConfig)?
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
-            cursorView.image = arrowImg
+            // Subtle iPadOS-style pointer ring so it never doubles up with SCStream's native macOS cursor arrow.
+            cursorView.frame = CGRect(x: 0, y: 0, width: 16, height: 16)
+            cursorView.layer.cornerRadius = 8
+            cursorView.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+            cursorView.layer.borderColor = UIColor.white.withAlphaComponent(0.88).cgColor
+            cursorView.layer.borderWidth = 1.6
             cursorView.layer.shadowColor = UIColor.black.cgColor
-            cursorView.layer.shadowOpacity = 0.9
-            cursorView.layer.shadowRadius = 2.0
+            cursorView.layer.shadowOpacity = 0.72
+            cursorView.layer.shadowRadius = 2.5
             cursorView.layer.shadowOffset = CGSize(width: 0, height: 1)
-            cursorView.frame = CGRect(x: 0, y: 0, width: 22, height: 22)
             cursorView.isUserInteractionEnabled = false
             imageView.addSubview(cursorView)
 
@@ -861,23 +1052,39 @@ struct LiveStageViewport: UIViewRepresentable {
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         func configureGestures(target: Coordinator) {
-            // Instant 0ms single tap — double-tap detected via timestamp/distance inside handler!
+            // Instant 0ms single tap — double-tap detected via timestamp/distance inside handler.
             directTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectTap(_:)))
             directTap.numberOfTapsRequired = 1
             imageView.addGestureRecognizer(directTap)
 
-            directLongPress = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectLongPress(_:)))
-            directLongPress.minimumPressDuration = 0.35
-            imageView.addGestureRecognizer(directLongPress)
+            // iPadOS-style 2-finger tap = right click (frees 1-finger hold for live slider dragging!).
+            directTwoFingerTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectTwoFingerTap(_:)))
+            directTwoFingerTap.numberOfTapsRequired = 1
+            directTwoFingerTap.numberOfTouchesRequired = 2
+            imageView.addGestureRecognizer(directTwoFingerTap)
 
-            // In Direct mode at 1x zoom, 1-finger drag directly scrolls the Mac pane under the finger (e.g. Feishu list).
+            // Press-hold 0.22s = instant 1:1 live mouse_down -> mouse_drag -> mouse_up (sliders, selection, window move).
+            directHoldDrag = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectHoldDrag(_:)))
+            directHoldDrag.minimumPressDuration = 0.22
+            directHoldDrag.allowableMovement = 14
+            directHoldDrag.delegate = target
+            imageView.addGestureRecognizer(directHoldDrag)
+
+            // Explicit 0ms Drag mode (for time-sensitive anti-bot slider unlock toggles).
+            directExplicitDragPan = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectExplicitDragPan(_:)))
+            directExplicitDragPan.minimumNumberOfTouches = 1
+            directExplicitDragPan.maximumNumberOfTouches = 1
+            directExplicitDragPan.delegate = target
+            imageView.addGestureRecognizer(directExplicitDragPan)
+
+            // In Direct mode at 1x zoom (non-drag mode), 1-finger swipe scrolls 2D (vertical + horizontal).
             directScrollPan = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectScrollPan(_:)))
             directScrollPan.minimumNumberOfTouches = 1
             directScrollPan.maximumNumberOfTouches = 1
             directScrollPan.delegate = target
             imageView.addGestureRecognizer(directScrollPan)
 
-            // In Direct mode while zoomed in, 2-finger drag still scrolls Mac content.
+            // In Direct mode while zoomed in, 2-finger drag scrolls Mac content in 2D.
             directTwoFingerScroll = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.handleDirectTwoFingerScroll(_:)))
             directTwoFingerScroll.minimumNumberOfTouches = 2
             directTwoFingerScroll.maximumNumberOfTouches = 2
@@ -907,11 +1114,13 @@ struct LiveStageViewport: UIViewRepresentable {
             addGestureRecognizer(trackpadTwoFingerScroll)
         }
 
-        func setTouchMode(_ mode: LiveStageTouchMode) {
+        func setTouchMode(_ mode: LiveStageTouchMode, directDragMode: Bool = false) {
             currentTouchMode = mode
+            currentDirectDragMode = directDragMode
             let isTrackpad = (mode == .trackpad)
-            directTap.isEnabled = !isTrackpad
-            directLongPress.isEnabled = !isTrackpad
+            directTap.isEnabled = !isTrackpad && !directDragMode
+            directTwoFingerTap.isEnabled = !isTrackpad
+            directHoldDrag.isEnabled = !isTrackpad && !directDragMode
             directTwoFingerScroll.isEnabled = !isTrackpad
 
             trackpadPan.isEnabled = isTrackpad
@@ -924,9 +1133,17 @@ struct LiveStageViewport: UIViewRepresentable {
         func syncPanGesturesForZoom() {
             let zoomed = scrollView.zoomScale > 1.05
             if currentTouchMode == .direct {
-                scrollView.panGestureRecognizer.isEnabled = zoomed
-                directScrollPan.isEnabled = !zoomed
+                if currentDirectDragMode {
+                    directExplicitDragPan.isEnabled = true
+                    scrollView.panGestureRecognizer.isEnabled = false
+                    directScrollPan.isEnabled = false
+                } else {
+                    directExplicitDragPan.isEnabled = false
+                    scrollView.panGestureRecognizer.isEnabled = zoomed
+                    directScrollPan.isEnabled = !zoomed
+                }
             } else {
+                directExplicitDragPan.isEnabled = false
                 scrollView.panGestureRecognizer.isEnabled = false
                 directScrollPan.isEnabled = false
             }
@@ -1005,8 +1222,7 @@ struct LiveStageViewport: UIViewRepresentable {
             cursorView.transform = CGAffineTransform(scaleX: inv, y: inv)
             let px = nx * imageView.bounds.width
             let py = ny * imageView.bounds.height
-            let scaled = 22.0 * inv
-            cursorView.center = CGPoint(x: px + scaled * 0.25, y: py + scaled * 0.35)
+            cursorView.center = CGPoint(x: px, y: py)
         }
 
         func updateRipple(_ ripple: (id: UUID, x: CGFloat, y: CGFloat)?) {
@@ -1106,10 +1322,38 @@ struct LiveStageViewport: UIViewRepresentable {
             parent.onClick(isDouble ? "double_click" : "click", nx, ny)
         }
 
-        @objc func handleDirectLongPress(_ gr: UILongPressGestureRecognizer) {
-            guard gr.state == .began, let (nx, ny) = normalizedPoint(from: gr) else { return }
+        @objc func handleDirectTwoFingerTap(_ gr: UITapGestureRecognizer) {
+            guard let (nx, ny) = normalizedPoint(from: gr) else { return }
             Haptics.medium()
             parent.onClick("right_click", nx, ny)
+        }
+
+        @objc func handleDirectHoldDrag(_ gr: UILongPressGestureRecognizer) {
+            guard let (nx, ny) = normalizedPoint(from: gr) else { return }
+            switch gr.state {
+            case .began:
+                parent.onDirectDragBegin(nx, ny)
+            case .changed:
+                parent.onDirectDragMove(nx, ny)
+            case .ended, .cancelled, .failed:
+                parent.onDirectDragEnd(nx, ny)
+            default:
+                break
+            }
+        }
+
+        @objc func handleDirectExplicitDragPan(_ gr: UIPanGestureRecognizer) {
+            guard let (nx, ny) = normalizedPoint(from: gr) else { return }
+            switch gr.state {
+            case .began:
+                parent.onDirectDragBegin(nx, ny)
+            case .changed:
+                parent.onDirectDragMove(nx, ny)
+            case .ended, .cancelled, .failed:
+                parent.onDirectDragEnd(nx, ny)
+            default:
+                break
+            }
         }
 
         @objc func handleDirectScrollPan(_ gr: UIPanGestureRecognizer) {
@@ -1288,10 +1532,10 @@ struct LiveStageThumbPad: UIViewRepresentable {
     }
 }
 
-// MARK: - Dedicated Right-Edge 1-Thumb Scroll Strip
+// MARK: - Dedicated Right-Edge 2D Scroll Pad (Vertical + Horizontal)
 
 struct LiveStageScrollStrip: UIViewRepresentable {
-    let onScrollDelta: (Double) -> Void
+    let onScrollDelta: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1312,16 +1556,130 @@ struct LiveStageScrollStrip: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var parent: LiveStageScrollStrip
-        private var lastY: CGFloat = 0
+        private var lastPt: CGPoint = .zero
         init(_ parent: LiveStageScrollStrip) { self.parent = parent }
 
         @objc func handlePan(_ gr: UIPanGestureRecognizer) {
-            let y = gr.location(in: gr.view).y
-            if gr.state == .began { lastY = y; return }
+            let pt = gr.location(in: gr.view)
+            if gr.state == .began { lastPt = pt; return }
             if gr.state == .changed {
-                let dy = Double(y - lastY) * 3.0
-                lastY = y
-                parent.onScrollDelta(dy)
+                let dx = Double(pt.x - lastPt.x) * 3.0
+                let dy = Double(pt.y - lastPt.y) * 3.0
+                lastPt = pt
+                parent.onScrollDelta(dx, dy)
+            }
+        }
+    }
+}
+
+// MARK: - Direct Live System Keyboard Proxy (Streams Keystrokes + IME Pinyin to Mac)
+
+final class DirectProxyTextView: UITextView {
+    var onDeleteBackwardAtSentinel: (() -> Void)?
+
+    override func deleteBackward() {
+        let cur = text ?? ""
+        if cur.count <= 2 {
+            onDeleteBackwardAtSentinel?()
+        }
+        super.deleteBackward()
+    }
+}
+
+struct LiveDirectKeyInputProxy: UIViewRepresentable {
+    @Binding var isFocused: Bool
+    let isSecure: Bool
+    let onCommitText: (String, Bool) -> Void
+    let onKey: (String) -> Void
+
+    private static let sentinel = "\u{200B}\u{200B}"
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> DirectProxyTextView {
+        let tv = DirectProxyTextView()
+        tv.delegate = context.coordinator
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.spellCheckingType = .no
+        tv.backgroundColor = .clear
+        tv.textColor = .clear
+        tv.tintColor = .clear
+        tv.text = Self.sentinel
+        tv.onDeleteBackwardAtSentinel = { [weak coord = context.coordinator] in
+            coord?.handleEmptyBackspace()
+        }
+        return tv
+    }
+
+    func updateUIView(_ uiView: DirectProxyTextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.isSecureTextEntry != isSecure {
+            uiView.isSecureTextEntry = isSecure
+        }
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if uiView.window != nil && self.isFocused && !uiView.isFirstResponder {
+                    uiView.text = Self.sentinel
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: LiveDirectKeyInputProxy
+        private var suppressChange = false
+        private var lastBackspaceAt: TimeInterval = 0
+
+        init(_ parent: LiveDirectKeyInputProxy) {
+            self.parent = parent
+        }
+
+        func handleEmptyBackspace() {
+            lastBackspaceAt = Date().timeIntervalSinceReferenceDate
+            parent.onKey("backspace")
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !suppressChange else { return }
+            // Wait for Chinese Pinyin / Japanese IME composition to commit before sending to Mac.
+            if textView.markedTextRange != nil { return }
+            let cur = textView.text ?? ""
+            let sentinel = LiveDirectKeyInputProxy.sentinel
+            if cur == sentinel { return }
+
+            if cur.count < sentinel.count {
+                let now = Date().timeIntervalSinceReferenceDate
+                if (now - lastBackspaceAt) > 0.04 {
+                    parent.onKey("backspace")
+                }
+            } else {
+                let cleaned = cur.replacingOccurrences(of: "\u{200B}", with: "")
+                if !cleaned.isEmpty {
+                    parent.onCommitText(cleaned, parent.isSecure)
+                }
+            }
+            suppressChange = true
+            textView.text = sentinel
+            suppressChange = false
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = false
+                }
             }
         }
     }
@@ -1331,7 +1689,7 @@ struct LiveStageScrollStrip: UIViewRepresentable {
 
 struct LiveStageOverlayView: View {
     @Environment(WorkbenchStore.self) private var store
-    @AppStorage("veeco.livestage.touchMode") private var touchModeRaw: String = LiveStageTouchMode.trackpad.rawValue
+    @AppStorage("veeco.livestage.mode.v2") private var touchModeRaw: String = LiveStageTouchMode.direct.rawValue
 
     @State private var showKeyboardDrawer = false
     @State private var showPilotBar = false
@@ -1339,6 +1697,7 @@ struct LiveStageOverlayView: View {
     @State private var secretMode = false
     @State private var pilotText = ""
     @State private var pendingConfirmInstruction: String?
+    @State private var pendingConfirmSummary: String = ""
     @State private var hudDimmed = false
     @State private var hudFadeTask: Task<Void, Never>?
 
@@ -1386,14 +1745,25 @@ struct LiveStageOverlayView: View {
                 }
             }
         }
+        .onChange(of: ls.pendingConfirmPrompt?.id) { _, newId in
+            guard newId != nil, let prompt = ls.pendingConfirmPrompt else { return }
+            pendingConfirmInstruction = prompt.instruction
+            pendingConfirmSummary = prompt.summary
+            ls.pendingConfirmPrompt = nil
+        }
         .alert("确认高危操作", isPresented: Binding(
             get: { pendingConfirmInstruction != nil },
-            set: { if !$0 { pendingConfirmInstruction = nil } }
+            set: { if !$0 { pendingConfirmInstruction = nil; pendingConfirmSummary = "" } }
         )) {
-            Button("取消", role: .cancel) { pendingConfirmInstruction = nil }
+            Button("取消", role: .cancel) {
+                pendingConfirmInstruction = nil
+                pendingConfirmSummary = ""
+                ls.stopPilot()
+            }
             Button("确认执行", role: .destructive) {
                 if let instr = pendingConfirmInstruction {
                     pendingConfirmInstruction = nil
+                    pendingConfirmSummary = ""
                     Task {
                         let res = await ls.sendPilot(instruction: instr, confirmed: true)
                         store.showToast(res.message)
@@ -1401,7 +1771,7 @@ struct LiveStageOverlayView: View {
                 }
             }
         } message: {
-            Text(pendingConfirmInstruction ?? "")
+            Text(pendingConfirmSummary.isEmpty ? (pendingConfirmInstruction ?? "") : "\(pendingConfirmSummary)\n\n指令：\(pendingConfirmInstruction ?? "")")
         }
     }
 
@@ -1414,6 +1784,24 @@ struct LiveStageOverlayView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // Hidden zero-size text proxy that captures real-time iOS keyboard & Pinyin IME input directly for Mac!
+            LiveDirectKeyInputProxy(
+                isFocused: Binding(
+                    get: { ls.isLiveKeyboardFocused },
+                    set: { ls.isLiveKeyboardFocused = $0 }
+                ),
+                isSecure: ls.liveInputIsSecure || secretMode,
+                onCommitText: { txt, sec in
+                    ls.enqueueLiveText(txt, secret: sec)
+                },
+                onKey: { key in
+                    ls.enqueueLiveKey(key)
+                }
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+
             if isWide {
                 ZStack(alignment: .top) {
                     viewportLayer
@@ -1421,38 +1809,42 @@ struct LiveStageOverlayView: View {
 
                     landscapeHudPill
                         .padding(.top, 10)
-                        .opacity(hudDimmed ? 0.75 : 1.0)
+                        .opacity(hudDimmed ? 0.82 : 1.0)
                         .animation(.easeOut(duration: 0.22), value: hudDimmed)
                         .onAppear { bumpLandscapeHud() }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    Button {
-                        Haptics.selection()
-                        ls.setLandscape(false)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 13, weight: .bold))
-                            Text("退出全屏")
-                                .font(.caption.weight(.semibold))
+                    if !showPilotBar && !ls.isLiveKeyboardFocused && !showKeyboardDrawer {
+                        Button {
+                            Haptics.selection()
+                            ls.setLandscape(false)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("退出全屏")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.90), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8))
+                        .buttonStyle(.plain)
+                        .padding(14)
+                        .accessibilityLabel("退出横屏全屏")
                     }
-                    .buttonStyle(.plain)
-                    .padding(14)
-                    .accessibilityLabel("退出横屏全屏")
                 }
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 8) {
+                        if ls.isLiveKeyboardFocused && !showKeyboardDrawer { liveKeyAccessoryBar }
                         if showKeyboardDrawer { keyboardDrawer }
                         if showPilotBar { pilotInputBar }
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, (showKeyboardDrawer || showPilotBar) ? 54 : 10)
+                    .frame(maxWidth: 520)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
             } else {
                 VStack(spacing: 0) {
@@ -1462,9 +1854,9 @@ struct LiveStageOverlayView: View {
                         quickWindowStrip
                     }
 
-                    // Screen display: full-height in Direct mode, 44% ergonomic top in Trackpad mode
+                    // Screen display: full-height in Touch mode (or when iOS keyboard is open), 44% top in Mouse mode
                     ZStack(alignment: .bottomTrailing) {
-                        if touchMode == .direct {
+                        if touchMode == .direct || keyboardHeight > 60 {
                             viewportLayer
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .background(Color(white: 0.05))
@@ -1476,6 +1868,21 @@ struct LiveStageOverlayView: View {
                                 .background(Color(white: 0.07))
                         }
 
+                        if touchMode == .direct && ls.isDirectDragMode {
+                            HStack(spacing: 4) {
+                                Image(systemName: "hand.draw.fill").font(.caption2)
+                                Text("拖拽模式 · 直接按住滑块拖动")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(VeecoPalette.info.opacity(0.92), in: Capsule())
+                            .padding(.top, 8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .allowsHitTesting(false)
+                        }
+
                         if ls.frameImage != nil {
                             Button {
                                 Haptics.selection()
@@ -1485,16 +1892,16 @@ struct LiveStageOverlayView: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
-                                    .background(Color.black.opacity(0.62), in: Circle())
-                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.6))
+                                    .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.84), in: Circle())
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6))
                             }
                             .padding(10)
                             .accessibilityLabel("横屏全屏查看")
                         }
                     }
 
-                    // Tactile Trackpad Zone (Trackpad mode only)
-                    if touchMode == .trackpad {
+                    // Tactile Trackpad Zone (Mouse mode only, auto-hidden while iOS keyboard is open!)
+                    if touchMode == .trackpad && keyboardHeight <= 60 {
                         tactileTrackpadSection
                     }
 
@@ -1523,6 +1930,10 @@ struct LiveStageOverlayView: View {
 
                     if !ls.taskId.isEmpty {
                         takeoverStrip
+                    }
+
+                    if ls.isLiveKeyboardFocused && !showKeyboardDrawer {
+                        liveKeyAccessoryBar
                     }
 
                     if showKeyboardDrawer {
@@ -1620,7 +2031,7 @@ struct LiveStageOverlayView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Dedicated 1-Thumb Vertical Scroll Strip (▲ tap / slide track / ▼ tap)
+                // Dedicated 2D Scroll Pad (▲ tap / smooth graphic thumb / ▼ tap — zero truncated Chinese text!)
                 VStack(spacing: 0) {
                     Button {
                         Haptics.selection()
@@ -1628,23 +2039,28 @@ struct LiveStageOverlayView: View {
                     } label: {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(.white.opacity(0.84))
                             .frame(maxWidth: .infinity)
-                            .frame(height: 34)
+                            .frame(height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("向上滚动")
 
                     ZStack {
-                        Text("滚\n轮")
-                            .font(.caption2.weight(.medium))
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.white.opacity(0.45))
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white.opacity(0.10))
+                            .frame(width: 6)
+                            .padding(.vertical, 8)
                             .allowsHitTesting(false)
 
-                        LiveStageScrollStrip { dy in
-                            ls.sendScroll(dx: 0, dy: dy)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(0.36))
+                            .frame(width: 10, height: 28)
+                            .allowsHitTesting(false)
+
+                        LiveStageScrollStrip { dx, dy in
+                            ls.sendScroll(dx: dx, dy: dy)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1655,9 +2071,9 @@ struct LiveStageOverlayView: View {
                     } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(.white.opacity(0.84))
                             .frame(maxWidth: .infinity)
-                            .frame(height: 34)
+                            .frame(height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1668,7 +2084,7 @@ struct LiveStageOverlayView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
                 )
-                .frame(width: 50)
+                .frame(width: 48)
                 .frame(maxHeight: .infinity)
             }
 
@@ -1739,6 +2155,7 @@ struct LiveStageOverlayView: View {
                     LiveStageViewport(
                         image: ls.frameImage,
                         touchMode: touchMode,
+                        isDirectDragMode: ls.isDirectDragMode,
                         cursorX: ls.cursorX,
                         cursorY: ls.cursorY,
                         isZoomedIn: ls.isZoomedIn,
@@ -1747,6 +2164,9 @@ struct LiveStageOverlayView: View {
                         onMoveCursor: { nx, ny in ls.moveCursor(toX: nx, y: ny) },
                         onClick: { kind, nx, ny in ls.sendClick(kind: kind, x: nx, y: ny) },
                         onScrollAt: { dx, dy, ax, ay in ls.sendScroll(dx: dx, dy: dy, atX: ax, atY: ay) },
+                        onDirectDragBegin: { nx, ny in ls.beginDirectDrag(atX: nx, y: ny) },
+                        onDirectDragMove: { nx, ny in ls.updateDirectDrag(toX: nx, y: ny) },
+                        onDirectDragEnd: { nx, ny in ls.endDirectDrag(atX: nx, y: ny) },
                         onZoomScaleChanged: { scale in ls.syncZoomScaleFromViewport(scale) },
                         onAnyTouch: { bumpLandscapeHud() }
                     )
@@ -1864,18 +2284,28 @@ struct LiveStageOverlayView: View {
                     }
                 }
             }
-            Section("画质与帧率") {
-                Button { Task { await ls.switchQuality("auto", api: store.api) } } label: {
-                    Label("自动智能 (20fps)", systemImage: ls.quality == "auto" ? "checkmark" : "sparkles")
+            Section("帧率 (FPS)") {
+                ForEach([10, 20, 30], id: \.self) { val in
+                    let label = val == 10 ? "10 FPS（默认省流）" : (val == 20 ? "20 FPS（流畅均衡）" : "30 FPS（高刷顺滑）")
+                    Button {
+                        Task { await ls.switchFps(val, api: store.api) }
+                    } label: {
+                        Label(label, systemImage: ls.targetFps == val ? "checkmark" : "gauge.with.dots.needle.67percent")
+                    }
                 }
-                Button { Task { await ls.switchQuality("ultra", api: store.api) } } label: {
-                    Label("高帧顺滑 (24fps)", systemImage: ls.quality == "ultra" ? "checkmark" : "bolt.fill")
+            }
+            Section("画质与输入") {
+                Button { Task { await ls.switchQuality("auto", api: store.api) } } label: {
+                    Label("自动画质", systemImage: ls.quality == "auto" ? "checkmark" : "sparkles")
                 }
                 Button { Task { await ls.switchQuality("hd", api: store.api) } } label: {
-                    Label("原画高清 (15fps)", systemImage: ls.quality == "hd" ? "checkmark" : "4k.tv")
+                    Label("原画高清", systemImage: ls.quality == "hd" ? "checkmark" : "4k.tv")
                 }
                 Button { Task { await ls.switchQuality("smooth", api: store.api) } } label: {
-                    Label("省流流畅 (12fps)", systemImage: ls.quality == "smooth" ? "checkmark" : "speedometer")
+                    Label("弱网省流", systemImage: ls.quality == "smooth" ? "checkmark" : "speedometer")
+                }
+                Button { ls.toggleAutoPopupKeyboard() } label: {
+                    Label(ls.autoPopupKeyboardOnInput ? "点输入框自动弹键盘" : "手动开关键盘", systemImage: ls.autoPopupKeyboardOnInput ? "checkmark.circle.fill" : "keyboard")
                 }
                 Button { Task { await ls.toggleKeepAwake(api: store.api) } } label: {
                     Label(ls.keepAwake ? "已开启防休眠" : "开启防休眠", systemImage: ls.keepAwake ? "checkmark.circle.fill" : "moon.zzz")
@@ -1982,24 +2412,47 @@ struct LiveStageOverlayView: View {
 
             Spacer(minLength: 4)
 
+            if touchMode == .direct {
+                Button {
+                    Haptics.selection()
+                    ls.isDirectDragMode.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: ls.isDirectDragMode ? "lock.fill" : "hand.draw")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("拖拽")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(ls.isDirectDragMode ? .black : .white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(ls.isDirectDragMode ? VeecoPalette.info : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换滑块拖拽模式")
+            }
+
             Button {
                 Haptics.light()
-                withAnimation(.easeOut(duration: 0.18)) {
-                    showKeyboardDrawer.toggle()
-                    if showKeyboardDrawer { showPilotBar = false }
+                showPilotBar = false
+                if showKeyboardDrawer {
+                    showKeyboardDrawer = false
+                } else {
+                    ls.isLiveKeyboardFocused.toggle()
                 }
             } label: {
+                let kbActive = ls.isLiveKeyboardFocused || showKeyboardDrawer
                 HStack(spacing: 5) {
                     Image(systemName: ls.secureInputActive ? "lock.fill" : "keyboard")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(ls.secureInputActive ? VeecoPalette.warn : (showKeyboardDrawer ? .black : .white))
+                        .foregroundStyle(ls.secureInputActive ? VeecoPalette.warn : (kbActive ? .black : .white))
                     Text("键盘")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(showKeyboardDrawer ? .black : .white)
+                        .foregroundStyle(kbActive ? .black : .white)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(showKeyboardDrawer ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .background(kbActive ? Color.white : Color.white.opacity(0.14), in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -2007,7 +2460,10 @@ struct LiveStageOverlayView: View {
                 Haptics.light()
                 withAnimation(.easeOut(duration: 0.18)) {
                     showPilotBar.toggle()
-                    if showPilotBar { showKeyboardDrawer = false }
+                    if showPilotBar {
+                        showKeyboardDrawer = false
+                        ls.isLiveKeyboardFocused = false
+                    }
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -2018,8 +2474,8 @@ struct LiveStageOverlayView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(showPilotBar ? .black : .white)
                 }
-                .padding(.horizontal, 13)
-                .frame(height: 38)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
                 .background(showPilotBar ? Color.white : Color.white.opacity(0.14), in: Capsule())
             }
             .buttonStyle(.plain)
@@ -2027,6 +2483,49 @@ struct LiveStageOverlayView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.black)
+    }
+
+    // MARK: - Live Keyboard Accessory Bar (Direct Streaming to Mac Focus)
+
+    private var liveKeyAccessoryBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Circle().fill(VeecoPalette.ok).frame(width: 6, height: 6)
+                    Text(ls.liveInputIsSecure || secretMode ? "密码直输" : "直输中")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(Color.white.opacity(0.10), in: Capsule())
+
+                hotkeyChip("Esc") { ls.enqueueLiveKey("escape") }
+                hotkeyChip("Tab") { ls.enqueueLiveKey("tab") }
+                hotkeyChip("⌘A") { ls.sendKey("a", modifiers: ["cmd"]) }
+                hotkeyChip("⌘C") { ls.sendKey("c", modifiers: ["cmd"]) }
+                hotkeyChip("⌘V") { ls.sendKey("v", modifiers: ["cmd"]) }
+                hotkeyChip("⏎") { ls.enqueueLiveKey("enter") }
+                hotkeyChip("粘贴板") {
+                    ls.isLiveKeyboardFocused = false
+                    showKeyboardDrawer = true
+                }
+                Button {
+                    ls.isLiveKeyboardFocused = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 28)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起键盘")
+            }
+            .padding(.horizontal, 10)
+        }
+        .frame(height: 38)
+        .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.96))
     }
 
     // MARK: - Inline Mac Keyboard + Dictation + Secure Input Drawer
@@ -2129,12 +2628,15 @@ struct LiveStageOverlayView: View {
 
     private var pilotInputBar: some View {
         HStack(spacing: 6) {
-            TextField("对电脑 Pilot 下语音/文字指令…", text: $pilotText)
+            TextField(
+                ls.pilotEngineLabel.isEmpty ? "对电脑 Pilot 下语音/文字指令…" : "对 \(ls.pilotEngineLabel) 下指令（如：打开飞书）…",
+                text: $pilotText
+            )
                 .font(.subheadline)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
                 .frame(height: 38)
-                .background(Color.white.opacity(0.12), in: Capsule())
                 .submitLabel(.send)
                 .onSubmit { flushPilotInput() }
 
@@ -2142,8 +2644,8 @@ struct LiveStageOverlayView: View {
                 voice: store.voice,
                 targetID: "ls-pilot",
                 text: $pilotText,
-                visualSize: 32,
-                hitSize: 38,
+                visualSize: 30,
+                hitSize: 34,
                 fillsWhenIdle: true,
                 foregroundColor: VeecoPalette.info,
                 accessibilityHintText: "轻点听写或长按语音指挥 Pilot 操作电脑",
@@ -2153,6 +2655,7 @@ struct LiveStageOverlayView: View {
                         let res = await ls.sendPilot(instruction: cmd)
                         if res.confirmRequired {
                             pendingConfirmInstruction = res.message
+                            pendingConfirmSummary = "检测到高危/不可逆操作，请二次确认"
                         } else {
                             store.showToast(res.message)
                         }
@@ -2165,16 +2668,31 @@ struct LiveStageOverlayView: View {
                 flushPilotInput()
             } label: {
                 Image(systemName: "paperplane.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.black)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.white.opacity(0.35) : VeecoPalette.info, in: Circle())
             }
             .disabled(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { showPilotBar = false }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起 Pilot 输入栏")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(white: 0.11))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.95), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.45), radius: 12, y: 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
     }
 
     private func flushPilotInput() {
@@ -2239,13 +2757,12 @@ struct LiveStageOverlayView: View {
             }
             Button {
                 bumpLandscapeHud()
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showKeyboardDrawer.toggle()
-                    if showKeyboardDrawer { showPilotBar = false }
-                }
+                showPilotBar = false
+                ls.isLiveKeyboardFocused.toggle()
             } label: {
                 Image(systemName: ls.secureInputActive ? "lock.fill" : "keyboard")
                     .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(ls.isLiveKeyboardFocused ? VeecoPalette.ok : .white)
                     .frame(minWidth: 36, minHeight: 36)
                     .contentShape(Rectangle())
             }
@@ -2253,7 +2770,10 @@ struct LiveStageOverlayView: View {
                 bumpLandscapeHud()
                 withAnimation(.easeOut(duration: 0.16)) {
                     showPilotBar.toggle()
-                    if showPilotBar { showKeyboardDrawer = false }
+                    if showPilotBar {
+                        showKeyboardDrawer = false
+                        ls.isLiveKeyboardFocused = false
+                    }
                 }
             } label: {
                 Image(systemName: "sparkles")
@@ -2277,8 +2797,9 @@ struct LiveStageOverlayView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         .frame(height: 40)
-        .background(.ultraThinMaterial.opacity(0.92), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.6))
+        .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.92), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.38), radius: 10, y: 3)
     }
 
     private func bumpLandscapeHud() {

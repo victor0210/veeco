@@ -1854,6 +1854,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         windowId: String = "",
         windowTitle: String = "",
         quality: String = "auto",
+        fps: Int = 10,
         keepAwake: Bool = true
     ) async throws -> LiveStageSession {
         var body: [String: Any] = [
@@ -1861,6 +1862,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "line_id": lineId,
             "mode": mode,
             "quality": quality,
+            "fps": fps,
             "keep_awake": keepAwake,
         ]
         if !displayId.isEmpty { body["display_id"] = displayId }
@@ -1879,6 +1881,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         sessionId: String,
         mode: String,
         quality: String,
+        fps: Int? = nil,
         displayId: String = "",
         windowId: String = "",
         windowTitle: String = ""
@@ -1888,6 +1891,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "mode": mode,
             "quality": quality,
         ]
+        if let fps { body["fps"] = fps }
         body["display_id"] = displayId
         body["window_id"] = windowId
         body["window_title"] = windowTitle
@@ -1998,7 +2002,15 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
     }
 
-    func pingLiveStage(sessionId: String) async throws -> (rttMs: Int, pilotActive: Bool, pilotStatus: String, pilotSummary: String, secureInput: Bool) {
+    func pingLiveStage(sessionId: String) async throws -> (
+        rttMs: Int,
+        pilotActive: Bool,
+        pilotStatus: String,
+        pilotSummary: String,
+        pilotInstruction: String,
+        pilotConfirmId: String,
+        secureInput: Bool
+    ) {
         let t0 = Date()
         let (data, _) = try await performRaw(path: "/api/live-stage/pilot?session_id=\(sessionId)", method: "GET", timeout: 6)
         let rtt = max(1, Int(Date().timeIntervalSince(t0) * 1000.0))
@@ -2010,14 +2022,18 @@ final class VeecoAPIClient: @unchecked Sendable {
             pilotActive: (pilot["active"] as? Bool) ?? false,
             pilotStatus: (pilot["status"] as? String) ?? "idle",
             pilotSummary: (pilot["summary"] as? String) ?? "",
+            pilotInstruction: (pilot["instruction"] as? String) ?? "",
+            pilotConfirmId: (pilot["confirm_id"] as? String) ?? "",
             secureInput: sec
         )
     }
 
-    func sendLiveStageInput(sessionId: String, payload: [String: Any]) async throws {
+    @discardableResult
+    func sendLiveStageInput(sessionId: String, payload: [String: Any]) async throws -> [String: Any] {
         var body = payload
         body["session_id"] = sessionId
-        _ = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body, timeout: 8)
+        let (data, _) = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body, timeout: 8)
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
     func sendLiveStagePilot(sessionId: String, instruction: String, confirmed: Bool = false) async throws -> [String: Any] {
