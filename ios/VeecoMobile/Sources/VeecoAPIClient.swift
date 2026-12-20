@@ -1890,6 +1890,13 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     // MARK: - Live Stage (Full-Screen / Window / Browser)
 
+    func fetchP2PInfo() async throws -> P2PPeerInfo? {
+        struct Wrapper: Decodable {
+            let p2p: P2PPeerInfo?
+        }
+        return try await performJSON(Wrapper.self, path: "/api/p2p/info", method: "GET").p2p
+    }
+
     func liveStagePreflight() async throws -> LiveStagePreflightResponse {
         try await performJSON(LiveStagePreflightResponse.self, path: "/api/live-stage/preflight", method: "GET")
     }

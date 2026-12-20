@@ -2771,6 +2771,37 @@ struct LiveStageOverlayView: View {
                 if let ch = ls.connection?.activeChannel {
                     Label(ch.displayLabel, systemImage: ch == .p2p ? "bolt.horizontal.fill" : (ch == .lan || ch == .bonjour ? "wifi" : "cloud"))
                 }
+                if let p2p = ls.connection?.p2p {
+                    let p2pText: String = {
+                        if p2p.isConnected && p2p.isDirect {
+                            return p2p.rttMs > 0 ? "P2P 已直连（\(p2p.rttMs)ms）" : "P2P 已直连"
+                        }
+                        if p2p.path == "connecting" { return "P2P 正在打洞…" }
+                        if p2p.path == "relay" {
+                            return p2p.rttMs > 0 ? "P2P 未直通（中继 \(p2p.rttMs)ms · 可能对称 NAT）" : "P2P 未直通（当前走中继）"
+                        }
+                        if !p2p.lastError.isEmpty { return "P2P 异常：\(p2p.lastError.prefix(40))" }
+                        return "P2P 待触发（仅 5G/外网启用）"
+                    }()
+                    Label(p2pText, systemImage: p2p.isDirect ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
+                    if let ch = ls.connection?.activeChannel, ch == .relay || ch == .cloudflare {
+                        Button {
+                            Task {
+                                store.showToast("正在尝试 P2P 直连打洞…")
+                                await ls.connection?.triggerBackgroundP2PUpgradeIfOnRelay()
+                                if ls.connection?.activeChannel == .p2p {
+                                    store.showToast("已切换至 P2P 直连！")
+                                    await ls.refreshPreflight(api: store.api)
+                                } else {
+                                    let detail = ls.connection?.p2p.path == "relay" ? "未打通直连（对称 NAT），继续走中继" : "暂未打通，继续走云中继"
+                                    store.showToast(detail)
+                                }
+                            }
+                        } label: {
+                            Label("重试 P2P 直连", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                }
             }
             Section("画质与输入") {
                 Button { Task { await ls.switchQuality("auto", api: store.api) } } label: {

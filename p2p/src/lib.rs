@@ -113,6 +113,33 @@ fn build_quic_transport_config() -> QuicTransportConfig {
         .build()
 }
 
+fn is_usable_direct_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            // Reject Clash/Mihomo TUN fake-IP range (198.18.0.0/15) and IPv4 link-local (169.254.0.0/16).
+            if (o[0] == 198 && (o[1] == 18 || o[1] == 19)) || (o[0] == 169 && o[1] == 254) {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            let s0 = v6.segments()[0];
+            // Reject IPv6 link-local (fe80::/10).
+            (s0 & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+fn is_public_iroh_relay(url: &RelayUrl) -> bool {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let trimmed = host.trim_end_matches('.');
+    trimmed.ends_with(".iroh.link") || trimmed.ends_with(".iroh.network")
+}
+
 fn build_relay_mode(relay_url: Option<&str>) -> RelayMode {
     if let Some(raw) = relay_url {
         let trimmed = raw.trim();
@@ -120,6 +147,24 @@ fn build_relay_mode(relay_url: Option<&str>) -> RelayMode {
             if let Ok(url) = RelayUrl::from_str(trimmed) {
                 let map = RelayMap::from_iter([RelayConfig::from(url)]);
                 return RelayMode::Custom(map);
+            }
+        }
+    }
+    RelayMode::Default
+}
+
+fn build_client_relay_mode(relay_url: Option<&str>) -> RelayMode {
+    if let Some(raw) = relay_url {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let Ok(url) = RelayUrl::from_str(trimmed) {
+                // Only pin Custom relay for self-hosted relays; for public n0 relays let
+                // iPhone pick its own fastest home relay (e.g. aps1-1) while dialing Mac's
+                // advertised EndpointAddr (which already carries Mac's relay + direct IPs).
+                if !is_public_iroh_relay(&url) {
+                    let map = RelayMap::from_iter([RelayConfig::from(url)]);
+                    return RelayMode::Custom(map);
+                }
             }
         }
     }
@@ -182,7 +227,9 @@ fn extract_addr_parts(addr: &EndpointAddr) -> (String, Vec<String>) {
                 }
             }
             TransportAddr::Ip(sa) => {
-                direct_addrs.push(sa.to_string());
+                if is_usable_direct_ip(sa.ip()) {
+                    direct_addrs.push(sa.to_string());
+                }
             }
             _ => {}
         }
@@ -350,8 +397,7 @@ fn parse_endpoint_addr(
             if let Ok(list) = serde_json::from_str::<Vec<String>>(tr) {
                 for item in list {
                     if let Ok(sa) = SocketAddr::from_str(item.trim()) {
-                        let ip: IpAddr = sa.ip();
-                        if !ip.is_unspecified() && !ip.is_multicast() {
+                        if is_usable_direct_ip(sa.ip()) {
                             addr = addr.with_ip_addr(sa);
                         }
                     }
@@ -377,7 +423,7 @@ async fn run_client_supervisor(
     alpn: Vec<u8>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
-    let relay_mode = build_relay_mode(relay_url.as_deref());
+    let relay_mode = build_client_relay_mode(relay_url.as_deref());
     let transport_cfg = build_quic_transport_config();
     let endpoint = match Endpoint::builder(presets::N0)
         .relay_mode(relay_mode)

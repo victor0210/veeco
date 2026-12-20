@@ -417,6 +417,9 @@ final class ConnectionManager {
             return false
         }
         await onReadyForSync?()
+        Task { @MainActor [weak self] in
+            await self?.triggerBackgroundP2PUpgradeIfOnRelay()
+        }
         return true
     }
 
@@ -535,6 +538,14 @@ final class ConnectionManager {
         return false
     }
 
+    func triggerBackgroundP2PUpgradeIfOnRelay() async {
+        guard activeChannel == .relay || activeChannel == .cloudflare,
+              !(sessionToken ?? "").isEmpty,
+              !requiresPairing else { return }
+        guard let info = try? await api.fetchP2PInfo(), info.ready == true else { return }
+        _ = await upgradeToP2PIfAvailable(info)
+    }
+
     /// Progressive P2P accelerator: when currently on Cloud Relay, dial the Mac over iroh QUIC
     /// and promote `activeChannel = .p2p` ONLY after a verified direct UDP path passes `/health`.
     func upgradeToP2PIfAvailable(_ info: P2PPeerInfo) async -> Bool {
@@ -553,6 +564,14 @@ final class ConnectionManager {
         defer { isUpgradingP2P = false }
         let rev = probeRevision
         guard let p2pURL = await p2p.connectAndWaitForDirect(info: info, timeoutSec: 12.0) else {
+            if let snap = p2p.readStatusSnapshot() {
+                p2p.isActive = snap.active ?? false
+                p2p.isConnected = snap.connected ?? false
+                p2p.isDirect = snap.isDirect ?? false
+                p2p.path = snap.path ?? "relay"
+                p2p.rttMs = max(0, snap.rttMs ?? 0)
+                p2p.lastError = snap.error ?? ""
+            }
             return false
         }
         guard probeRevision == rev,
@@ -642,6 +661,9 @@ final class ConnectionManager {
                 return
             }
             await onReadyForSync?()
+            Task { @MainActor [weak self] in
+                await self?.triggerBackgroundP2PUpgradeIfOnRelay()
+            }
             return
         }
 
