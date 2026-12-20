@@ -164,6 +164,46 @@ def _encode_client_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes
     return header + mask + _mask_bytes(payload, mask)
 
 
+class _LatestFrameSlot:
+    """1-slot Latest-Frame-Wins mailbox for real-time live-stage streaming.
+
+    A reader thread drains the local loopback stream immediately into `put()`,
+    overwriting any unsent stale frame so uplink congestion never builds a
+    multi-second FIFO backlog.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._frame: bytes | None = None
+        self._closed = False
+        self.dropped = 0
+
+    def put(self, frame: bytes) -> None:
+        with self._cond:
+            if self._frame is not None:
+                self.dropped += 1
+            self._frame = frame
+            self._cond.notify()
+
+    def get(self, timeout: float = 0.5) -> bytes | None:
+        with self._cond:
+            if self._frame is None and not self._closed:
+                self._cond.wait(timeout=timeout)
+            frame = self._frame
+            self._frame = None
+            return frame
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
+    @property
+    def closed(self) -> bool:
+        with self._cond:
+            return self._closed
+
+
 def _pack_res_binary(req_id: str, chunk: bytes, kind: int = _BIN_KIND_RES_BODY) -> bytes:
     return bytes((kind,)) + req_id.encode("ascii")[:16] + chunk
 
@@ -863,24 +903,56 @@ class RelayTunnelClient:
                     pv = int(getattr(self, "_peer_version", 1) or 1)
                 if is_live_stream and pv >= 2 and "application/octet-stream" in ctype:
                     # Send complete self-contained [4-byte BE len + frame bytes] per 0x03 WS message
-                    # so relay-side frame drops never corrupt the stream framing header.
+                    # using a 1-slot Latest-Frame-Wins mailbox so uplink stalls drop stale frames
+                    # instead of building a multi-second FIFO backlog.
                     import struct as _struct
                     if conn is not None and conn.sock is not None:
                         try:
                             conn.sock.settimeout(None)
                         except OSError:
                             pass
-                    while not req.aborted.is_set() and not ws.closed:
-                        hdr = resp.read(4)
-                        if len(hdr) < 4:
-                            break
-                        flen = _struct.unpack(">I", hdr)[0]
-                        if flen <= 0 or flen > 8 * 1024 * 1024:
-                            break
-                        payload = resp.read(flen)
-                        if len(payload) < flen:
-                            break
-                        ws.send_binary(_pack_res_binary(req.req_id, hdr + payload, kind=_BIN_KIND_LIVE_FRAME))
+                    slot = _LatestFrameSlot()
+
+                    def _drain_live_frames() -> None:
+                        try:
+                            while not req.aborted.is_set() and not ws.closed:
+                                hdr = resp.read(4)
+                                if len(hdr) < 4:
+                                    break
+                                flen = _struct.unpack(">I", hdr)[0]
+                                if flen <= 0 or flen > 8 * 1024 * 1024:
+                                    break
+                                payload = resp.read(flen)
+                                if len(payload) < flen:
+                                    break
+                                slot.put(hdr + payload)
+                        except Exception:
+                            pass
+                        finally:
+                            slot.close()
+
+                    reader = threading.Thread(
+                        target=_drain_live_frames,
+                        name=f"veeco-relay-live-{req.req_id[:8]}",
+                        daemon=True,
+                    )
+                    reader.start()
+                    try:
+                        while not req.aborted.is_set() and not ws.closed:
+                            frame = slot.get(timeout=0.5)
+                            if frame is None:
+                                if slot.closed:
+                                    break
+                                continue
+                            ws.send_binary(_pack_res_binary(req.req_id, frame, kind=_BIN_KIND_LIVE_FRAME))
+                    finally:
+                        slot.close()
+                        try:
+                            if conn is not None and conn.sock is not None:
+                                conn.sock.shutdown(socket.SHUT_RD)
+                        except OSError:
+                            pass
+                        reader.join(timeout=0.5)
                 else:
                     read_sz = 65536 if is_live_stream else (4096 if is_sse else _MAX_CHUNK_BYTES)
                     if is_live_stream and conn is not None and conn.sock is not None:

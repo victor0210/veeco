@@ -116,8 +116,8 @@ final class LiveStageController {
     var mode: String = "desktop"
     var quality: String = "auto"
     var targetFps: Int = {
-        let saved = UserDefaults.standard.integer(forKey: "veeco.livestage.targetFps")
-        return [10, 20, 30].contains(saved) ? saved : 10
+        let saved = UserDefaults.standard.integer(forKey: "veeco.livestage.fps.v2")
+        return [10, 20, 30].contains(saved) ? saved : 20
     }()
     var keepAwake: Bool = true
     var autoPopupKeyboardOnInput: Bool = {
@@ -184,6 +184,14 @@ final class LiveStageController {
     private var liveKeyLoopRunning: Bool = false
     private var effectiveQuality: String = "auto"
     private weak var lastAPI: VeecoAPIClient?
+    weak var connection: ConnectionManager?
+    private var lastLanUpgradeAttemptAt: TimeInterval = 0
+    private var streamOpenedBaseURL: String = ""
+
+    private var isOnCloudRelay: Bool {
+        guard let ch = connection?.activeChannel else { return false }
+        return ch == .relay || ch == .cloudflare
+    }
 
     var isActive: Bool { presentation != .closed }
 
@@ -226,6 +234,9 @@ final class LiveStageController {
         if isActive && session != nil {
             if !taskId.isEmpty { self.taskId = taskId }
             presentation = .fullscreen
+            if let sid = session?.sessionId, isOnCloudRelay {
+                attemptLANUpgrade(sessionId: sid, api: api)
+            }
             return
         }
         self.taskId = taskId
@@ -316,6 +327,9 @@ final class LiveStageController {
         } else if phase == .active, let sid = session?.sessionId {
             startStreamLoop(sessionId: sid, api: api)
             startTelemetryLoop(sessionId: sid, api: api)
+            if isOnCloudRelay {
+                attemptLANUpgrade(sessionId: sid, api: api)
+            }
         }
     }
 
@@ -344,7 +358,7 @@ final class LiveStageController {
         errorMessage = ""
         inputErrorMessage = ""
         statusText = "正在连接…"
-        effectiveQuality = quality
+        effectiveQuality = (quality == "auto" && isOnCloudRelay) ? "smooth" : quality
 
         async let pfTask: Void = refreshPreflight(api: api)
         do {
@@ -354,7 +368,7 @@ final class LiveStageController {
                 mode: mode,
                 windowId: mode == "window" ? selectedWindowId : "",
                 windowTitle: mode == "window" ? selectedWindowTitle : "",
-                quality: quality,
+                quality: effectiveQuality,
                 fps: targetFps,
                 keepAwake: keepAwake
             )
@@ -364,6 +378,9 @@ final class LiveStageController {
             errorMessage = ""
             startStreamLoop(sessionId: started.sessionId, api: api)
             startTelemetryLoop(sessionId: started.sessionId, api: api)
+            if isOnCloudRelay {
+                attemptLANUpgrade(sessionId: started.sessionId, api: api)
+            }
         } catch {
             await pfTask
             errorMessage = error.localizedDescription
@@ -427,7 +444,7 @@ final class LiveStageController {
     func switchFps(_ nextFps: Int, api: VeecoAPIClient) async {
         let clamped = max(1, min(30, nextFps))
         targetFps = clamped
-        UserDefaults.standard.set(clamped, forKey: "veeco.livestage.targetFps")
+        UserDefaults.standard.set(clamped, forKey: "veeco.livestage.fps.v2")
         guard let sid = session?.sessionId else { return }
         if let updated = try? await api.switchLiveStage(
             sessionId: sid,
@@ -503,6 +520,7 @@ final class LiveStageController {
 
     private func startStreamLoop(sessionId: String, api: VeecoAPIClient) {
         streamTask?.cancel()
+        streamOpenedBaseURL = connection?.activeURL?.absoluteString ?? ""
         windowStartAt = Date().timeIntervalSinceReferenceDate
         frameCountWindow = 0
         bytesWindow = 0
@@ -572,6 +590,29 @@ final class LiveStageController {
         }
     }
 
+    private func attemptLANUpgrade(sessionId: String, api: VeecoAPIClient) {
+        guard let conn = connection, isOnCloudRelay else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard (now - lastLanUpgradeAttemptAt) >= 4.0 else { return }
+        lastLanUpgradeAttemptAt = now
+        Task { @MainActor [weak self] in
+            let upgraded = await conn.upgradeToLANIfReachable()
+            guard let self, upgraded, self.isActive, self.session?.sessionId == sessionId else { return }
+            self.startStreamLoop(sessionId: sessionId, api: api)
+            if self.quality == "auto" && self.effectiveQuality != "auto" {
+                self.effectiveQuality = "auto"
+                _ = try? await api.switchLiveStage(
+                    sessionId: sessionId,
+                    mode: self.mode,
+                    quality: "auto",
+                    fps: self.targetFps,
+                    windowId: self.mode == "window" ? self.selectedWindowId : "",
+                    windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
+                )
+            }
+        }
+    }
+
     private func startTelemetryLoop(sessionId: String, api: VeecoAPIClient) {
         telemetryTask?.cancel()
         telemetryTickCount = 0
@@ -579,6 +620,23 @@ final class LiveStageController {
             while !Task.isCancelled {
                 guard let self, self.isActive else { break }
                 self.telemetryTickCount += 1
+                if let curBase = self.connection?.activeURL?.absoluteString,
+                   !curBase.isEmpty,
+                   !self.streamOpenedBaseURL.isEmpty,
+                   curBase != self.streamOpenedBaseURL {
+                    self.startStreamLoop(sessionId: sessionId, api: api)
+                    if !self.isOnCloudRelay && self.quality == "auto" && self.effectiveQuality != "auto" {
+                        self.effectiveQuality = "auto"
+                        _ = try? await api.switchLiveStage(
+                            sessionId: sessionId,
+                            mode: self.mode,
+                            quality: "auto",
+                            fps: self.targetFps,
+                            windowId: self.mode == "window" ? self.selectedWindowId : "",
+                            windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
+                        )
+                    }
+                }
                 if let res = try? await api.pingLiveStage(sessionId: sessionId) {
                     self.rttMs = res.rttMs
                     self.pilotActive = res.pilotActive
@@ -618,7 +676,7 @@ final class LiveStageController {
                                     windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
                                 )
                             }
-                        } else if res.rttMs < 90 {
+                        } else if res.rttMs < 90 && !self.isOnCloudRelay {
                             self.lowRttStreak += 1
                             self.highRttStreak = 0
                             if self.lowRttStreak >= 5 && self.effectiveQuality != "auto" {
@@ -640,6 +698,9 @@ final class LiveStageController {
                 }
                 if self.telemetryTickCount % 4 == 0 {
                     await self.refreshPreflight(api: api)
+                    if self.isOnCloudRelay {
+                        self.attemptLANUpgrade(sessionId: sessionId, api: api)
+                    }
                 }
                 let sleepNs: UInt64 = self.pilotActive ? 500_000_000 : 2_500_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)

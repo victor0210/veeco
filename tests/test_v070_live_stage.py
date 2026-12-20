@@ -132,7 +132,15 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertIn("ultra", remote_screen.VALID_QUALITIES)
         self.assertIn("focus_window", remote_screen.VALID_INPUT_KINDS)
         prof_default = remote_screen._quality_profile("auto")
-        self.assertEqual(prof_default["fps"], 10.0)
+        self.assertEqual(prof_default["fps"], 20.0)
+        self.assertEqual(prof_default["max_dim"], 1344)
+        self.assertAlmostEqual(prof_default["quality"], 0.60)
+        prof_smooth = remote_screen._quality_profile("smooth")
+        self.assertEqual(prof_smooth["max_dim"], 1080)
+        self.assertAlmostEqual(prof_smooth["quality"], 0.50)
+        prof_hd = remote_screen._quality_profile("hd")
+        self.assertEqual(prof_hd["max_dim"], 1920)
+        self.assertAlmostEqual(prof_hd["quality"], 0.80)
         prof_30 = remote_screen._quality_profile("auto", fps=30)
         self.assertEqual(prof_30["fps"], 30.0)
         prof_clamp = remote_screen._quality_profile("auto", fps=99)
@@ -291,6 +299,39 @@ class TestV070LiveStage(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+    def test_latest_frame_slot_drops_stale_frames(self) -> None:
+        slot = relay_client._LatestFrameSlot()
+        slot.put(b"frame-1")
+        slot.put(b"frame-2")
+        slot.put(b"frame-3")
+        self.assertEqual(slot.dropped, 2)
+        self.assertEqual(slot.get(timeout=0.1), b"frame-3")
+        slot.close()
+        self.assertTrue(slot.closed)
+        self.assertIsNone(slot.get(timeout=0.05))
+
+    def test_input_loop_reuses_persistent_helper_and_falls_back_on_error(self) -> None:
+        sess = self.mgr.start_session(mode="desktop", auto_stream=False)
+        sid = sess["session_id"]
+        with mock.patch("workbench.remote_screen.subprocess.Popen", side_effect=OSError("no exec")):
+            res = self.mgr._send_via_input_loop(sid, "/nonexistent/helper", {"kind": "scroll", "dy": -10})
+            self.assertIsNone(res)
+        self.mgr.stop_session(sid)
+
+        # Verify `forward_input` prefers `_send_via_input_loop` fast path when available.
+        sess2 = self.mgr.start_session(mode="desktop", auto_stream=False)
+        sid2 = sess2["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid2]["_helper_bin"] = "/bin/echo"
+        with mock.patch.object(self.mgr, "_send_via_input_loop", return_value={"ok": True, "kind": "scroll", "fast": True}) as m_loop, \
+             mock.patch("workbench.remote_screen.subprocess.run") as m_run:
+            out = self.mgr.forward_input(sid2, {"kind": "scroll", "dy": -40})
+            self.assertTrue(out["ok"])
+            self.assertTrue(out.get("fast"))
+            m_loop.assert_called_once()
+            m_run.assert_not_called()
+        self.mgr.stop_session(sid2)
 
 
 if __name__ == "__main__":

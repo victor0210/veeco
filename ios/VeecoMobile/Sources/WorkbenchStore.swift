@@ -80,6 +80,7 @@ final class WorkbenchStore {
 
     init(connection: ConnectionManager) {
         self.connection = connection
+        self.liveStage.connection = connection
         self.hydrateFromLocalCacheIfMatching()
         self.connection.onReadyForSync = { [weak self] in
             await self?.refresh(force: false)

@@ -456,6 +456,80 @@ final class ConnectionManager {
         }
     }
 
+    /// Actively check if direct LAN / Bonjour is reachable and upgrade off Cloud Relay.
+    /// Fetches uncached `/api/state` once if current LAN candidates fail, auto-healing drifted IPs.
+    func upgradeToLANIfReachable() async -> Bool {
+        guard var current = profile, current.preference != .tailscale, !isOnCellularOnly, !isProbing else {
+            return activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local
+        }
+        if activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local {
+            return true
+        }
+        let rev = probeRevision
+        let client = api
+
+        func probeLANCandidates(for p: HostProfile) async -> (ActiveChannel, URL)? {
+            let lan = p.lanURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pin = p.normalizedFingerprint
+            var checks: [(ActiveChannel, String)] = []
+            if !lan.isEmpty && !RelayEndpoint.isInvalid(lan) {
+                let kind: ActiveChannel = (lan.contains("127.0.0.1") || lan.contains("localhost")) ? .local : .lan
+                checks.append((kind, lan))
+            }
+            if let bj = discoveredHosts.first(where: { item in
+                guard !item.httpsURL.isEmpty else { return false }
+                if !pin.isEmpty && !item.fingerprintPrefix.isEmpty {
+                    return pin.hasPrefix(item.fingerprintPrefix)
+                }
+                return item.name.localizedCaseInsensitiveContains(p.hostname)
+            }), bj.httpsURL != lan {
+                checks.append((.bonjour, bj.httpsURL))
+            }
+            for (ch, base) in checks {
+                let h = await client.probeHealth(baseURLString: base, pinnedSHA256: pin)
+                if h == .ready, let url = URL(string: base) {
+                    return (ch, url)
+                }
+            }
+            return nil
+        }
+
+        if let (ch, url) = await probeLANCandidates(for: current) {
+            guard probeRevision == rev else { return false }
+            activeURL = url
+            activeChannel = ch
+            lastWorkingBaseURL = url.absoluteString
+            return true
+        }
+
+        // Fast LAN probe missed — fetch uncached state once to learn any drifted Mac IP or cert fingerprint.
+        if let fetched = try? await client.fetchState(etag: nil, timeout: 4),
+           let term = fetched.state?.terminal,
+           term.lanListening,
+           !term.lanURL.isEmpty {
+            let cleanLan = PairPayload.normalizeBaseURL(term.lanURL)
+            if !cleanLan.isEmpty, !RelayEndpoint.isInvalid(cleanLan) {
+                let cleanFP = term.lanCertSHA256.lowercased().filter { $0.isHexDigit }
+                let lanChanged = current.lanURL.caseInsensitiveCompare(cleanLan) != .orderedSame
+                let fpChanged = (cleanFP.count == 64 && current.normalizedFingerprint != cleanFP)
+                if lanChanged || fpChanged {
+                    current.lanURL = cleanLan
+                    if cleanFP.count == 64 { current.certSHA256 = cleanFP }
+                    current = upsertHostInRoster(current)
+                    profile = current
+                }
+                if let (ch, url) = await probeLANCandidates(for: current) {
+                    guard probeRevision == rev else { return false }
+                    activeURL = url
+                    activeChannel = ch
+                    lastWorkingBaseURL = url.absoluteString
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     func unbindProfile() {
         let curID = profile?.stableID ?? ""
         if !curID.isEmpty && savedHosts.count > 1 {
@@ -565,7 +639,7 @@ final class ConnectionManager {
                 let (channel, base) = candidate
                 group.addTask {
                     if race && index > 0 {
-                        try? await Task.sleep(nanoseconds: UInt64(index) * 140_000_000)
+                        try? await Task.sleep(nanoseconds: UInt64(index) * 90_000_000)
                     }
                     let health = await client.probeHealth(baseURLString: base, pinnedSHA256: pin)
                     return Probe(channel: channel, base: base, health: health)
@@ -617,17 +691,11 @@ final class ConnectionManager {
                 if !lan.isEmpty { list.append((lanKind, lan)) }
                 if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
             } else {
+                // On Wi-Fi always prefer direct LAN / Bonjour ahead of Cloud Relay so
+                // a previous away-from-home relay session never pins LAN users onto relay.
                 if !lan.isEmpty { list.append((lanKind, lan)) }
                 if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
                 if !remote.isEmpty { list.append((remoteKind, remote)) }
-                // Put the last working URL first if it's remote so repeated away-from-home launches win immediately
-                if let lastWorking = lastWorkingBaseURL,
-                   lastWorking == remote,
-                   let idx = list.firstIndex(where: { $0.1 == remote }),
-                   idx > 0 {
-                    let chosen = list.remove(at: idx)
-                    list.insert(chosen, at: 0)
-                }
             }
         }
         return list

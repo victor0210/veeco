@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import struct
 import subprocess
@@ -28,7 +29,7 @@ from . import platform_os
 from .store import Problem
 
 IDLE_TIMEOUT_SEC = 300.0  # 5 min so switching out for SMS OTP never drops the session
-DEFAULT_FPS = 10
+DEFAULT_FPS = 20
 VALID_FPS_RANGE = (1, 30)
 MIN_FRAME_INTERVAL = 0.033  # up to ~30 FPS adaptive GPU JPEG
 HID_IDLE_PAUSE_MS = 1200
@@ -86,11 +87,11 @@ def _clamp_fps(fps: int | float | str | None, fallback: int = DEFAULT_FPS) -> in
 def _quality_profile(quality: str, fps: int | float | None = None) -> dict[str, Any]:
     q = str(quality or "auto").strip().lower()
     if q == "hd":
-        max_dim, jpg_q = 2048, 0.82
+        max_dim, jpg_q = 1920, 0.80
     elif q == "smooth":
-        max_dim, jpg_q = 1080, 0.54
+        max_dim, jpg_q = 1080, 0.50
     else:
-        max_dim, jpg_q = 1520, 0.70
+        max_dim, jpg_q = 1344, 0.60
     eff_fps = float(_clamp_fps(fps, fallback=DEFAULT_FPS))
     return {"fps": eff_fps, "max_dim": max_dim, "quality": jpg_q}
 
@@ -343,6 +344,7 @@ class RemoteScreenManager:
         if not isinstance(sess, dict):
             return
         _terminate_proc(sess.pop("_stream_proc", None), timeout=1.0)
+        _terminate_proc(sess.pop("_input_proc", None), timeout=0.6)
         _terminate_proc(sess.pop("_caffeinate_proc", None), timeout=1.0)
         helper = str(sess.get("_helper_bin") or "")
         if helper and sess.get("_had_input"):
@@ -544,6 +546,8 @@ class RemoteScreenManager:
                     "_data_root": str(data_root) if data_root else "",
                     "_caffeinate_proc": caff_proc,
                     "_stream_proc": None,
+                    "_input_proc": None,
+                    "_input_lock": threading.Lock(),
                     "_stream_gen": 0,
                     "_had_input": False,
                 }
@@ -1136,6 +1140,64 @@ class RemoteScreenManager:
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"ok": False, "kind": kind, "backend": "cua_driver", "error": str(exc)[:120]}
 
+    def _send_via_input_loop(self, sid: str, helper: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Send one JSON command over a persistent `veeco-screen-helper input-loop` pipe."""
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return None
+            inp_lock = sess.get("_input_lock")
+            if inp_lock is None:
+                inp_lock = threading.Lock()
+                sess["_input_lock"] = inp_lock
+        line_bytes = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        with inp_lock:
+            with self._lock:
+                sess = self._sessions.get(sid)
+                if not sess or not sess.get("active"):
+                    return None
+                proc = sess.get("_input_proc")
+            if proc is None or proc.poll() is not None:
+                if proc is not None:
+                    _terminate_proc(proc, timeout=0.3)
+                try:
+                    proc = subprocess.Popen(
+                        [helper, "input-loop"],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        bufsize=0,
+                    )
+                except OSError:
+                    return None
+                with self._lock:
+                    cur = self._sessions.get(sid)
+                    if cur and cur.get("active"):
+                        cur["_input_proc"] = proc
+                    else:
+                        _terminate_proc(proc, timeout=0.3)
+                        return None
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(line_bytes)
+                proc.stdin.flush()
+                ready, _, _ = select.select([proc.stdout], [], [], 3.0)
+                if not ready:
+                    raise TimeoutError("input-loop timeout")
+                raw = proc.stdout.readline()
+                if not raw:
+                    raise BrokenPipeError("input-loop eof")
+                parsed = json.loads(raw.decode("utf-8", "replace").strip())
+                if isinstance(parsed, dict):
+                    return parsed
+            except (OSError, ValueError, TimeoutError):
+                with self._lock:
+                    cur = self._sessions.get(sid)
+                    if cur and cur.get("_input_proc") is proc:
+                        cur["_input_proc"] = None
+                _terminate_proc(proc, timeout=0.3)
+        return None
+
     def forward_input(self, session_id: str, action: dict, *, driver_fn=None) -> dict[str, Any]:
         sid = str(session_id or "").strip()
         now_ts = time.time()
@@ -1172,8 +1234,23 @@ class RemoteScreenManager:
         if driver_fn is not None:
             return driver_fn(kind, payload)
         if not prefer_cua and helper and Path(helper).is_file():
+            # Fast path: persistent `input-loop` pipe (avoids ~25 fork/exec spawns/sec on scroll/drag).
+            loop_parsed = self._send_via_input_loop(sid, helper, payload)
+            if isinstance(loop_parsed, dict):
+                loop_parsed.pop("text", None)
+                if loop_parsed.get("ok"):
+                    return loop_parsed
+                if loop_parsed.get("error") == "accessibility_permission_required":
+                    with self._lock:
+                        cur = self._sessions.get(sid)
+                        if cur:
+                            cur["_prefer_cua_input"] = True
+                    cua_res = self._forward_via_cua_driver(sid, kind, payload, helper)
+                    if cua_res is not None:
+                        return cua_res
+                return loop_parsed
             try:
-                # Pass JSON via stdin (--stdin) so secret_type passwords/OTPs never appear in ps/argv!
+                # Fallback: one-shot stdin (--stdin) so secret_type passwords/OTPs never appear in ps/argv!
                 res = subprocess.run(
                     [helper, "input", "--stdin"],
                     input=json.dumps(payload, ensure_ascii=False),

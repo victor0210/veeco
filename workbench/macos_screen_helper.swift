@@ -421,6 +421,8 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
     private var lastFrameSize: Int = 0
     private var lastEmitTime: CFAbsoluteTime = 0
     private var emittedAny: Bool = false
+    private var pendingPixelBuffer: CVPixelBuffer? = nil
+    private var trailingFlushScheduled: Bool = false
     private var stream: SCStream?
     private let stopSem = DispatchSemaphore(value: 0)
     private var failed = false
@@ -428,7 +430,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
     init(opts: StreamOptions, out: FileHandle) {
         self.opts = opts
         self.out = out
-        self.minEmitInterval = 0.88 / max(0.5, opts.fps)
+        self.minEmitInterval = 0.72 / max(0.5, opts.fps)
         self.jpegOpts = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): max(0.25, min(0.95, opts.quality))
         ]
@@ -501,7 +503,7 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                     cfg.height = sh
                 }
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
-                cfg.queueDepth = 4
+                cfg.queueDepth = 3
                 cfg.pixelFormat = kCVPixelFormatType_32BGRA
                 cfg.showsCursor = true
 
@@ -521,6 +523,15 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
         return !failed
     }
 
+    private func encodeAndEmit(_ pb: CVPixelBuffer) {
+        autoreleasepool {
+            let ciImg = CIImage(cvImageBuffer: pb)
+            if let jpg = ciContext.jpegRepresentation(of: ciImg, colorSpace: colorSpace, options: jpegOpts) {
+                emitIfChanged(jpg)
+            }
+        }
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         if let att = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -528,19 +539,31 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
            let st = SCFrameStatus(rawValue: raw), st != .complete {
             return
         }
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let now = CFAbsoluteTimeGetCurrent()
         stateLock.lock()
-        let tooSoon = emittedAny && (now - lastEmitTime) < minEmitInterval
+        let elapsed = now - lastEmitTime
+        let tooSoon = emittedAny && elapsed < minEmitInterval
         stateLock.unlock()
-        if tooSoon { return }
-
-        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        autoreleasepool {
-            let ciImg = CIImage(cvImageBuffer: pb)
-            if let jpg = ciContext.jpegRepresentation(of: ciImg, colorSpace: colorSpace, options: jpegOpts) {
-                emitIfChanged(jpg)
+        if tooSoon {
+            // Guaranteed trailing-frame flush: keep the latest pixel buffer so when
+            // SCStream transitions to .idle after a scroll/click burst, the final state is sent.
+            pendingPixelBuffer = pb
+            if !trailingFlushScheduled {
+                trailingFlushScheduled = true
+                let delay = max(0.008, minEmitInterval - elapsed)
+                sampleQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self else { return }
+                    self.trailingFlushScheduled = false
+                    guard let latest = self.pendingPixelBuffer else { return }
+                    self.pendingPixelBuffer = nil
+                    self.encodeAndEmit(latest)
+                }
             }
+            return
         }
+        pendingPixelBuffer = nil
+        encodeAndEmit(pb)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -723,30 +746,15 @@ func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos
     return (isInput, isSecure, roleStr, pt, sz)
 }
 
-func runInput(args: [String]) {
-    let raw: Data
-    if args.contains("--stdin") {
-        raw = FileHandle.standardInput.readDataToEndOfFile()
-    } else if let idx = args.firstIndex(of: "--json"), idx + 1 < args.count,
-              let d = args[idx + 1].data(using: .utf8) {
-        raw = d
-    } else {
-        emitJson(["ok": false, "error": "invalid_json"])
-        return
-    }
-    guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-        emitJson(["ok": false, "error": "invalid_json"])
-        return
-    }
+func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowID, ts: CFAbsoluteTime)) -> [String: Any] {
     let kind = ((obj["kind"] as? String) ?? "").lowercased()
     if kind == "last_hid_idle_ms" {
-        emitJson(["ok": true, "hid_idle_ms": currentHidIdleMs(), "secure_input": IsSecureEventInputEnabled()])
-        return
+        return ["ok": true, "hid_idle_ms": currentHidIdleMs(), "secure_input": IsSecureEventInputEnabled()]
     }
     if kind == "locate_input" {
         let info = detectFocusedTextInput()
         if !info.role.isEmpty || info.focused {
-            emitJson([
+            return [
                 "ok": true,
                 "role": info.role,
                 "focused_input": info.focused,
@@ -755,15 +763,12 @@ func runInput(args: [String]) {
                 "y": info.pos.y,
                 "w": info.size.width,
                 "h": info.size.height,
-            ])
-        } else {
-            emitJson(["ok": false, "error": "no_focused_element", "focused_input": false, "secure_field": false])
+            ]
         }
-        return
+        return ["ok": false, "error": "no_focused_element", "focused_input": false, "secure_field": false]
     }
     guard AXIsProcessTrusted() else {
-        emitJson(["ok": false, "error": "accessibility_permission_required"])
-        return
+        return ["ok": false, "error": "accessibility_permission_required"]
     }
 
     let mode = ((obj["mode"] as? String) ?? "desktop").lowercased()
@@ -804,16 +809,27 @@ func runInput(args: [String]) {
 
     if kind == "focus_window" {
         let ok = ensureWindowFrontmost(winId)
-        emitJson(["ok": ok, "kind": kind, "window_id": Int(winId)])
-        return
+        if ok {
+            cachedFocus = (wid: winId, ts: CFAbsoluteTimeGetCurrent())
+        }
+        return ["ok": ok, "kind": kind, "window_id": Int(winId)]
     }
 
     let interactiveKinds: Set<String> = [
         "click", "double_click", "right_click", "mouse_down", "drag",
         "scroll", "type_atomic", "secret_type", "key", "hotkey"
     ]
+    let burstCacheKinds: Set<String> = ["scroll", "mouse_drag", "mouse_up", "move"]
     if mode == "window", winId > 0, interactiveKinds.contains(kind) {
-        _ = ensureWindowFrontmost(winId)
+        let nowTs = CFAbsoluteTimeGetCurrent()
+        let focusIsFresh = burstCacheKinds.contains(kind)
+            && cachedFocus.wid == winId
+            && (nowTs - cachedFocus.ts) < 1.2
+        if !focusIsFresh {
+            if ensureWindowFrontmost(winId) {
+                cachedFocus = (wid: winId, ts: nowTs)
+            }
+        }
         if let wb = windowBounds(for: winId) {
             targetBounds = wb
         }
@@ -824,7 +840,7 @@ func runInput(args: [String]) {
     case "move":
         let pt = resolvePoint(obj["x"], obj["y"])
         CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     case "click", "double_click", "right_click":
         let pt = resolvePoint(obj["x"], obj["y"])
         let btn: CGMouseButton = (kind == "right_click") ? .right : .left
@@ -846,7 +862,7 @@ func runInput(args: [String]) {
         if kind != "right_click" {
             Thread.sleep(forTimeInterval: 0.035)
             let focusInfo = detectFocusedTextInput()
-            emitJson([
+            return [
                 "ok": true,
                 "kind": kind,
                 "px": Int(pt.x),
@@ -854,10 +870,9 @@ func runInput(args: [String]) {
                 "focused_input": focusInfo.focused,
                 "secure_field": focusInfo.secure,
                 "focused_role": focusInfo.role,
-            ])
-        } else {
-            emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
+            ]
         }
+        return ["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)]
     case "mouse_down":
         let pt = resolvePoint(obj["x"], obj["y"])
         CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -865,19 +880,19 @@ func runInput(args: [String]) {
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     case "mouse_drag":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     case "mouse_up":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     case "drag":
         let startPt = resolvePoint(obj["from_x"] ?? obj["x"], obj["from_y"] ?? obj["y"])
         let endPt = resolvePoint(obj["to_x"] ?? obj["x"], obj["to_y"] ?? obj["y"])
@@ -891,7 +906,7 @@ func runInput(args: [String]) {
             Thread.sleep(forTimeInterval: 0.012)
         }
         CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     case "scroll":
         let pt: CGPoint = (obj["x"] != nil && obj["y"] != nil)
             ? resolvePoint(obj["x"], obj["y"])
@@ -913,7 +928,7 @@ func runInput(args: [String]) {
             ev.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: lineX)
             ev.post(tap: .cghidEventTap)
         }
-        emitJson(["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)])
+        return ["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)]
     case "type_atomic", "secret_type":
         // Type Unicode directly via CGEvent keyboard events — never touches clipboard or logs text.
         let txt = (obj["text"] as? String) ?? ""
@@ -931,7 +946,7 @@ func runInput(args: [String]) {
             up?.post(tap: .cghidEventTap)
             idx = end
         }
-        emitJson(["ok": true, "kind": kind, "len": utf16.count])
+        return ["ok": true, "kind": kind, "len": utf16.count]
     case "key", "hotkey":
         let kname = (obj["key"] as? String) ?? ""
         let mods = (obj["modifiers"] as? [String]) ?? []
@@ -953,7 +968,7 @@ func runInput(args: [String]) {
             down?.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
-            emitJson(["ok": true, "kind": kind])
+            return ["ok": true, "kind": kind]
         } else if kname.count == 1 {
             var u = Array(kname.utf16)
             let down = CGEvent(keyboardEventSource: evSrc, virtualKey: 0, keyDown: true)
@@ -965,10 +980,9 @@ func runInput(args: [String]) {
             down?.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
-            emitJson(["ok": true, "kind": kind])
-        } else {
-            emitJson(["ok": false, "error": "unsupported_key"])
+            return ["ok": true, "kind": kind]
         }
+        return ["ok": false, "error": "unsupported_key"]
     case "release_modifiers":
         // Safety release of all modifier keys and any dangling left mouse button on pilot stop/expiry.
         for code: CGKeyCode in [55, 56, 58, 59, 60, 61, 62] {
@@ -976,9 +990,45 @@ func runInput(args: [String]) {
         }
         let loc = CGEvent(source: evSrc)?.location ?? .zero
         CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left)?.post(tap: .cghidEventTap)
-        emitJson(["ok": true, "kind": kind])
+        return ["ok": true, "kind": kind]
     default:
-        emitJson(["ok": false, "error": "unsupported_kind"])
+        return ["ok": false, "error": "unsupported_kind"]
+    }
+}
+
+func runInput(args: [String]) {
+    let raw: Data
+    if args.contains("--stdin") {
+        raw = FileHandle.standardInput.readDataToEndOfFile()
+    } else if let idx = args.firstIndex(of: "--json"), idx + 1 < args.count,
+              let d = args[idx + 1].data(using: .utf8) {
+        raw = d
+    } else {
+        emitJson(["ok": false, "error": "invalid_json"])
+        return
+    }
+    guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+        emitJson(["ok": false, "error": "invalid_json"])
+        return
+    }
+    var cachedFocus: (wid: CGWindowID, ts: CFAbsoluteTime) = (0, 0)
+    emitJson(executeInputObject(obj, cachedFocus: &cachedFocus))
+}
+
+func runInputLoop() {
+    var cachedFocus: (wid: CGWindowID, ts: CFAbsoluteTime) = (0, 0)
+    while let line = readLine(strippingNewline: true) {
+        autoreleasepool {
+            guard !line.isEmpty,
+                  let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                emitJson(["ok": false, "error": "invalid_json"])
+                fflush(stdout)
+                return
+            }
+            emitJson(executeInputObject(obj, cachedFocus: &cachedFocus))
+            fflush(stdout)
+        }
     }
 }
 
@@ -992,7 +1042,9 @@ if argv.first == "preflight" {
     runStream(args: Array(argv.dropFirst()))
 } else if argv.first == "input" {
     runInput(args: Array(argv.dropFirst()))
+} else if argv.first == "input-loop" {
+    runInputLoop()
 } else {
-    emitJson(["ok": false, "error": "usage: veeco-screen-helper preflight|snapshot|stream|input"])
+    emitJson(["ok": false, "error": "usage: veeco-screen-helper preflight|snapshot|stream|input|input-loop"])
     exit(2)
 }

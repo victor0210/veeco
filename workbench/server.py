@@ -6037,6 +6037,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 qs = parse_qs(parsed_url.query)
                 sid = path.removeprefix("/api/live-stage/stream").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
                 fmt = str((qs.get("format") or ["bin"])[0]).strip().lower()
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
                 if fmt == "mjpeg":
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=veecoframe")
