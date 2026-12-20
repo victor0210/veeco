@@ -2009,6 +2009,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         pilotSummary: String,
         pilotInstruction: String,
         pilotConfirmId: String,
+        pilotEngineLabel: String,
         secureInput: Bool,
         windowId: String,
         windowTitle: String
@@ -2026,6 +2027,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             pilotSummary: (pilot["summary"] as? String) ?? "",
             pilotInstruction: (pilot["instruction"] as? String) ?? "",
             pilotConfirmId: (pilot["confirm_id"] as? String) ?? "",
+            pilotEngineLabel: (pilot["engine_label"] as? String) ?? "",
             secureInput: sec,
             windowId: (obj["window_id"] as? String) ?? "",
             windowTitle: (obj["window_title"] as? String) ?? ""
@@ -2040,11 +2042,13 @@ final class VeecoAPIClient: @unchecked Sendable {
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
-    func sendLiveStagePilot(sessionId: String, instruction: String, confirmed: Bool = false) async throws -> [String: Any] {
+    func sendLiveStagePilot(sessionId: String, instruction: String, confirmed: Bool = false, engine: String = "") async throws -> [String: Any] {
+        var body: [String: Any] = ["session_id": sessionId, "instruction": instruction, "confirmed": confirmed]
+        body["engine"] = engine.isEmpty ? "auto" : engine
         let (data, _) = try await performRaw(
             path: "/api/live-stage/pilot",
             method: "POST",
-            body: ["session_id": sessionId, "instruction": instruction, "confirmed": confirmed]
+            body: body
         )
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }

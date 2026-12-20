@@ -6438,13 +6438,15 @@ function buildTaskIslandPopoverParts(snap){
     const timeTxt=section==='review'?_islandFmtRelTime(it.updatedAt):(section==='running'?(it.status==='queued'?appUiText('排队中'):_islandFmtElapsed(it.updatedAt)):'');
     const subParts=[ag,actText,section==='review'?timeTxt:''].filter(Boolean);
     const subLine=subParts.join(' · ');
+    const isDaemon=it.kind==='daemon';
     const hasAck=section==='review';
-    const rowCls=[section==='attention'?'is-warn':(hasAck?'is-unread':''),hasAck?'has-ack':''].filter(Boolean).join(' ');
+    const hasAction=hasAck||isDaemon;
+    const rowCls=[section==='attention'?'is-warn':(hasAck?'is-unread':''),hasAction?'has-ack':''].filter(Boolean).join(' ');
     const tagCls=section==='attention'?'is-warn':(hasAck?'is-ok':'is-run');
-    const tagTxt=hasAck?'去查看':(section==='running'?timeTxt:(it.tag||appUiText('待处理')));
+    const tagTxt=hasAck?'去查看':(isDaemon?(it.tag||'常驻'):(section==='running'?timeTxt:(it.tag||appUiText('待处理'))));
     const ackBtn=hasAck
       ?`<button type="button" class="ti-row-ack" data-cmd="taskislandackone" data-key="${esc(it.id)}" data-tip="标为已读" data-tip-pos="left" aria-label="标为已读">${ICONS.check||'✓'}</button>`
-      :'';
+      :(isDaemon?`<button type="button" class="ti-row-ack is-stop-dm" data-cmd="taskislandstopdm" data-daemon="${esc(it.daemonId||'')}" data-label="${esc(it.title||'')}" data-pid="${Number(it.daemonPid||0)}" data-health="${it.daemonHealthBad?'bad':''}" data-tip="停止常驻服务" data-tip-pos="left" aria-label="停止常驻服务：${esc(it.title||'')}">停</button>`:'');
     return `<div class="ti-row ${rowCls}">
       <button type="button" class="ti-row-main" data-cmd="taskislandjump" data-key="${esc(it.id)}" data-island-kind="${esc(it.kind||'task')}" title="${esc(it.title||appUiText('未命名任务'))}">
         <span class="ti-row-text">
@@ -9781,7 +9783,7 @@ async function command(cmd,key,triggerEl=null){
   }
   if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
   if(cmd!=='artifacts'&&typeof closeOverviewPopover==='function')closeOverviewPopover();
-  if(!['taskisland','taskislandclose','taskislandjump','taskislandackone','taskislandmarkall','togglenotchpet'].includes(cmd)&&typeof closeTaskIslandPopover==='function')closeTaskIslandPopover();
+  if(!['taskisland','taskislandclose','taskislandjump','taskislandackone','taskislandmarkall','taskislandstopdm','togglenotchpet'].includes(cmd)&&typeof closeTaskIslandPopover==='function')closeTaskIslandPopover();
   if(!['togglesettingsmenu','sqmtoggleflyout','sqmcheckupdate','togglenotchpet','toggletheme','settheme','bubbleskin'].includes(cmd)&&typeof closeSettingsQuickMenu==='function')closeSettingsQuickMenu();
   if(cmd!=='itemmenu')closeItemMenu();
   if(cmd!=='sessionmenu')closeSessionMenu();
@@ -13643,6 +13645,44 @@ async function command(cmd,key,triggerEl=null){
       }
       break;}
     case 'taskislandmarkall':await markAllTaskIslandRead();break;
+    case 'taskislandstopdm':{
+      const did=String(triggerEl?.dataset?.daemon||'').trim();
+      const lbl=String(triggerEl?.dataset?.label||did).trim();
+      const pid=Number(triggerEl?.dataset?.pid||0);
+      const bad=triggerEl?.dataset?.health==='bad';
+      if(!did)break;
+      const doStop=async()=>{
+        await api(`/api/daemons/${encodeURIComponent(did)}/stop`,{reason:'stopped_by_user'});
+        toast(`已停止常驻进程「${lbl}」`);
+        await refresh(true);
+        if(typeof renderAppTitlebar==='function')renderAppTitlebar();
+        refreshTaskIslandPopoverInPlace();
+      };
+      if(typeof window.veecoConfirmStopDaemons==='function'){
+        window.veecoConfirmStopDaemons([{id:did,label:lbl,pid,health_ok:!bad}],{title:'确认停服务',onConfirm:doStop});
+      }else{
+        await doStop();
+      }
+      break;}
+    case 'togglesubagentdetail':{
+      const tid=String(triggerEl?.dataset?.task||'').trim();
+      const sid=String(triggerEl?.dataset?.sub||'').trim();
+      if(!tid||!sid)break;
+      const k=`${tid}:${sid}`;
+      if(_openSubagentDetailIds.has(k)){
+        _openSubagentDetailIds.delete(k);
+        render();
+      }else{
+        _openSubagentDetailIds.add(k);
+        const existing=_subagentTimelinesCache.get(k);
+        if(!existing||!Array.isArray(existing.timeline)){
+          _subagentTimelinesCache.set(k,{loading:true,timeline:null,fetchedAt:Date.now()});
+        }
+        render();
+        const tObj=(data?.tasks||[]).find(x=>x&&x.id===tid)||{id:tid,status:'running',updated:Date.now()};
+        _maybeFetchTaskSubagents(tid,tObj,{force:true,subId:sid});
+      }
+      break;}
     case 'taskbackground':await openTaskBackground(key);break;
     case 'previewartifact':await openArtifactPreviewModal(key);break;
     case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;

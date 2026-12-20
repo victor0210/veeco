@@ -84,7 +84,6 @@ const botState = {
   mobileRailOpen: false,
   mobileSwitcherOpen: false,
   mobileMoreOpen: false,
-  bgTrayOpen: false,
   // Bot Group (narrow left rail + right-side task panel + dual-layer context)
   activeBotId: 'master',
   rightPanelOpen: null,     // null = auto (>1120px open, <=1120px collapsed); true/false = explicit
@@ -6316,7 +6315,6 @@ function _renderFreeChatRightHtml() {
     <div class="bot-v4-stream-scroll${hasHistorySessions ? ' has-bot-history' : ''}" data-chat-scroll="1" data-chat-scroll-key="bot:${bidEsc}" data-scroll-scope="bot:${bidEsc}">
       <div class="bot-v4-stream-inner">${isObSim ? '' : historyTopHtml}${isObSim ? '' : historyHtml}${currentSectionHtml}</div>
     </div>
-    ${_renderBotBgTrayHtml()}
     ${_renderPillComposerDockHtml({ mode: 'global', activeBot })}
   </div>`;
 }
@@ -7419,104 +7417,6 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
 
 function _botStopSquareSvg(cls = 'bot-stop-sq-ico') {
   return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.4" y="5.4" width="5.2" height="5.2" rx="0.85" fill="currentColor"/></svg>`;
-}
-
-function _collectBotActiveBgItems() {
-  const tasks = typeof data !== 'undefined' && Array.isArray(data?.tasks) ? data.tasks : [];
-  const wsMatters = Array.isArray(botState.workspace?.matters) ? botState.workspace.matters : [];
-  const wsArchived = Array.isArray(botState.workspace?.archived_matters) ? botState.workspace.archived_matters : [];
-  const activeBot = _getActiveBotMember();
-  const scopeLine = _botRailBoundLine(activeBot) || '';
-  const matterByTask = new Map();
-  for (const m of [...wsMatters, ...wsArchived]) {
-    if (!m) continue;
-    const fp = String(m.source_fingerprint || '');
-    if (fp.startsWith('task:')) matterByTask.set(fp.slice(5).trim(), m);
-  }
-  const runningTasks = [];
-  const runningDaemons = [];
-  const seenDmIds = new Set();
-  for (const t of tasks) {
-    if (!t || !t.id) continue;
-    if (scopeLine && t.line && t.line !== scopeLine) continue;
-    const linkedMat = matterByTask.get(t.id) || null;
-    if (!t.archived_at && ['running', 'queued', 'publishing', 'remote'].includes(t.status)) {
-      runningTasks.push({
-        kind: 'task',
-        id: t.id,
-        title: String(t.current_title || t.title || t.id),
-        status: t.status,
-        revision: Number(t.revision || 0),
-        matterId: linkedMat?.id || '',
-        lineName: _botLineNameById(t.line) || '',
-      });
-    }
-    if (Array.isArray(t.daemons)) {
-      for (const dm of t.daemons) {
-        if (!dm || !dm.id || dm.status !== 'running' || seenDmIds.has(dm.id)) continue;
-        seenDmIds.add(dm.id);
-        runningDaemons.push({
-          kind: 'daemon',
-          id: dm.id,
-          label: String(dm.label || dm.id),
-          pid: Number(dm.pid || 0),
-          taskId: t.id,
-          taskTitle: String(t.current_title || t.title || t.id),
-          matterId: linkedMat?.id || '',
-          archived: Boolean(t.archived_at || linkedMat?.bucket === 'archived'),
-          healthOk: dm.health_ok,
-          healthUrl: dm.health_url || '',
-        });
-      }
-    }
-  }
-  return { tasks: runningTasks, daemons: runningDaemons, total: runningTasks.length + runningDaemons.length };
-}
-
-function _renderBotBgTrayHtml() {
-  const bg = _collectBotActiveBgItems();
-  if (!bg.total) return '';
-  const open = Boolean(botState.bgTrayOpen);
-  const parts = [];
-  if (bg.tasks.length) parts.push(`${bg.tasks.length} 个任务`);
-  if (bg.daemons.length) parts.push(`${bg.daemons.length} 个常驻`);
-  const summaryLbl = `${bg.total} 个后台运行中${parts.length > 1 ? ` · ${parts.join(' / ')}` : ''}`;
-  let popHtml = '';
-  if (open) {
-    const taskRows = bg.tasks.map(t => `<div class="bot-bg-tray-row" data-bot-key="bg-t:${_botEsc(t.id)}">
-      <button type="button" class="bot-bg-tray-main" data-cmd="botbgopentask" data-key="${_botEsc(t.id)}" data-matter="${_botEsc(t.matterId)}" title="点击进入任务对话">
-        <span class="bot-bg-tray-dot is-task" aria-hidden="true"></span>
-        <span class="bot-bg-tray-title">${_botEsc(t.title)}</span>
-        ${t.lineName ? `<span class="bot-bg-tray-meta">${_botEsc(t.lineName)}</span>` : ''}
-      </button>
-      <button type="button" class="bot-bg-tray-stop" data-cmd="botstoptask" data-key="${_botEsc(t.id)}" data-rev="${t.revision}" title="停止任务" aria-label="停止任务：${_botEsc(t.title)}">${_botStopSquareSvg('bot-stop-sq-ico')}</button>
-    </div>`).join('');
-    const dmRows = bg.daemons.map(d => {
-      const bad = d.healthOk === false;
-      const dotCls = bad ? 'is-unhealthy' : 'is-running';
-      const meta = d.archived ? '已归档任务' : (d.pid ? `PID ${d.pid}` : '');
-      return `<div class="bot-bg-tray-row" data-bot-key="bg-d:${_botEsc(d.id)}">
-        <button type="button" class="bot-bg-tray-main" data-cmd="botbgopendm" data-task="${_botEsc(d.taskId)}" data-matter="${_botEsc(d.matterId)}" title="点击进入关联任务查看">
-          <span class="bot-daemon-dot ${dotCls}" aria-hidden="true"></span>
-          <span class="bot-bg-tray-title">${_botEsc(d.label)}</span>
-          ${meta ? `<span class="bot-bg-tray-meta">${_botEsc(meta)}</span>` : ''}
-        </button>
-        <button type="button" class="bot-bg-tray-stop-dm" data-cmd="botbgstopdm" data-daemon="${_botEsc(d.id)}" data-label="${_botEsc(d.label)}" data-pid="${d.pid}" data-health="${bad ? 'bad' : (d.healthUrl ? 'ok' : '')}" title="停止常驻服务">停服务</button>
-      </div>`;
-    }).join('');
-    popHtml = `<div class="bot-bg-tray-pop" role="dialog" aria-label="Background Tasks">
-      <div class="bot-bg-tray-pop-head">Background Tasks</div>
-      <div class="bot-bg-tray-list">${taskRows}${dmRows}</div>
-    </div>`;
-  }
-  return `<div class="bot-bg-tray${open ? ' is-open' : ''}" data-bot-key="bot-bg-tray">
-    ${popHtml}
-    <button type="button" class="bot-bg-tray-trigger" data-cmd="bottogglebgtray" aria-expanded="${open ? 'true' : 'false'}">
-      <span class="bot-daemon-dot is-running" aria-hidden="true"></span>
-      <span>${_botEsc(summaryLbl)}</span>
-      <span class="bot-bg-tray-caret${open ? ' is-open' : ''}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-xs')}</span>
-    </button>
-  </div>`;
 }
 
 function _botDaemonSummary(m, taskId = '') {
@@ -9412,7 +9312,7 @@ const _BOT_STRUCT_CLASSES = [
   'bot-v4-main', 'bot-v4-topbar', 'bot-v4-top-left', 'bot-v4-top-right', 'bot-single-strategy-strip', 'bot-single-followups', 'bot-single-user-turn', 'bot-single-delivery-flow', 'bot-single-footer', 'bot-worked-fold', 'bot-worked-body',
   'bot-ov-stage', 'bot-ov-grid', 'bot-cross-card',
   'bot-create-backdrop', 'bot-create-modal',
-  'bot-v4-stream-scroll', 'bot-v4-stream-inner', 'bot-bg-tray', 'bot-bg-tray-pop', 'bot-v4-composer-dock', 'bot-rules-inner', 'bot-rules-tabs-bar',
+  'bot-v4-stream-scroll', 'bot-v4-stream-inner', 'bot-v4-composer-dock', 'bot-rules-inner', 'bot-rules-tabs-bar',
   'bot-history-top', 'bot-session-divider', 'bot-session-current',
   'bg-canvas-shell', 'bg-collapsed-strip', 'bg-left-rail', 'bg-legend-popover',
   'bg-topbar', 'bg-topbar-left', 'bg-filter-pills', 'bg-stage-viewport',
@@ -13477,28 +13377,6 @@ async function handleBotCommand(cmd, key, el) {
     }
     return;
   }
-  if (cmd === 'bottogglebgtray') {
-    botState.bgTrayOpen = !botState.bgTrayOpen;
-    if (typeof render === 'function') render();
-    return;
-  }
-  if (cmd === 'botbgopentask' || cmd === 'botbgopendm') {
-    const tid = el?.dataset?.key || el?.dataset?.task || '';
-    const mid = el?.dataset?.matter || '';
-    botState.bgTrayOpen = false;
-    if (tid) {
-      botState.selectedTaskId = tid;
-      botState.selectedTaskKind = 'task';
-      if (mid) botState.selectedMatterId = mid;
-      botState.rightMode = 'task';
-      if (mid) await loadBotMatterDetail(mid, '', true);
-      if (typeof fetchSessionTaskDetail === 'function') await fetchSessionTaskDetail(tid);
-      if (typeof render === 'function') render();
-    } else if (mid) {
-      await handleBotCommand('botselectmatter', mid, el);
-    }
-    return;
-  }
   if (cmd === 'botstoptask') {
     const tid = el?.dataset?.key || '';
     const liveObj = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks.find(x => x && x.id === tid) : null;
@@ -13561,27 +13439,6 @@ async function handleBotCommand(cmd, key, el) {
       window.veecoConfirmStopDaemons(runDms, { title: '确认停服务', onConfirm: doStopAll });
     } else {
       await doStopAll();
-    }
-    return;
-  }
-  if (cmd === 'botbgstopdm') {
-    const did = el?.dataset?.daemon || '';
-    const lbl = el?.dataset?.label || did;
-    const pid = Number(el?.dataset?.pid || 0);
-    const bad = el?.dataset?.health === 'bad';
-    if (!did) return;
-    const dmObj = { id: did, label: lbl, pid, health_ok: bad ? false : true };
-    const doStopOne = async () => {
-      await api(`/api/daemons/${encodeURIComponent(did)}/stop`, { reason: 'stopped_by_user' });
-      if (typeof toast === 'function') toast(`已停止常驻进程「${lbl}」`);
-      await loadBotWorkspace(true, { keepSelection: true });
-      if (botState.selectedMatterId) await loadBotMatterDetail(botState.selectedMatterId, botState.selectedNodeId, true);
-      if (typeof refresh === 'function') await refresh(true);
-    };
-    if (typeof window.veecoConfirmStopDaemons === 'function') {
-      window.veecoConfirmStopDaemons([dmObj], { title: '确认停服务', onConfirm: doStopOne });
-    } else {
-      await doStopOne();
     }
     return;
   }

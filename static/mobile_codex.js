@@ -2304,7 +2304,8 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       + '</div>'
       + '<canvas id="veecoLiveStageCanvas" class="live-stage-canvas" width="960" height="540"></canvas>'
       + '<div class="live-stage-pilot-bar">'
-      + '<input id="veecoLiveStagePilotInput" class="live-stage-pilot-input" type="text" placeholder="输入或语音下发 Pilot 指令…" />'
+      + '<span id="veecoLiveStagePilotEngineSlot"></span>'
+      + '<input id="veecoLiveStagePilotInput" class="live-stage-pilot-input" type="text" placeholder="输入或语音下达操作…" />'
       + '<button type="button" class="btn-ghost btn-sm" id="veecoLiveStagePilotMic" aria-label="语音输入">语音</button>'
       + '<button type="button" class="primary btn-sm" id="veecoLiveStagePilotSend">发送</button>'
       + '</div>'
@@ -2404,11 +2405,69 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
         try { rec.start(); } catch { rec = null; pilotMic.textContent = '语音'; }
       });
     }
+    const pilotEngineSlot = document.getElementById('veecoLiveStagePilotEngineSlot');
+    let selectedPilotEngine = '';
+    try { selectedPilotEngine = localStorage.getItem('veeco.livestage.pilotEngine') || ''; } catch {}
+    const renderPilotEnginePicker = (pf) => {
+      if (!pilotEngineSlot) return;
+      const list = Array.isArray(pf?.pilot_engines) ? pf.pilot_engines : [];
+      const autoLabel = pf?.pilot_engine?.label || '自动';
+      if (selectedPilotEngine && !list.some((e) => e && e.id === selectedPilotEngine)) {
+        selectedPilotEngine = '';
+      }
+      if (typeof richPicker === 'function') {
+        const opts = [
+          { value: 'auto', label: `自动（${autoLabel}）`, shortLabel: '自动', selected: !selectedPilotEngine },
+          ...list.map((e) => ({
+            value: e.id || '',
+            label: e.restricted ? `${e.label || e.id}（额度受限）` : (e.label || e.id),
+            shortLabel: (e.label || e.id || '').slice(0, 8),
+            selected: selectedPilotEngine === (e.id || ''),
+          })),
+        ];
+        pilotEngineSlot.innerHTML = richPicker({ id: 'veecoLiveStagePilotEngine', name: 'pilot_engine', options: opts, extraClass: 'select-pill-inline' });
+        const selEl = document.getElementById('veecoLiveStagePilotEngine');
+        if (selEl) {
+          selEl.addEventListener('change', () => {
+            selectedPilotEngine = selEl.value === 'auto' ? '' : selEl.value;
+            try { localStorage.setItem('veeco.livestage.pilotEngine', selectedPilotEngine); } catch {}
+          });
+        }
+        if (typeof syncAllApPickers === 'function') syncAllApPickers();
+      }
+    };
+    api('/api/live-stage/preflight').then(renderPilotEnginePicker).catch(() => {});
+    const pollPilotDone = async () => {
+      let lastSeen = '';
+      for (let i = 0; i < 40 && active; i += 1) {
+        await new Promise((res) => setTimeout(res, 1200));
+        if (!active) break;
+        try {
+          const st = await api('/api/live-stage/pilot?session_id=' + encodeURIComponent(sid));
+          const p = st?.pilot;
+          if (!p) break;
+          if (!p.active && p.status && p.status !== 'idle') {
+            if (p.summary && p.summary !== lastSeen && typeof toast === 'function') {
+              lastSeen = p.summary;
+              toast(p.summary);
+            }
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+    };
     const sendPilot = async (confirmed = false) => {
       const cmd = (pilotInput?.value || '').trim();
       if (!cmd) return;
       try {
-        const res = await api('/api/live-stage/pilot', { session_id: sid, instruction: cmd, confirmed });
+        const res = await api('/api/live-stage/pilot', {
+          session_id: sid,
+          instruction: cmd,
+          confirmed,
+          engine: selectedPilotEngine || 'auto',
+        });
         if (res?.status === 'confirm_required') {
           if (typeof confirm === 'function' && confirm('检测到高危操作，确认交由 Pilot 执行？\n' + cmd)) {
             await sendPilot(true);
@@ -2416,6 +2475,7 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
         } else if (res?.ok) {
           if (pilotInput) pilotInput.value = '';
           if (typeof toast === 'function') toast('Pilot 已接收指令');
+          pollPilotDone();
         } else if (typeof toast === 'function') {
           toast(res?.reason || 'Pilot 暂已避让');
         }

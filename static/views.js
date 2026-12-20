@@ -5268,8 +5268,29 @@ function getInAppTaskIslandSnapshot(stateObj,opts={}){
   const attention=[];
   const review=[];
   const running=[];
+  const seenDaemonIds=new Set();
   for(const t of tasks){
-    if(!t||t.archived_at||!matchOwner(t))continue;
+    if(!t||!matchOwner(t))continue;
+    if(Array.isArray(t.daemons)){
+      const tTitle=String(t.current_title||t.title||t.id);
+      for(const dm of t.daemons){
+        if(!dm||!dm.id||dm.status!=='running'||seenDaemonIds.has(dm.id))continue;
+        seenDaemonIds.add(dm.id);
+        const bad=dm.health_ok===false&&Number(dm.health_fail_count||0)>=1;
+        const dmSub=[t.archived_at?'已归档任务':'',dm.pid?`PID ${Number(dm.pid)}`:'',tTitle].filter(Boolean).join(' · ');
+        (bad?attention:running).push({
+          id:String(t.id),daemonId:String(dm.id),daemonPid:Number(dm.pid||0),daemonHealthBad:bad,
+          kind:'daemon',bucket:bad?'attention':'running',
+          status:bad?'blocked':'running',
+          tag:bad?'常驻异常':'常驻',
+          title:String(dm.label||dm.id),
+          sub:dmSub,
+          line:String(t.line||''),agent:'',
+          updatedAt:Number(dm.started_at||t.updated||t.created||0),
+        });
+      }
+    }
+    if(t.archived_at)continue;
     const status=String(t.status||'');
     const rsn=String(t.reason||'').trim();
     const isWaitApproval=status==='waiting'&&(rsn==='plan_confirm'||rsn==='agent_question');

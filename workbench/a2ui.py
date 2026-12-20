@@ -90,6 +90,22 @@ def _extract_skill_display_name(raw_text: str) -> str:
     return slug
 
 
+_ORCHESTRATION_TOOL_LABELS: dict[str, tuple[str, str]] = {
+    "define_subagent": ("定义", "协作子 Agent"),
+    "invoke_subagent": ("启动", "子 Agent"),
+    "spawn_agent": ("启动", "子 Agent"),
+    "send_message": ("发送", "子 Agent 协作消息"),
+    "send_input": ("发送", "子 Agent 协作消息"),
+    "followup_task": ("派发", "子 Agent 后续任务"),
+    "manage_subagents": ("核对", "子 Agent 状态"),
+    "close_agent": ("回收", "子 Agent 实例"),
+    "update_steps": ("更新", "执行清单"),
+    "update_focus": ("更新", "当前执行焦点"),
+    "update_plan": ("更新", "执行清单"),
+    "todowrite": ("更新", "执行清单"),
+}
+
+
 def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
     """Normalize a raw tool call dict into semantic category, verb, and human target."""
     raw_name = str(tool.get("name") or "").strip()
@@ -104,7 +120,16 @@ def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
     base_name = raw_name
     if "__" in base_name:
         base_name = base_name.split("__")[-1]
+    base_name = re.sub(r"^run\s+", "", base_name, flags=re.I).strip()
     low_name = base_name.lower()
+
+    # 0. Orchestration / subagent / checklist tools (Antigravity, Claude Code, Codex)
+    if low_name in _ORCHESTRATION_TOOL_LABELS:
+        verb, tgt = _ORCHESTRATION_TOOL_LABELS[low_name]
+        sub_role = str(tool.get("subagent_role") or tool.get("subagent_type") or "").strip()
+        if low_name in ("invoke_subagent", "spawn_agent") and sub_role:
+            tgt = f"子 Agent · {sub_role[:40]}"
+        return {"category": "organize", "verb": verb, "target": tgt, "status": status}
 
     # 1. Known Veeco workbench MCP tools
     if low_name in _WORKBENCH_MCP_LABELS:
@@ -424,7 +449,7 @@ def finalize_stream_blocks(
                     "label": str(t.get("label") or "")[:160],
                     "status": str(t.get("status") or "ok")[:16],
                 }
-                for k in ("call_id", "kind", "path", "range", "cmd", "cwd"):
+                for k in ("call_id", "kind", "path", "range", "cmd", "cwd", "subagent_id", "subagent_role", "subagent_type"):
                     if t.get(k):
                         ct[k] = str(t[k])[:240]
                 if t.get("output") and not force_done:

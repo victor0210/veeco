@@ -6110,6 +6110,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     sid,
                     str(data.get("instruction") or ""),
                     confirmed=bool(data.get("confirmed")),
+                    engine=str(data.get("engine") or ""),
                     async_execute=True,
                 )
                 self.reply(200, res, headers=headers)
@@ -6424,6 +6425,44 @@ def handler(store, secure=False, *, local_desktop=False):
                 qs = parse_qs(parsed_url.query)
                 wait = str((qs.get("wait") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
                 res = followup_hints.resolve_task_followup_hint(store, tid, wait_llm=wait)
+                self.reply(200, res, headers=headers)
+                return
+            if not post and path.startswith("/api/task/") and path.endswith("/subagents"):
+                from . import subagent_inspector
+                tid = path.removeprefix("/api/task/").removesuffix("/subagents").strip("/")
+                qs = parse_qs(parsed_url.query)
+                sub_id = str((qs.get("sub_id") or [""])[0] or "").strip()
+                sess_meta: dict = {}
+                saved_blocks: list = []
+                with store.read() as db:
+                    self.session(db)
+                    t_row = one(db, "SELECT id, line, status, updated FROM tasks WHERE id=?", (tid,))
+                    sm_row = db.execute("SELECT value FROM meta WHERE key=?", (f"task_session:{tid}",)).fetchone()
+                    if sm_row and sm_row["value"]:
+                        try:
+                            parsed_sm = json.loads(sm_row["value"])
+                            if isinstance(parsed_sm, dict):
+                                sess_meta = parsed_sm
+                        except (ValueError, TypeError):
+                            sess_meta = {}
+                    ev_row = db.execute(
+                        "SELECT body FROM events WHERE task=? AND kind='turn_assistant' ORDER BY id DESC LIMIT 1",
+                        (tid,),
+                    ).fetchone()
+                    if ev_row and ev_row["body"]:
+                        try:
+                            parsed_ev = json.loads(ev_row["body"])
+                            if isinstance(parsed_ev, dict) and isinstance(parsed_ev.get("blocks"), list):
+                                saved_blocks = parsed_ev["blocks"]
+                        except (ValueError, TypeError):
+                            saved_blocks = []
+                res = subagent_inspector.inspect_task_subagents(
+                    tid,
+                    task_status=str(t_row["status"] or ""),
+                    session_meta=sess_meta,
+                    blocks=saved_blocks,
+                    detail_sub_id=sub_id,
+                )
                 self.reply(200, res, headers=headers)
                 return
             if not post and path == "/api/daemons/active":

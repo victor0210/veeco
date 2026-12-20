@@ -44,11 +44,24 @@ struct LiveStageWindowItem: Identifiable, Hashable, Sendable {
     }
 }
 
-struct LiveStagePilotEngineInfo: Codable, Sendable {
+struct LiveStagePilotEngineInfo: Codable, Identifiable, Sendable {
     let ready: Bool?
     let kind: String?
     let id: String?
     let label: String?
+    let restricted: Bool?
+    let restrictReason: String?
+
+    var idString: String { id ?? label ?? UUID().uuidString }
+
+    enum CodingKeys: String, CodingKey {
+        case ready
+        case kind
+        case id
+        case label
+        case restricted
+        case restrictReason = "restrict_reason"
+    }
 }
 
 struct LiveStagePreflightResponse: Codable, Sendable {
@@ -61,6 +74,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
     let windows: [[String: String]]?
     let relay: LiveStageRelayCaps?
     let pilotEngine: LiveStagePilotEngineInfo?
+    let pilotEngines: [LiveStagePilotEngineInfo]?
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -72,6 +86,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
         case windows
         case relay
         case pilotEngine = "pilot_engine"
+        case pilotEngines = "pilot_engines"
     }
 }
 
@@ -144,8 +159,48 @@ final class LiveStageController {
     var pilotActive: Bool = false
     var pilotSummary: String = ""
     var pilotEngineLabel: String = ""
+    var autoPilotEngineLabel: String = ""
+    var availablePilotEngines: [LiveStagePilotEngineInfo] = []
+    var selectedPilotEngine: String = UserDefaults.standard.string(forKey: "veeco.livestage.pilotEngine") ?? ""
     var pendingConfirmPrompt: (id: String, instruction: String, summary: String)?
     private var lastHandledConfirmId: String = ""
+
+    var effectivePilotLabel: String {
+        if !selectedPilotEngine.isEmpty,
+           let matched = availablePilotEngines.first(where: { ($0.id ?? "") == selectedPilotEngine }),
+           let lbl = matched.label, !lbl.isEmpty {
+            return lbl
+        }
+        if !pilotEngineLabel.isEmpty { return pilotEngineLabel }
+        if !autoPilotEngineLabel.isEmpty { return autoPilotEngineLabel }
+        return "自动"
+    }
+
+    var pilotShortBadge: String {
+        let eid = selectedPilotEngine.isEmpty
+            ? (availablePilotEngines.first(where: { ($0.label ?? "") == effectivePilotLabel })?.id ?? "")
+            : selectedPilotEngine
+        switch eid.lowercased() {
+        case "antigravity": return "AGY"
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        default:
+            let lbl = effectivePilotLabel
+            return lbl.count > 5 ? String(lbl.prefix(5)) : lbl
+        }
+    }
+
+    func selectPilotEngine(_ engineId: String) {
+        selectedPilotEngine = engineId
+        UserDefaults.standard.set(engineId, forKey: "veeco.livestage.pilotEngine")
+        if engineId.isEmpty {
+            pilotEngineLabel = autoPilotEngineLabel
+        } else if let matched = availablePilotEngines.first(where: { ($0.id ?? "") == engineId }),
+                  let lbl = matched.label, !lbl.isEmpty {
+            pilotEngineLabel = lbl
+        }
+        Haptics.selection()
+    }
 
     // Virtual cursor, iPad-style direct touch & live keyboard streaming
     var cursorX: CGFloat = 0.5
@@ -336,8 +391,18 @@ final class LiveStageController {
     func refreshPreflight(api: VeecoAPIClient) async {
         guard let pf = try? await api.liveStagePreflight() else { return }
         secureInputActive = pf.secureInput ?? false
+        if let list = pf.pilotEngines {
+            availablePilotEngines = list
+            if !selectedPilotEngine.isEmpty && !list.contains(where: { ($0.id ?? "") == selectedPilotEngine }) {
+                selectedPilotEngine = ""
+                UserDefaults.standard.set("", forKey: "veeco.livestage.pilotEngine")
+            }
+        }
         if let eng = pf.pilotEngine, eng.ready == true, let lbl = eng.label, !lbl.isEmpty {
-            pilotEngineLabel = lbl
+            autoPilotEngineLabel = lbl
+            if selectedPilotEngine.isEmpty {
+                pilotEngineLabel = lbl
+            }
         }
         let items = (pf.windows ?? []).compactMap { dict -> LiveStageWindowItem? in
             guard let id = dict["id"], !id.isEmpty else { return nil }
@@ -649,6 +714,9 @@ final class LiveStageController {
                     }
                     if !res.pilotSummary.isEmpty {
                         self.pilotSummary = res.pilotSummary
+                    }
+                    if !res.pilotEngineLabel.isEmpty {
+                        self.pilotEngineLabel = res.pilotEngineLabel
                     }
                     if res.pilotStatus == "confirm_required",
                        !res.pilotConfirmId.isEmpty,
@@ -978,7 +1046,12 @@ final class LiveStageController {
             return (false, "当前会话未就绪")
         }
         do {
-            let res = try await api.sendLiveStagePilot(sessionId: sid, instruction: cmd, confirmed: confirmed)
+            let res = try await api.sendLiveStagePilot(
+                sessionId: sid,
+                instruction: cmd,
+                confirmed: confirmed,
+                engine: selectedPilotEngine
+            )
             if res["status"] as? String == "confirm_required" {
                 return (true, cmd)
             }
@@ -2700,14 +2773,53 @@ struct LiveStageOverlayView: View {
     // MARK: - Inline Pilot Voice/Text Command Bar
 
     private var pilotInputBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
+            Menu {
+                Button {
+                    ls.selectPilotEngine("")
+                } label: {
+                    let autoLbl = ls.autoPilotEngineLabel.isEmpty ? "跟随工作台" : ls.autoPilotEngineLabel
+                    Label("自动（\(autoLbl)）", systemImage: ls.selectedPilotEngine.isEmpty ? "checkmark" : "sparkles")
+                }
+                if !ls.availablePilotEngines.isEmpty {
+                    Divider()
+                    ForEach(ls.availablePilotEngines, id: \.idString) { eng in
+                        let eid = eng.id ?? ""
+                        let baseLbl = eng.label ?? eid
+                        let title = eng.restricted == true ? "\(baseLbl)（额度受限）" : baseLbl
+                        Button {
+                            ls.selectPilotEngine(eid)
+                        } label: {
+                            Label(
+                                title,
+                                systemImage: ls.selectedPilotEngine == eid ? "checkmark" : (eng.restricted == true ? "exclamationmark.triangle" : "cpu")
+                            )
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(ls.isLandscape ? ls.effectivePilotLabel : ls.pilotShortBadge)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, ls.isLandscape ? 10 : 7)
+                .frame(height: 30)
+                .background(Color.white.opacity(0.14), in: Capsule())
+                .frame(minWidth: 44, minHeight: 38)
+            }
+            .accessibilityLabel("切换 Pilot 引擎，当前 \(ls.effectivePilotLabel)")
+
             TextField(
-                ls.pilotEngineLabel.isEmpty ? "对电脑 Pilot 下语音/文字指令…" : "对 \(ls.pilotEngineLabel) 下指令（如：打开飞书）…",
+                "输入或语音下达操作（如：打开飞书）…",
                 text: $pilotText
             )
                 .font(.subheadline)
                 .foregroundStyle(.white)
-                .padding(.leading, 12)
+                .padding(.leading, 4)
                 .padding(.trailing, 4)
                 .frame(height: 38)
                 .submitLabel(.send)

@@ -223,18 +223,31 @@ def _extract_tool_diff_stats(upd: dict, raw_in: dict) -> tuple[int, int]:
     return added, removed
 
 
+def _unwrap_acp_arg(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    s = value.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "[" and s[-1] == "]") or (s[0] == "{" and s[-1] == "}")):
+        try:
+            return json.loads(s)
+        except (ValueError, TypeError):
+            return value
+    return value
+
+
 def _extract_tool_event(upd: dict) -> dict:
     call_id = str(upd.get("toolCallId") or upd.get("id") or "").strip()[:64]
-    title = str(upd.get("title") or upd.get("name") or upd.get("toolName") or "").strip()
+    raw_title = str(upd.get("title") or upd.get("name") or upd.get("toolName") or "").strip()
+    title = re.sub(r"^Run\s+", "", raw_title, flags=re.I).strip() if raw_title else ""
     kind = str(upd.get("kind") or "").strip()
     status = str(upd.get("status") or "").strip().lower()
     is_done = status in ("completed", "done", "failed", "error", "cancelled")
     ok = status not in ("failed", "error", "cancelled")
     raw_in = upd.get("rawInput") if isinstance(upd.get("rawInput"), dict) else {}
 
-    cmd = str(raw_in.get("CommandLine") or raw_in.get("command") or raw_in.get("cmd") or "").strip()[:600]
-    cwd = _shorten_cwd(str(raw_in.get("Cwd") or raw_in.get("cwd") or ""))[:120]
-    fpath = str(raw_in.get("Path") or raw_in.get("path") or raw_in.get("file_path") or "").strip()
+    cmd = str(_unwrap_acp_arg(raw_in.get("CommandLine") or raw_in.get("command") or raw_in.get("cmd")) or "").strip()[:600]
+    cwd = _shorten_cwd(str(_unwrap_acp_arg(raw_in.get("Cwd") or raw_in.get("cwd")) or ""))[:120]
+    fpath = str(_unwrap_acp_arg(raw_in.get("Path") or raw_in.get("path") or raw_in.get("file_path")) or "").strip()
     line_range = ""
     locs = upd.get("locations")
     if isinstance(locs, list) and locs and isinstance(locs[0], dict):
@@ -252,12 +265,62 @@ def _extract_tool_event(upd: dict) -> dict:
     added, removed = _extract_tool_diff_stats(upd, raw_in)
     output = _extract_tool_output_text(upd) if is_done else ""
 
-    label = ""
-    if title:
-        prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status in ("completed", "done") else status)
+    prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status in ("completed", "done") else status)
+    low_t = title.lower()
+    extra_meta: dict[str, Any] = {}
+    if low_t == "update_steps":
+        raw_steps = _unwrap_acp_arg(raw_in.get("steps"))
+        clean_steps: list[dict[str, str]] = []
+        if isinstance(raw_steps, list):
+            for st_it in raw_steps[:16]:
+                if isinstance(st_it, dict) and str(st_it.get("title") or "").strip():
+                    clean_steps.append({
+                        "title": str(st_it["title"]).strip()[:120],
+                        "status": str(st_it.get("status") or "pending").strip().lower(),
+                    })
+        if clean_steps:
+            extra_meta["todo_steps"] = clean_steps
+        title = "update_steps"
+        label = f"{prefix}：更新执行清单"
+    elif low_t == "update_focus":
+        foc = str(_unwrap_acp_arg(raw_in.get("focus")) or "").strip()
+        label = f"{prefix}：{foc[:72]}" if foc else f"{prefix}：更新当前焦点"
+    elif low_t == "define_subagent":
+        sub_nm = str(_unwrap_acp_arg(raw_in.get("Name")) or "").strip()
+        label = f"{prefix}：定义子 Agent · {sub_nm[:40]}" if sub_nm else f"{prefix}：定义子 Agent"
+        extra_meta["has_subagents"] = True
+    elif low_t == "invoke_subagent":
+        sub_role = str(_unwrap_acp_arg(raw_in.get("Role")) or "").strip()
+        sub_type = str(_unwrap_acp_arg(raw_in.get("TypeName")) or "").strip()
+        conv_id = ""
+        if output:
+            m_cid = re.search(r'"conversationId"\s*:\s*"([0-9a-f-]{36})"', output, re.I)
+            if m_cid:
+                conv_id = m_cid.group(1)
+        label = f"{prefix}：启动子 Agent · {(sub_role or sub_type)[:48]}" if (sub_role or sub_type) else f"{prefix}：启动子 Agent"
+        extra_meta["has_subagents"] = True
+        if conv_id:
+            extra_meta["subagent_id"] = conv_id
+        if sub_role:
+            extra_meta["subagent_role"] = sub_role[:64]
+        if sub_type:
+            extra_meta["subagent_type"] = sub_type[:40]
+    elif low_t == "send_message":
+        rec = str(_unwrap_acp_arg(raw_in.get("Recipient")) or "").strip()
+        label = f"{prefix}：向子 Agent 发送协作消息"
+        extra_meta["has_subagents"] = True
+        if rec:
+            extra_meta["subagent_id"] = rec[:64]
+    elif low_t == "manage_subagents":
+        act = str(_unwrap_acp_arg(raw_in.get("Action")) or "").strip().lower()
+        label = f"{prefix}：{'回收子 Agent 实例' if 'kill' in act else '核对子 Agent 状态'}"
+        extra_meta["has_subagents"] = True
+    elif title:
         label = f"{prefix}：{title[:120]}"
     elif kind:
         label = f"调用工具：{kind[:80]}"
+    else:
+        label = ""
     return {
         "call_id": call_id,
         "title": title[:120],
@@ -273,6 +336,7 @@ def _extract_tool_event(upd: dict) -> dict:
         "range": line_range[:32],
         "added": added,
         "removed": removed,
+        **extra_meta,
     }
 
 
@@ -1050,6 +1114,11 @@ class _AcpWorker:
                                     **({"range": tev["range"]} if tev["range"] else {}),
                                     **({"added": tev["added"]} if tev["added"] else {}),
                                     **({"removed": tev["removed"]} if tev["removed"] else {}),
+                                    **({"todo_steps": tev["todo_steps"]} if tev.get("todo_steps") else {}),
+                                    **({"has_subagents": True} if tev.get("has_subagents") else {}),
+                                    **({"subagent_id": tev["subagent_id"]} if tev.get("subagent_id") else {}),
+                                    **({"subagent_role": tev["subagent_role"]} if tev.get("subagent_role") else {}),
+                                    **({"subagent_type": tev["subagent_type"]} if tev.get("subagent_type") else {}),
                                 })
                             except Exception:
                                 pass
@@ -1527,6 +1596,15 @@ def run_agy_acp_turn(
         finally:
             _release_worker(worker)
     raise Problem("antigravity (ACP) 重试后仍未成功")
+
+
+def get_active_session_id(tid: str) -> str:
+    clean = str(tid or "").strip()
+    if not clean:
+        return ""
+    with _ACTIVE_SESSIONS_LOCK:
+        pair = _ACTIVE_SESSIONS.get(clean)
+    return str(pair[1] or "") if pair else ""
 
 
 def cancel_task(tid: str) -> bool:

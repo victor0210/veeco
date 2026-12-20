@@ -106,78 +106,246 @@ def _is_high_risk_instruction(cmd: str) -> str | None:
     return None
 
 
-def resolve_pilot_engine(data_root: Path | str | None) -> dict[str, Any]:
-    """Resolve the best authorized computer-use engine (CLI first, API model fallback)."""
+_QUOTA_ERR_RE_WORDS = (
+    "quota", "billing", "insufficient", "exceeded", "rate limit", "rate_limit",
+    "credit", "arrears", "out of credits", "usage limit", "payment required",
+    "欠费", "额度", "余额不足", "配额", "超出限制", "限流",
+)
+_BILLING_ERR_RE_WORDS = (
+    "billing", "credit", "arrears", "out of credits", "insufficient_quota",
+    "insufficient balance", "payment required", "402", "欠费", "余额不足", "余额",
+)
+
+
+def _classify_pilot_quota_error(err_text: str) -> tuple[bool, bool]:
+    """Return (is_quota_or_rate_error, is_billing_error) for Pilot error text."""
+    low = str(err_text or "").strip().lower()
+    if not low:
+        return False, False
+    is_billing = any(w in low for w in _BILLING_ERR_RE_WORDS)
+    is_quota = is_billing or any(w in low for w in _QUOTA_ERR_RE_WORDS) or " 429" in low or "status 429" in low or "http 429" in low
+    return is_quota, is_billing
+
+
+def _strip_engine_prefix(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    if s.startswith("cli:"):
+        return s[4:].strip()
+    if s.startswith("model:"):
+        return s[6:].strip()
+    return s
+
+
+def _pilot_quota_restrictions(db) -> dict[str, str]:
+    """Zero-I/O read of active cooldowns + cached `usage:agent_quotas:v1` exhausted states."""
+    out: dict[str, str] = {}
+    if db is None:
+        return out
+    try:
+        from . import agent_quota
+        for eng, info in (agent_quota.get_active_cooldowns(db) or {}).items():
+            eid = _strip_engine_prefix(eng)
+            if eid:
+                out[eid] = str((info or {}).get("reason") or "暂时冷却受限")[:80]
+        row = db.execute("SELECT value FROM meta WHERE key=?", (agent_quota.QUOTA_CACHE_META_KEY,)).fetchone()
+        raw_val = row["value"] if row and row["value"] else ""
+        if raw_val:
+            parsed = json.loads(raw_val)
+            items = parsed.get("items") if isinstance(parsed, dict) else []
+            for it in (items or []):
+                if not isinstance(it, dict):
+                    continue
+                aid = _strip_engine_prefix(str(it.get("agent_id") or it.get("id") or ""))
+                if not aid or aid in out:
+                    continue
+                status = str(it.get("status") or "").strip().lower()
+                min_pct = it.get("min_remaining_pct")
+                credits = it.get("credits") if isinstance(it.get("credits"), dict) else None
+                exhausted = status == "exhausted"
+                if not exhausted and min_pct is not None:
+                    try:
+                        if float(min_pct) <= 0:
+                            exhausted = True
+                    except (TypeError, ValueError):
+                        pass
+                if not exhausted and credits and not credits.get("unlimited") and credits.get("amount") is not None:
+                    try:
+                        if float(credits["amount"]) <= 0:
+                            exhausted = True
+                    except (TypeError, ValueError):
+                        pass
+                if exhausted:
+                    out[aid] = "额度已耗尽"
+    except Exception:
+        pass
+    return out
+
+
+def _read_bot_composer_agent(db, line_id: str) -> str:
+    """Return configured Bot composer agent for `line_id` (falling back to `master`)."""
+    if db is None:
+        return ""
+    member_ids: list[str] = []
+    clean_line = str(line_id or "").strip()
+    if clean_line:
+        try:
+            row = db.execute(
+                "SELECT id FROM bot_group_members WHERE line=? AND archived=0 ORDER BY is_master ASC, sort_order ASC LIMIT 1",
+                (clean_line,),
+            ).fetchone()
+            if row and row["id"]:
+                member_ids.append(str(row["id"]))
+        except Exception:
+            pass
+    if "master" not in member_ids:
+        member_ids.append("master")
+    for mid in member_ids:
+        try:
+            r = db.execute("SELECT config FROM composer_bot_models WHERE member=?", (mid,)).fetchone()
+            if r and r["config"]:
+                cfg = json.loads(r["config"])
+                ag = str((cfg or {}).get("agent") or "").strip()
+                if ag:
+                    return ag
+        except Exception:
+            continue
+    return ""
+
+
+def list_pilot_engines(data_root: Path | str | None, *, line_id: str = "personal") -> dict[str, Any]:
+    """List Computer-Use-capable Pilot engines with dual-source quota/cooldown status."""
     root_path = Path(data_root) if data_root else None
     try:
         from . import agents, providers
         from .store import Store
     except Exception as exc:
-        return {"ready": False, "kind": "none", "id": "", "label": "", "reason": str(exc)[:100]}
+        return {"items": [], "bot_agent": "", "default_agent": "", "reason": str(exc)[:100]}
 
     prov_info: dict[str, Any] = {}
+    restrictions: dict[str, str] = {}
+    bot_pref_agent = ""
     if root_path and root_path.exists():
         try:
             st = Store.open_existing(root_path) if hasattr(Store, "open_existing") else Store(root_path)
             with st.read() as db:
                 prov_info = providers.list_providers(db, st.root) or {}
+                restrictions = _pilot_quota_restrictions(db)
+                bot_pref_agent = _read_bot_composer_agent(db, line_id)
         except Exception:
             prov_info = {}
+            restrictions = {}
+            bot_pref_agent = ""
+
     caps = agents.computer_use_capabilities()
     supported = list(caps.get("supported") or [])
-
-    enabled_cli = [a for a in (prov_info.get("enabled_cli_agents") or []) if a in supported]
-    default_agent = str(((prov_info.get("default_engine") or {}).get("agent")) or "").strip()
+    cua_avail = bool((caps.get("driver") or {}).get("available"))
     label_map = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
+    default_agent = str(((prov_info.get("default_engine") or {}).get("agent")) or "").strip()
 
-    chosen_cli = ""
-    if default_agent and default_agent in enabled_cli:
-        chosen_cli = default_agent
+    enabled_cli_raw = list(prov_info.get("enabled_cli_agents") or [])
+    if prov_info:
+        cli_pool = [a for a in enabled_cli_raw if a in supported]
     else:
-        for cand in ("codex", "claude", "antigravity"):
-            if cand in enabled_cli:
-                chosen_cli = cand
-                break
+        cli_pool = list(supported)
 
-    if chosen_cli:
-        return {
-            "ready": True,
-            "kind": "cli",
-            "id": chosen_cli,
-            "label": label_map.get(chosen_cli, chosen_cli),
-            "cua_available": bool((caps.get("driver") or {}).get("available")),
-        }
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cli_order = ("antigravity", "claude", "codex")
+    for cand in cli_order:
+        if cand in cli_pool and cand not in seen:
+            seen.add(cand)
+            r_msg = restrictions.get(cand, "")
+            items.append({
+                "ready": True,
+                "kind": "cli",
+                "id": cand,
+                "label": label_map.get(cand, cand),
+                "restricted": bool(r_msg),
+                "restrict_reason": r_msg,
+                "cua_available": cua_avail,
+            })
+    for cand in cli_pool:
+        if cand not in seen:
+            seen.add(cand)
+            r_msg = restrictions.get(cand, "")
+            items.append({
+                "ready": True,
+                "kind": "cli",
+                "id": cand,
+                "label": label_map.get(cand, cand),
+                "restricted": bool(r_msg),
+                "restrict_reason": r_msg,
+                "cua_available": cua_avail,
+            })
 
     for p in (prov_info.get("items") or []):
         if isinstance(p, dict) and p.get("enabled") and p.get("ready"):
-            return {
+            pid = str(p.get("id") or "").strip()
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            r_msg = restrictions.get(_strip_engine_prefix(pid), "") or restrictions.get(pid.lower(), "")
+            items.append({
                 "ready": True,
                 "kind": "provider",
-                "id": str(p.get("id") or ""),
-                "label": str(p.get("label") or p.get("id") or "API 模型"),
+                "id": pid,
+                "label": str(p.get("label") or pid),
                 "provider_cfg": p,
-                "cua_available": bool((caps.get("driver") or {}).get("available")),
-            }
-
-    # Only fall back to detected-but-not-explicitly-enabled CLI if the user didn't pass a config list.
-    if not prov_info and supported:
-        for cand in ("codex", "claude", "antigravity"):
-            if cand in supported:
-                return {
-                    "ready": True,
-                    "kind": "cli",
-                    "id": cand,
-                    "label": label_map.get(cand, cand),
-                    "cua_available": bool((caps.get("driver") or {}).get("available")),
-                }
+                "restricted": bool(r_msg),
+                "restrict_reason": r_msg,
+                "cua_available": cua_avail,
+            })
 
     return {
-        "ready": False,
-        "kind": "none",
-        "id": "",
-        "label": "",
-        "reason": "未检测到已授权的 CLI 引擎（Codex / Claude / Antigravity）或可用 API 模型",
+        "items": items,
+        "bot_agent": bot_pref_agent,
+        "default_agent": default_agent,
+        "cua_available": cua_avail,
     }
+
+
+def resolve_pilot_engine(
+    data_root: Path | str | None,
+    *,
+    preferred_engine: str = "",
+    line_id: str = "personal",
+) -> dict[str, Any]:
+    """Resolve the best authorized computer-use engine (pinned > Bot composer > healthy CLI > provider)."""
+    listed = list_pilot_engines(data_root, line_id=line_id)
+    candidates = list(listed.get("items") or [])
+    if not candidates:
+        return {
+            "ready": False,
+            "kind": "none",
+            "id": "",
+            "label": "",
+            "reason": str(listed.get("reason") or "未检测到已授权的 CLI 引擎（Antigravity / Claude / Codex）或可用 API 模型"),
+        }
+
+    by_id = {_strip_engine_prefix(c["id"]): c for c in candidates}
+    pref = _strip_engine_prefix(preferred_engine)
+    if pref and pref != "auto" and pref in by_id:
+        return {**by_id[pref], "pinned": True}
+
+    priority_raw = [
+        _strip_engine_prefix(listed.get("bot_agent") or ""),
+        _strip_engine_prefix(listed.get("default_agent") or ""),
+        "antigravity",
+        "claude",
+        "codex",
+        *[_strip_engine_prefix(c["id"]) for c in candidates],
+    ]
+    ordered: list[dict[str, Any]] = []
+    seen_p: set[str] = set()
+    for pid in priority_raw:
+        if pid and pid in by_id and pid not in seen_p:
+            seen_p.add(pid)
+            ordered.append(by_id[pid])
+
+    for cand in ordered:
+        if not cand.get("restricted"):
+            return {**cand, "pinned": False}
+    return {**ordered[0], "pinned": False}
 
 
 def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: bool = False) -> str:
@@ -225,7 +393,13 @@ def ensure_screen_helper(data_root: Path | None = None, *, compile_if_missing: b
     return ""
 
 
-def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = None, compile_if_missing: bool = False) -> dict[str, Any]:
+def run_preflight(
+    data_root: Path | None = None,
+    *,
+    relay_health: dict | None = None,
+    compile_if_missing: bool = False,
+    line_id: str = "personal",
+) -> dict[str, Any]:
     """Check Screen Recording, Accessibility, Keep-Awake, displays/windows, and Cloud Relay v2 capability."""
     helper = ensure_screen_helper(data_root, compile_if_missing=compile_if_missing)
     cua_bin = shutil.which("cua-driver") or (str(Path.home() / ".local/bin/cua-driver") if (Path.home() / ".local/bin/cua-driver").is_file() else "")
@@ -270,13 +444,27 @@ def run_preflight(data_root: Path | None = None, *, relay_health: dict | None = 
                         info["screen_recording"] = True
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-    pilot_eng = resolve_pilot_engine(data_root)
+    listed_engs = list_pilot_engines(data_root, line_id=line_id)
+    pilot_eng = resolve_pilot_engine(data_root, line_id=line_id)
     info["pilot_engine"] = {
         "ready": bool(pilot_eng.get("ready")),
         "kind": str(pilot_eng.get("kind") or "none"),
         "id": str(pilot_eng.get("id") or ""),
         "label": str(pilot_eng.get("label") or ""),
+        "restricted": bool(pilot_eng.get("restricted")),
+        "restrict_reason": str(pilot_eng.get("restrict_reason") or ""),
     }
+    info["pilot_engines"] = [
+        {
+            "ready": True,
+            "kind": str(c.get("kind") or "cli"),
+            "id": str(c.get("id") or ""),
+            "label": str(c.get("label") or c.get("id") or ""),
+            "restricted": bool(c.get("restricted")),
+            "restrict_reason": str(c.get("restrict_reason") or ""),
+        }
+        for c in (listed_engs.get("items") or [])
+    ]
     return info
 
 
@@ -1326,6 +1514,8 @@ class RemoteScreenManager:
                 "summary": str(pilot.get("summary") or ""),
                 "instruction": str(pilot.get("instruction") or ""),
                 "confirm_id": str(pilot.get("confirm_id") or ""),
+                "engine_id": str(pilot.get("engine_id") or ""),
+                "engine_label": str(pilot.get("engine_label") or ""),
                 "updated": int(pilot.get("updated") or 0),
             },
         }
@@ -1338,6 +1528,8 @@ class RemoteScreenManager:
         data_root: str,
         *,
         confirmed: bool = False,
+        preferred_engine: str = "",
+        line_id: str = "personal",
     ) -> None:
         def _set_status(
             active: bool,
@@ -1345,6 +1537,8 @@ class RemoteScreenManager:
             summary: str,
             *,
             confirm_id: str = "",
+            engine_id: str = "",
+            engine_label: str = "",
         ) -> None:
             with self._lock:
                 cur = self._pilots.get(sid)
@@ -1355,6 +1549,8 @@ class RemoteScreenManager:
                     status=status,
                     summary=str(summary or "")[:160],
                     confirm_id=confirm_id or cur.get("confirm_id") or "",
+                    engine_id=engine_id or cur.get("engine_id") or "",
+                    engine_label=engine_label or cur.get("engine_label") or "",
                     updated=int(time.time()),
                 )
 
@@ -1384,16 +1580,28 @@ class RemoteScreenManager:
                     return False
             return True
 
+        def _record_cooldown(eng_id: str, err_msg: str, is_billing: bool) -> None:
+            if not data_root or not eng_id:
+                return
+            try:
+                from . import agent_quota
+                from .store import Store
+                st = Store.open_existing(Path(data_root)) if hasattr(Store, "open_existing") else Store(Path(data_root))
+                with st.tx() as db:
+                    agent_quota.record_engine_cooldown(
+                        db,
+                        eng_id,
+                        seconds=1800 if is_billing else 180,
+                        reason=err_msg[:140],
+                    )
+            except Exception:
+                pass
+
         try:
-            engine = resolve_pilot_engine(data_root)
+            engine = resolve_pilot_engine(data_root, preferred_engine=preferred_engine, line_id=line_id)
             if not engine.get("ready"):
                 _set_status(False, "queued_no_engine", str(engine.get("reason") or "未检测到可用引擎"))
                 return
-
-            eng_id = str(engine.get("id") or "")
-            eng_label = str(engine.get("label") or eng_id)
-            _set_status(True, "running", f"{eng_label} 正在处理：{cmd[:36]}")
-            _touch_synthetic()
 
             with self._lock:
                 sess = self._sessions.get(sid)
@@ -1436,117 +1644,173 @@ class RemoteScreenManager:
                 + f"用户指令：{cmd}"
             )
 
-            raw_output = ""
             from . import agents, codex_client, cua
-
-            if engine["kind"] == "codex" or (engine["kind"] == "cli" and eng_id == "codex"):
-                codex_bin = shutil.which("codex") or str(Path.home() / ".local/bin/codex")
-                src_home = (os.getenv("CODEX_HOME") or "").strip() or str(Path.home() / ".codex")
-                pers_base = Path(data_root) if data_root else Path(tempfile.gettempdir()) / f"veeco-pilot-{os.getuid()}"
-                work_dir = str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir()
-                Path(work_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
-                env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
-                cua_bin = cua.driver_bin() or ""
-                if cua_bin:
-                    cua_dir = str(Path(cua_bin).parent)
-                    cur_path = env.get("PATH", "")
-                    if cua_dir not in cur_path.split(os.pathsep):
-                        env["PATH"] = f"{cua_dir}{os.pathsep}{cur_path}" if cur_path else cua_dir
-                pers_home = codex_client.prepare_persistent_codex_home(
-                    pers_base,
-                    src_codex_home=src_home,
-                    store_root=data_root or "",
-                    line="personal",
-                    exec_mode="computer_use",
-                    explicit_model="",
-                    full_local=True,
-                    include_mcp=bool(cua_bin),
-                    cua_bin=cua_bin,
-                    work_dir=work_dir,
-                )
-
-                def _on_cdx_live(cur_line: str, _lines: list[str]) -> None:
-                    _touch_synthetic()
-                    if cur_line:
-                        _set_status(True, "running", f"{eng_label}：{cur_line[:44]}")
-
-                used_app_server = False
-                if codex_client.is_enabled() and codex_client.supports_app_server(codex_bin):
-                    try:
-                        c_res = codex_client.run_codex_app_server_turn(
-                            codex_bin=codex_bin,
-                            tid=f"pilot-{sid[:6]}-{run_token}",
-                            prompt=pilot_prompt,
-                            work_dir=work_dir,
+            raw_output = ""
+            failover_from = ""
+            for attempt in range(2):
+                eng_id = str(engine.get("id") or "")
+                eng_label = str(engine.get("label") or eng_id)
+                prefix_status = f"{failover_from} 额度受限，已自动切至 {eng_label}" if failover_from else f"{eng_label} 正在处理：{cmd[:36]}"
+                _set_status(True, "running", prefix_status, engine_id=eng_id, engine_label=eng_label)
+                _touch_synthetic()
+                raw_output = ""
+                try:
+                    if engine["kind"] == "codex" or (engine["kind"] == "cli" and eng_id == "codex"):
+                        codex_bin = shutil.which("codex") or str(Path.home() / ".local/bin/codex")
+                        src_home = (os.getenv("CODEX_HOME") or "").strip() or str(Path.home() / ".codex")
+                        pers_base = Path(data_root) if data_root else Path(tempfile.gettempdir()) / f"veeco-pilot-{os.getuid()}"
+                        work_dir = str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir()
+                        Path(work_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+                        env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+                        cua_bin = cua.driver_bin() or ""
+                        if cua_bin:
+                            cua_dir = str(Path(cua_bin).parent)
+                            cur_path = env.get("PATH", "")
+                            if cua_dir not in cur_path.split(os.pathsep):
+                                env["PATH"] = f"{cua_dir}{os.pathsep}{cur_path}" if cur_path else cua_dir
+                        pers_home = codex_client.prepare_persistent_codex_home(
+                            pers_base,
+                            src_codex_home=src_home,
+                            store_root=data_root or "",
+                            line=line_id or "personal",
+                            exec_mode="computer_use",
+                            explicit_model="",
                             full_local=True,
-                            env={**env, "CODEX_HOME": pers_home},
-                            codex_home=pers_home,
-                            effort="low",
-                            prefer_quick=True,
-                            persist_thread=False,
-                            still_owned=_still_owned,
-                            idle_timeout=45,
-                            max_wall=75,
-                            on_live_update=_on_cdx_live,
+                            include_mcp=bool(cua_bin),
+                            cua_bin=cua_bin,
+                            work_dir=work_dir,
                         )
-                        raw_output = str((c_res or {}).get("text") or "").strip()
-                        used_app_server = True
-                    except codex_client.CodexAppServerUnavailableError:
-                        used_app_server = False
 
-                if not used_app_server:
-                    with tempfile.TemporaryDirectory(prefix="veeco-pilot-cdx-") as td:
-                        out_fp = Path(td) / "out.txt"
-                        res = subprocess.run(
-                            [
-                                codex_bin, "exec", "--ephemeral", "--skip-git-repo-check",
-                                "--dangerously-bypass-approvals-and-sandbox", "-o", str(out_fp), "-",
-                            ],
-                            input=pilot_prompt,
-                            capture_output=True,
-                            text=True,
-                            cwd=work_dir,
-                            env={**env, "CODEX_HOME": pers_home},
-                            timeout=75,
-                            check=False,
+                        def _on_cdx_live(cur_line: str, _lines: list[str]) -> None:
+                            _touch_synthetic()
+                            if cur_line:
+                                _set_status(True, "running", f"{eng_label}：{cur_line[:44]}", engine_id=eng_id, engine_label=eng_label)
+
+                        used_app_server = False
+                        if codex_client.is_enabled() and codex_client.supports_app_server(codex_bin):
+                            try:
+                                c_res = codex_client.run_codex_app_server_turn(
+                                    codex_bin=codex_bin,
+                                    tid=f"pilot-{sid[:6]}-{run_token}-{attempt}",
+                                    prompt=pilot_prompt,
+                                    work_dir=work_dir,
+                                    full_local=True,
+                                    env={**env, "CODEX_HOME": pers_home},
+                                    codex_home=pers_home,
+                                    effort="low",
+                                    prefer_quick=True,
+                                    persist_thread=False,
+                                    still_owned=_still_owned,
+                                    idle_timeout=45,
+                                    max_wall=75,
+                                    on_live_update=_on_cdx_live,
+                                )
+                                if isinstance(c_res, dict) and c_res.get("error"):
+                                    raise RuntimeError(str(c_res.get("error"))[:260])
+                                raw_output = str((c_res or {}).get("text") or "").strip()
+                                used_app_server = True
+                            except codex_client.CodexAppServerUnavailableError:
+                                used_app_server = False
+
+                        if not used_app_server:
+                            with tempfile.TemporaryDirectory(prefix="veeco-pilot-cdx-") as td:
+                                out_fp = Path(td) / "out.txt"
+                                res = subprocess.run(
+                                    [
+                                        codex_bin, "exec", "--ephemeral", "--skip-git-repo-check",
+                                        "--dangerously-bypass-approvals-and-sandbox", "-o", str(out_fp), "-",
+                                    ],
+                                    input=pilot_prompt,
+                                    capture_output=True,
+                                    text=True,
+                                    cwd=work_dir,
+                                    env={**env, "CODEX_HOME": pers_home},
+                                    timeout=75,
+                                    check=False,
+                                )
+                                raw_output = out_fp.read_text("utf-8", "replace").strip() if out_fp.is_file() else (res.stdout or "").strip()
+                                stderr_txt = (res.stderr or "").strip()
+                                if res.returncode != 0 or (not raw_output and stderr_txt):
+                                    raise RuntimeError((stderr_txt or res.stdout or f"codex exited {res.returncode}").strip()[:260])
+                    elif engine["kind"] == "cli":
+                        job = {
+                            "id": f"pilot-{sid[:6]}-{run_token}-{attempt}",
+                            "line": line_id or "personal",
+                            "runner": eng_id,
+                            "title": f"Pilot：{cmd[:40]}",
+                            "body": pilot_prompt,
+                            "exec_mode": "computer_use",
+                            "flow": "quick",
+                            "_store_root": data_root,
+                            "workspace_dir": str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir(),
+                        }
+                        res = agents.run_agent(
+                            job,
+                            _still_owned,
+                            on_live_lines=lambda lines: (
+                                _touch_synthetic(),
+                                _set_status(True, "running", f"{eng_label}：{lines[-1][:44]}", engine_id=eng_id, engine_label=eng_label) if lines else None,
+                            ),
                         )
-                        raw_output = out_fp.read_text("utf-8", "replace").strip() if out_fp.is_file() else (res.stdout or "").strip()
-            elif engine["kind"] == "cli":
-                job = {
-                    "id": f"pilot-{sid[:6]}-{run_token}",
-                    "line": "personal",
-                    "runner": eng_id,
-                    "title": f"Pilot：{cmd[:40]}",
-                    "body": pilot_prompt,
-                    "exec_mode": "computer_use",
-                    "flow": "quick",
-                    "_store_root": data_root,
-                    "workspace_dir": str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir(),
-                }
-                res = agents.run_agent(
-                    job,
-                    _still_owned,
-                    on_live_lines=lambda lines: (
-                        _touch_synthetic(),
-                        _set_status(True, "running", f"{eng_label}：{lines[-1][:44]}") if lines else None,
-                    ),
-                )
-                raw_output = str((res or {}).get("output") or (res or {}).get("summary") or "").strip()
-            else:
-                active_provider = engine.get("provider_cfg") or {}
-                job = {"id": f"pilot-{sid[:6]}", "line": "personal", "runner": f"model:{eng_id}"}
-                res = cua.run_provider_computer_use(
-                    job,
-                    pilot_prompt,
-                    True,
-                    _still_owned,
-                    provider_cfg=active_provider,
-                    on_progress=lambda txt: (_touch_synthetic(), _set_status(True, "running", txt)),
-                    max_steps=6,
-                    use_cua=bool(cua.driver_bin()),
-                    store_root=Path(data_root) if data_root else None,
-                )
-                raw_output = str((res or {}).get("result") or (res or {}).get("output") or (res or {}).get("summary") or "").strip()
+                        if isinstance(res, dict) and (res.get("error") or res.get("ok") is False):
+                            raise RuntimeError(str(res.get("error") or res.get("summary") or "agent failed")[:260])
+                        raw_output = str((res or {}).get("output") or (res or {}).get("summary") or "").strip()
+                    else:
+                        active_provider = engine.get("provider_cfg") or {}
+                        job = {"id": f"pilot-{sid[:6]}", "line": line_id or "personal", "runner": f"model:{eng_id}"}
+                        res = cua.run_provider_computer_use(
+                            job,
+                            pilot_prompt,
+                            True,
+                            _still_owned,
+                            provider_cfg=active_provider,
+                            on_progress=lambda txt: (_touch_synthetic(), _set_status(True, "running", txt, engine_id=eng_id, engine_label=eng_label)),
+                            max_steps=6,
+                            use_cua=bool(cua.driver_bin()),
+                            store_root=Path(data_root) if data_root else None,
+                        )
+                        if isinstance(res, dict) and res.get("error"):
+                            raise RuntimeError(str(res.get("error"))[:260])
+                        raw_output = str((res or {}).get("result") or (res or {}).get("output") or (res or {}).get("summary") or "").strip()
+
+                    is_q_out, is_b_out = _classify_pilot_quota_error(raw_output) if len(raw_output) < 260 else (False, False)
+                    if is_q_out:
+                        raise RuntimeError(raw_output[:260])
+                    break
+                except Exception as exc:
+                    err_msg = str(exc or "").strip()[:260]
+                    is_q, is_b = _classify_pilot_quota_error(err_msg)
+                    if is_q:
+                        _record_cooldown(eng_id, err_msg, is_b)
+                        if not engine.get("pinned") and attempt == 0:
+                            next_eng = next(
+                                (
+                                    c for c in (list_pilot_engines(data_root, line_id=line_id).get("items") or [])
+                                    if _strip_engine_prefix(c.get("id") or "") != _strip_engine_prefix(eng_id)
+                                    and not c.get("restricted")
+                                ),
+                                None,
+                            )
+                            if next_eng is not None:
+                                failover_from = eng_label
+                                engine = {**next_eng, "pinned": False}
+                                _set_status(
+                                    True,
+                                    "running",
+                                    f"{failover_from} 额度受限，已自动切至 {engine['label']} 执行…",
+                                    engine_id=str(engine["id"]),
+                                    engine_label=str(engine["label"]),
+                                )
+                                continue
+                        _set_status(
+                            False,
+                            "error",
+                            f"{eng_label} 额度受限或欠费，请点左侧引擎按钮切换其他引擎",
+                            engine_id=eng_id,
+                            engine_label=eng_label,
+                        )
+                        return
+                    raise
 
             cleaned = raw_output.strip()
             if cleaned.startswith("```"):
@@ -1561,7 +1825,9 @@ class RemoteScreenManager:
                 return
 
             final_text = cleaned.splitlines()[-1].strip()[:140] if cleaned else "指令已执行完成"
-            _set_status(False, "done", final_text)
+            if failover_from:
+                final_text = f"{failover_from} 额度受限，已切 {engine['label']}：{final_text}"[:158]
+            _set_status(False, "done", final_text, engine_id=str(engine.get("id") or ""), engine_label=str(engine.get("label") or ""))
 
             # Auto-follow newly opened/focused window when user is viewing in Single-Window mode.
             if mode == "window" and helper and Path(helper).is_file():
@@ -1586,6 +1852,7 @@ class RemoteScreenManager:
         instruction: str,
         *,
         confirmed: bool = False,
+        engine: str = "",
         hid_idle_ms: int | None = None,
         secure_input: bool | None = None,
         async_execute: bool = False,
@@ -1595,13 +1862,19 @@ class RemoteScreenManager:
         cmd = str(instruction or "").strip()
         if not cmd:
             raise Problem("请输入语音或文字控制指令")
+        raw_eng = str(engine or "").strip()
+        clean_eng = "" if raw_eng.lower() == "auto" else raw_eng
         with self._lock:
             now_ts = time.time()
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             helper = str(sess.get("_helper_bin") or "") if sess else ""
             data_root = str(sess.get("_data_root") or "") if sess else ""
+            sess_line = str(sess.get("line_id") or "personal") if sess else "personal"
             last_syn = float(sess.get("_last_synthetic_ts") or 0.0) if sess else 0.0
+            if sess is not None and raw_eng:
+                sess["_pilot_engine"] = clean_eng
+            eff_pref = clean_eng or (str(sess.get("_pilot_engine") or "") if sess else "")
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
@@ -1656,7 +1929,7 @@ class RemoteScreenManager:
             threading.Thread(
                 target=self._run_pilot_worker,
                 args=(sid, cmd, run_token, data_root),
-                kwargs={"confirmed": confirmed},
+                kwargs={"confirmed": confirmed, "preferred_engine": eff_pref, "line_id": sess_line},
                 name=f"veeco-pilot-{sid[:6]}",
                 daemon=True,
             ).start()
