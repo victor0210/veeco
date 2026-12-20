@@ -30,6 +30,8 @@ final class ConnectionManager {
     var onReadyForSync: (@MainActor () async -> Void)?
     var onProfileUnbound: (@MainActor () -> Void)?
     var onHostSwitched: (@MainActor () -> Void)?
+    let p2p = VeecoP2PBridge()
+    @ObservationIgnored private var isUpgradingP2P: Bool = false
     @ObservationIgnored private var clientsByHostID: [String: VeecoAPIClient] = [:]
     @ObservationIgnored private lazy var fallbackClient: VeecoAPIClient = makeScopedAPIClient(for: "__fallback__")
     var api: VeecoAPIClient {
@@ -182,6 +184,7 @@ final class ConnectionManager {
         guard let target = savedHosts.first(where: { $0.stableID == hostID }) else { return }
         guard profile?.stableID != target.stableID else { return }
         probeRevision += 1
+        p2p.stop()
         isProbing = true
         needsRelayAddress = false
         activeURL = nil
@@ -453,6 +456,7 @@ final class ConnectionManager {
             self.activeURL = nextURL
             self.activeChannel = .lan
             self.lastWorkingBaseURL = cleanLan
+            self.p2p.stop()
         }
     }
 
@@ -499,6 +503,7 @@ final class ConnectionManager {
             activeURL = url
             activeChannel = ch
             lastWorkingBaseURL = url.absoluteString
+            p2p.stop()
             return true
         }
 
@@ -530,6 +535,46 @@ final class ConnectionManager {
         return false
     }
 
+    /// Progressive P2P accelerator: when currently on Cloud Relay, dial the Mac over iroh QUIC
+    /// and promote `activeChannel = .p2p` ONLY after a verified direct UDP path passes `/health`.
+    func upgradeToP2PIfAvailable(_ info: P2PPeerInfo) async -> Bool {
+        guard !isUpgradingP2P, !isProbing else { return activeChannel == .p2p }
+        if activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local {
+            return false
+        }
+        if activeChannel == .p2p && p2p.isConnected && p2p.isDirect {
+            return true
+        }
+        guard activeChannel == .relay || activeChannel == .cloudflare else {
+            return false
+        }
+        guard info.ready == true else { return false }
+        isUpgradingP2P = true
+        defer { isUpgradingP2P = false }
+        let rev = probeRevision
+        guard let p2pURL = await p2p.connectAndWaitForDirect(info: info, timeoutSec: 12.0) else {
+            return false
+        }
+        guard probeRevision == rev,
+              activeChannel == .relay || activeChannel == .cloudflare else {
+            return false
+        }
+        let h = await api.probeHealth(baseURLString: p2pURL.absoluteString, pinnedSHA256: "")
+        guard h == .ready, probeRevision == rev else {
+            p2p.stop()
+            return false
+        }
+        activeURL = p2pURL
+        activeChannel = .p2p
+        statusMessage = p2p.rttMs > 0 ? "P2P 直连（\(p2p.rttMs)ms）" : "P2P 直连"
+        p2p.startMonitor { [weak self] in
+            guard let self, self.activeChannel == .p2p else { return }
+            self.p2p.stop()
+            await self.resolveEndpoint(forceReconnect: false)
+        }
+        return true
+    }
+
     func unbindProfile() {
         let curID = profile?.stableID ?? ""
         if !curID.isEmpty && savedHosts.count > 1 {
@@ -537,6 +582,7 @@ final class ConnectionManager {
             return
         }
         probeRevision += 1
+        p2p.stop()
         isProbing = false
         needsRelayAddress = false
         lastWorkingBaseURL = nil

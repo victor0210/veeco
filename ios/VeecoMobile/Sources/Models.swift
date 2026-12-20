@@ -21,6 +21,7 @@ enum EndpointPreference: String, Codable, CaseIterable, Identifiable, Sendable {
 enum ActiveChannel: String, Codable, Sendable {
     case lan
     case bonjour
+    case p2p
     case tailscale
     case relay
     case cloudflare
@@ -31,6 +32,7 @@ enum ActiveChannel: String, Codable, Sendable {
         switch self {
         case .lan: return "局域网直连"
         case .bonjour: return "局域网自动发现"
+        case .p2p: return "P2P 直连"
         case .tailscale: return "Tailscale 远程"
         case .relay: return "Veeco 云中继"
         case .cloudflare: return "远程 HTTPS"
@@ -41,6 +43,28 @@ enum ActiveChannel: String, Codable, Sendable {
 
     var isOnline: Bool {
         self != .offline
+    }
+}
+
+struct P2PPeerInfo: Codable, Sendable, Equatable {
+    let enabled: Bool?
+    let ready: Bool?
+    let nodeId: String?
+    let relayUrl: String?
+    let directAddrs: [String]?
+    let authToken: String?
+    let alpn: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case ready
+        case nodeId = "node_id"
+        case relayUrl = "relay_url"
+        case directAddrs = "direct_addrs"
+        case authToken = "auth_token"
+        case alpn
+        case error
     }
 }
 

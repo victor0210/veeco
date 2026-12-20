@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_auth, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, device_identity, ext_bridge,
-               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, peers, platform_os, providers, relay_client, relay_push,
+               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, p2p_tunnel, peers, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, session_scope, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
                work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -87,7 +87,17 @@ def _safe_rmtree_under(base_dir: Path, target: Path) -> None:
 
 def get_subsystem_health() -> dict[str, dict]:
     with _SUBSYSTEM_LOCK:
-        return {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
+        out = {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
+    try:
+        p2p_st = p2p_tunnel.MANAGER.get_health_status()
+        out["p2p_tunnel"] = {
+            "status": str(p2p_st.get("status") or "idle"),
+            "detail": str(p2p_st.get("detail") or ""),
+            "updated": int(time.time()),
+        }
+    except Exception:
+        pass
+    return out
 
 
 def set_lan_listener_status(
@@ -5970,6 +5980,11 @@ def handler(store, secure=False, *, local_desktop=False):
                 sid = field(data, "session_id", 120)
                 self.reply(200, remote_screen.MANAGER.forward_input(sid, data), headers=headers)
                 return
+            if not post and path == "/api/p2p/info":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, {"ok": True, "p2p": p2p_tunnel.MANAGER.get_client_info()}, headers=headers)
+                return
             if not post and path == "/api/live-stage/preflight":
                 with store.read() as db:
                     self.session(db)
@@ -5981,7 +5996,11 @@ def handler(store, secure=False, *, local_desktop=False):
                 except Exception:
                     relay_st = {}
                 pf = remote_screen.run_preflight(store.root, relay_health=relay_st, compile_if_missing=True)
-                self.reply(200, {**pf, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                self.reply(
+                    200,
+                    {**pf, "p2p": p2p_tunnel.MANAGER.get_client_info(), "sessions": remote_screen.MANAGER.list_sessions()},
+                    headers=headers,
+                )
                 return
             if post and path == "/api/live-stage/start":
                 with store.read() as db:

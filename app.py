@@ -254,11 +254,25 @@ def main():
             "relay_loop",
             kwargs_dict={"local_host": "127.0.0.1", "local_port": int(args.port)},
         )
+    if is_primary_local and os.getenv("VEECO_P2P_DISABLED", "").strip() != "1":
+        def _start_p2p():
+            try:
+                from workbench import p2p_tunnel
+                st = p2p_tunnel.MANAGER.ensure_started(store.root, target_port=int(args.port))
+                set_subsystem_health("p2p_tunnel", st.get("status", "idle"), st.get("detail", ""))
+            except Exception as exc:
+                set_subsystem_health("p2p_tunnel", "degraded", f"{type(exc).__name__}: {exc}")
+        threading.Thread(target=_start_p2p, name="veeco-p2p-init", daemon=True).start()
     print(f"Veeco listening on {args.host}:{args.port}",flush=True)
     try:
         server.serve_forever()
     finally:
         stop.set()
+        try:
+            from workbench import p2p_tunnel
+            p2p_tunnel.MANAGER.stop()
+        except Exception:
+            pass
         try:
             mcp_hub.HUB_POOL.close_all()
         except Exception:

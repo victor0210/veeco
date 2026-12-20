@@ -74,6 +74,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
     let displays: [[String: String]]?
     let windows: [[String: String]]?
     let relay: LiveStageRelayCaps?
+    let p2p: P2PPeerInfo?
     let pilotEngine: LiveStagePilotEngineInfo?
     let pilotEngines: [LiveStagePilotEngineInfo]?
 
@@ -87,6 +88,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
         case displays
         case windows
         case relay
+        case p2p
         case pilotEngine = "pilot_engine"
         case pilotEngines = "pilot_engines"
     }
@@ -260,6 +262,7 @@ final class LiveStageController {
     private weak var lastAPI: VeecoAPIClient?
     weak var connection: ConnectionManager?
     private var lastLanUpgradeAttemptAt: TimeInterval = 0
+    private var lastP2PUpgradeAttemptAt: TimeInterval = 0
     private var streamOpenedBaseURL: String = ""
 
     private var isOnCloudRelay: Bool {
@@ -293,13 +296,21 @@ final class LiveStageController {
     }
 
     var telemetryCompactLabel: String {
+        let chPrefix: String = {
+            switch connection?.activeChannel {
+            case .p2p: return "P2P · "
+            case .lan, .bonjour, .local: return ""
+            case .relay: return "中继 · "
+            default: return ""
+            }
+        }()
         if rttMs <= 0 {
-            return session != nil ? "已连通 · \(targetFps)fps" : "离线"
+            return session != nil ? "\(chPrefix)已连通 · \(targetFps)fps" : "离线"
         }
         if fps >= 0.5 {
-            return "\(rttMs)ms · \(Int(round(fps)))fps"
+            return "\(chPrefix)\(rttMs)ms · \(Int(round(fps)))fps"
         }
-        return "\(rttMs)ms · 空闲"
+        return "\(chPrefix)\(rttMs)ms · 空闲"
     }
 
     func open(taskId: String = "", lineId: String = "personal", api: VeecoAPIClient) {
@@ -441,6 +452,29 @@ final class LiveStageController {
             return LiveStageWindowItem(id: id, owner: owner, title: title, width: w, height: h)
         }
         availableWindows = items
+        if let p2pInfo = pf.p2p, p2pInfo.ready == true, isOnCloudRelay, let conn = connection {
+            let now = Date().timeIntervalSinceReferenceDate
+            if (now - lastP2PUpgradeAttemptAt) >= 8.0 {
+                lastP2PUpgradeAttemptAt = now
+                Task { @MainActor [weak self] in
+                    let upgraded = await conn.upgradeToP2PIfAvailable(p2pInfo)
+                    guard let self, upgraded, self.isActive, let sid = self.session?.sessionId else { return }
+                    self.startStreamLoop(sessionId: sid, api: api)
+                    if self.quality == "auto" && self.effectiveQuality != "auto" {
+                        self.effectiveQuality = "auto"
+                        _ = try? await api.switchLiveStage(
+                            sessionId: sid,
+                            mode: self.mode,
+                            quality: "auto",
+                            fps: self.targetFps,
+                            codec: self.activeCodec,
+                            windowId: self.mode == "window" ? self.selectedWindowId : "",
+                            windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
+                        )
+                    }
+                }
+            }
+        }
     }
 
     func startOrRestartSession(api: VeecoAPIClient) async {
@@ -2731,6 +2765,11 @@ struct LiveStageOverlayView: View {
                     } label: {
                         Label(label, systemImage: ls.targetFps == val ? "checkmark" : "gauge.with.dots.needle.67percent")
                     }
+                }
+            }
+            Section("连接通道") {
+                if let ch = ls.connection?.activeChannel {
+                    Label(ch.displayLabel, systemImage: ch == .p2p ? "bolt.horizontal.fill" : (ch == .lan || ch == .bonjour ? "wifi" : "cloud"))
                 }
             }
             Section("画质与输入") {
