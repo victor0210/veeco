@@ -2833,7 +2833,10 @@ struct LiveStageOverlayView: View {
                 hitSize: 34,
                 fillsWhenIdle: true,
                 foregroundColor: VeecoPalette.info,
-                accessibilityHintText: "轻点听写或长按语音指挥 Pilot 操作电脑",
+                autoSendOnSilence: true,
+                silenceSendDelay: 1.2,
+                tapStopAutoSends: true,
+                accessibilityHintText: "轻点说话停顿自动发送，或再点红麦立刻执行",
                 onAutoSend: { cmd in
                     pilotText = ""
                     submitPilotInstruction(cmd)

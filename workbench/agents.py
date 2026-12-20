@@ -548,7 +548,10 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             + quote_hint + _recovery_note(job, quick_ctx) + "\n"
             + pack(quick_ctx)
         )
-    context = {k: job[k] for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")}
+    context = {
+        k: job.get(k, [] if k in ("previous", "materials", "notes", "shared") else "")
+        for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")
+    }
     if job.get("conversation"):
         context["conversation"] = job["conversation"]
     if job.get("quoted_turns"):

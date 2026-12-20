@@ -1733,16 +1733,29 @@ class RemoteScreenManager:
                                 if res.returncode != 0 or (not raw_output and stderr_txt):
                                     raise RuntimeError((stderr_txt or res.stdout or f"codex exited {res.returncode}").strip()[:260])
                     elif engine["kind"] == "cli":
+                        ws_dir = str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir()
+                        Path(ws_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
                         job = {
                             "id": f"pilot-{sid[:6]}-{run_token}-{attempt}",
                             "line": line_id or "personal",
                             "runner": eng_id,
                             "title": f"Pilot：{cmd[:40]}",
                             "body": pilot_prompt,
+                            "criteria": "完成用户语音/文字指定的桌面操作并汇报 1 句简短中文结果；高危不可逆操作返回 CONFIRM_REQUIRED",
+                            "phase": "桌面操控",
+                            "stage": 0,
+                            "revision": 1,
+                            "goal": "",
+                            "previous": [],
+                            "materials": [],
+                            "notes": [],
+                            "shared": [],
+                            "artifacts": [],
+                            "attachments": [],
                             "exec_mode": "computer_use",
                             "flow": "quick",
                             "_store_root": data_root,
-                            "workspace_dir": str(Path(data_root) / "pilot_scratch") if data_root else tempfile.gettempdir(),
+                            "workspace_dir": ws_dir,
                         }
                         res = agents.run_agent(
                             job,

@@ -309,6 +309,41 @@ class TestV070SubagentsAndPilot(unittest.TestCase):
                     self.assertEqual(st_after["engine_id"], "antigravity")
                 mgr.stop_session(sid)
 
+    def test_pilot_cli_job_builds_prompt_without_criteria_keyerror(self) -> None:
+        minimal_job = {
+            "id": "pilot-test-1",
+            "line": "personal",
+            "runner": "antigravity",
+            "title": "Pilot：打开微信",
+            "body": "打开微信",
+            "exec_mode": "computer_use",
+            "flow": "quick",
+        }
+        prompt_min = agents._build_prompt(minimal_job, True, False, [], computer_use=True)
+        self.assertIn("打开微信", prompt_min)
+
+        captured_jobs: list[dict] = []
+        mgr = remote_screen.RemoteScreenManager()
+        sess = mgr.start_session(mode="desktop", auto_stream=False)
+        sid = sess["session_id"]
+        mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "run_token": 2002}
+
+        def fake_run_agent(job, still_owned, on_live_lines=None):
+            captured_jobs.append(job)
+            # Invoke real _build_prompt to prove zero KeyError on Pilot job dict
+            p = agents._build_prompt(job, True, False, [], computer_use=True)
+            self.assertIn("打开微信", p)
+            return {"output": "已打开微信"}
+
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value={"ready": True, "kind": "cli", "id": "antigravity", "label": "Antigravity", "pinned": False}), \
+             mock.patch.object(agents, "run_agent", side_effect=fake_run_agent):
+            mgr._run_pilot_worker(sid, "打开微信", 2002, "", confirmed=False, preferred_engine="", line_id="personal")
+        self.assertEqual(len(captured_jobs), 1)
+        for req_k in ("criteria", "phase", "previous", "materials", "notes", "shared"):
+            self.assertIn(req_k, captured_jobs[0])
+        self.assertEqual(mgr.get_pilot_status(sid)["pilot"]["status"], "done")
+        mgr.stop_session(sid)
+
 
 if __name__ == "__main__":
     unittest.main()
