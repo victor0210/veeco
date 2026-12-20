@@ -133,6 +133,9 @@ final class LiveStageController {
     @ObservationIgnored private var latestFrameImage: UIImage?
     @ObservationIgnored var directFrameSink: ((UIImage) -> Void)?
     @ObservationIgnored private var pendingDroppedFrames: Int = 0
+    @ObservationIgnored private var lastDecodedV264Seq: UInt32 = 0
+    @ObservationIgnored private var lastLagFlushAt: TimeInterval = 0
+    var currentDisplayImage: UIImage? { latestFrameImage ?? frameImage }
     var mode: String = "desktop"
     var quality: String = "auto"
     var activeCodec: String = "h264"
@@ -444,6 +447,7 @@ final class LiveStageController {
         self.lastAPI = api
         streamTask?.cancel()
         telemetryTask?.cancel()
+        lastDecodedV264Seq = 0
         isConnecting = true
         errorMessage = ""
         inputErrorMessage = ""
@@ -497,6 +501,7 @@ final class LiveStageController {
         cursorY = 0.5
         fps = 0
         lastFrameDecodedAt = 0
+        lastDecodedV264Seq = 0
         isZoomedIn = false
         actualZoomScale = 1.0
         zoomCommandToken += 1
@@ -586,6 +591,7 @@ final class LiveStageController {
         frameImage = nil
         latestFrameImage = nil
         pendingDroppedFrames = 0
+        lastDecodedV264Seq = 0
         directFrameSink = nil
         presentation = .closed
         pilotActive = false
@@ -626,6 +632,7 @@ final class LiveStageController {
         frameImage = nil
         latestFrameImage = nil
         pendingDroppedFrames = 0
+        lastDecodedV264Seq = 0
         directFrameSink = nil
         presentation = .closed
         pilotActive = false
@@ -650,6 +657,7 @@ final class LiveStageController {
     private func startStreamLoop(sessionId: String, api: VeecoAPIClient) {
         streamTask?.cancel()
         streamOpenedBaseURL = connection?.activeURL?.absoluteString ?? ""
+        lastDecodedV264Seq = 0
         windowStartAt = Date().timeIntervalSinceReferenceDate
         frameCountWindow = 0
         bytesWindow = 0
@@ -720,6 +728,9 @@ final class LiveStageController {
             return
         }
         lastFrameDecodedAt = now
+        if frame.v264Seq > 0 {
+            lastDecodedV264Seq = frame.v264Seq
+        }
         latestFrameImage = frame.image
         if presentation == .fullscreen, let sink = directFrameSink {
             // Zero-SwiftUI-diff hot path: push decoded frame straight to UIImageView.
@@ -798,10 +809,16 @@ final class LiveStageController {
                 if let res = try? await api.pingLiveStage(
                     sessionId: sessionId,
                     lastRttMs: self.rttMs,
-                    dropped: sendDropped
+                    dropped: sendDropped,
+                    clientV264Seq: Int(self.lastDecodedV264Seq)
                 ) {
                     if self.lastFrameDecodedAt > 0 && (Date().timeIntervalSinceReferenceDate - self.lastFrameDecodedAt) > 1.8 {
                         self.fps = 0
+                    }
+                    let nowTs = Date().timeIntervalSinceReferenceDate
+                    if res.lagFrames >= 24 && (nowTs - self.lastLagFlushAt) >= 4.0 {
+                        self.lastLagFlushAt = nowTs
+                        self.startStreamLoop(sessionId: sessionId, api: api)
                     }
                     let wasPilotActive = self.pilotActive
                     var sourceChanged = false
@@ -889,7 +906,7 @@ final class LiveStageController {
                         self.attemptLANUpgrade(sessionId: sessionId, api: api)
                     }
                 }
-                let sleepNs: UInt64 = self.pilotActive ? 500_000_000 : 2_500_000_000
+                let sleepNs: UInt64 = self.pilotActive ? 500_000_000 : 1_500_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
         }
@@ -1282,7 +1299,9 @@ struct LiveStageViewport: UIViewRepresentable {
 
     func updateUIView(_ uiView: LiveStageScrollHost, context: Context) {
         context.coordinator.parent = self
-        uiView.updateImage(image)
+        if uiView.imageView.image == nil {
+            uiView.updateImage(image)
+        }
         uiView.setTouchMode(touchMode, directDragMode: isDirectDragMode)
         uiView.applyZoomCommandIfNeeded(token: zoomCommandToken, zoomedIn: isZoomedIn, nx: cursorX, ny: cursorY)
         uiView.updateCursor(visible: touchMode == .trackpad, nx: cursorX, ny: cursorY)
@@ -2000,6 +2019,27 @@ struct LiveDirectKeyInputProxy: UIViewRepresentable {
     }
 }
 
+// MARK: - Isolated 15Hz Voice Waveform (Prevents Root Viewport Redraws)
+
+private struct LiveVoiceWaveformBars: View {
+    let voice: VoiceInputController
+    let color: Color
+
+    var body: some View {
+        let level = voice.audioLevel
+        HStack(spacing: 2.5) {
+            ForEach(0..<4, id: \.self) { idx in
+                let factor: CGFloat = idx == 0 ? 0.55 : (idx == 1 ? 1.0 : (idx == 2 ? 0.8 : 0.45))
+                Capsule()
+                    .fill(color)
+                    .frame(width: 3, height: max(5, min(18, 6 + level * 14 * factor)))
+                    .animation(.easeOut(duration: 0.08), value: level)
+            }
+        }
+        .frame(height: 18)
+    }
+}
+
 // MARK: - Root Resident Overlay (Fullscreen Portrait / Landscape + Magnetic Draggable PiP)
 
 struct LiveStageOverlayView: View {
@@ -2558,6 +2598,9 @@ struct LiveStageOverlayView: View {
                         onAnyTouch: { bumpLandscapeHud() },
                         onHostReady: { host in
                             let controller = ls
+                            if let cur = controller.currentDisplayImage {
+                                host.updateImage(cur)
+                            }
                             controller.directFrameSink = { [weak host] img in
                                 host?.updateImage(img)
                             }
@@ -2760,8 +2803,8 @@ struct LiveStageOverlayView: View {
     }
 
     private var liveVoiceHudStrip: some View {
-        let level = store.voice.audioLevel
         let isConfirm = pendingConfirmInstruction != nil || ls.pilotStatus == "confirm_required"
+        let barColor: Color = isConfirm ? VeecoPalette.warn : (ls.pilotActive ? VeecoPalette.info : VeecoPalette.ok)
         let statusLabel: String = {
             if isConfirm { return "高危确认 · 说「确认」或「取消」" }
             if ls.pilotActive { return "执行中 · 说话可打断" }
@@ -2775,16 +2818,7 @@ struct LiveStageOverlayView: View {
             return statusLabel
         }()
         return HStack(spacing: 10) {
-            HStack(spacing: 2.5) {
-                ForEach(0..<4, id: \.self) { idx in
-                    let factor: CGFloat = idx == 0 ? 0.55 : (idx == 1 ? 1.0 : (idx == 2 ? 0.8 : 0.45))
-                    Capsule()
-                        .fill(isConfirm ? VeecoPalette.warn : (ls.pilotActive ? VeecoPalette.info : VeecoPalette.ok))
-                        .frame(width: 3, height: max(5, min(18, 6 + level * 14 * factor)))
-                        .animation(.easeOut(duration: 0.08), value: level)
-                }
-            }
-            .frame(height: 18)
+            LiveVoiceWaveformBars(voice: store.voice, color: barColor)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(displayMain)

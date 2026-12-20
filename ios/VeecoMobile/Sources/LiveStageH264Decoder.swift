@@ -22,6 +22,13 @@ final class LiveStageH264Decoder: @unchecked Sendable {
         return v
     }
 
+    var currentLastSeq: UInt32 {
+        lock.lock()
+        let s = lastSeq
+        lock.unlock()
+        return s
+    }
+
     private final class DecodedBox: @unchecked Sendable {
         var pixelBuffer: CVPixelBuffer?
         var status: OSStatus = noErr

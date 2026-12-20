@@ -126,6 +126,13 @@ private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @u
 struct LiveStageDecodedFrame: Sendable {
     let image: UIImage
     let byteCount: Int
+    let v264Seq: UInt32
+
+    init(image: UIImage, byteCount: Int, v264Seq: UInt32 = 0) {
+        self.image = image
+        self.byteCount = byteCount
+        self.v264Seq = v264Seq
+    }
 }
 
 private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -236,7 +243,7 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
                 }
             }
             if let img = latestImage {
-                onFrame(LiveStageDecodedFrame(image: img, byteCount: consumedTotal))
+                onFrame(LiveStageDecodedFrame(image: img, byteCount: consumedTotal, v264Seq: h264Decoder.currentLastSeq))
             }
             return
         }
@@ -1995,7 +2002,7 @@ final class VeecoAPIClient: @unchecked Sendable {
                 return (false, s)
             }
         }
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let state = StreamBox()
             let finishOnce: @Sendable (Error?) -> Void = { err in
                 let res = state.finish()
@@ -2068,7 +2075,8 @@ final class VeecoAPIClient: @unchecked Sendable {
     func pingLiveStage(
         sessionId: String,
         lastRttMs: Int = 0,
-        dropped: Int = 0
+        dropped: Int = 0,
+        clientV264Seq: Int = 0
     ) async throws -> (
         rttMs: Int,
         pilotActive: Bool,
@@ -2086,7 +2094,9 @@ final class VeecoAPIClient: @unchecked Sendable {
         rateState: String,
         rateBitrateKbps: Int,
         rateFps: Int,
-        allowControl: Bool
+        allowControl: Bool,
+        serverV264Seq: Int,
+        lagFrames: Int
     ) {
         var qs = "session_id=\(sessionId)"
         if lastRttMs > 0 {
@@ -2094,6 +2104,9 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
         if dropped > 0 {
             qs += "&dropped=\(dropped)"
+        }
+        if clientV264Seq > 0 {
+            qs += "&client_v264_seq=\(clientV264Seq)"
         }
         let t0 = Date()
         let (data, _) = try await performRaw(path: "/api/live-stage/pilot?\(qs)", method: "GET", timeout: 6)
@@ -2121,7 +2134,9 @@ final class VeecoAPIClient: @unchecked Sendable {
             rateState: (rate["state"] as? String) ?? "steady",
             rateBitrateKbps: (rate["bitrate_kbps"] as? Int) ?? 0,
             rateFps: (rate["fps"] as? Int) ?? 0,
-            allowControl: (policy["allow_control"] as? Bool) ?? true
+            allowControl: (policy["allow_control"] as? Bool) ?? true,
+            serverV264Seq: (obj["server_v264_seq"] as? Int) ?? 0,
+            lagFrames: (obj["lag_frames"] as? Int) ?? 0
         )
     }
 

@@ -797,6 +797,7 @@ class ScreenRateController:
         self.slow_streak = 0
         self.dropped_frames = 0
         self.last_rtt_ms: int | None = None
+        self.last_lag_frames: int = 0
         self.last_adjust_ts = 0.0
 
     def update_target(self, bitrate_kbps: int, fps: int) -> None:
@@ -902,14 +903,25 @@ class ScreenRateController:
         rtt_ms: int | None = None,
         *,
         dropped: int = 0,
+        lag_frames: int = 0,
         now: float | None = None,
     ) -> dict[str, Any] | None:
         ts = time.monotonic() if now is None else float(now)
         with self._lock:
             if rtt_ms is not None:
                 self.last_rtt_ms = max(0, int(rtt_ms))
+            self.last_lag_frames = max(0, int(lag_frames))
             if dropped > 0:
                 self.dropped_frames += int(dropped)
+            if self.last_lag_frames >= 10:
+                return self._step_down_locked(
+                    br_factor=0.68,
+                    fps_factor=0.75,
+                    force_idr=self.last_lag_frames >= 20,
+                    reason="client_lag",
+                    now=ts,
+                    cooldown=1.0,
+                )
             if (rtt_ms is not None and rtt_ms > 260) or dropped > 0:
                 return self._step_down_locked(
                     br_factor=0.70,
@@ -919,7 +931,7 @@ class ScreenRateController:
                     now=ts,
                     cooldown=1.2,
                 )
-            if rtt_ms is not None and rtt_ms < 110 and dropped == 0:
+            if rtt_ms is not None and rtt_ms < 110 and dropped == 0 and self.last_lag_frames <= 3:
                 self.slow_streak = 0
                 self.smooth_streak += 6
                 if self.smooth_streak >= 18:
@@ -940,6 +952,7 @@ class ScreenRateController:
                 "state": "throttled" if throttled else "steady",
                 "dropped_frames": self.dropped_frames,
                 "last_rtt_ms": self.last_rtt_ms,
+                "last_lag_frames": self.last_lag_frames,
             }
 
 
@@ -1064,6 +1077,8 @@ class RemoteScreenManager:
             sess["_h264_ring"].clear()
             sess["last_keyframe_bytes"] = b""
             sess["last_keyframe_seq"] = 0
+            sess["last_v264_seq"] = 0
+            sess["_last_lag_frames"] = 0
             sess["_last_keyframe_req_ts"] = 0.0
         for op in other_procs:
             _terminate_proc(op, timeout=0.6)
@@ -1140,6 +1155,8 @@ class RemoteScreenManager:
                         cur["last_frame_ts"] = time.time()
                         cur["frame_seq"] = next_seq
                         if is_v264:
+                            v264_seq = (pkt[5] << 16) | (pkt[6] << 8) | pkt[7]
+                            cur["last_v264_seq"] = v264_seq
                             ring: deque = cur["_h264_ring"]
                             if is_key:
                                 ring.clear()
@@ -1268,6 +1285,8 @@ class RemoteScreenManager:
                         "last_frame_mime": "video/h264" if clean_codec == "h264" else "image/jpeg",
                         "last_keyframe_bytes": b"",
                         "last_keyframe_seq": 0,
+                        "last_v264_seq": 0,
+                        "_last_lag_frames": 0,
                         "_h264_ring": deque(maxlen=60),
                         "_stream_ctrl_lock": threading.Lock(),
                         "_last_keyframe_req_ts": 0.0,
@@ -1371,6 +1390,8 @@ class RemoteScreenManager:
                     sess["_h264_ring"].clear()
                     sess["last_keyframe_bytes"] = b""
                     sess["last_keyframe_seq"] = 0
+                    sess["last_v264_seq"] = 0
+                    sess["_last_lag_frames"] = 0
                     rc = sess.get("_rate_ctrl")
                     if rc is not None:
                         np = _quality_profile(sess["quality"], fps=sess["fps"], codec=sess["codec"])
@@ -1644,14 +1665,24 @@ class RemoteScreenManager:
         *,
         rtt_ms: int | None = None,
         dropped: int = 0,
+        client_v264_seq: int | None = None,
     ) -> dict[str, Any] | None:
         sid = str(session_id or "").strip()
+        lag_frames = 0
         with self._lock:
             sess = self._sessions.get(sid)
             rc = sess.get("_rate_ctrl") if sess else None
+            if sess is not None and client_v264_seq is not None and int(client_v264_seq) > 0:
+                server_seq = int(sess.get("last_v264_seq") or 0)
+                cseq = int(client_v264_seq)
+                if server_seq > 0:
+                    diff = (server_seq - cseq) & 0xFFFFFF
+                    if diff < 0x800000:
+                        lag_frames = diff
+                sess["_last_lag_frames"] = lag_frames
         if rc is None:
             return None
-        adj = rc.record_client_telemetry(rtt_ms=rtt_ms, dropped=dropped)
+        adj = rc.record_client_telemetry(rtt_ms=rtt_ms, dropped=dropped, lag_frames=lag_frames)
         if adj:
             self._apply_rate_adjustment(sid, adj)
         return adj
@@ -2374,6 +2405,8 @@ class RemoteScreenManager:
             "mode": str(sess.get("mode") or "desktop"),
             "window_id": str(sess.get("window_id") or ""),
             "window_title": str(sess.get("window_title") or ""),
+            "server_v264_seq": int(sess.get("last_v264_seq") or 0),
+            "lag_frames": int(sess.get("_last_lag_frames") or 0),
             "rate": rc.snapshot() if rc is not None else {},
             "policy": policy,
             "pilot": {

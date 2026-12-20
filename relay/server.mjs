@@ -28,7 +28,7 @@ const BIN_KIND_LIVE_FRAME = 0x03;
 const BIN_HEADER_LEN = 17; // 1 byte kind + 16 ASCII hex chars reqId
 const MAX_WS_CHUNK_BYTES = 256 * 1024;
 const WS_HIGH_WATER_BYTES = 4 * 1024 * 1024;
-const LIVE_FRAME_HIGH_WATER_BYTES = 512 * 1024;
+const LIVE_FRAME_HIGH_WATER_BYTES = 64 * 1024;
 
 const NODE_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 

@@ -784,6 +784,34 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertEqual(buf.getvalue().decode("ascii"), "F 12\n")
         self.mgr.stop_session(sid)
 
+    def test_v264_seq_lag_tracking_and_aimd_step_down(self) -> None:
+        rc = remote_screen.ScreenRateController(2200, 20, min_bitrate_kbps=280, min_fps=4)
+        # Small lag allows recovery; lag >= 10 steps down; lag >= 20 forces IDR
+        self.assertIsNone(rc.record_client_telemetry(rtt_ms=80, dropped=0, lag_frames=2, now=1.0))
+        adj_lag = rc.record_client_telemetry(rtt_ms=80, dropped=0, lag_frames=12, now=2.5)
+        self.assertIsNotNone(adj_lag)
+        assert adj_lag is not None
+        self.assertEqual(adj_lag["reason"], "client_lag")
+        self.assertFalse(adj_lag["force_idr"])
+        self.assertEqual(rc.snapshot()["last_lag_frames"], 12)
+
+        adj_idr = rc.record_client_telemetry(rtt_ms=80, dropped=0, lag_frames=24, now=4.0)
+        self.assertIsNotNone(adj_idr)
+        assert adj_idr is not None
+        self.assertTrue(adj_idr["force_idr"])
+        self.assertEqual(adj_idr["reason"], "client_lag")
+
+        # Wraparound 24-bit modular lag computation on RemoteScreenManager
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["last_v264_seq"] = 5
+        self.mgr.report_client_telemetry(sid, rtt_ms=90, dropped=0, client_v264_seq=0xFFFFF5)
+        st = self.mgr.get_pilot_status(sid)
+        self.assertEqual(st["server_v264_seq"], 5)
+        self.assertEqual(st["lag_frames"], 16)
+        self.mgr.stop_session(sid)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6042,6 +6042,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 fmt = str((qs.get("format") or ["bin"])[0]).strip().lower()
                 try:
                     self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    # Cap kernel send buffer so 4-5 KB H.264 P-frames cannot silently pile up for seconds.
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
                 except OSError:
                     pass
                 if fmt == "mjpeg":
@@ -6155,8 +6157,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 sid = path.removeprefix("/api/live-stage/pilot").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
                 raw_rtt = (qs.get("rtt_ms") or [""])[0]
                 raw_drop = (qs.get("dropped") or [""])[0]
+                raw_cseq = (qs.get("client_v264_seq") or [""])[0]
                 rtt_val = None
                 drop_val = 0
+                cseq_val = None
                 if str(raw_rtt).strip() != "":
                     try:
                         rtt_val = int(float(raw_rtt))
@@ -6167,8 +6171,13 @@ def handler(store, secure=False, *, local_desktop=False):
                         drop_val = max(0, int(float(raw_drop)))
                     except (TypeError, ValueError):
                         drop_val = 0
-                if rtt_val is not None or drop_val > 0:
-                    remote_screen.MANAGER.report_client_telemetry(sid, rtt_ms=rtt_val, dropped=drop_val)
+                if str(raw_cseq).strip() != "":
+                    try:
+                        cseq_val = max(0, int(float(raw_cseq)))
+                    except (TypeError, ValueError):
+                        cseq_val = None
+                if rtt_val is not None or drop_val > 0 or (cseq_val is not None and cseq_val > 0):
+                    remote_screen.MANAGER.report_client_telemetry(sid, rtt_ms=rtt_val, dropped=drop_val, client_v264_seq=cseq_val)
                 self.reply(200, remote_screen.MANAGER.get_pilot_status(sid), headers=headers)
                 return
             if post and path == "/api/live-stage/input":
