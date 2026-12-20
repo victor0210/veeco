@@ -26,6 +26,7 @@
 		AA0001180000000000000001 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001180000000000000001 /* TerminalView.swift */; };
 		AA0001250000000000000001 /* LiveStageSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001250000000000000001 /* LiveStageSheet.swift */; };
 		AA0001260000000000000001 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001260000000000000001 /* VoiceInputController.swift */; };
+		AA0001270000000000000001 /* LiveStageH264Decoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001270000000000000001 /* LiveStageH264Decoder.swift */; };
 		AA0001190000000000000001 /* SubModulesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001190000000000000001 /* SubModulesViews.swift */; };
 		AA0001200000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001200000000000000001 /* LiveActivityManager.swift */; };
 		AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
@@ -82,6 +83,7 @@
 		BB0001180000000000000001 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		BB0001250000000000000001 /* LiveStageSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStageSheet.swift; sourceTree = "<group>"; };
 		BB0001260000000000000001 /* VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputController.swift; sourceTree = "<group>"; };
+		BB0001270000000000000001 /* LiveStageH264Decoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStageH264Decoder.swift; sourceTree = "<group>"; };
 		BB0001190000000000000001 /* SubModulesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubModulesViews.swift; sourceTree = "<group>"; };
 		BB0001200000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityAttributes.swift; sourceTree = "<group>"; };
@@ -146,6 +148,7 @@
 				BB0001180000000000000001 /* TerminalView.swift */,
 				BB0001250000000000000001 /* LiveStageSheet.swift */,
 				BB0001260000000000000001 /* VoiceInputController.swift */,
+				BB0001270000000000000001 /* LiveStageH264Decoder.swift */,
 				BB0001190000000000000001 /* SubModulesViews.swift */,
 				BB0001200000000000000001 /* LiveActivityManager.swift */,
 			);
@@ -290,6 +293,7 @@
 				AA0001180000000000000001 /* TerminalView.swift in Sources */,
 				AA0001250000000000000001 /* LiveStageSheet.swift in Sources */,
 				AA0001260000000000000001 /* VoiceInputController.swift in Sources */,
+				AA0001270000000000000001 /* LiveStageH264Decoder.swift in Sources */,
 				AA0001190000000000000001 /* SubModulesViews.swift in Sources */,
 				AA0001200000000000000001 /* LiveActivityManager.swift in Sources */,
 				AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,

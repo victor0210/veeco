@@ -70,6 +70,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
     let accessibility: Bool?
     let secureInput: Bool?
     let keepAwakeSupported: Bool?
+    let codecCaps: [String]?
     let displays: [[String: String]]?
     let windows: [[String: String]]?
     let relay: LiveStageRelayCaps?
@@ -82,6 +83,7 @@ struct LiveStagePreflightResponse: Codable, Sendable {
         case accessibility
         case secureInput = "secure_input"
         case keepAwakeSupported = "keep_awake_supported"
+        case codecCaps = "codec_caps"
         case displays
         case windows
         case relay
@@ -130,6 +132,8 @@ final class LiveStageController {
     var frameImage: UIImage?
     var mode: String = "desktop"
     var quality: String = "auto"
+    var activeCodec: String = "h264"
+    private var currentBitrateKbps: Int = 2200
     var targetFps: Int = {
         let saved = UserDefaults.standard.integer(forKey: "veeco.livestage.fps.v2")
         return [10, 20, 30].contains(saved) ? saved : 20
@@ -391,6 +395,9 @@ final class LiveStageController {
     func refreshPreflight(api: VeecoAPIClient) async {
         guard let pf = try? await api.liveStagePreflight() else { return }
         secureInputActive = pf.secureInput ?? false
+        if let caps = pf.codecCaps, !caps.isEmpty {
+            activeCodec = caps.contains("h264") ? "h264" : "jpeg"
+        }
         if let list = pf.pilotEngines {
             availablePilotEngines = list
             if !selectedPilotEngine.isEmpty && !list.contains(where: { ($0.id ?? "") == selectedPilotEngine }) {
@@ -435,6 +442,7 @@ final class LiveStageController {
                 windowTitle: mode == "window" ? selectedWindowTitle : "",
                 quality: effectiveQuality,
                 fps: targetFps,
+                codec: activeCodec,
                 keepAwake: keepAwake
             )
             await pfTask
@@ -480,6 +488,7 @@ final class LiveStageController {
                 mode: nextMode,
                 quality: effectiveQuality,
                 fps: targetFps,
+                codec: activeCodec,
                 windowId: nextMode == "window" ? selectedWindowId : "",
                 windowTitle: nextMode == "window" ? selectedWindowTitle : ""
             )
@@ -499,6 +508,7 @@ final class LiveStageController {
             mode: mode,
             quality: nextQuality,
             fps: targetFps,
+            codec: activeCodec,
             windowId: mode == "window" ? selectedWindowId : "",
             windowTitle: mode == "window" ? selectedWindowTitle : ""
         ) {
@@ -516,6 +526,7 @@ final class LiveStageController {
             mode: mode,
             quality: effectiveQuality,
             fps: clamped,
+            codec: activeCodec,
             windowId: mode == "window" ? selectedWindowId : "",
             windowTitle: mode == "window" ? selectedWindowTitle : ""
         ) {
@@ -596,7 +607,12 @@ final class LiveStageController {
                 guard let self, self.isActive else { break }
                 var receivedAny = false
                 do {
-                    for try await decoded in api.streamLiveStageFrames(sessionId: sessionId) {
+                    for try await decoded in api.streamLiveStageFrames(
+                        sessionId: sessionId,
+                        onNeedKeyframe: {
+                            Task { try? await api.requestLiveStageKeyframe(sessionId: sessionId) }
+                        }
+                    ) {
                         if Task.isCancelled { break }
                         receivedAny = true
                         consecutiveStreamErrors = 0
@@ -740,7 +756,27 @@ final class LiveStageController {
                         )
                     }
                     if self.quality == "auto" {
-                        if res.rttMs > 240 {
+                        if self.activeCodec == "h264" {
+                            if res.rttMs > 240 {
+                                self.highRttStreak += 1
+                                self.lowRttStreak = 0
+                                if self.highRttStreak >= 3 && self.currentBitrateKbps > 550 {
+                                    self.currentBitrateKbps = 550
+                                    try? await api.requestLiveStageKeyframe(sessionId: sessionId, bitrateKbps: 550)
+                                }
+                            } else if res.rttMs < 95 {
+                                self.lowRttStreak += 1
+                                self.highRttStreak = 0
+                                let targetKbps = self.isOnCloudRelay ? 1600 : 2200
+                                if self.lowRttStreak >= 4 && self.currentBitrateKbps < targetKbps {
+                                    self.currentBitrateKbps = targetKbps
+                                    try? await api.requestLiveStageKeyframe(sessionId: sessionId, bitrateKbps: targetKbps)
+                                }
+                            } else {
+                                self.highRttStreak = 0
+                                self.lowRttStreak = 0
+                            }
+                        } else if res.rttMs > 240 {
                             self.highRttStreak += 1
                             self.lowRttStreak = 0
                             if self.highRttStreak >= 3 && self.effectiveQuality != "smooth" {
@@ -750,6 +786,7 @@ final class LiveStageController {
                                     mode: self.mode,
                                     quality: "smooth",
                                     fps: self.targetFps,
+                                    codec: self.activeCodec,
                                     windowId: self.mode == "window" ? self.selectedWindowId : "",
                                     windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
                                 )
@@ -764,6 +801,7 @@ final class LiveStageController {
                                     mode: self.mode,
                                     quality: "auto",
                                     fps: self.targetFps,
+                                    codec: self.activeCodec,
                                     windowId: self.mode == "window" ? self.selectedWindowId : "",
                                     windowTitle: self.mode == "window" ? self.selectedWindowTitle : ""
                                 )

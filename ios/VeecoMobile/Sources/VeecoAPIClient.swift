@@ -131,18 +131,30 @@ struct LiveStageDecodedFrame: Sendable {
 private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let pinProvider: @Sendable () -> String
     private let onFrame: @Sendable (LiveStageDecodedFrame) -> Void
+    private let onNeedKeyframe: @Sendable () -> Void
     private let onFinish: @Sendable (Error?) -> Void
+    private let h264Decoder = LiveStageH264Decoder()
     private var buffer = Data()
+    private var lastKeyframeReqAt: TimeInterval = 0
     private let maxFrameBytes = 8 * 1024 * 1024
 
     init(
         pinProvider: @escaping @Sendable () -> String,
         onFrame: @escaping @Sendable (LiveStageDecodedFrame) -> Void,
+        onNeedKeyframe: @escaping @Sendable () -> Void,
         onFinish: @escaping @Sendable (Error?) -> Void
     ) {
         self.pinProvider = pinProvider
         self.onFrame = onFrame
+        self.onNeedKeyframe = onNeedKeyframe
         self.onFinish = onFinish
+    }
+
+    private func notifyNeedKeyframeDebounced() {
+        let now = Date().timeIntervalSinceReferenceDate
+        guard (now - lastKeyframeReqAt) >= 0.45 else { return }
+        lastKeyframeReqAt = now
+        onNeedKeyframe()
     }
 
     func urlSession(
@@ -179,7 +191,7 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         buffer.append(data)
-        var latestPayload: Data?
+        var packets: [Data] = []
         var consumedTotal = 0
         while buffer.count >= 4 {
             let b0 = Int(buffer[buffer.startIndex])
@@ -197,11 +209,32 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
             }
             let start = buffer.startIndex + 4
             let end = start + flen
-            latestPayload = buffer.subdata(in: start..<end)
+            packets.append(buffer.subdata(in: start..<end))
             consumedTotal += flen
             buffer.removeSubrange(buffer.startIndex..<end)
         }
-        if let payload = latestPayload, let rawImg = UIImage(data: payload) {
+        guard !packets.isEmpty else { return }
+
+        if packets.contains(where: { LiveStageH264Decoder.isV264Packet($0) }) {
+            let v264Packets = packets.filter { LiveStageH264Decoder.isV264Packet($0) }
+            let lastIdx = v264Packets.count - 1
+            var latestImage: UIImage?
+            for (idx, pkt) in v264Packets.enumerated() {
+                if let img = h264Decoder.decodePacket(
+                    pkt,
+                    emitImage: idx == lastIdx,
+                    onNeedKeyframe: { notifyNeedKeyframeDebounced() }
+                ) {
+                    latestImage = img
+                }
+            }
+            if let img = latestImage {
+                onFrame(LiveStageDecodedFrame(image: img, byteCount: consumedTotal))
+            }
+            return
+        }
+
+        if let payload = packets.last, let rawImg = UIImage(data: payload) {
             // Decode off the main thread so SwiftUI only blits a ready bitmap.
             let ready = rawImg.preparingForDisplay() ?? rawImg
             onFrame(LiveStageDecodedFrame(image: ready, byteCount: consumedTotal))
@@ -209,6 +242,7 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        h264Decoder.reset()
         onFinish(error)
     }
 }
@@ -1855,6 +1889,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         windowTitle: String = "",
         quality: String = "auto",
         fps: Int = 10,
+        codec: String = "h264",
         keepAwake: Bool = true
     ) async throws -> LiveStageSession {
         var body: [String: Any] = [
@@ -1863,6 +1898,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "mode": mode,
             "quality": quality,
             "fps": fps,
+            "codec": codec,
             "keep_awake": keepAwake,
         ]
         if !displayId.isEmpty { body["display_id"] = displayId }
@@ -1882,6 +1918,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         mode: String,
         quality: String,
         fps: Int? = nil,
+        codec: String? = nil,
         displayId: String = "",
         windowId: String = "",
         windowTitle: String = ""
@@ -1892,6 +1929,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "quality": quality,
         ]
         if let fps { body["fps"] = fps }
+        if let codec, !codec.isEmpty { body["codec"] = codec }
         body["display_id"] = displayId
         body["window_id"] = windowId
         body["window_title"] = windowTitle
@@ -1913,7 +1951,16 @@ final class VeecoAPIClient: @unchecked Sendable {
         return data
     }
 
-    func streamLiveStageFrames(sessionId: String) -> AsyncThrowingStream<LiveStageDecodedFrame, Error> {
+    func requestLiveStageKeyframe(sessionId: String, bitrateKbps: Int? = nil) async throws {
+        var body: [String: Any] = ["session_id": sessionId]
+        if let bitrateKbps { body["bitrate_kbps"] = bitrateKbps }
+        _ = try await performRaw(path: "/api/live-stage/keyframe", method: "POST", body: body, timeout: 6)
+    }
+
+    func streamLiveStageFrames(
+        sessionId: String,
+        onNeedKeyframe: (@Sendable () -> Void)? = nil
+    ) -> AsyncThrowingStream<LiveStageDecodedFrame, Error> {
         let box = self.pinBox
         final class StreamBox: @unchecked Sendable {
             private let lock = NSLock()
@@ -1979,6 +2026,9 @@ final class VeecoAPIClient: @unchecked Sendable {
                         pinProvider: { box.get() },
                         onFrame: { frame in
                             continuation.yield(frame)
+                        },
+                        onNeedKeyframe: {
+                            onNeedKeyframe?()
                         },
                         onFinish: { err in
                             finishOnce(err)

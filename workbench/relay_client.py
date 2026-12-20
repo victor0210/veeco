@@ -18,6 +18,7 @@ Security invariants:
 from __future__ import annotations
 
 import base64
+from collections import deque
 import hashlib
 import http.client
 import json
@@ -204,6 +205,108 @@ class _LatestFrameSlot:
             return self._closed
 
 
+class _H264FrameMailbox:
+    """GOP-aware mailbox for `0x03` Live Stage frames.
+
+    - For JPEG frames: identical 1-slot Latest-Frame-Wins behavior.
+    - For V264 H.264 frames: keeps ordered P-frames within a GOP up to
+      `max_frames`, resets cleanly to any incoming IDR keyframe, and on
+      overflow drops orphan P-frames and triggers `on_overflow()` to request
+      an immediate fresh keyframe instead of corrupting the decoder.
+    """
+
+    def __init__(self, max_frames: int = 18, on_overflow=None) -> None:
+        self._cond = threading.Condition()
+        self._q: deque[bytes] = deque()
+        self._max_frames = max(4, int(max_frames))
+        self._on_overflow = on_overflow
+        self._need_keyframe = False
+        self._closed = False
+        self.dropped = 0
+
+    def put(self, framed_pkt: bytes) -> None:
+        trigger_overflow = False
+        is_v264 = len(framed_pkt) >= 12 and framed_pkt[4:8] == b"V264"
+        with self._cond:
+            if self._closed:
+                return
+            if not is_v264:
+                if self._q:
+                    self.dropped += len(self._q)
+                    self._q.clear()
+                self._need_keyframe = False
+                self._q.append(framed_pkt)
+                self._cond.notify()
+                return
+
+            is_key = bool(framed_pkt[8] & 0x01)
+            if is_key:
+                if self._q:
+                    self.dropped += len(self._q)
+                    self._q.clear()
+                self._need_keyframe = False
+                self._q.append(framed_pkt)
+                self._cond.notify()
+                return
+
+            if self._need_keyframe:
+                self.dropped += 1
+                return
+
+            if len(self._q) >= self._max_frames:
+                self.dropped += len(self._q) + 1
+                self._q.clear()
+                self._need_keyframe = True
+                trigger_overflow = True
+            else:
+                self._q.append(framed_pkt)
+                self._cond.notify()
+        if trigger_overflow and callable(self._on_overflow):
+            try:
+                self._on_overflow()
+            except Exception:
+                pass
+
+    def get(self, timeout: float = 0.5) -> bytes | None:
+        with self._cond:
+            if not self._q and not self._closed:
+                self._cond.wait(timeout=timeout)
+            if not self._q:
+                return None
+            return self._q.popleft()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
+    @property
+    def closed(self) -> bool:
+        with self._cond:
+            return self._closed
+
+
+def _extract_live_stage_sid(req_path: str) -> str:
+    parsed = urlsplit(req_path)
+    p = parsed.path or ""
+    if p.startswith("/api/live-stage/stream/"):
+        return p.removeprefix("/api/live-stage/stream/").strip("/")
+    for pair in (parsed.query or "").split("&"):
+        if pair.startswith("session_id="):
+            return pair.removeprefix("session_id=").strip()
+    return ""
+
+
+def _request_local_keyframe(sid: str) -> None:
+    if not sid:
+        return
+    try:
+        from . import remote_screen
+        remote_screen.MANAGER.request_keyframe(sid)
+    except Exception:
+        pass
+
+
 def _pack_res_binary(req_id: str, chunk: bytes, kind: int = _BIN_KIND_RES_BODY) -> bytes:
     return bytes((kind,)) + req_id.encode("ascii")[:16] + chunk
 
@@ -225,6 +328,8 @@ class _StdlibWSClient:
         self._buf = bytearray()
         self._buf_pos = 0
         self._send_lock = threading.Lock()
+        self._send_cond = threading.Condition(self._send_lock)
+        self._ctrl_waiters = 0
         self.closed = False
 
     def connect(self) -> None:
@@ -370,8 +475,8 @@ class _StdlibWSClient:
     def send_json(self, obj: dict) -> None:
         self.send_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
-    def send_binary(self, data: bytes) -> None:
-        self._send_frame(_OP_BIN, data)
+    def send_binary(self, data: bytes, *, droppable_media: bool = False) -> None:
+        self._send_frame(_OP_BIN, data, droppable_media=droppable_media)
 
     def send_ping(self, payload: bytes = b"") -> None:
         self._send_frame(_OP_PING, payload)
@@ -379,14 +484,27 @@ class _StdlibWSClient:
     def send_pong(self, payload: bytes = b"") -> None:
         self._send_frame(_OP_PONG, payload)
 
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
+    def _send_frame(self, opcode: int, payload: bytes, *, droppable_media: bool = False) -> None:
         sock = self.sock
         if self.closed or sock is None:
             return
         frame = _encode_client_frame(opcode, payload, fin=True)
-        with self._send_lock:
-            if not self.closed and self.sock is not None:
-                self.sock.sendall(frame)
+        if not droppable_media:
+            with self._send_cond:
+                self._ctrl_waiters += 1
+                try:
+                    if not self.closed and self.sock is not None:
+                        self.sock.sendall(frame)
+                finally:
+                    self._ctrl_waiters -= 1
+                    if self._ctrl_waiters == 0:
+                        self._send_cond.notify_all()
+        else:
+            with self._send_cond:
+                while self._ctrl_waiters > 0 and not self.closed:
+                    self._send_cond.wait(timeout=0.05)
+                if not self.closed and self.sock is not None:
+                    self.sock.sendall(frame)
 
     def interrupt(self) -> None:
         # Keep the descriptor alive until the reader leaves recv(). On macOS,
@@ -911,7 +1029,11 @@ class RelayTunnelClient:
                             conn.sock.settimeout(None)
                         except OSError:
                             pass
-                    slot = _LatestFrameSlot()
+                    live_sid = _extract_live_stage_sid(req.path)
+                    slot = _H264FrameMailbox(
+                        max_frames=18,
+                        on_overflow=lambda: _request_local_keyframe(live_sid),
+                    )
 
                     def _drain_live_frames() -> None:
                         try:
@@ -944,7 +1066,10 @@ class RelayTunnelClient:
                                 if slot.closed:
                                     break
                                 continue
-                            ws.send_binary(_pack_res_binary(req.req_id, frame, kind=_BIN_KIND_LIVE_FRAME))
+                            ws.send_binary(
+                                _pack_res_binary(req.req_id, frame, kind=_BIN_KIND_LIVE_FRAME),
+                                droppable_media=True,
+                            )
                     finally:
                         slot.close()
                         try:

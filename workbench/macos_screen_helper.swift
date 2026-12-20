@@ -18,6 +18,7 @@ import Foundation
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
+import VideoToolbox
 
 struct PreflightPayload: Codable {
     var ok: Bool
@@ -385,7 +386,7 @@ func runPreflight() {
         accessibility: axOk,
         secure_input: secureInput,
         hid_idle_ms: currentHidIdleMs(),
-        codec_caps: ["jpeg", "stream_bin", "scstream_gpu"],
+        codec_caps: ["h264", "jpeg", "stream_bin", "scstream_gpu"],
         frontmost_pid: frontPid,
         frontmost_owner: frontOwner,
         displays: listDisplays(),
@@ -405,6 +406,8 @@ struct StreamOptions {
     var fps = 10.0
     var maxDim = 1440
     var quality = 0.72
+    var codec = "jpeg"
+    var bitrateKbps = 1800
 }
 
 func parseStreamOptions(_ args: [String]) -> StreamOptions {
@@ -420,6 +423,13 @@ func parseStreamOptions(_ args: [String]) -> StreamOptions {
         case "--fps": opts.fps = max(0.5, min(30.0, Double(next) ?? 10.0)); i += 2
         case "--max-dim": opts.maxDim = max(320, min(2560, Int(next) ?? 1440)); i += 2
         case "--quality": opts.quality = max(0.25, min(0.95, Double(next) ?? 0.72)); i += 2
+        case "--codec":
+            let c = next.lowercased()
+            opts.codec = (c == "h264") ? "h264" : "jpeg"
+            i += 2
+        case "--bitrate":
+            opts.bitrateKbps = max(250, min(12000, Int(next) ?? 1800))
+            i += 2
         default: i += 1
         }
     }
@@ -464,6 +474,252 @@ func writeLengthPrefixedFrame(_ jpg: Data, to out: FileHandle) -> Bool {
 }
 
 @available(macOS 14.0, *)
+final class HardwareH264Encoder: @unchecked Sendable {
+    private let out: FileHandle
+    private let fps: Double
+    private var bitrateKbps: Int
+    private var session: VTCompressionSession?
+    private var width: Int = 0
+    private var height: Int = 0
+    private var seq: UInt32 = 0
+    private var ptsCounter: Int64 = 0
+    private var forceNextKeyframe = true
+    private let lock = NSLock()
+    private let onEmitted: (() -> Void)?
+
+    init(out: FileHandle, fps: Double, bitrateKbps: Int, onEmitted: (() -> Void)? = nil) {
+        self.out = out
+        self.fps = max(1.0, min(60.0, fps))
+        self.bitrateKbps = max(250, min(12000, bitrateKbps))
+        self.onEmitted = onEmitted
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    func requestKeyframe() {
+        lock.lock()
+        forceNextKeyframe = true
+        lock.unlock()
+    }
+
+    func updateBitrate(_ kbps: Int) {
+        let clamped = max(250, min(12000, kbps))
+        lock.lock()
+        bitrateKbps = clamped
+        let s = session
+        lock.unlock()
+        guard let s else { return }
+        applyBitrate(session: s, kbps: clamped)
+    }
+
+    private func applyBitrate(session s: VTCompressionSession, kbps: Int) {
+        let bps = kbps * 1000
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: bps as CFNumber)
+        let bytesPerSecLimit = max(32_000, Int(Double(bps) / 8.0 * 1.4))
+        let limits: [NSNumber] = [NSNumber(value: bytesPerSecLimit), NSNumber(value: 1)]
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
+    }
+
+    private func configureIfNeeded(width rawW: Int, height rawH: Int) -> VTCompressionSession? {
+        let evenW = max(2, rawW & ~1)
+        let evenH = max(2, rawH & ~1)
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = session, self.width == evenW, self.height == evenH {
+            return existing
+        }
+        if let old = session {
+            VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(old)
+            session = nil
+        }
+        var newSession: VTCompressionSession?
+        let spec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: Int32(evenW),
+            height: Int32(evenH),
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: spec as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &newSession
+        )
+        guard status == noErr, let s = newSession else {
+            return nil
+        }
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 2.0 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: max(15, Int(fps * 2.0)) as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        applyBitrate(session: s, kbps: bitrateKbps)
+        VTCompressionSessionPrepareToEncodeFrames(s)
+        self.session = s
+        self.width = evenW
+        self.height = evenH
+        self.forceNextKeyframe = true
+        return s
+    }
+
+    func encode(_ pb: CVPixelBuffer, forceKey: Bool = false) {
+        let w = CVPixelBufferGetWidth(pb)
+        let h = CVPixelBufferGetHeight(pb)
+        guard w >= 2, h >= 2, let s = configureIfNeeded(width: w, height: h) else { return }
+
+        lock.lock()
+        let wantKey = forceKey || forceNextKeyframe || seq == 0
+        forceNextKeyframe = false
+        let ptsVal = ptsCounter
+        ptsCounter += 1
+        lock.unlock()
+
+        let timescale = CMTimeScale(max(1, Int(fps.rounded())))
+        let pts = CMTime(value: ptsVal, timescale: timescale)
+        let dur = CMTime(value: 1, timescale: timescale)
+        let props: CFDictionary? = wantKey
+            ? ([kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary)
+            : nil
+
+        VTCompressionSessionEncodeFrame(
+            s,
+            imageBuffer: pb,
+            presentationTimeStamp: pts,
+            duration: dur,
+            frameProperties: props,
+            infoFlagsOut: nil
+        ) { [weak self] status, _, sampleBuffer in
+            guard let self, status == noErr, let sb = sampleBuffer, CMSampleBufferDataIsReady(sb) else {
+                return
+            }
+            self.emitEncodedSample(sb)
+        }
+    }
+
+    func encodeCGImage(_ cg: CGImage, forceKey: Bool = true) {
+        let w = max(2, cg.width & ~1)
+        let h = max(2, cg.height & ~1)
+        var pbOpt: CVPixelBuffer?
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: kCFBooleanTrue!,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: kCFBooleanTrue!,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+        ]
+        guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pbOpt) == kCVReturnSuccess,
+              let pb = pbOpt else {
+            return
+        }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let base = CVPixelBufferGetBaseAddress(pb) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            if let ctx = CGContext(
+                data: base,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bpr,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ) {
+                ctx.interpolationQuality = .medium
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        encode(pb, forceKey: forceKey)
+    }
+
+    private func emitEncodedSample(_ sb: CMSampleBuffer) {
+        guard let dataBuf = CMSampleBufferGetDataBuffer(sb) else { return }
+        let totalLen = CMBlockBufferGetDataLength(dataBuf)
+        guard totalLen > 0 else { return }
+
+        var isKey = false
+        if let attArr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]],
+           let first = attArr.first {
+            let notSync = (first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
+            isKey = !notSync
+        } else {
+            isKey = true
+        }
+
+        var spsData: Data?
+        var ppsData: Data?
+        if isKey, let fmt = CMSampleBufferGetFormatDescription(sb) {
+            var spsPtr: UnsafePointer<UInt8>?
+            var spsLen = 0
+            var ppsPtr: UnsafePointer<UInt8>?
+            var ppsLen = 0
+            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr, parameterSetSizeOut: &spsLen, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+               let sp = spsPtr, spsLen > 0, spsLen <= 65535,
+               CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr, parameterSetSizeOut: &ppsLen, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+               let pp = ppsPtr, ppsLen > 0, ppsLen <= 65535 {
+                spsData = Data(bytes: sp, count: spsLen)
+                ppsData = Data(bytes: pp, count: ppsLen)
+            }
+        }
+
+        var avcc = Data(count: totalLen)
+        let copyStatus = avcc.withUnsafeMutableBytes { raw -> OSStatus in
+            guard let ptr = raw.baseAddress else { return -1 }
+            return CMBlockBufferCopyDataBytes(dataBuf, atOffset: 0, dataLength: totalLen, destination: ptr)
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return }
+
+        lock.lock()
+        seq = (seq % 0xFFFFFF) + 1
+        let curSeq = seq
+        lock.unlock()
+
+        let hasParamSets = (spsData != nil && ppsData != nil)
+        var flags: UInt8 = 0
+        if isKey { flags |= 0x01 }
+        if hasParamSets { flags |= 0x02 }
+
+        var packet = Data(capacity: 8 + (hasParamSets ? (4 + (spsData?.count ?? 0) + (ppsData?.count ?? 0)) : 0) + avcc.count)
+        packet.append(contentsOf: [0x56, 0x32, 0x36, 0x34]) // "V264"
+        packet.append(flags)
+        packet.append(UInt8((curSeq >> 16) & 0xFF))
+        packet.append(UInt8((curSeq >> 8) & 0xFF))
+        packet.append(UInt8(curSeq & 0xFF))
+        if let sps = spsData, let pps = ppsData {
+            var sl = UInt16(sps.count).bigEndian
+            var pl = UInt16(pps.count).bigEndian
+            packet.append(Data(bytes: &sl, count: 2))
+            packet.append(sps)
+            packet.append(Data(bytes: &pl, count: 2))
+            packet.append(pps)
+        }
+        packet.append(avcc)
+
+        writeLengthPrefixedFrame(packet, to: out)
+        onEmitted?()
+    }
+
+    func invalidate() {
+        lock.lock()
+        let s = session
+        session = nil
+        lock.unlock()
+        if let s {
+            VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(s)
+        }
+    }
+}
+
+@available(macOS 14.0, *)
 final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate {
     private let opts: StreamOptions
     private let out: FileHandle
@@ -478,7 +734,9 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
     private var lastEmitTime: CFAbsoluteTime = 0
     private var emittedAny: Bool = false
     private var pendingPixelBuffer: CVPixelBuffer? = nil
+    private var lastPixelBuffer: CVPixelBuffer? = nil
     private var trailingFlushScheduled: Bool = false
+    private var h264Encoder: HardwareH264Encoder?
     private var stream: SCStream?
     private let stopSem = DispatchSemaphore(value: 0)
     private var failed = false
@@ -491,6 +749,20 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): max(0.25, min(0.95, opts.quality))
         ]
         super.init()
+        if opts.codec == "h264" {
+            self.h264Encoder = HardwareH264Encoder(
+                out: out,
+                fps: opts.fps,
+                bitrateKbps: opts.bitrateKbps,
+                onEmitted: { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.lock()
+                    self.lastEmitTime = CFAbsoluteTimeGetCurrent()
+                    self.emittedAny = true
+                    self.stateLock.unlock()
+                }
+            )
+        }
     }
 
     func emitIfChanged(_ jpg: Data) {
@@ -510,12 +782,45 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
         writeLengthPrefixedFrame(jpg, to: out)
     }
 
+    private func startStdinControlReader() {
+        let thread = Thread { [weak self] in
+            while let line = readLine(strippingNewline: true) {
+                guard let self else { return }
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed == "K" {
+                    self.h264Encoder?.requestKeyframe()
+                    self.sampleQueue.async { [weak self] in
+                        guard let self, let enc = self.h264Encoder else { return }
+                        self.stateLock.lock()
+                        let latest = self.lastPixelBuffer
+                        self.stateLock.unlock()
+                        if let latest {
+                            enc.encode(latest, forceKey: true)
+                        }
+                    }
+                } else if trimmed.hasPrefix("B ") {
+                    let valStr = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    if let kbps = Int(valStr) {
+                        self.h264Encoder?.updateBitrate(kbps)
+                    }
+                }
+            }
+        }
+        thread.name = "veeco.stream.ctrl"
+        thread.start()
+    }
+
     func run() -> Bool {
+        startStdinControlReader()
+
         // Emit Frame #1 immediately so static screens appear in <60ms.
         let cache = ShareableContentCache()
-        if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cache),
-           let jpg = encodeJPEG(cg, maxDim: opts.maxDim, quality: opts.quality) {
-            emitIfChanged(jpg)
+        if let cg = captureFrame(mode: opts.mode, displayId: opts.displayId, windowId: opts.windowId, maxDim: opts.maxDim, contentCache: cache) {
+            if let enc = h264Encoder {
+                enc.encodeCGImage(cg, forceKey: true)
+            } else if let jpg = encodeJPEG(cg, maxDim: opts.maxDim, quality: opts.quality) {
+                emitIfChanged(jpg)
+            }
         }
 
         let startSem = DispatchSemaphore(value: 0)
@@ -541,8 +846,8 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                         height: max(2, Int(win.frame.height * 2)),
                         maxDim: self.opts.maxDim
                     )
-                    cfg.width = sw
-                    cfg.height = sh
+                    cfg.width = max(2, sw & ~1)
+                    cfg.height = max(2, sh & ~1)
                 } else {
                     let targetDisp = content.displays.first(where: { $0.displayID == self.opts.displayId }) ?? content.displays.first
                     guard let disp = targetDisp else {
@@ -555,8 +860,8 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                         height: max(2, disp.height * 2),
                         maxDim: self.opts.maxDim
                     )
-                    cfg.width = sw
-                    cfg.height = sh
+                    cfg.width = max(2, sw & ~1)
+                    cfg.height = max(2, sh & ~1)
                 }
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(self.opts.fps.rounded()))))
                 cfg.queueDepth = 3
@@ -574,12 +879,23 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
             startSem.signal()
         }
         _ = startSem.wait(timeout: .now() + 3.0)
-        guard started else { return false }
+        guard started else {
+            h264Encoder?.invalidate()
+            return false
+        }
         stopSem.wait()
+        h264Encoder?.invalidate()
         return !failed
     }
 
     private func encodeAndEmit(_ pb: CVPixelBuffer) {
+        stateLock.lock()
+        lastPixelBuffer = pb
+        stateLock.unlock()
+        if let enc = h264Encoder {
+            enc.encode(pb)
+            return
+        }
         autoreleasepool {
             let ciImg = CIImage(cvImageBuffer: pb)
             if let jpg = ciContext.jpegRepresentation(of: ciImg, colorSpace: colorSpace, options: jpegOpts) {

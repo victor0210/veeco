@@ -468,6 +468,173 @@ class TestV070LiveStage(unittest.TestCase):
             self.assertEqual(self.mgr.get_pilot_status(sid)["pilot"]["status"], "done")
         self.mgr.stop_session(sid)
 
+    def test_h264_gop_ring_keyframe_and_bitrate_control(self) -> None:
+        import io
+        import tempfile
+        import threading
+        import urllib.request
+        from workbench import server as srv_mod
+        from workbench.store import Store, digest, now
+
+        def mk_v264(seq: int, is_key: bool, body: bytes = b"nalu") -> bytes:
+            flags = 0x03 if is_key else 0x00
+            return b"V264" + bytes([flags, (seq >> 16) & 0xFF, (seq >> 8) & 0xFF, seq & 0xFF]) + body
+
+        sess = self.mgr.start_session(mode="desktop", codec="h264", quality="auto", auto_stream=False)
+        sid = sess["session_id"]
+        self.assertEqual(sess["codec"], "h264")
+        fake_stdin = io.BytesIO()
+
+        class FakeProc:
+            def __init__(self, st):
+                self.stdin = st
+                self.stdout = None
+                self.stderr = None
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        # Seed a GOP ring: keyframe #1 + P-frame #2 + P-frame #3
+        p1 = mk_v264(1, True, b"idr-1")
+        p2 = mk_v264(2, False, b"p-2")
+        p3 = mk_v264(3, False, b"p-3")
+        with self.mgr._cond:
+            s = self.mgr._sessions[sid]
+            s["_stream_proc"] = FakeProc(fake_stdin)
+            s["last_frame_mime"] = "video/h264"
+            s["last_frame_bytes"] = p3
+            s["last_keyframe_bytes"] = p1
+            s["last_keyframe_seq"] = 1
+            s["frame_seq"] = 3
+            s["_h264_ring"].extend([(1, p1, True), (2, p2, False), (3, p3, False)])
+
+        # Initial stream frame MUST return IDR keyframe (never orphan P-frame)
+        k_seq, k_bytes, k_mime = self.mgr.get_initial_stream_frame(sid)
+        self.assertEqual(k_seq, 1)
+        self.assertEqual(k_bytes, p1)
+        self.assertEqual(k_mime, "video/h264")
+
+        # Subsequent P-frames arrive in order
+        end_seq, p_frames, p_mime = self.mgr.wait_next_stream_frames(sid, after_seq=1, timeout=0.2)
+        self.assertEqual(end_seq, 3)
+        self.assertEqual(p_frames, [p2, p3])
+        self.assertEqual(p_mime, "video/h264")
+
+        # Gap after keyframe reset delivers new GOP starting at keyframe
+        p10 = mk_v264(10, True, b"idr-10")
+        p11 = mk_v264(11, False, b"p-11")
+        with self.mgr._cond:
+            s = self.mgr._sessions[sid]
+            s["_h264_ring"].clear()
+            s["_h264_ring"].extend([(10, p10, True), (11, p11, False)])
+            s["last_keyframe_bytes"] = p10
+            s["last_keyframe_seq"] = 10
+            s["frame_seq"] = 11
+        g_seq, g_frames, _ = self.mgr.wait_next_stream_frames(sid, after_seq=3, timeout=0.2)
+        self.assertEqual(g_seq, 11)
+        self.assertEqual(g_frames, [p10, p11])
+
+        # Stdin control commands: K\n and B <kbps>\n
+        self.assertTrue(self.mgr.request_keyframe(sid, min_interval=0.0))
+        self.assertTrue(self.mgr.set_stream_bitrate(sid, 1200))
+        self.assertEqual(fake_stdin.getvalue(), b"K\nB 1200\n")
+        self.mgr.stop_session(sid)
+
+        # HTTP POST /api/live-stage/keyframe returns 200 ok
+        with tempfile.TemporaryDirectory() as td:
+            st = Store(Path(td))
+            token = "tok-h264-keyframe-test-123456"
+            with st.tx() as db:
+                db.execute(
+                    "INSERT INTO sessions(id, token, name, until) VALUES(?,?,?,?)",
+                    ("s1", digest(token), "手机测试", now() + 3600),
+                )
+            httpd = srv_mod.ThreadingHTTPServer(("127.0.0.1", 0), srv_mod.handler(st, secure=False, local_desktop=False))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                hdrs = {"Cookie": f"apliot={token}", "Content-Type": "application/json"}
+                req = urllib.request.Request(
+                    f"{base}/api/live-stage/start",
+                    data=json.dumps({"mode": "desktop", "codec": "h264", "keep_awake": False}).encode(),
+                    headers=hdrs,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    body = json.loads(r.read().decode())
+                    self.assertEqual(body["session"]["codec"], "h264")
+                    hs_sid = body["session"]["session_id"]
+                req_k = urllib.request.Request(
+                    f"{base}/api/live-stage/keyframe",
+                    data=json.dumps({"session_id": hs_sid, "bitrate_kbps": 900}).encode(),
+                    headers=hdrs,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_k, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertTrue(json.loads(r.read().decode())["ok"])
+                remote_screen.MANAGER.stop_session(hs_sid)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_relay_h264_mailbox_and_control_priority(self) -> None:
+        import struct
+        overflow_hits: list[int] = []
+
+        def wrap_v264(seq: int, is_key: bool) -> bytes:
+            pkt = b"V264" + bytes([0x03 if is_key else 0x00, (seq >> 16) & 0xFF, (seq >> 8) & 0xFF, seq & 0xFF]) + b"data"
+            return struct.pack(">I", len(pkt)) + pkt
+
+        mb = relay_client._H264FrameMailbox(max_frames=4, on_overflow=lambda: overflow_hits.append(1))
+        k1 = wrap_v264(1, True)
+        p2 = wrap_v264(2, False)
+        p3 = wrap_v264(3, False)
+        p4 = wrap_v264(4, False)
+        p5 = wrap_v264(5, False)
+        p6 = wrap_v264(6, False)
+        k7 = wrap_v264(7, True)
+
+        # Preserves ordered P-frames within GOP
+        mb.put(k1)
+        mb.put(p2)
+        mb.put(p3)
+        self.assertEqual(mb.get(timeout=0.05), k1)
+        self.assertEqual(mb.get(timeout=0.05), p2)
+        self.assertEqual(mb.get(timeout=0.05), p3)
+
+        # Overflow drops orphan P-frames and triggers keyframe callback
+        for p in (k1, p2, p3, p4, p5):
+            mb.put(p)
+        self.assertEqual(overflow_hits, [1])
+        # Further orphan P-frame is dropped until new keyframe arrives
+        mb.put(p6)
+        self.assertIsNone(mb.get(timeout=0.02))
+        # New IDR keyframe unlocks mailbox cleanly
+        mb.put(k7)
+        self.assertEqual(mb.get(timeout=0.05), k7)
+
+        # JPEG frames still behave as 1-slot Latest-Frame-Wins
+        j1 = struct.pack(">I", 6) + b"\xff\xd8\xff\xe011"
+        j2 = struct.pack(">I", 6) + b"\xff\xd8\xff\xe022"
+        mb.put(j1)
+        mb.put(j2)
+        self.assertEqual(mb.get(timeout=0.05), j2)
+        mb.close()
+
+        # Verify _StdlibWSClient exposes control-priority waiter counter
+        ws = relay_client._StdlibWSClient("wss://example.com/_relay/connect")
+        self.assertEqual(ws._ctrl_waiters, 0)
+        self.assertTrue(hasattr(ws, "_send_cond"))
+
 
 if __name__ == "__main__":
     unittest.main()

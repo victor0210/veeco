@@ -10,6 +10,7 @@ Hard invariants:
 """
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import os
@@ -38,6 +39,7 @@ SPATIAL_CACHE_TTL_SEC = 45.0
 MAX_STREAM_FRAME_BYTES = 8 * 1024 * 1024
 VALID_MODES = ("desktop", "window", "browser")
 VALID_QUALITIES = ("auto", "ultra", "hd", "smooth")
+VALID_CODECS = ("jpeg", "h264")
 VALID_INPUT_KINDS = (
     "click",
     "double_click",
@@ -342,16 +344,17 @@ def _clamp_fps(fps: int | float | str | None, fallback: int = DEFAULT_FPS) -> in
     return max(VALID_FPS_RANGE[0], min(VALID_FPS_RANGE[1], v))
 
 
-def _quality_profile(quality: str, fps: int | float | None = None) -> dict[str, Any]:
+def _quality_profile(quality: str, fps: int | float | None = None, codec: str = "jpeg") -> dict[str, Any]:
     q = str(quality or "auto").strip().lower()
+    is_h264 = str(codec or "jpeg").strip().lower() == "h264"
     if q == "hd":
-        max_dim, jpg_q = 1920, 0.80
+        max_dim, jpg_q, bitrate_kbps = 1920, 0.80, 4200
     elif q == "smooth":
-        max_dim, jpg_q = 1080, 0.50
+        max_dim, jpg_q, bitrate_kbps = (1152 if is_h264 else 1080), 0.50, 950
     else:
-        max_dim, jpg_q = 1344, 0.60
+        max_dim, jpg_q, bitrate_kbps = (1440 if is_h264 else 1344), 0.60, 2200
     eff_fps = float(_clamp_fps(fps, fallback=DEFAULT_FPS))
-    return {"fps": eff_fps, "max_dim": max_dim, "quality": jpg_q}
+    return {"fps": eff_fps, "max_dim": max_dim, "quality": jpg_q, "bitrate_kbps": bitrate_kbps}
 
 
 def _is_high_risk_instruction(cmd: str) -> str | None:
@@ -818,14 +821,19 @@ class RemoteScreenManager:
             display_id = str(sess.get("display_id") or "")
             window_id = str(sess.get("window_id") or "")
             quality = str(sess.get("quality") or "auto")
+            codec = str(sess.get("codec") or "jpeg")
             fps = int(sess.get("fps") or DEFAULT_FPS)
             gen = int(sess.get("_stream_gen") or 0) + 1
             sess["_stream_gen"] = gen
+            sess["_h264_ring"].clear()
+            sess["last_keyframe_bytes"] = b""
+            sess["last_keyframe_seq"] = 0
+            sess["_last_keyframe_req_ts"] = 0.0
         if old_proc is not None:
             _terminate_proc(old_proc, timeout=1.0)
         if not helper or not Path(helper).is_file() or mode not in ("desktop", "window"):
             return
-        prof = _quality_profile(quality, fps=fps)
+        prof = _quality_profile(quality, fps=fps, codec=codec)
         cmd = [
             helper,
             "stream",
@@ -837,6 +845,10 @@ class RemoteScreenManager:
             str(prof["max_dim"]),
             "--quality",
             str(prof["quality"]),
+            "--codec",
+            codec,
+            "--bitrate",
+            str(prof["bitrate_kbps"]),
         ]
         if display_id:
             cmd += ["--display", display_id]
@@ -845,6 +857,7 @@ class RemoteScreenManager:
         try:
             proc = subprocess.Popen(
                 cmd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 bufsize=0,
@@ -874,17 +887,27 @@ class RemoteScreenManager:
                     (flen,) = struct.unpack(">I", hdr)
                     if flen <= 0 or flen > MAX_STREAM_FRAME_BYTES:
                         break
-                    jpg = _read_exact(stdout, flen)
-                    if len(jpg) < flen:
+                    pkt = _read_exact(stdout, flen)
+                    if len(pkt) < flen:
                         break
+                    is_v264 = len(pkt) >= 8 and pkt[:4] == b"V264"
+                    is_key = is_v264 and bool(pkt[4] & 0x01)
                     with self._cond:
                         cur = self._sessions.get(sid)
                         if not cur or not cur.get("active") or int(cur.get("_stream_gen") or 0) != gen:
                             break
-                        cur["last_frame_bytes"] = jpg
-                        cur["last_frame_mime"] = "image/jpeg"
+                        next_seq = int(cur.get("frame_seq") or 0) + 1
+                        cur["last_frame_bytes"] = pkt
+                        cur["last_frame_mime"] = "video/h264" if is_v264 else "image/jpeg"
                         cur["last_frame_ts"] = time.time()
-                        cur["frame_seq"] = int(cur.get("frame_seq") or 0) + 1
+                        cur["frame_seq"] = next_seq
+                        if is_v264:
+                            ring: deque = cur["_h264_ring"]
+                            if is_key:
+                                ring.clear()
+                                cur["last_keyframe_bytes"] = pkt
+                                cur["last_keyframe_seq"] = next_seq
+                            ring.append((next_seq, pkt, is_key))
                         self._cond.notify_all()
             except Exception:
                 pass
@@ -945,6 +968,8 @@ class RemoteScreenManager:
         clean_mode = raw_mode if raw_mode in VALID_MODES else "desktop"
         raw_q = str(quality or "auto").strip().lower()
         clean_q = raw_q if raw_q in VALID_QUALITIES else "auto"
+        raw_codec = str(codec or "jpeg").strip().lower()
+        clean_codec = raw_codec if raw_codec in VALID_CODECS else "jpeg"
         clean_fps = _clamp_fps(fps, fallback=DEFAULT_FPS)
         ttl = max(15.0, min(float(ttl_seconds or IDLE_TIMEOUT_SEC), 1800.0))
         now_ts = time.time()
@@ -977,7 +1002,7 @@ class RemoteScreenManager:
                     "slot": str(slot or "shared").strip()[:40] or "shared",
                     "quality": clean_q,
                     "fps": clean_fps,
-                    "codec": "jpeg",
+                    "codec": clean_codec,
                     "keep_awake": bool(keep_awake and caff_proc is not None),
                     "created": int(now_ts),
                     "last_activity": now_ts,
@@ -985,7 +1010,12 @@ class RemoteScreenManager:
                     "ttl": ttl,
                     "last_frame_ts": 0.0,
                     "last_frame_bytes": b"",
-                    "last_frame_mime": "image/jpeg",
+                    "last_frame_mime": "video/h264" if clean_codec == "h264" else "image/jpeg",
+                    "last_keyframe_bytes": b"",
+                    "last_keyframe_seq": 0,
+                    "_h264_ring": deque(maxlen=60),
+                    "_stream_ctrl_lock": threading.Lock(),
+                    "_last_keyframe_req_ts": 0.0,
                     "frame_seq": 0,
                     "active": True,
                     "_helper_bin": helper_bin,
@@ -1021,6 +1051,7 @@ class RemoteScreenManager:
         slot: str | None = None,
         quality: str | None = None,
         fps: int | float | str | None = None,
+        codec: str | None = None,
         auto_stream: bool = True,
     ) -> dict[str, Any]:
         sid = str(session_id or "").strip()
@@ -1061,6 +1092,15 @@ class RemoteScreenManager:
                     if next_fps != int(sess.get("fps") or DEFAULT_FPS):
                         sess["fps"] = next_fps
                         restart_stream = True
+                if codec is not None and str(codec).strip().lower() in VALID_CODECS:
+                    next_codec = str(codec).strip().lower()
+                    if next_codec != str(sess.get("codec") or "jpeg"):
+                        sess["codec"] = next_codec
+                        restart_stream = True
+                if restart_stream:
+                    sess["_h264_ring"].clear()
+                    sess["last_keyframe_bytes"] = b""
+                    sess["last_keyframe_seq"] = 0
                 sess["last_frame_ts"] = 0.0
                 sess["last_frame_bytes"] = b""
                 sess["last_activity"] = now_ts
@@ -1134,6 +1174,129 @@ class RemoteScreenManager:
             self._cond.notify_all()
             return seq
 
+    def request_keyframe(self, session_id: str, *, min_interval: float = 0.25) -> bool:
+        """Ask the live helper stream to emit a fresh H.264 IDR keyframe immediately."""
+        sid = str(session_id or "").strip()
+        now_m = time.monotonic()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return False
+            proc = sess.get("_stream_proc")
+            ctrl_lock = sess.get("_stream_ctrl_lock")
+            last_req = float(sess.get("_last_keyframe_req_ts") or 0.0)
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                return False
+            if min_interval > 0 and (now_m - last_req) < min_interval:
+                return False
+            sess["_last_keyframe_req_ts"] = now_m
+        if ctrl_lock is None:
+            return False
+        with ctrl_lock:
+            try:
+                proc.stdin.write(b"K\n")
+                proc.stdin.flush()
+                return True
+            except OSError:
+                return False
+
+    def set_stream_bitrate(self, session_id: str, kbps: int) -> bool:
+        """Dynamically tune live H.264 encoder bitrate without restarting the stream."""
+        sid = str(session_id or "").strip()
+        try:
+            clamped = max(250, min(12000, int(round(float(kbps)))))
+        except (TypeError, ValueError):
+            return False
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return False
+            proc = sess.get("_stream_proc")
+            ctrl_lock = sess.get("_stream_ctrl_lock")
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                return False
+        if ctrl_lock is None:
+            return False
+        with ctrl_lock:
+            try:
+                proc.stdin.write(f"B {clamped}\n".encode("ascii"))
+                proc.stdin.flush()
+                return True
+            except OSError:
+                return False
+
+    def get_initial_stream_frame(self, session_id: str, *, wait_timeout: float = 1.5) -> tuple[int, bytes, str]:
+        """Return initial stream packet; for H.264 always guarantees an IDR keyframe."""
+        sid = str(session_id or "").strip()
+        with self._cond:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                raise Problem("实时界面会话已结束", 410)
+            codec = str(sess.get("codec") or "jpeg")
+            mode = str(sess.get("mode") or "desktop")
+            is_h264 = codec == "h264" and mode in ("desktop", "window")
+            if is_h264:
+                key_bytes = bytes(sess.get("last_keyframe_bytes") or b"")
+                key_seq = int(sess.get("last_keyframe_seq") or 0)
+                if key_bytes and key_seq > 0:
+                    return key_seq, key_bytes, "video/h264"
+        if is_h264:
+            self.request_keyframe(sid, min_interval=0.0)
+            deadline = time.monotonic() + max(0.1, min(wait_timeout, 5.0))
+            with self._cond:
+                while True:
+                    sess = self._sessions.get(sid)
+                    if not sess or not sess.get("active"):
+                        raise Problem("实时界面会话已结束", 410)
+                    key_bytes = bytes(sess.get("last_keyframe_bytes") or b"")
+                    key_seq = int(sess.get("last_keyframe_seq") or 0)
+                    if key_bytes and key_seq > 0:
+                        return key_seq, key_bytes, "video/h264"
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._cond.wait(timeout=rem)
+        raw = self.capture_frame(sid)
+        mime = "video/h264" if raw[:4] == b"V264" else ("image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png")
+        return self.current_frame_seq(sid), raw, mime
+
+    def wait_next_stream_frames(self, session_id: str, after_seq: int, timeout: float = 1.5) -> tuple[int, list[bytes], str]:
+        """Wait for next ordered stream frames; H.264 resets cleanly to latest keyframe on gaps."""
+        sid = str(session_id or "").strip()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                raise Problem("实时界面会话已结束", 410)
+            is_h264 = str(sess.get("codec") or "jpeg") == "h264" and str(sess.get("mode") or "desktop") in ("desktop", "window")
+        if not is_h264:
+            seq, frame, mime = self.wait_next_frame(sid, after_seq=after_seq, timeout=timeout)
+            return seq, ([frame] if frame else []), mime
+
+        deadline = time.monotonic() + max(0.05, min(float(timeout or 1.5), 10.0))
+        with self._cond:
+            while True:
+                sess = self._sessions.get(sid)
+                if not sess or not sess.get("active"):
+                    raise Problem("实时界面会话已结束", 410)
+                ring: deque = sess["_h264_ring"]
+                cur_seq = int(sess.get("frame_seq") or 0)
+                if ring and cur_seq > after_seq:
+                    # If the consumer missed a keyframe reset or lagged behind ring head, start from the ring's keyframe.
+                    items = list(ring)
+                    if after_seq > 0 and items[0][0] > after_seq + 1:
+                        selected = items
+                    else:
+                        selected = [it for it in items if it[0] > after_seq]
+                    if selected:
+                        now_ts = time.time()
+                        sess["last_activity"] = now_ts
+                        sess["expires_at"] = now_ts + sess["ttl"]
+                        return selected[-1][0], [bytes(it[1]) for it in selected], "video/h264"
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return cur_seq, [], "video/h264"
+                self._cond.wait(timeout=rem)
+
     def wait_next_frame(self, session_id: str, after_seq: int, timeout: float = 1.5) -> tuple[int, bytes, str]:
         sid = str(session_id or "").strip()
         deadline = time.monotonic() + max(0.05, min(float(timeout or 1.5), 10.0))
@@ -1192,9 +1355,15 @@ class RemoteScreenManager:
                 prof = _quality_profile(quality)
                 min_interval = 1.0 / float(prof["fps"])
                 fresh_window = 2.0 if stream_running else min(MIN_FRAME_INTERVAL, min_interval)
+                raw_cached = bytes(sess["last_frame_bytes"]) if sess.get("last_frame_bytes") else b""
+                is_cached_h264 = raw_cached[:4] == b"V264"
                 cached_bytes = (
-                    bytes(sess["last_frame_bytes"])
-                    if (sess.get("last_frame_bytes") and (stream_running or (now_ts - float(sess.get("last_frame_ts") or 0.0)) < fresh_window))
+                    raw_cached
+                    if (
+                        raw_cached
+                        and not is_cached_h264
+                        and (stream_running or (now_ts - float(sess.get("last_frame_ts") or 0.0)) < fresh_window)
+                    )
                     else b""
                 )
         if expired:
