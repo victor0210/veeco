@@ -12,6 +12,189 @@ enum VoicePTTMode: Equatable {
     case pttToEdit
 }
 
+// MARK: - Nonisolated Audio & Speech Backend (Zero Swift 6 @MainActor Callback Traps)
+
+enum VoiceAudioError: LocalizedError {
+    case recognizerUnavailable
+    case invalidInputFormat
+
+    var errorDescription: String? {
+        switch self {
+        case .recognizerUnavailable: return "当前系统语音识别暂不可用"
+        case .invalidInputFormat: return "麦克风输入通道暂未就绪，请稍后重试"
+        }
+    }
+}
+
+private final class TapThrottleState: @unchecked Sendable {
+    var lastEmitTime: TimeInterval = 0
+}
+
+private final class VoiceAudioBackend: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.veeco.mobile.voice-audio", qos: .userInitiated)
+    private var audioEngine: AVAudioEngine?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var speechRecognizer: SFSpeechRecognizer?
+
+    static func requestSpeechAndMicPermissions() async -> (speech: SFSpeechRecognizerAuthorizationStatus, mic: Bool) {
+        let currentSpeech = SFSpeechRecognizer.authorizationStatus()
+        let speechStatus: SFSpeechRecognizerAuthorizationStatus
+        if currentSpeech == .authorized || currentSpeech == .denied || currentSpeech == .restricted {
+            speechStatus = currentSpeech
+        } else {
+            speechStatus = await withCheckedContinuation(isolation: nil) { cont in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    cont.resume(returning: status)
+                }
+            }
+        }
+        guard speechStatus == .authorized else {
+            return (speechStatus, false)
+        }
+
+        let currentMic = AVAudioApplication.shared.recordPermission
+        let micGranted: Bool
+        if currentMic == .granted {
+            micGranted = true
+        } else if currentMic == .denied {
+            micGranted = false
+        } else {
+            micGranted = await withCheckedContinuation(isolation: nil) { cont in
+                AVAudioApplication.requestRecordPermission { granted in
+                    cont.resume(returning: granted)
+                }
+            }
+        }
+        return (speechStatus, micGranted)
+    }
+
+    func startSessionAndSegment(
+        localeIdentifier: String = "zh-CN",
+        configureSession: Bool,
+        onLevel: @escaping @Sendable (CGFloat) -> Void,
+        onResult: @escaping @Sendable (_ text: String?, _ isFinal: Bool, _ hadError: Bool) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation(isolation: nil) { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [weak self] in
+                guard let self else {
+                    cont.resume(throwing: VoiceAudioError.recognizerUnavailable)
+                    return
+                }
+                do {
+                    if self.speechRecognizer == nil {
+                        self.speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+                            ?? SFSpeechRecognizer()
+                    }
+                    guard let recognizer = self.speechRecognizer, recognizer.isAvailable else {
+                        throw VoiceAudioError.recognizerUnavailable
+                    }
+
+                    self.teardownSegmentLocked()
+
+                    if configureSession {
+                        let session = AVAudioSession.sharedInstance()
+                        let opts: AVAudioSession.CategoryOptions = [
+                            .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .duckOthers,
+                        ]
+                        do {
+                            try session.setCategory(.playAndRecord, mode: .measurement, options: opts)
+                        } catch {
+                            try session.setCategory(.playAndRecord, mode: .default, options: opts)
+                        }
+                        try session.setActive(true, options: .notifyOthersOnDeactivation)
+                    }
+
+                    let engine = self.audioEngine ?? AVAudioEngine()
+                    self.audioEngine = engine
+                    let inputNode = engine.inputNode
+                    inputNode.removeTap(onBus: 0)
+
+                    let hwFormat = inputNode.inputFormat(forBus: 0)
+                    let outFormat = inputNode.outputFormat(forBus: 0)
+                    let validInput = hwFormat.sampleRate > 0 && hwFormat.channelCount > 0
+                    let validOutput = outFormat.sampleRate > 0 && outFormat.channelCount > 0
+                    guard validInput || validOutput else {
+                        throw VoiceAudioError.invalidInputFormat
+                    }
+
+                    let req = SFSpeechAudioBufferRecognitionRequest()
+                    req.shouldReportPartialResults = true
+                    req.addsPunctuation = true
+                    self.recognitionRequest = req
+
+                    let throttle = TapThrottleState()
+                    inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak req] buffer, _ in
+                        req?.append(buffer)
+                        let now = Date().timeIntervalSinceReferenceDate
+                        guard now - throttle.lastEmitTime >= 0.065 else { return }
+                        throttle.lastEmitTime = now
+                        guard let channelData = buffer.floatChannelData?[0] else { return }
+                        let count = Int(buffer.frameLength)
+                        guard count > 0 else { return }
+                        var sum: Float = 0
+                        var i = 0
+                        while i < count {
+                            let s = channelData[i]
+                            sum += s * s
+                            i += 2
+                        }
+                        let rms = sqrt(sum / max(1, Float(count / 2)))
+                        let norm = CGFloat(min(1.0, max(0.05, rms * 11.0)))
+                        onLevel(norm)
+                    }
+
+                    engine.prepare()
+                    try engine.start()
+
+                    self.recognitionTask = recognizer.recognitionTask(with: req) { result, error in
+                        let text = result?.bestTranscription.formattedString
+                        let isFinal = result?.isFinal ?? false
+                        onResult(text, isFinal, error != nil)
+                    }
+                    cont.resume()
+                } catch {
+                    self.teardownSegmentLocked()
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func teardownSegmentLocked() {
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        if let engine = audioEngine {
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.inputNode.removeTap(onBus: 0)
+        }
+    }
+
+    func stop(deactivateSession: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.teardownSegmentLocked()
+            if deactivateSession {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
+}
+
+private func registerVoiceObserver(
+    name: Notification.Name,
+    handler: @escaping @Sendable (UInt?) -> Void
+) -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+        let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        handler(typeVal)
+    }
+}
+
 @MainActor
 @Observable
 final class VoiceInputController {
@@ -23,53 +206,57 @@ final class VoiceInputController {
     var permissionDenied: Bool = false
     var errorMessage: String = ""
 
-    private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var speechRecognizer: SFSpeechRecognizer?
+    private let backend = VoiceAudioBackend()
     private var rolloverTask: Task<Void, Never>?
-    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    private var isStarting: Bool = false
+    nonisolated private let observerBox = ObserverBox()
+
+    private final class ObserverBox: @unchecked Sendable {
+        var interruptionObserver: NSObjectProtocol?
+        var resignObserver: NSObjectProtocol?
+        func removeAll() {
+            if let obs = interruptionObserver {
+                NotificationCenter.default.removeObserver(obs)
+                interruptionObserver = nil
+            }
+            if let obs = resignObserver {
+                NotificationCenter.default.removeObserver(obs)
+                resignObserver = nil
+            }
+        }
+    }
 
     private var basePrefix: String = ""
     private var committedText: String = ""
     private var onTranscriptCallback: ((String) -> Void)?
     private var onInterruptedCallback: ((String) -> Void)?
     private var generation: Int = 0
-    private var lastLevelEmit: TimeInterval = 0
 
     // Intentionally empty: SwiftUI @State(wrappedValue:) evaluates eagerly,
     // so never touch SFSpeechRecognizer XPC or NotificationCenter in init().
     init() {}
 
     deinit {
-        if let obs = interruptionObserver { NotificationCenter.default.removeObserver(obs) }
-        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs) }
+        observerBox.removeAll()
     }
 
     private func installObserversIfNeeded() {
-        if interruptionObserver == nil {
-            interruptionObserver = NotificationCenter.default.addObserver(
-                forName: AVAudioSession.interruptionNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] note in
-                let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        if observerBox.interruptionObserver == nil {
+            observerBox.interruptionObserver = registerVoiceObserver(
+                name: AVAudioSession.interruptionNotification
+            ) { [weak self] typeVal in
                 let type = typeVal.flatMap(AVAudioSession.InterruptionType.init(rawValue:))
                 Task { @MainActor [weak self] in
                     guard let self, self.isRecording, type == .began else { return }
                     let draft = self.combinedText()
                     self.stopInternal(restoreAudio: false)
-                    // Never auto-send on phone call / audio interruption — keep draft safely.
                     self.onInterruptedCallback?(draft)
                 }
             }
         }
-        if resignObserver == nil {
-            resignObserver = NotificationCenter.default.addObserver(
-                forName: UIApplication.willResignActiveNotification,
-                object: nil,
-                queue: .main
+        if observerBox.resignObserver == nil {
+            observerBox.resignObserver = registerVoiceObserver(
+                name: UIApplication.willResignActiveNotification
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.isRecording else { return }
@@ -78,17 +265,6 @@ final class VoiceInputController {
                     self.onInterruptedCallback?(draft)
                 }
             }
-        }
-    }
-
-    private func removeObservers() {
-        if let obs = interruptionObserver {
-            NotificationCenter.default.removeObserver(obs)
-            interruptionObserver = nil
-        }
-        if let obs = resignObserver {
-            NotificationCenter.default.removeObserver(obs)
-            resignObserver = nil
         }
     }
 
@@ -108,22 +284,13 @@ final class VoiceInputController {
     }
 
     func requestPermissions() async -> Bool {
-        let speechStatus = await withCheckedContinuation { cont in
-            SFSpeechRecognizer.requestAuthorization { status in
-                cont.resume(returning: status)
-            }
-        }
-        guard speechStatus == .authorized else {
+        let perms = await VoiceAudioBackend.requestSpeechAndMicPermissions()
+        guard perms.speech == .authorized else {
             permissionDenied = true
             errorMessage = "请在系统设置中开启语音识别权限"
             return false
         }
-        let micGranted: Bool = await withCheckedContinuation { cont in
-            AVAudioApplication.requestRecordPermission { granted in
-                cont.resume(returning: granted)
-            }
-        }
-        guard micGranted else {
+        guard perms.mic else {
             permissionDenied = true
             errorMessage = "请在系统设置中开启麦克风权限"
             return false
@@ -140,15 +307,13 @@ final class VoiceInputController {
         onTranscript: @escaping (String) -> Void,
         onInterrupted: ((String) -> Void)? = nil
     ) async -> Bool {
-        if isRecording { stopInternal(restoreAudio: true) }
+        guard !isStarting else { return false }
+        isStarting = true
+        defer { isStarting = false }
+
+        if isRecording { stopInternal(restoreAudio: false) }
         guard await requestPermissions() else { return false }
-        if speechRecognizer == nil {
-            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
-        }
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            errorMessage = "当前系统语音识别暂不可用"
-            return false
-        }
+
         installObserversIfNeeded()
         basePrefix = existingPrefix
         committedText = ""
@@ -161,14 +326,7 @@ final class VoiceInputController {
         errorMessage = ""
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .duckOthers]
-            )
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            try startSegment(recognizer: recognizer)
+            try await startSegment(configureSession: true)
             return true
         } catch {
             stopInternal(restoreAudio: true)
@@ -177,74 +335,34 @@ final class VoiceInputController {
         }
     }
 
-    private func startSegment(recognizer: SFSpeechRecognizer) throws {
+    private func startSegment(configureSession: Bool) async throws {
         generation += 1
         let myGen = generation
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-
-        if let engine = audioEngine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        } else {
-            audioEngine = AVAudioEngine()
-        }
-
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        req.addsPunctuation = true
-        recognitionRequest = req
-
-        guard let engine = audioEngine else { return }
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self, weak req] buffer, _ in
-            req?.append(buffer)
-            guard let channelData = buffer.floatChannelData?[0] else { return }
-            let count = Int(buffer.frameLength)
-            guard count > 0 else { return }
-            var sum: Float = 0
-            var i = 0
-            while i < count {
-                let s = channelData[i]
-                sum += s * s
-                i += 2
-            }
-            let rms = sqrt(sum / max(1, Float(count / 2)))
-            let norm = CGFloat(min(1.0, max(0.05, rms * 11.0)))
-            let now = Date().timeIntervalSinceReferenceDate
-            Task { @MainActor [weak self] in
-                guard let self, self.isRecording, self.generation == myGen else { return }
-                if now - self.lastLevelEmit >= 0.05 {
-                    self.lastLevelEmit = now
+        try await backend.startSessionAndSegment(
+            localeIdentifier: "zh-CN",
+            configureSession: configureSession,
+            onLevel: { [weak self] norm in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecording, self.generation == myGen else { return }
                     self.audioLevel = norm * 0.65 + self.audioLevel * 0.35
                 }
-            }
-        }
-
-        engine.prepare()
-        try engine.start()
-
-        recognitionTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == myGen else { return }
-                if let text {
-                    self.liveSegment = text
-                    self.onTranscriptCallback?(self.combinedText())
-                }
-                if error != nil || isFinal {
-                    // Commit whatever was transcribed in this segment if still active.
-                    if self.isRecording, error == nil, let seg = self.liveSegment.nilIfEmpty {
-                        self.committedText = self.appendSegment(self.committedText, seg)
-                        self.liveSegment = ""
+            },
+            onResult: { [weak self] text, isFinal, hadError in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == myGen else { return }
+                    if let text {
+                        self.liveSegment = text
+                        self.onTranscriptCallback?(self.combinedText())
+                    }
+                    if hadError || isFinal {
+                        if self.isRecording, !hadError, let seg = self.liveSegment.nilIfEmpty {
+                            self.committedText = self.appendSegment(self.committedText, seg)
+                            self.liveSegment = ""
+                        }
                     }
                 }
             }
-        }
+        )
 
         // Seamless rollover at 55s before Apple's 60s hard stop.
         rolloverTask?.cancel()
@@ -256,9 +374,7 @@ final class VoiceInputController {
                 self.committedText = self.appendSegment(self.committedText, seg)
                 self.liveSegment = ""
             }
-            if let rec = self.speechRecognizer, rec.isAvailable {
-                try? self.startSegment(recognizer: rec)
-            }
+            try? await self.startSegment(configureSession: false)
         }
     }
 
@@ -285,24 +401,12 @@ final class VoiceInputController {
         generation += 1
         rolloverTask?.cancel()
         rolloverTask = nil
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        if let engine = audioEngine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
+        backend.stop(deactivateSession: restoreAudio)
         isRecording = false
         activeTargetID = ""
         mode = .idle
         audioLevel = 0
-        removeObservers()
-        if restoreAudio {
-            Task.detached(priority: .utility) {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        }
+        observerBox.removeAll()
     }
 }
 
