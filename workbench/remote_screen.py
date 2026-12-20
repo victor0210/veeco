@@ -73,6 +73,264 @@ _DESTRUCTIVE_RE_WORDS = (
     "git push --force", "force push", "shutdown", "reboot",
 )
 
+_IGNORED_WINDOW_OWNERS = {
+    "cua driver",
+    "window server",
+    "dock",
+    "control center",
+    "notification center",
+    "systemuiserver",
+    "spotlight",
+    "wallpaper",
+    "cursoruiviewservice",
+    "textinputmenuagent",
+    "autofill",
+    "universalaccessauthwarn",
+    "osduihelper",
+    "axvisualsupportagent",
+}
+
+_SAFE_FAST_KEYS = {
+    "enter", "return", "escape", "esc", "tab", "space",
+    "up", "down", "left", "right", "page_up", "page_down", "home", "end",
+}
+
+_SAFE_FAST_MODS = {"cmd", "command", "ctrl", "control", "alt", "option", "shift"}
+
+_BLOCKED_FAST_HOTKEYS = {
+    ("cmd", "q"),
+    ("cmd", "backspace"),
+    ("cmd", "delete"),
+    ("cmd", "shift", "backspace"),
+    ("cmd", "option", "esc"),
+    ("cmd", "option", "escape"),
+}
+
+_INSTALLED_APPS_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
+def _filter_capturable_windows(windows: Any) -> list[dict[str, Any]]:
+    """Defensively strip overlay/daemon ghost windows (such as Cua Driver)."""
+    if not isinstance(windows, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for w in windows:
+        if not isinstance(w, dict):
+            continue
+        wid = str(w.get("id") or "").strip()
+        owner = str(w.get("owner") or "").strip()
+        if not wid or not owner:
+            continue
+        if owner.lower() in _IGNORED_WINDOW_OWNERS:
+            continue
+        out.append(w)
+    return out
+
+
+def _pick_frontmost_window(pf_obj: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Pick the frontmost capturable window, preferring `frontmost_pid` over raw z-order."""
+    if not isinstance(pf_obj, dict):
+        return None
+    wins = _filter_capturable_windows(pf_obj.get("windows"))
+    if not wins:
+        return None
+    try:
+        front_pid = int(pf_obj.get("frontmost_pid") or 0)
+    except (TypeError, ValueError):
+        front_pid = 0
+    if front_pid > 0:
+        for w in wins:
+            try:
+                if int(w.get("pid") or 0) == front_pid:
+                    return w
+            except (TypeError, ValueError):
+                continue
+    return wins[0]
+
+
+def _list_installed_mac_apps(limit: int = 120) -> list[str]:
+    """Return cached list of installed macOS `.app` names for fast routing."""
+    global _INSTALLED_APPS_CACHE
+    now_ts = time.time()
+    cached_ts, cached_apps = _INSTALLED_APPS_CACHE
+    if cached_apps and (now_ts - cached_ts) < 60.0:
+        return cached_apps
+    if sys.platform != "darwin":
+        return []
+    names: set[str] = set()
+    for base in (Path("/Applications"), Path("/System/Applications"), Path.home() / "Applications"):
+        if not base.is_dir():
+            continue
+        try:
+            for entry in base.iterdir():
+                if entry.suffix == ".app":
+                    names.add(entry.stem)
+                elif entry.is_dir() and entry.name == "Utilities":
+                    for sub in entry.iterdir():
+                        if sub.suffix == ".app":
+                            names.add(sub.stem)
+        except OSError:
+            continue
+    apps = sorted(names)[:limit]
+    _INSTALLED_APPS_CACHE = (now_ts, apps)
+    return apps
+
+
+def _extract_json_object(raw: str) -> dict[str, Any] | None:
+    """Strip optional markdown fences and parse the first balanced JSON object."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        parts = text.split("\n", 1)
+        if len(parts) == 2:
+            text = parts[1].rsplit("```", 1)[0].strip()
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    parsed = json.loads(text[start : idx + 1])
+                    return parsed if isinstance(parsed, dict) else None
+                except ValueError:
+                    return None
+    return None
+
+
+def _normalize_hotkey_tuple(modifiers: list[str], key: str) -> tuple[str, ...]:
+    alias = {"command": "cmd", "control": "ctrl", "alt": "option", "return": "enter", "escape": "esc"}
+    mods = sorted({alias.get(m.lower(), m.lower()) for m in modifiers if m})
+    k = alias.get(key.lower(), key.lower())
+    return (*mods, k)
+
+
+def _run_pilot_fast_router(
+    cmd: str,
+    *,
+    sid: str,
+    engine: dict[str, Any],
+    mode: str,
+    win_title: str,
+    windows: list[dict[str, Any]],
+    installed_apps: list[str],
+    confirmed: bool,
+    barge_in: bool,
+    data_root: str,
+    still_owned,
+) -> dict[str, Any] | None:
+    """Brain 1: Freefall-inspired ultra-fast cross-lingual semantic router (no tools)."""
+    win_brief = [
+        {
+            "id": str(w.get("id") or ""),
+            "owner": str(w.get("owner") or "")[:32],
+            "title": str(w.get("title") or "")[:56],
+        }
+        for w in windows[:12]
+        if isinstance(w, dict)
+    ]
+    router_prompt = (
+        "You are Brain 1, the fast intent router for Veeco Live Stage Pilot controlling a macOS desktop.\n"
+        "Respond with ONLY one compact JSON object (no markdown fences, no prose):\n"
+        '{"route":"fast_actions"|"full_agent"|"confirm_required"|"interrupt_stop","summary":"<=40 chars in user language","confirm_reason":"<=60 chars if confirm_required","actions":[...]}\n\n'
+        "Routing rules (works in ANY language):\n"
+        "- interrupt_stop: ONLY if the user clearly asks to stop, cancel, pause, or abort the currently running action"
+        f" (barge_in={str(bool(barge_in)).lower()}). Return actions=[].\n"
+        "- confirm_required: if confirmed=false and the request involves deletion, irreversible change, system quit/shutdown, payment, password change, or sending external messages/emails.\n"
+        "- fast_actions: if the request can be completed directly with 1 to 4 simple actions from this exact list:\n"
+        '  * {"op":"open_app","app":"<exact installed app name>"}\n'
+        '  * {"op":"focus_window","window_id":"<id from open windows>"}\n'
+        '  * {"op":"open_url","url":"https://..."}\n'
+        '  * {"op":"scroll","dx":<int>,"dy":<int>} (dy>0 scrolls up, dy<0 scrolls down)\n'
+        '  * {"op":"key","key":"enter|escape|tab|space|up|down|left|right|page_up|page_down|home|end"}\n'
+        '  * {"op":"hotkey","modifiers":["cmd|ctrl|option|shift"],"key":"<single letter/digit/safe key>"}\n'
+        '  * {"op":"type_text","text":"<text>"}\n'
+        '  * {"op":"switch_stage","mode":"desktop|window|browser"}\n'
+        "- full_agent: anything requiring visual inspection, clicking specific UI elements, multi-step reading/reasoning, file operations, or uncertain app names.\n\n"
+        f"State: mode={mode}, window_title={win_title!r}, confirmed={str(bool(confirmed)).lower()}, barge_in={str(bool(barge_in)).lower()}\n"
+        f"Open windows: {json.dumps(win_brief, ensure_ascii=False)}\n"
+        f"Installed apps: {json.dumps(installed_apps[:120], ensure_ascii=False)}\n"
+        f"User instruction: {cmd}"
+    )
+    try:
+        raw_text = ""
+        kind = str(engine.get("kind") or "")
+        eid = str(engine.get("id") or "")
+        if kind == "cli" and eid == "antigravity" and data_root:
+            from . import acp_client, providers
+            if not acp_client.is_agy_acp_enabled():
+                return None
+            agy_bin = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
+            agy_bin = shutil.which(agy_bin) or agy_bin
+            ws_dir = str(Path(data_root) / "pilot_scratch")
+            Path(ws_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+            env = {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+            res = acp_client.run_agy_acp_turn(
+                agy_bin=agy_bin,
+                tid=f"pilot-fast-{sid[:6]}",
+                prompt=router_prompt,
+                work_dir=ws_dir,
+                full_local=False,
+                env=env,
+                lane="quick",
+                prefer_fast_model=True,
+                no_tools=True,
+                keep_session_open=True,
+                still_owned=still_owned,
+                idle_timeout=8,
+                max_wall=12,
+            )
+            raw_text = str((res or {}).get("text") or "").strip()
+        elif kind == "provider" and isinstance(engine.get("provider_cfg"), dict):
+            from . import providers
+            pcfg = engine["provider_cfg"]
+            resp = providers.call_provider_chat(
+                pcfg,
+                {
+                    "model": pcfg.get("model") or "",
+                    "messages": [{"role": "user", "content": router_prompt}],
+                    "temperature": 0,
+                    "max_tokens": 260,
+                },
+            )
+            choices = (resp or {}).get("choices") or []
+            msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+            raw_text = str((msg or {}).get("content") or "").strip()
+        else:
+            return None
+        parsed = _extract_json_object(raw_text)
+        if not parsed:
+            return None
+        route = str(parsed.get("route") or "").strip().lower()
+        if route not in ("fast_actions", "full_agent", "confirm_required", "interrupt_stop"):
+            return None
+        return {
+            "route": route,
+            "summary": str(parsed.get("summary") or "").strip()[:120],
+            "confirm_reason": str(parsed.get("confirm_reason") or "").strip()[:140],
+            "actions": parsed.get("actions") if isinstance(parsed.get("actions"), list) else [],
+        }
+    except Exception:
+        return None
+
 
 def _clamp_fps(fps: int | float | str | None, fallback: int = DEFAULT_FPS) -> int:
     if fps is None or fps == "":
@@ -427,9 +685,9 @@ def run_preflight(
             if res.returncode == 0 and res.stdout.strip():
                 parsed = json.loads(res.stdout.strip().splitlines()[-1])
                 if isinstance(parsed, dict):
-                    for k in ("screen_recording", "accessibility", "secure_input", "hid_idle_ms", "codec_caps", "displays", "windows"):
+                    for k in ("screen_recording", "accessibility", "secure_input", "hid_idle_ms", "codec_caps", "frontmost_pid", "frontmost_owner", "displays", "windows"):
                         if k in parsed:
-                            info[k] = parsed[k]
+                            info[k] = _filter_capturable_windows(parsed[k]) if k == "windows" else parsed[k]
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
     if (not info.get("accessibility") or not info.get("screen_recording")) and cua_bin:
@@ -1520,6 +1778,180 @@ class RemoteScreenManager:
             },
         }
 
+    def _query_helper_preflight(self, helper: str, timeout: float = 3.0) -> dict[str, Any]:
+        if not helper or not Path(helper).is_file():
+            return {}
+        try:
+            pf_res = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=timeout, check=False)
+            if pf_res.returncode == 0 and pf_res.stdout.strip():
+                obj = json.loads(pf_res.stdout.strip().splitlines()[-1])
+                if isinstance(obj, dict):
+                    obj["windows"] = _filter_capturable_windows(obj.get("windows"))
+                    return obj
+        except Exception:
+            pass
+        return {}
+
+    def _auto_follow_frontmost_window(
+        self,
+        sid: str,
+        helper: str,
+        *,
+        prev_mode: str,
+        prev_win_id: str,
+        before_pf: dict[str, Any] | None = None,
+    ) -> None:
+        """Auto-follow newly opened/focused capturable window without locking onto overlay daemons."""
+        if prev_mode not in ("window", "browser") or not helper or not Path(helper).is_file():
+            return
+        try:
+            before_pid = int((before_pf or {}).get("frontmost_pid") or 0)
+        except (TypeError, ValueError):
+            before_pid = 0
+        pf_after = self._query_helper_preflight(helper, timeout=3.0)
+        try:
+            after_pid = int(pf_after.get("frontmost_pid") or 0)
+        except (TypeError, ValueError):
+            after_pid = 0
+        target = _pick_frontmost_window(pf_after)
+        same_as_before = (
+            (after_pid > 0 and after_pid == before_pid)
+            or (prev_mode == "window" and target is not None and str(target.get("id") or "") == prev_win_id)
+        )
+        if same_as_before:
+            time.sleep(0.35)
+            pf_after = self._query_helper_preflight(helper, timeout=3.0)
+            try:
+                after_pid = int(pf_after.get("frontmost_pid") or 0)
+            except (TypeError, ValueError):
+                after_pid = 0
+            target = _pick_frontmost_window(pf_after)
+        if not target:
+            return
+        t_id = str(target.get("id") or "").strip()
+        t_title = str(target.get("title") or "").strip()
+        t_owner = str(target.get("owner") or "").strip()
+        if not t_id:
+            return
+        if prev_mode == "window":
+            if t_id != prev_win_id:
+                self.switch_session(sid, mode="window", window_id=t_id, window_title=t_title)
+        elif prev_mode == "browser":
+            if after_pid > 0 and after_pid != before_pid and t_owner.lower() != "veeco":
+                self.switch_session(sid, mode="window", window_id=t_id, window_title=t_title)
+
+    def _execute_fast_actions(
+        self,
+        sid: str,
+        actions: list[dict[str, Any]],
+        *,
+        windows: list[dict[str, Any]],
+        confirmed: bool,
+        still_owned=None,
+    ) -> tuple[bool, str]:
+        """Validate all Brain 1 actions strictly before executing at most 4 steps."""
+        if not isinstance(actions, list) or not actions or len(actions) > 4:
+            return False, ""
+        win_by_id = {str(w.get("id") or ""): w for w in windows if isinstance(w, dict) and w.get("id")}
+        validated: list[tuple[str, dict[str, Any]]] = []
+        for raw in actions:
+            if not isinstance(raw, dict):
+                return False, ""
+            op = str(raw.get("op") or "").strip().lower()
+            if op == "open_app":
+                app_name = str(raw.get("app") or "").strip()
+                if not app_name or len(app_name) > 80 or any(c in app_name for c in ("\n", "\r", "\x00")):
+                    return False, ""
+                validated.append(("open_app", {"app": app_name}))
+            elif op == "focus_window":
+                wid = str(raw.get("window_id") or "").strip()
+                if not wid or wid not in win_by_id:
+                    return False, ""
+                validated.append(("focus_window", {"window_id": wid, "window_title": str(win_by_id[wid].get("title") or "")}))
+            elif op == "open_url":
+                url = str(raw.get("url") or "").strip()
+                if not url.startswith(("http://", "https://")) or len(url) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in url):
+                    return False, ""
+                validated.append(("open_url", {"url": url}))
+            elif op == "scroll":
+                try:
+                    dx = int(round(float(raw.get("dx") or 0)))
+                    dy = int(round(float(raw.get("dy") or 0)))
+                except (TypeError, ValueError):
+                    return False, ""
+                dx = max(-2400, min(2400, dx))
+                dy = max(-2400, min(2400, dy))
+                if dx == 0 and dy == 0:
+                    return False, ""
+                validated.append(("scroll", {"kind": "scroll", "dx": dx, "dy": dy}))
+            elif op == "key":
+                key = str(raw.get("key") or "").strip().lower()
+                if key not in _SAFE_FAST_KEYS:
+                    return False, ""
+                validated.append(("input", {"kind": "key", "key": key}))
+            elif op == "hotkey":
+                mods_raw = raw.get("modifiers")
+                kname = str(raw.get("key") or "").strip().lower()
+                if not isinstance(mods_raw, list) or not mods_raw or not kname:
+                    return False, ""
+                mods = [str(m).strip().lower() for m in mods_raw if str(m).strip()]
+                if not mods or any(m not in _SAFE_FAST_MODS for m in mods):
+                    return False, ""
+                if len(kname) != 1 and kname not in _SAFE_FAST_KEYS and kname not in ("backspace", "delete"):
+                    return False, ""
+                if not confirmed and _normalize_hotkey_tuple(mods, kname) in _BLOCKED_FAST_HOTKEYS:
+                    return False, ""
+                validated.append(("input", {"kind": "hotkey", "modifiers": mods, "key": kname}))
+            elif op == "type_text":
+                txt = str(raw.get("text") or "")
+                if not txt or len(txt) > 200:
+                    return False, ""
+                validated.append(("input", {"kind": "type_atomic", "text": txt}))
+            elif op == "switch_stage":
+                m = str(raw.get("mode") or "").strip().lower()
+                if m not in VALID_MODES:
+                    return False, ""
+                validated.append(("switch_stage", {"mode": m}))
+            else:
+                return False, ""
+
+        descriptions: list[str] = []
+        for op, payload in validated:
+            if still_owned is not None and not still_owned():
+                return False, ""
+            if op == "open_app":
+                res = subprocess.run(
+                    ["open", "-a", payload["app"]],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    return False, ""
+                descriptions.append(f"已打开 {payload['app']}")
+            elif op == "open_url":
+                res = subprocess.run(
+                    ["open", payload["url"]],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    return False, ""
+                descriptions.append("已打开网页")
+            elif op == "focus_window":
+                self.switch_session(sid, mode="window", window_id=payload["window_id"], window_title=payload["window_title"])
+                descriptions.append(f"已切换至 {payload['window_title'] or payload['window_id']}")
+            elif op == "switch_stage":
+                self.switch_session(sid, mode=payload["mode"])
+                descriptions.append(f"已切换画面至 {payload['mode']}")
+            elif op in ("scroll", "input"):
+                self.forward_input(sid, payload)
+                descriptions.append("已完成操作")
+        return True, descriptions[-1] if descriptions else "已完成操作"
+
     def _run_pilot_worker(
         self,
         sid: str,
@@ -1528,6 +1960,7 @@ class RemoteScreenManager:
         data_root: str,
         *,
         confirmed: bool = False,
+        barge_in: bool = False,
         preferred_engine: str = "",
         line_id: str = "personal",
     ) -> None:
@@ -1610,17 +2043,73 @@ class RemoteScreenManager:
                 win_id = str((sess or {}).get("window_id") or "")
                 helper = str((sess or {}).get("_helper_bin") or "")
 
-            top_windows: list[str] = []
-            if helper and Path(helper).is_file():
-                try:
-                    pf_res = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=3, check=False)
-                    if pf_res.returncode == 0 and pf_res.stdout.strip():
-                        pf_obj = json.loads(pf_res.stdout.strip().splitlines()[-1])
-                        for w in (pf_obj.get("windows") or [])[:8]:
-                            if isinstance(w, dict) and w.get("title"):
-                                top_windows.append(str(w["title"])[:48])
-                except Exception:
-                    pass
+            before_pf = self._query_helper_preflight(helper, timeout=3.0)
+            capturable_windows = list(before_pf.get("windows") or [])
+            top_windows: list[str] = [
+                str(w["title"])[:48]
+                for w in capturable_windows[:8]
+                if isinstance(w, dict) and w.get("title")
+            ]
+
+            # Brain 1: ultra-fast cross-lingual semantic router (no tools) before waking full agent.
+            fast_res = _run_pilot_fast_router(
+                cmd,
+                sid=sid,
+                engine=engine,
+                mode=mode,
+                win_title=win_title,
+                windows=capturable_windows,
+                installed_apps=_list_installed_mac_apps(),
+                confirmed=confirmed,
+                barge_in=barge_in,
+                data_root=data_root,
+                still_owned=_still_owned,
+            )
+            if isinstance(fast_res, dict):
+                f_route = fast_res.get("route")
+                f_summary = str(fast_res.get("summary") or "").strip()
+                if f_route == "interrupt_stop":
+                    _set_status(
+                        False,
+                        "stopped",
+                        f_summary or "已停止当前操作",
+                        engine_id=str(engine.get("id") or ""),
+                        engine_label=str(engine.get("label") or ""),
+                    )
+                    return
+                if f_route == "confirm_required" and not confirmed:
+                    _set_status(
+                        False,
+                        "confirm_required",
+                        str(fast_res.get("confirm_reason") or f_summary or "检测到高危/不可逆操作，请确认后再执行")[:140],
+                        confirm_id=str(run_token),
+                    )
+                    return
+                if f_route == "fast_actions" and fast_res.get("actions"):
+                    _touch_synthetic()
+                    ok_fast, desc_fast = self._execute_fast_actions(
+                        sid,
+                        list(fast_res.get("actions") or []),
+                        windows=capturable_windows,
+                        confirmed=confirmed,
+                        still_owned=_still_owned,
+                    )
+                    if ok_fast:
+                        _set_status(
+                            False,
+                            "done",
+                            (f_summary or desc_fast)[:140],
+                            engine_id=str(engine.get("id") or ""),
+                            engine_label=str(engine.get("label") or ""),
+                        )
+                        self._auto_follow_frontmost_window(
+                            sid,
+                            helper,
+                            prev_mode=mode,
+                            prev_win_id=win_id,
+                            before_pf=before_pf,
+                        )
+                        return
 
             ctx_lines = [f"当前画面模式: {mode}" + (f" ({win_title})" if win_title else "")]
             if top_windows:
@@ -1842,22 +2331,35 @@ class RemoteScreenManager:
                 final_text = f"{failover_from} 额度受限，已切 {engine['label']}：{final_text}"[:158]
             _set_status(False, "done", final_text, engine_id=str(engine.get("id") or ""), engine_label=str(engine.get("label") or ""))
 
-            # Auto-follow newly opened/focused window when user is viewing in Single-Window mode.
-            if mode == "window" and helper and Path(helper).is_file():
-                try:
-                    pf_after = subprocess.run([helper, "preflight"], capture_output=True, text=True, timeout=3, check=False)
-                    if pf_after.returncode == 0 and pf_after.stdout.strip():
-                        obj_after = json.loads(pf_after.stdout.strip().splitlines()[-1])
-                        wins_after = obj_after.get("windows") or []
-                        if wins_after and isinstance(wins_after[0], dict):
-                            w0_id = str(wins_after[0].get("id") or "")
-                            w0_title = str(wins_after[0].get("title") or "")
-                            if w0_id and w0_id != win_id:
-                                self.switch_session(sid, mode="window", window_id=w0_id, window_title=w0_title)
-                except Exception:
-                    pass
+            # Auto-follow newly opened/focused capturable window (skips Cua Driver & overlay daemons).
+            self._auto_follow_frontmost_window(
+                sid,
+                helper,
+                prev_mode=mode,
+                prev_win_id=win_id,
+                before_pf=before_pf,
+            )
         except Exception as exc:
             _set_status(False, "error", f"Pilot 执行中断：{str(exc)[:100]}")
+
+    def _release_modifiers_async(self, helper: str) -> None:
+        if not helper or not Path(helper).is_file():
+            return
+
+        def _rel() -> None:
+            try:
+                subprocess.run(
+                    [helper, "input", "--stdin"],
+                    input='{"kind":"release_modifiers"}',
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_rel, daemon=True).start()
 
     def run_pilot_command(
         self,
@@ -1865,6 +2367,7 @@ class RemoteScreenManager:
         instruction: str,
         *,
         confirmed: bool = False,
+        barge_in: bool = False,
         engine: str = "",
         hid_idle_ms: int | None = None,
         secure_input: bool | None = None,
@@ -1919,6 +2422,8 @@ class RemoteScreenManager:
         now_cache = time.time()
         run_token = int(now_cache * 1000)
         with self._lock:
+            prev_pilot = self._pilots.get(sid)
+            was_active = bool(prev_pilot and prev_pilot.get("active"))
             cached = self._spatial_cache.get(cache_key)
             cache_hit = bool(cached and (now_cache - float(cached.get("ts") or 0)) < SPATIAL_CACHE_TTL_SEC)
             self._pilots[sid] = {
@@ -1938,11 +2443,15 @@ class RemoteScreenManager:
                         self._spatial_cache.pop(k, None)
                 self._spatial_cache[cache_key] = {"ts": now_cache, "instruction": cmd[:120]}
 
+        eff_barge_in = bool(barge_in or was_active)
+        if was_active and helper:
+            self._release_modifiers_async(helper)
+
         if async_execute:
             threading.Thread(
                 target=self._run_pilot_worker,
                 args=(sid, cmd, run_token, data_root),
-                kwargs={"confirmed": confirmed, "preferred_engine": eff_pref, "line_id": sess_line},
+                kwargs={"confirmed": confirmed, "barge_in": eff_barge_in, "preferred_engine": eff_pref, "line_id": sess_line},
                 name=f"veeco-pilot-{sid[:6]}",
                 daemon=True,
             ).start()

@@ -300,6 +300,7 @@ class TestV070SubagentsAndPilot(unittest.TestCase):
                 with mock.patch("workbench.codex_client.is_enabled", return_value=False), \
                      mock.patch("workbench.codex_client.prepare_persistent_codex_home", return_value=str(root)), \
                      mock.patch("workbench.remote_screen.subprocess.run", return_value=subprocess.CompletedProcess(["codex"], 1, stdout="", stderr="Error: insufficient_quota billing arrears")), \
+                     mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value=None), \
                      mock.patch.object(agents, "run_agent", return_value={"output": "已打开飞书"}) as m_agy:
                     mgr._run_pilot_worker(sid, "打开飞书", 1001, str(root), confirmed=False, preferred_engine="", line_id="personal")
                     m_agy.assert_called_once()
@@ -336,6 +337,7 @@ class TestV070SubagentsAndPilot(unittest.TestCase):
             return {"output": "已打开微信"}
 
         with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value={"ready": True, "kind": "cli", "id": "antigravity", "label": "Antigravity", "pinned": False}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value=None), \
              mock.patch.object(agents, "run_agent", side_effect=fake_run_agent):
             mgr._run_pilot_worker(sid, "打开微信", 2002, "", confirmed=False, preferred_engine="", line_id="personal")
         self.assertEqual(len(captured_jobs), 1)

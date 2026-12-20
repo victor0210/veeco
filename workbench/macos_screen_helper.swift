@@ -26,6 +26,8 @@ struct PreflightPayload: Codable {
     var secure_input: Bool
     var hid_idle_ms: Int
     var codec_caps: [String]
+    var frontmost_pid: Int
+    var frontmost_owner: String
     var displays: [[String: String]]
     var windows: [[String: String]]
 }
@@ -55,35 +57,91 @@ func listDisplays() -> [[String: String]] {
     }
 }
 
+private let blockedWindowOwners: Set<String> = [
+    "window server",
+    "dock",
+    "control center",
+    "notification center",
+    "systemuiserver",
+    "wallpaper",
+    "spotlight",
+    "cua driver",
+    "cursoruiviewservice",
+    "textinputmenuagent",
+    "autofill",
+    "universalaccessauthwarn",
+    "osduihelper",
+    "axvisualsupportagent",
+]
+
+private let blockedWindowBundleIDs: Set<String> = [
+    "com.trycua.driver",
+    "com.apple.controlcenter",
+    "com.apple.notificationcenterui",
+    "com.apple.spotlight",
+    "com.apple.dock",
+]
+
+func capturableWindowInfo(_ w: [String: Any]) -> (wid: Int, pid: Int, owner: String, name: String, x: Int, y: Int, width: Int, height: Int)? {
+    let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+    if layer != 0 { return nil }
+    if let alpha = (w[kCGWindowAlpha as String] as? Double) ?? (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
+       alpha <= 0.05 {
+        return nil
+    }
+    if let onScreen = w[kCGWindowIsOnscreen as String] as? Bool, !onScreen {
+        return nil
+    }
+    let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+    let name = (w[kCGWindowName as String] as? String) ?? ""
+    let wid = (w[kCGWindowNumber as String] as? Int) ?? 0
+    let pid = (w[kCGWindowOwnerPID as String] as? Int) ?? 0
+    if wid <= 0 || owner.isEmpty { return nil }
+    if blockedWindowOwners.contains(owner.lowercased()) { return nil }
+    let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
+    let bx = Int((bounds["X"] as? Double) ?? 0)
+    let by = Int((bounds["Y"] as? Double) ?? 0)
+    let bw = Int((bounds["Width"] as? Double) ?? 0)
+    let bh = Int((bounds["Height"] as? Double) ?? 0)
+    if bw < 120 || bh < 90 { return nil }
+    if pid > 0, let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
+        if app.activationPolicy == .prohibited { return nil }
+        if let bid = app.bundleIdentifier?.lowercased(), blockedWindowBundleIDs.contains(bid) {
+            return nil
+        }
+        if app.activationPolicy == .accessory && name.isEmpty {
+            let mainBounds = CGDisplayBounds(CGMainDisplayID())
+            if bw >= Int(mainBounds.width * 0.95) && bh >= Int(mainBounds.height * 0.95) {
+                return nil
+            }
+        }
+    }
+    return (wid: wid, pid: pid, owner: owner, name: name, x: bx, y: by, width: bw, height: bh)
+}
+
 func listWindows(limit: Int = 25) -> [[String: String]] {
     guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
         return []
     }
     var out: [[String: String]] = []
+    var titledPids = Set<Int>()
     for w in info {
-        let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-        if layer != 0 { continue }
-        let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
-        let name = (w[kCGWindowName as String] as? String) ?? ""
-        let wid = (w[kCGWindowNumber as String] as? Int) ?? 0
-        let pid = (w[kCGWindowOwnerPID as String] as? Int) ?? 0
-        if wid <= 0 || owner.isEmpty { continue }
-        if owner == "Window Server" || owner == "Dock" || owner == "Control Center" { continue }
-        let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
-        let bx = Int((bounds["X"] as? Double) ?? 0)
-        let by = Int((bounds["Y"] as? Double) ?? 0)
-        let bw = Int((bounds["Width"] as? Double) ?? 0)
-        let bh = Int((bounds["Height"] as? Double) ?? 0)
-        if bw < 120 || bh < 90 { continue }
+        guard let item = capturableWindowInfo(w) else { continue }
+        if item.name.isEmpty && titledPids.contains(item.pid) {
+            continue
+        }
+        if !item.name.isEmpty && item.pid > 0 {
+            titledPids.insert(item.pid)
+        }
         out.append([
-            "id": String(wid),
-            "pid": String(pid),
-            "owner": owner,
-            "title": name.isEmpty ? owner : "\(owner) · \(name)",
-            "x": String(bx),
-            "y": String(by),
-            "width": String(bw),
-            "height": String(bh),
+            "id": String(item.wid),
+            "pid": String(item.pid),
+            "owner": item.owner,
+            "title": item.name.isEmpty ? item.owner : "\(item.owner) · \(item.name)",
+            "x": String(item.x),
+            "y": String(item.y),
+            "width": String(item.width),
+            "height": String(item.height),
         ])
         if out.count >= limit { break }
     }
@@ -117,16 +175,8 @@ func isTopmostLayer0Window(_ windowId: CGWindowID, pid: pid_t) -> Bool {
         return false
     }
     for w in info {
-        let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-        if layer != 0 { continue }
-        let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
-        if owner == "Window Server" || owner == "Dock" || owner == "Control Center" { continue }
-        let bounds = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
-        let bw = Int((bounds["Width"] as? Double) ?? 0)
-        let bh = Int((bounds["Height"] as? Double) ?? 0)
-        if bw < 120 || bh < 90 { continue }
-        let wid = (w[kCGWindowNumber as String] as? Int) ?? 0
-        return wid == Int(windowId)
+        guard let item = capturableWindowInfo(w) else { continue }
+        return item.wid == Int(windowId)
     }
     return false
 }
@@ -325,6 +375,10 @@ func runPreflight() {
     let screenOk = CGPreflightScreenCaptureAccess()
     let axOk = AXIsProcessTrusted()
     let secureInput = IsSecureEventInputEnabled()
+    let frontApp = NSWorkspace.shared.frontmostApplication
+    let validFront = (frontApp != nil && frontApp!.activationPolicy != .prohibited)
+    let frontPid = validFront ? Int(frontApp!.processIdentifier) : 0
+    let frontOwner = validFront ? (frontApp!.localizedName ?? "") : ""
     let payload = PreflightPayload(
         ok: true,
         screen_recording: screenOk,
@@ -332,6 +386,8 @@ func runPreflight() {
         secure_input: secureInput,
         hid_idle_ms: currentHidIdleMs(),
         codec_caps: ["jpeg", "stream_bin", "scstream_gpu"],
+        frontmost_pid: frontPid,
+        frontmost_owner: frontOwner,
         displays: listDisplays(),
         windows: listWindows()
     )

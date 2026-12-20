@@ -6110,6 +6110,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     sid,
                     str(data.get("instruction") or ""),
                     confirmed=bool(data.get("confirmed")),
+                    barge_in=bool(data.get("barge_in")),
                     engine=str(data.get("engine") or ""),
                     async_execute=True,
                 )

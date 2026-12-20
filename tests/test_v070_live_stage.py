@@ -333,6 +333,141 @@ class TestV070LiveStage(unittest.TestCase):
             m_run.assert_not_called()
         self.mgr.stop_session(sid2)
 
+    def test_filter_capturable_windows_and_pick_frontmost(self) -> None:
+        raw_windows = [
+            {"id": "15760", "pid": "7811", "owner": "Cua Driver", "title": "Cua Driver"},
+            {"id": "10", "pid": "99", "owner": "Window Server", "title": "Menubar"},
+            {"id": "20", "pid": "100", "owner": "Dock", "title": "Dock"},
+            {"id": "566", "pid": "7426", "owner": "Feishu", "title": "Feishu · 飞书"},
+            {"id": "9001", "pid": "8888", "owner": "Google Chrome", "title": "Google Chrome · New Tab"},
+        ]
+        filtered = remote_screen._filter_capturable_windows(raw_windows)
+        owners = [w["owner"] for w in filtered]
+        self.assertEqual(owners, ["Feishu", "Google Chrome"])
+
+        # Prefer frontmost_pid match over z-order index 0
+        picked = remote_screen._pick_frontmost_window({"frontmost_pid": 8888, "windows": raw_windows})
+        self.assertIsNotNone(picked)
+        assert picked is not None
+        self.assertEqual(picked["id"], "9001")
+        self.assertEqual(picked["owner"], "Google Chrome")
+
+        # Falls back to first capturable window when frontmost_pid is absent/overlay
+        picked_fb = remote_screen._pick_frontmost_window({"frontmost_pid": 7811, "windows": raw_windows})
+        self.assertIsNotNone(picked_fb)
+        assert picked_fb is not None
+        self.assertEqual(picked_fb["id"], "566")
+
+    def test_auto_follow_skips_cua_driver_and_switches_from_browser(self) -> None:
+        sess = self.mgr.start_session(mode="window", window_id="566", window_title="Feishu · 飞书", auto_stream=False)
+        sid = sess["session_id"]
+        before_pf = {
+            "frontmost_pid": 7426,
+            "windows": [{"id": "566", "pid": "7426", "owner": "Feishu", "title": "Feishu · 飞书"}],
+        }
+        after_pf = {
+            "frontmost_pid": 8888,
+            "windows": [
+                {"id": "15760", "pid": "7811", "owner": "Cua Driver", "title": "Cua Driver"},
+                {"id": "9001", "pid": "8888", "owner": "Google Chrome", "title": "Google Chrome · 新标签页"},
+                {"id": "566", "pid": "7426", "owner": "Feishu", "title": "Feishu · 飞书"},
+            ],
+        }
+        with mock.patch.object(self.mgr, "_query_helper_preflight", return_value=after_pf), \
+             mock.patch.object(self.mgr, "_focus_session_window_async"):
+            self.mgr._auto_follow_frontmost_window(sid, "/bin/echo", prev_mode="window", prev_win_id="566", before_pf=before_pf)
+        cur = self.mgr.get_pilot_status(sid)
+        self.assertEqual(cur["mode"], "window")
+        self.assertEqual(cur["window_id"], "9001")
+        self.assertIn("Google Chrome", cur["window_title"])
+
+        # From isolated browser mode, opening desktop Chrome switches session to Chrome window
+        self.mgr.switch_session(sid, mode="browser", window_id="", window_title="", auto_stream=False)
+        with mock.patch.object(self.mgr, "_query_helper_preflight", return_value=after_pf), \
+             mock.patch.object(self.mgr, "_focus_session_window_async"):
+            self.mgr._auto_follow_frontmost_window(sid, "/bin/echo", prev_mode="browser", prev_win_id="", before_pf=before_pf)
+        cur2 = self.mgr.get_pilot_status(sid)
+        self.assertEqual(cur2["mode"], "window")
+        self.assertEqual(cur2["window_id"], "9001")
+        self.mgr.stop_session(sid)
+
+    def test_brain1_fast_router_actions_confirm_interrupt_and_fallback(self) -> None:
+        sess = self.mgr.start_session(mode="window", window_id="566", window_title="Feishu · 飞书", auto_stream=False)
+        sid = sess["session_id"]
+        fake_eng = {"ready": True, "kind": "cli", "id": "antigravity", "label": "Antigravity", "pinned": False}
+
+        # 1) fast_actions executes open_app + scroll without waking Brain 2
+        self.mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "run_token": 3001}
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value=fake_eng), \
+             mock.patch.object(self.mgr, "_query_helper_preflight", return_value={"frontmost_pid": 7426, "windows": []}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value={
+                 "route": "fast_actions",
+                 "summary": "已打开 Google Chrome",
+                 "confirm_reason": "",
+                 "actions": [{"op": "open_app", "app": "Google Chrome"}],
+             }), \
+             mock.patch("workbench.remote_screen.subprocess.run", return_value=subprocess.CompletedProcess(["open"], 0, "", "")) as m_open, \
+             mock.patch("workbench.agents.run_agent") as m_brain2:
+            self.mgr._run_pilot_worker(sid, "打开浏览器", 3001, "", confirmed=False, preferred_engine="", line_id="personal")
+            m_open.assert_called_once_with(["open", "-a", "Google Chrome"], capture_output=True, text=True, timeout=5, check=False)
+            m_brain2.assert_not_called()
+            self.assertEqual(self.mgr.get_pilot_status(sid)["pilot"]["status"], "done")
+
+        # 2) interrupt_stop stops cleanly without waking Brain 2
+        self.mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "run_token": 3002}
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value=fake_eng), \
+             mock.patch.object(self.mgr, "_query_helper_preflight", return_value={"frontmost_pid": 7426, "windows": []}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value={
+                 "route": "interrupt_stop",
+                 "summary": "已中止当前操作",
+                 "confirm_reason": "",
+                 "actions": [],
+             }), \
+             mock.patch("workbench.agents.run_agent") as m_brain2:
+            self.mgr._run_pilot_worker(sid, "停下", 3002, "", confirmed=False, barge_in=True, preferred_engine="", line_id="personal")
+            m_brain2.assert_not_called()
+            self.assertEqual(self.mgr.get_pilot_status(sid)["pilot"]["status"], "stopped")
+
+        # 3) confirm_required sets confirmation prompt without waking Brain 2
+        self.mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "run_token": 3003}
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value=fake_eng), \
+             mock.patch.object(self.mgr, "_query_helper_preflight", return_value={"frontmost_pid": 7426, "windows": []}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value={
+                 "route": "confirm_required",
+                 "summary": "",
+                 "confirm_reason": "将删除文件，请确认",
+                 "actions": [],
+             }), \
+             mock.patch("workbench.agents.run_agent") as m_brain2:
+            self.mgr._run_pilot_worker(sid, "删掉临时目录", 3003, "", confirmed=False, preferred_engine="", line_id="personal")
+            m_brain2.assert_not_called()
+            self.assertEqual(self.mgr.get_pilot_status(sid)["pilot"]["status"], "confirm_required")
+
+        # 4) blocked destructive hotkey (cmd+q) is rejected when unconfirmed
+        ok_q, _ = self.mgr._execute_fast_actions(
+            sid,
+            [{"op": "hotkey", "modifiers": ["cmd"], "key": "q"}],
+            windows=[],
+            confirmed=False,
+        )
+        self.assertFalse(ok_q)
+
+        # 5) invalid JSON / full_agent falls back to Brain 2
+        self.assertIsNone(remote_screen._extract_json_object("not json at all"))
+        self.assertEqual(
+            remote_screen._extract_json_object('```json\n{"route":"fast_actions","actions":[]}\n```')["route"],
+            "fast_actions",
+        )
+        self.mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "run_token": 3004}
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value=fake_eng), \
+             mock.patch.object(self.mgr, "_query_helper_preflight", return_value={"frontmost_pid": 7426, "windows": []}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value={"route": "full_agent", "summary": "", "confirm_reason": "", "actions": []}), \
+             mock.patch("workbench.agents.run_agent", return_value={"output": "已完成多步操作"}) as m_brain2:
+            self.mgr._run_pilot_worker(sid, "帮我对比两个网页", 3004, "", confirmed=False, preferred_engine="", line_id="personal")
+            m_brain2.assert_called_once()
+            self.assertEqual(self.mgr.get_pilot_status(sid)["pilot"]["status"], "done")
+        self.mgr.stop_session(sid)
+
 
 if __name__ == "__main__":
     unittest.main()

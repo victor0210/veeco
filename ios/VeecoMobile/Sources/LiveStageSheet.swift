@@ -703,14 +703,24 @@ final class LiveStageController {
                     }
                 }
                 if let res = try? await api.pingLiveStage(sessionId: sessionId) {
+                    let wasPilotActive = self.pilotActive
+                    var sourceChanged = false
                     self.rttMs = res.rttMs
                     self.pilotActive = res.pilotActive
                     self.secureInputActive = res.secureInput
-                    if !res.windowId.isEmpty && res.windowId != self.selectedWindowId && self.mode == "window" {
+                    if !res.mode.isEmpty && res.mode != self.mode {
+                        self.mode = res.mode
+                        sourceChanged = true
+                    }
+                    if self.mode == "window" && !res.windowId.isEmpty && res.windowId != self.selectedWindowId {
                         self.selectedWindowId = res.windowId
                         if !res.windowTitle.isEmpty {
                             self.selectedWindowTitle = res.windowTitle
                         }
+                        sourceChanged = true
+                    }
+                    if sourceChanged || (wasPilotActive && !res.pilotActive) {
+                        await self.refreshPreflight(api: api)
                     }
                     if !res.pilotSummary.isEmpty {
                         self.pilotSummary = res.pilotSummary
@@ -1040,7 +1050,7 @@ final class LiveStageController {
         }
     }
 
-    func sendPilot(instruction: String, confirmed: Bool = false) async -> (confirmRequired: Bool, message: String) {
+    func sendPilot(instruction: String, confirmed: Bool = false, bargeIn: Bool = false) async -> (confirmRequired: Bool, message: String) {
         let cmd = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty, let sid = session?.sessionId, let api = lastAPI else {
             return (false, "当前会话未就绪")
@@ -1050,7 +1060,8 @@ final class LiveStageController {
                 sessionId: sid,
                 instruction: cmd,
                 confirmed: confirmed,
-                engine: selectedPilotEngine
+                engine: selectedPilotEngine,
+                bargeIn: bargeIn
             )
             if res["status"] as? String == "confirm_required" {
                 return (true, cmd)
@@ -1839,6 +1850,8 @@ struct LiveStageOverlayView: View {
     @State private var macInputText = ""
     @State private var secretMode = false
     @State private var pilotText = ""
+    @State private var handsFreePilot = false
+    @State private var handsFreeRestartTask: Task<Void, Never>?
     @State private var pendingConfirmInstruction: String?
     @State private var pendingConfirmSummary: String = ""
     @State private var hudDimmed = false
@@ -1897,6 +1910,18 @@ struct LiveStageOverlayView: View {
             pendingConfirmSummary = prompt.summary
             ls.pendingConfirmPrompt = nil
         }
+        .onChange(of: ls.pilotActive) { _, _ in syncHandsFreeListening() }
+        .onChange(of: showPilotBar) { _, isShown in
+            if !isShown { handsFreePilot = false }
+            syncHandsFreeListening()
+        }
+        .onChange(of: ls.presentation) { _, next in
+            if next != .fullscreen { handsFreePilot = false }
+            syncHandsFreeListening()
+        }
+        .onChange(of: ls.isLiveKeyboardFocused) { _, _ in syncHandsFreeListening() }
+        .onChange(of: showKeyboardDrawer) { _, _ in syncHandsFreeListening() }
+        .onChange(of: pendingConfirmInstruction != nil) { _, _ in syncHandsFreeListening() }
         .alert("确认高危操作", isPresented: Binding(
             get: { pendingConfirmInstruction != nil },
             set: { if !$0 { pendingConfirmInstruction = nil; pendingConfirmSummary = "" } }
@@ -1979,7 +2004,7 @@ struct LiveStageOverlayView: View {
                             .padding(.vertical, 6)
                             .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.92), in: Capsule())
                         }
-                        if ls.pilotActive || !ls.pilotSummary.isEmpty {
+                        if ls.pilotActive || !ls.pilotSummary.isEmpty || handsFreePilot {
                             pilotStatusStrip
                                 .clipShape(Capsule())
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
@@ -2070,7 +2095,7 @@ struct LiveStageOverlayView: View {
                         .background(Color(white: 0.14))
                     }
 
-                    if ls.pilotActive || !ls.pilotSummary.isEmpty {
+                    if ls.pilotActive || !ls.pilotSummary.isEmpty || handsFreePilot {
                         pilotStatusStrip
                     }
 
@@ -2100,14 +2125,18 @@ struct LiveStageOverlayView: View {
     // MARK: - 1-Tap Quick Window Focus Strip
 
     private var quickWindowStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let topWindows = Array(ls.availableWindows.prefix(6))
+        let ownerCounts = Dictionary(grouping: topWindows, by: { $0.owner.lowercased() }).mapValues(\.count)
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 quickSourceChip(title: "全屏", active: ls.mode == "desktop") {
                     Task { await ls.switchSource(mode: "desktop", api: store.api) }
                 }
-                ForEach(ls.availableWindows.prefix(6)) { win in
+                ForEach(topWindows) { win in
                     let active = ls.mode == "window" && ls.selectedWindowId == win.id
-                    quickSourceChip(title: win.shortChipTitle, active: active) {
+                    let dup = (ownerCounts[win.owner.lowercased()] ?? 0) > 1
+                    let label = dup ? disambiguatedChipTitle(win) : win.shortChipTitle
+                    quickSourceChip(title: label, active: active) {
                         Task { await ls.switchSource(mode: "window", window: win, api: store.api) }
                     }
                 }
@@ -2119,6 +2148,18 @@ struct LiveStageOverlayView: View {
             .padding(.vertical, 5)
         }
         .background(Color.black)
+    }
+
+    private func disambiguatedChipTitle(_ win: LiveStageWindowItem) -> String {
+        let sep = win.title.range(of: " · ")
+        let suffix = sep.map { String(win.title[$0.upperBound...]) } ?? ""
+        let trimmed = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let shortOwner = win.owner.count > 6 ? String(win.owner.prefix(6)) : win.owner
+            let shortSub = trimmed.count > 6 ? String(trimmed.prefix(6)) + "…" : trimmed
+            return "\(shortOwner)·\(shortSub)"
+        }
+        return "\(win.shortChipTitle)·\(win.id.suffix(2))"
     }
 
     private func quickSourceChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -2486,13 +2527,25 @@ struct LiveStageOverlayView: View {
     // MARK: - Contextual Strips
 
     private var pilotStatusStrip: some View {
-        HStack(spacing: 8) {
+        let fallbackText = handsFreePilot
+            ? (ls.pilotActive ? "连麦中 · 说话可随时打断" : "连麦待命 · 直接说出指令")
+            : "Pilot 执行中…"
+        let statusText: String = {
+            if handsFreePilot && ls.pilotActive {
+                return ls.pilotSummary.isEmpty ? "连麦中 · 说话可随时打断" : "连麦中 · \(ls.pilotSummary)"
+            }
+            if !ls.pilotSummary.isEmpty { return ls.pilotSummary }
+            return fallbackText
+        }()
+        return HStack(spacing: 8) {
             if ls.pilotActive {
                 ProgressView().controlSize(.mini).tint(VeecoPalette.info)
+            } else if handsFreePilot {
+                Circle().fill(VeecoPalette.ok).frame(width: 7, height: 7)
             } else {
                 Image(systemName: "sparkles").font(.caption2).foregroundStyle(VeecoPalette.info)
             }
-            Text(ls.pilotSummary.isEmpty ? "Pilot 执行中…" : ls.pilotSummary)
+            Text(statusText)
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.9))
                 .lineLimit(1)
@@ -2836,24 +2889,47 @@ struct LiveStageOverlayView: View {
                 autoSendOnSilence: true,
                 silenceSendDelay: 1.2,
                 tapStopAutoSends: true,
-                accessibilityHintText: "轻点说话停顿自动发送，或再点红麦立刻执行",
+                onBeforeStart: {
+                    if ls.pilotActive {
+                        ls.stopPilot()
+                    }
+                },
+                accessibilityHintText: "轻点说话停顿自动发送，执行中点麦可打断",
                 onAutoSend: { cmd in
+                    let wasRunning = ls.pilotActive
                     pilotText = ""
-                    submitPilotInstruction(cmd)
+                    submitPilotInstruction(cmd, bargeIn: wasRunning)
                 },
                 onNotice: { msg, err in store.showToast(msg, isError: err) }
             )
 
-            Button {
-                flushPilotInput()
-            } label: {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .frame(width: 32, height: 32)
-                    .background(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.white.opacity(0.35) : VeecoPalette.info, in: Circle())
+            if !pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    flushPilotInput()
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(width: 32, height: 32)
+                        .background(VeecoPalette.info, in: Circle())
+                }
+                .accessibilityLabel("发送 Pilot 指令")
+            } else {
+                Button {
+                    Haptics.selection()
+                    handsFreePilot.toggle()
+                    store.showToast(handsFreePilot ? "已开启连麦：说完自动发，执行中说话可随时打断" : "已关闭连麦")
+                    syncHandsFreeListening()
+                } label: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(handsFreePilot ? .black : .white.opacity(0.85))
+                        .frame(width: 32, height: 32)
+                        .background(handsFreePilot ? VeecoPalette.ok : Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(handsFreePilot ? "关闭连麦语音打断" : "开启连麦语音打断")
             }
-            .disabled(pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             Button {
                 withAnimation(.easeOut(duration: 0.16)) { showPilotBar = false }
@@ -2875,13 +2951,66 @@ struct LiveStageOverlayView: View {
         .padding(.vertical, 4)
     }
 
-    private func submitPilotInstruction(_ raw: String) {
+    private func syncHandsFreeListening() {
+        let allowed = handsFreePilot
+            && showPilotBar
+            && ls.presentation == .fullscreen
+            && pendingConfirmInstruction == nil
+            && !ls.isLiveKeyboardFocused
+            && !showKeyboardDrawer
+        guard allowed else {
+            handsFreeRestartTask?.cancel()
+            handsFreeRestartTask = nil
+            if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
+                _ = store.voice.stop()
+            }
+            return
+        }
+        if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
+            return
+        }
+        Task { @MainActor in
+            let ok = await store.voice.start(
+                targetID: "ls-pilot",
+                existingPrefix: "",
+                initialMode: .streamingDictation,
+                silenceSendDelay: ls.pilotActive ? 0.65 : 1.05,
+                minEffectiveChars: ls.pilotActive ? 1 : 2,
+                onSilenceAutoSend: { cmd in
+                    let wasRunning = ls.pilotActive
+                    pilotText = ""
+                    if wasRunning {
+                        ls.stopPilot()
+                    }
+                    submitPilotInstruction(cmd, bargeIn: wasRunning)
+                    handsFreeRestartTask?.cancel()
+                    handsFreeRestartTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        guard !Task.isCancelled else { return }
+                        syncHandsFreeListening()
+                    }
+                },
+                onTranscript: { updated in pilotText = updated },
+                onInterrupted: { _ in
+                    handsFreePilot = false
+                }
+            )
+            if !ok {
+                handsFreePilot = false
+                if !store.voice.errorMessage.isEmpty {
+                    store.showToast(store.voice.errorMessage, isError: true)
+                }
+            }
+        }
+    }
+
+    private func submitPilotInstruction(_ raw: String, bargeIn: Bool = false) {
         let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty else { return }
         pendingConfirmInstruction = nil
         pendingConfirmSummary = ""
         Task {
-            let res = await ls.sendPilot(instruction: cmd)
+            let res = await ls.sendPilot(instruction: cmd, bargeIn: bargeIn)
             if res.confirmRequired {
                 pendingConfirmInstruction = res.message
                 pendingConfirmSummary = "检测到删除、不可逆或高危操作，请二次确认后再执行"

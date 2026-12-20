@@ -210,7 +210,9 @@ final class VoiceInputController {
     private var rolloverTask: Task<Void, Never>?
     private var silenceTask: Task<Void, Never>?
     private var silenceSendDelay: TimeInterval = 0
+    private var minAutoSendChars: Int = 2
     private var onSilenceAutoSendCallback: ((String) -> Void)?
+    private var onSpeechDetectedCallback: ((String) -> Void)?
     private var isStarting: Bool = false
     nonisolated private let observerBox = ObserverBox()
 
@@ -308,7 +310,9 @@ final class VoiceInputController {
         existingPrefix: String,
         initialMode: VoicePTTMode,
         silenceSendDelay: TimeInterval = 0,
+        minEffectiveChars: Int = 2,
         onSilenceAutoSend: ((String) -> Void)? = nil,
+        onSpeechDetected: ((String) -> Void)? = nil,
         onTranscript: @escaping (String) -> Void,
         onInterrupted: ((String) -> Void)? = nil
     ) async -> Bool {
@@ -324,7 +328,9 @@ final class VoiceInputController {
         committedText = ""
         liveSegment = ""
         self.silenceSendDelay = max(0, silenceSendDelay)
+        self.minAutoSendChars = max(1, minEffectiveChars)
         self.onSilenceAutoSendCallback = onSilenceAutoSend
+        self.onSpeechDetectedCallback = onSpeechDetected
         onTranscriptCallback = onTranscript
         onInterruptedCallback = onInterrupted
         activeTargetID = targetID
@@ -369,21 +375,25 @@ final class VoiceInputController {
                             self.liveSegment = ""
                         }
                     }
-                    // Command mode: auto-stop & send after brief silence once enough text is captured.
+                    // Command mode: notify speech start and auto-stop & send after brief silence.
+                    let currentText = self.combinedText().trimmingCharacters(in: .whitespacesAndNewlines)
+                    let effCount = VoiceInputController.effectiveCharCount(currentText)
+                    if self.isRecording, didChange, effCount >= self.minAutoSendChars, let speechCb = self.onSpeechDetectedCallback {
+                        speechCb(currentText)
+                    }
                     if self.isRecording,
                        self.mode == .streamingDictation,
                        self.silenceSendDelay > 0,
                        let cb = self.onSilenceAutoSendCallback,
                        (didChange || isFinal) {
-                        let currentText = self.combinedText().trimmingCharacters(in: .whitespacesAndNewlines)
-                        if VoiceInputController.effectiveCharCount(currentText) >= 2 {
+                        if effCount >= self.minAutoSendChars {
                             self.silenceTask?.cancel()
                             let delaySec = isFinal ? min(0.25, self.silenceSendDelay) : self.silenceSendDelay
                             self.silenceTask = Task { @MainActor [weak self] in
                                 try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
                                 guard let self, !Task.isCancelled, self.isRecording, self.generation == myGen else { return }
                                 let finalTxt = self.stop().trimmingCharacters(in: .whitespacesAndNewlines)
-                                if VoiceInputController.effectiveCharCount(finalTxt) >= 2 {
+                                if VoiceInputController.effectiveCharCount(finalTxt) >= self.minAutoSendChars {
                                     cb(finalTxt)
                                 }
                             }
@@ -433,7 +443,9 @@ final class VoiceInputController {
         silenceTask?.cancel()
         silenceTask = nil
         onSilenceAutoSendCallback = nil
+        onSpeechDetectedCallback = nil
         silenceSendDelay = 0
+        minAutoSendChars = 2
         backend.stop(deactivateSession: restoreAudio)
         isRecording = false
         activeTargetID = ""
@@ -464,6 +476,7 @@ struct VoiceMicButton: View {
     var autoSendOnSilence: Bool = false
     var silenceSendDelay: TimeInterval = 1.25
     var tapStopAutoSends: Bool = false
+    var onBeforeStart: (() -> Void)? = nil
     var accessibilityHintText: String = "轻点听写，长按说话松手发送"
     var onAutoSend: (String) -> Void
     var onNotice: ((String, Bool) -> Void)? = nil
@@ -522,6 +535,7 @@ struct VoiceMicButton: View {
                             guard !Task.isCancelled, pressStartDate != nil else { return }
                             isLongPressing = true
                             Haptics.medium()
+                            onBeforeStart?()
                             let ok = await voice.start(
                                 targetID: targetID,
                                 existingPrefix: prePressDraft,
@@ -593,6 +607,7 @@ struct VoiceMicButton: View {
                             }
                         } else {
                             Haptics.light()
+                            onBeforeStart?()
                             Task { @MainActor in
                                 let ok = await voice.start(
                                     targetID: targetID,
