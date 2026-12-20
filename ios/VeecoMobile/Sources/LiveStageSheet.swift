@@ -130,6 +130,9 @@ final class LiveStageController {
     var presentation: LiveStagePresentation = .closed
     var session: LiveStageSession?
     var frameImage: UIImage?
+    @ObservationIgnored private var latestFrameImage: UIImage?
+    @ObservationIgnored var directFrameSink: ((UIImage) -> Void)?
+    @ObservationIgnored private var pendingDroppedFrames: Int = 0
     var mode: String = "desktop"
     var quality: String = "auto"
     var activeCodec: String = "h264"
@@ -159,8 +162,17 @@ final class LiveStageController {
     var rttMs: Int = 0
     var fps: Double = 0
     var kbps: Int = 0
+    var rateState: String = "steady"
+    var rateBitrateKbps: Int = 0
+    var rateFps: Int = 0
+    var localYieldMessage: String = ""
+    var remoteControlPaused: Bool = false
+    @ObservationIgnored private var localYieldClearTask: Task<Void, Never>?
     var secureInputActive: Bool = false
     var pilotActive: Bool = false
+    var pilotStatus: String = "idle"
+    var pilotRunToken: Int = 0
+    var pilotSpeakText: String = ""
     var pilotSummary: String = ""
     var pilotEngineLabel: String = ""
     var autoPilotEngineLabel: String = ""
@@ -306,6 +318,9 @@ final class LiveStageController {
 
     func minimizeToPiP() {
         releaseDragIfNeeded()
+        if let latest = latestFrameImage {
+            frameImage = latest
+        }
         if isLandscape {
             isLandscape = false
             OrientationHelper.setLandscape(false)
@@ -314,6 +329,9 @@ final class LiveStageController {
     }
 
     func expandFromPiP() {
+        if let latest = latestFrameImage {
+            frameImage = latest
+        }
         presentation = .fullscreen
     }
 
@@ -566,12 +584,25 @@ final class LiveStageController {
         let sid = session?.sessionId
         session = nil
         frameImage = nil
+        latestFrameImage = nil
+        pendingDroppedFrames = 0
+        directFrameSink = nil
         presentation = .closed
         pilotActive = false
+        pilotStatus = "idle"
+        pilotRunToken = 0
+        pilotSpeakText = ""
         pilotSummary = ""
         rttMs = 0
         fps = 0
         kbps = 0
+        rateState = "steady"
+        rateBitrateKbps = 0
+        rateFps = 0
+        localYieldMessage = ""
+        remoteControlPaused = false
+        localYieldClearTask?.cancel()
+        localYieldClearTask = nil
         taskId = ""
         inputErrorMessage = ""
         if let sid {
@@ -593,9 +624,22 @@ final class LiveStageController {
         telemetryTask = nil
         session = nil
         frameImage = nil
+        latestFrameImage = nil
+        pendingDroppedFrames = 0
+        directFrameSink = nil
         presentation = .closed
         pilotActive = false
+        pilotStatus = "idle"
+        pilotRunToken = 0
+        pilotSpeakText = ""
         pilotSummary = ""
+        rateState = "steady"
+        rateBitrateKbps = 0
+        rateFps = 0
+        localYieldMessage = ""
+        remoteControlPaused = false
+        localYieldClearTask?.cancel()
+        localYieldClearTask = nil
         taskId = ""
         inputErrorMessage = ""
         if let sid {
@@ -620,6 +664,11 @@ final class LiveStageController {
                         sessionId: sessionId,
                         onNeedKeyframe: {
                             Task { try? await api.requestLiveStageKeyframe(sessionId: sessionId) }
+                        },
+                        onDropped: { [weak self] count in
+                            Task { @MainActor [weak self] in
+                                self?.recordDroppedFrames(count)
+                            }
                         }
                     ) {
                         if Task.isCancelled { break }
@@ -658,6 +707,12 @@ final class LiveStageController {
         }
     }
 
+    func recordDroppedFrames(_ count: Int) {
+        if count > 0 {
+            pendingDroppedFrames += count
+        }
+    }
+
     private func ingestDecodedFrame(_ frame: LiveStageDecodedFrame) {
         let now = Date().timeIntervalSinceReferenceDate
         let isMinimized = (presentation == .pip || presentation == .pipTuckedRight)
@@ -665,8 +720,19 @@ final class LiveStageController {
             return
         }
         lastFrameDecodedAt = now
-        frameImage = frame.image
-        errorMessage = ""
+        latestFrameImage = frame.image
+        if presentation == .fullscreen, let sink = directFrameSink {
+            // Zero-SwiftUI-diff hot path: push decoded frame straight to UIImageView.
+            sink(frame.image)
+            if frameImage == nil {
+                frameImage = frame.image
+            }
+        } else {
+            frameImage = frame.image
+        }
+        if !errorMessage.isEmpty {
+            errorMessage = ""
+        }
 
         frameCountWindow += 1
         bytesWindow += frame.byteCount
@@ -727,7 +793,13 @@ final class LiveStageController {
                         )
                     }
                 }
-                if let res = try? await api.pingLiveStage(sessionId: sessionId) {
+                let sendDropped = self.pendingDroppedFrames
+                self.pendingDroppedFrames = 0
+                if let res = try? await api.pingLiveStage(
+                    sessionId: sessionId,
+                    lastRttMs: self.rttMs,
+                    dropped: sendDropped
+                ) {
                     if self.lastFrameDecodedAt > 0 && (Date().timeIntervalSinceReferenceDate - self.lastFrameDecodedAt) > 1.8 {
                         self.fps = 0
                     }
@@ -735,6 +807,13 @@ final class LiveStageController {
                     var sourceChanged = false
                     self.rttMs = res.rttMs
                     self.pilotActive = res.pilotActive
+                    self.pilotStatus = res.pilotStatus
+                    self.pilotRunToken = res.pilotRunToken
+                    self.pilotSpeakText = res.speakText
+                    self.rateState = res.rateState
+                    self.rateBitrateKbps = res.rateBitrateKbps
+                    self.rateFps = res.rateFps
+                    self.remoteControlPaused = !res.allowControl
                     self.secureInputActive = res.secureInput
                     if !res.mode.isEmpty && res.mode != self.mode {
                         self.mode = res.mode
@@ -767,28 +846,8 @@ final class LiveStageController {
                             summary: res.pilotSummary
                         )
                     }
-                    if self.quality == "auto" {
-                        if self.activeCodec == "h264" {
-                            if res.rttMs > 240 {
-                                self.highRttStreak += 1
-                                self.lowRttStreak = 0
-                                if self.highRttStreak >= 3 && self.currentBitrateKbps > 550 {
-                                    self.currentBitrateKbps = 550
-                                    try? await api.requestLiveStageKeyframe(sessionId: sessionId, bitrateKbps: 550)
-                                }
-                            } else if res.rttMs < 95 {
-                                self.lowRttStreak += 1
-                                self.highRttStreak = 0
-                                let targetKbps = self.isOnCloudRelay ? 1600 : 2200
-                                if self.lowRttStreak >= 4 && self.currentBitrateKbps < targetKbps {
-                                    self.currentBitrateKbps = targetKbps
-                                    try? await api.requestLiveStageKeyframe(sessionId: sessionId, bitrateKbps: targetKbps)
-                                }
-                            } else {
-                                self.highRttStreak = 0
-                                self.lowRttStreak = 0
-                            }
-                        } else if res.rttMs > 240 {
+                    if self.quality == "auto" && self.activeCodec != "h264" {
+                        if res.rttMs > 240 {
                             self.highRttStreak += 1
                             self.lowRttStreak = 0
                             if self.highRttStreak >= 3 && self.effectiveQuality != "smooth" {
@@ -838,6 +897,41 @@ final class LiveStageController {
 
     // MARK: - Coalesced Input Forwarding (Zero Pool Starvation)
 
+    private func handleInputResponse(_ res: [String: Any]) {
+        if (res["error"] as? String) == "remote_control_paused" {
+            remoteControlPaused = true
+            localYieldMessage = ""
+            return
+        }
+        if remoteControlPaused, (res["ok"] as? Bool) == true {
+            remoteControlPaused = false
+        }
+        if (res["yielded"] as? Bool) == true {
+            localYieldMessage = "电脑本地操作中，已礼让暂停"
+            localYieldClearTask?.cancel()
+            localYieldClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                guard !Task.isCancelled else { return }
+                self?.localYieldMessage = ""
+            }
+        }
+    }
+
+    func retryForceTakeover() {
+        localYieldClearTask?.cancel()
+        localYieldClearTask = nil
+        localYieldMessage = ""
+        guard let sid = session?.sessionId, let api = lastAPI else { return }
+        Task { @MainActor [weak self] in
+            if let res = try? await api.sendLiveStageInput(
+                sessionId: sid,
+                payload: ["kind": "move", "x": Double(self?.cursorX ?? 0.5), "y": Double(self?.cursorY ?? 0.5), "force_takeover": true]
+            ) {
+                self?.handleInputResponse(res)
+            }
+        }
+    }
+
     func triggerRipple(x: CGFloat, y: CGFloat) {
         let id = UUID()
         lastTapRipple = (id: id, x: x, y: y)
@@ -865,10 +959,12 @@ final class LiveStageController {
             while let self, let next = self.pendingMovePoint {
                 self.pendingMovePoint = nil
                 guard let sid = self.session?.sessionId, let api = self.lastAPI else { break }
-                try? await api.sendLiveStageInput(
+                if let res = try? await api.sendLiveStageInput(
                     sessionId: sid,
                     payload: ["kind": next.2, "x": Double(next.0), "y": Double(next.1)]
-                )
+                ) {
+                    self.handleInputResponse(res)
+                }
                 let delayNs: UInt64 = (self.isDragLocked || self.isDirectDraggingNow) ? 28_000_000 : 55_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
             }
@@ -910,10 +1006,12 @@ final class LiveStageController {
             while let self, let next = self.pendingMovePoint {
                 self.pendingMovePoint = nil
                 guard let sid = self.session?.sessionId, let api = self.lastAPI else { break }
-                try? await api.sendLiveStageInput(
+                if let res = try? await api.sendLiveStageInput(
                     sessionId: sid,
                     payload: ["kind": next.2, "x": Double(next.0), "y": Double(next.1)]
-                )
+                ) {
+                    self.handleInputResponse(res)
+                }
                 try? await Task.sleep(nanoseconds: 28_000_000)
             }
         }
@@ -955,6 +1053,7 @@ final class LiveStageController {
                 let res = try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)])
                 guard let self else { return }
                 self.inputErrorMessage = ""
+                self.handleInputResponse(res)
                 if (kind == "click" || kind == "double_click"),
                    let focused = res["focused_input"] as? Bool {
                     if focused && self.autoPopupKeyboardOnInput {
@@ -978,8 +1077,9 @@ final class LiveStageController {
         guard let sid = session?.sessionId, let api = lastAPI else { return }
         Task { @MainActor [weak self] in
             do {
-                try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)])
+                let res = try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "x": Double(cx), "y": Double(cy)])
                 self?.inputErrorMessage = ""
+                self?.handleInputResponse(res)
             } catch {
                 self?.inputErrorMessage = error.localizedDescription
             }
@@ -1019,11 +1119,13 @@ final class LiveStageController {
         pendingScrollPoint = nil
         guard (sendX != 0 || sendY != 0), let sid = session?.sessionId, let api = lastAPI else { return }
         lastScrollSendAt = Date().timeIntervalSinceReferenceDate
-        Task { @MainActor in
-            _ = try? await api.sendLiveStageInput(
+        Task { @MainActor [weak self] in
+            if let res = try? await api.sendLiveStageInput(
                 sessionId: sid,
                 payload: ["kind": "scroll", "dx": sendX, "dy": sendY, "x": Double(pt.0), "y": Double(pt.1)]
-            )
+            ) {
+                self?.handleInputResponse(res)
+            }
         }
     }
 
@@ -1036,8 +1138,9 @@ final class LiveStageController {
             var payload: [String: Any] = ["kind": kind, "key": key]
             if !mods.isEmpty { payload["modifiers"] = mods }
             do {
-                try await api.sendLiveStageInput(sessionId: sid, payload: payload)
+                let res = try await api.sendLiveStageInput(sessionId: sid, payload: payload)
                 self?.inputErrorMessage = ""
+                self?.handleInputResponse(res)
             } catch {
                 self?.inputErrorMessage = error.localizedDescription
             }
@@ -1092,8 +1195,9 @@ final class LiveStageController {
         let kind = secret ? "secret_type" : "type_atomic"
         Task { @MainActor [weak self] in
             do {
-                try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "text": text])
+                let res = try await api.sendLiveStageInput(sessionId: sid, payload: ["kind": kind, "text": text])
                 self?.inputErrorMessage = ""
+                self?.handleInputResponse(res)
             } catch {
                 self?.inputErrorMessage = error.localizedDescription
             }
@@ -1156,6 +1260,8 @@ struct LiveStageViewport: UIViewRepresentable {
     let onDirectDragEnd: (CGFloat, CGFloat) -> Void
     let onZoomScaleChanged: (CGFloat) -> Void
     var onAnyTouch: (() -> Void)? = nil
+    var onHostReady: ((LiveStageScrollHost) -> Void)? = nil
+    var onHostDismantle: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1166,7 +1272,12 @@ struct LiveStageViewport: UIViewRepresentable {
             coord?.parent.onAnyTouch?()
         }
         host.configureGestures(target: context.coordinator)
+        onHostReady?(host)
         return host
+    }
+
+    static func dismantleUIView(_ uiView: LiveStageScrollHost, coordinator: Coordinator) {
+        coordinator.parent.onHostDismantle?()
     }
 
     func updateUIView(_ uiView: LiveStageScrollHost, context: Context) {
@@ -1901,7 +2012,8 @@ struct LiveStageOverlayView: View {
     @State private var secretMode = false
     @State private var pilotText = ""
     @State private var handsFreePilot = false
-    @State private var handsFreeRestartTask: Task<Void, Never>?
+    @State private var voiceSpeaker = LiveVoiceSpeaker()
+    @State private var lastSpokenKey = ""
     @State private var pendingConfirmInstruction: String?
     @State private var pendingConfirmSummary: String = ""
     @State private var hudDimmed = false
@@ -1960,18 +2072,43 @@ struct LiveStageOverlayView: View {
             pendingConfirmSummary = prompt.summary
             ls.pendingConfirmPrompt = nil
         }
-        .onChange(of: ls.pilotActive) { _, _ in syncHandsFreeListening() }
+        .onChange(of: ls.pilotActive) { _, isActive in
+            if handsFreePilot && store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
+                store.voice.updateTiming(
+                    silenceSendDelay: isActive ? 0.50 : 0.72,
+                    minEffectiveChars: 1
+                )
+            } else {
+                syncHandsFreeListening()
+            }
+        }
+        .onChange(of: "\(ls.pilotRunToken):\(ls.pilotStatus)") { _, _ in
+            guard handsFreePilot, !voiceSpeaker.isMuted else { return }
+            let st = ls.pilotStatus
+            guard st == "done" || st == "error" || st == "cancelled" || st == "confirm_required" else { return }
+            let key = "\(ls.pilotRunToken):\(st)"
+            guard key != lastSpokenKey else { return }
+            let rawText = ls.pilotSpeakText.isEmpty ? ls.pilotSummary : ls.pilotSpeakText
+            guard !rawText.isEmpty else { return }
+            lastSpokenKey = key
+            voiceSpeaker.speak(st == "confirm_required" ? "高危操作，请说确认或取消。\(rawText)" : rawText)
+        }
         .onChange(of: showPilotBar) { _, isShown in
-            if !isShown { handsFreePilot = false }
+            if !isShown {
+                handsFreePilot = false
+                voiceSpeaker.stop()
+            }
             syncHandsFreeListening()
         }
         .onChange(of: ls.presentation) { _, next in
-            if next != .fullscreen { handsFreePilot = false }
+            if next != .fullscreen {
+                handsFreePilot = false
+                voiceSpeaker.stop()
+            }
             syncHandsFreeListening()
         }
         .onChange(of: ls.isLiveKeyboardFocused) { _, _ in syncHandsFreeListening() }
         .onChange(of: showKeyboardDrawer) { _, _ in syncHandsFreeListening() }
-        .onChange(of: pendingConfirmInstruction != nil) { _, _ in syncHandsFreeListening() }
         .alert("确认高危操作", isPresented: Binding(
             get: { pendingConfirmInstruction != nil },
             set: { if !$0 { pendingConfirmInstruction = nil; pendingConfirmSummary = "" } }
@@ -2054,7 +2191,14 @@ struct LiveStageOverlayView: View {
                             .padding(.vertical, 6)
                             .background(Color(red: 0.10, green: 0.10, blue: 0.11).opacity(0.92), in: Capsule())
                         }
-                        if ls.pilotActive || !ls.pilotSummary.isEmpty || handsFreePilot {
+                        if ls.remoteControlPaused || !ls.localYieldMessage.isEmpty {
+                            policyOrYieldBanner
+                                .clipShape(Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+                        }
+                        if handsFreePilot {
+                            liveVoiceHudStrip
+                        } else if ls.pilotActive || !ls.pilotSummary.isEmpty {
                             pilotStatusStrip
                                 .clipShape(Capsule())
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
@@ -2145,7 +2289,13 @@ struct LiveStageOverlayView: View {
                         .background(Color(white: 0.14))
                     }
 
-                    if ls.pilotActive || !ls.pilotSummary.isEmpty || handsFreePilot {
+                    if ls.remoteControlPaused || !ls.localYieldMessage.isEmpty {
+                        policyOrYieldBanner
+                    }
+
+                    if handsFreePilot {
+                        liveVoiceHudStrip
+                    } else if ls.pilotActive || !ls.pilotSummary.isEmpty {
                         pilotStatusStrip
                     }
 
@@ -2405,7 +2555,16 @@ struct LiveStageOverlayView: View {
                         onDirectDragMove: { nx, ny in ls.updateDirectDrag(toX: nx, y: ny) },
                         onDirectDragEnd: { nx, ny in ls.endDirectDrag(atX: nx, y: ny) },
                         onZoomScaleChanged: { scale in ls.syncZoomScaleFromViewport(scale) },
-                        onAnyTouch: { bumpLandscapeHud() }
+                        onAnyTouch: { bumpLandscapeHud() },
+                        onHostReady: { host in
+                            let controller = ls
+                            controller.directFrameSink = { [weak host] img in
+                                host?.updateImage(img)
+                            }
+                        },
+                        onHostDismantle: {
+                            ls.directFrameSink = nil
+                        }
                     )
                 } else if !ls.errorMessage.isEmpty {
                     VStack(spacing: 10) {
@@ -2551,7 +2710,7 @@ struct LiveStageOverlayView: View {
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(ls.latencyToneColor)
+                    .fill(ls.rateState == "throttled" ? VeecoPalette.warn : ls.latencyToneColor)
                     .frame(width: 7, height: 7)
                 Text(ls.sourceLabel)
                     .font(.subheadline.weight(.semibold))
@@ -2575,6 +2734,110 @@ struct LiveStageOverlayView: View {
     }
 
     // MARK: - Contextual Strips
+
+    private var policyOrYieldBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: ls.remoteControlPaused ? "eye.fill" : "hand.raised.fill")
+                .font(.caption2)
+                .foregroundStyle(VeecoPalette.warn)
+            Text(ls.remoteControlPaused ? "电脑端已切换为仅观看模式" : ls.localYieldMessage)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+            Spacer()
+            if !ls.remoteControlPaused && !ls.localYieldMessage.isEmpty {
+                Button("强制接管") {
+                    Haptics.medium()
+                    ls.retryForceTakeover()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(VeecoPalette.info)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color(white: 0.14))
+    }
+
+    private var liveVoiceHudStrip: some View {
+        let level = store.voice.audioLevel
+        let isConfirm = pendingConfirmInstruction != nil || ls.pilotStatus == "confirm_required"
+        let statusLabel: String = {
+            if isConfirm { return "高危确认 · 说「确认」或「取消」" }
+            if ls.pilotActive { return "执行中 · 说话可打断" }
+            if voiceSpeaker.isSpeaking { return "播报中 · 说话可打断" }
+            return "实时语音 · 聆听中"
+        }()
+        let displayMain: String = {
+            let trimmed = pilotText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if !ls.pilotSummary.isEmpty { return ls.pilotSummary }
+            return statusLabel
+        }()
+        return HStack(spacing: 10) {
+            HStack(spacing: 2.5) {
+                ForEach(0..<4, id: \.self) { idx in
+                    let factor: CGFloat = idx == 0 ? 0.55 : (idx == 1 ? 1.0 : (idx == 2 ? 0.8 : 0.45))
+                    Capsule()
+                        .fill(isConfirm ? VeecoPalette.warn : (ls.pilotActive ? VeecoPalette.info : VeecoPalette.ok))
+                        .frame(width: 3, height: max(5, min(18, 6 + level * 14 * factor)))
+                        .animation(.easeOut(duration: 0.08), value: level)
+                }
+            }
+            .frame(height: 18)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(displayMain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                if !pilotText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(statusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.58))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button {
+                Haptics.selection()
+                voiceSpeaker.isMuted.toggle()
+                if voiceSpeaker.isMuted { voiceSpeaker.stop() }
+            } label: {
+                Image(systemName: voiceSpeaker.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(voiceSpeaker.isMuted ? .white.opacity(0.55) : VeecoPalette.ok)
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(0.10), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(voiceSpeaker.isMuted ? "开启语音播报" : "静音语音播报")
+
+            if ls.pilotActive {
+                Button("中止") { ls.stopPilot() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+            }
+            Button {
+                Haptics.light()
+                handsFreePilot = false
+                voiceSpeaker.stop()
+                syncHandsFreeListening()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭实时语音")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.09, green: 0.10, blue: 0.12).opacity(0.94), in: Capsule())
+        .overlay(Capsule().strokeBorder(isConfirm ? VeecoPalette.warn.opacity(0.6) : Color.white.opacity(0.18), lineWidth: 0.8))
+        .padding(.horizontal, 10)
+    }
 
     private var pilotStatusStrip: some View {
         let fallbackText = handsFreePilot
@@ -2968,7 +3231,8 @@ struct LiveStageOverlayView: View {
                 Button {
                     Haptics.selection()
                     handsFreePilot.toggle()
-                    store.showToast(handsFreePilot ? "已开启连麦：说完自动发，执行中说话可随时打断" : "已关闭连麦")
+                    if !handsFreePilot { voiceSpeaker.stop() }
+                    store.showToast(handsFreePilot ? "已开启全双工实时语音：说话即达，随时打断" : "已关闭实时语音")
                     syncHandsFreeListening()
                 } label: {
                     Image(systemName: "dot.radiowaves.left.and.right")
@@ -3005,18 +3269,20 @@ struct LiveStageOverlayView: View {
         let allowed = handsFreePilot
             && showPilotBar
             && ls.presentation == .fullscreen
-            && pendingConfirmInstruction == nil
             && !ls.isLiveKeyboardFocused
             && !showKeyboardDrawer
         guard allowed else {
-            handsFreeRestartTask?.cancel()
-            handsFreeRestartTask = nil
+            voiceSpeaker.stop()
             if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
                 _ = store.voice.stop()
             }
             return
         }
         if store.voice.isRecording && store.voice.activeTargetID == "ls-pilot" {
+            store.voice.updateTiming(
+                silenceSendDelay: ls.pilotActive ? 0.50 : 0.72,
+                minEffectiveChars: 1
+            )
             return
         }
         Task { @MainActor in
@@ -3024,29 +3290,32 @@ struct LiveStageOverlayView: View {
                 targetID: "ls-pilot",
                 existingPrefix: "",
                 initialMode: .streamingDictation,
-                silenceSendDelay: ls.pilotActive ? 0.65 : 1.05,
-                minEffectiveChars: ls.pilotActive ? 1 : 2,
+                silenceSendDelay: ls.pilotActive ? 0.50 : 0.72,
+                minEffectiveChars: 1,
+                fullDuplexVoiceChat: true,
+                continuousStream: true,
                 onSilenceAutoSend: { cmd in
                     let wasRunning = ls.pilotActive
                     pilotText = ""
+                    voiceSpeaker.stop()
                     if wasRunning {
                         ls.stopPilot()
                     }
                     submitPilotInstruction(cmd, bargeIn: wasRunning)
-                    handsFreeRestartTask?.cancel()
-                    handsFreeRestartTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 450_000_000)
-                        guard !Task.isCancelled else { return }
-                        syncHandsFreeListening()
-                    }
+                },
+                onSpeechDetected: { _ in
+                    // Instant voice barge-in over TTS playback.
+                    voiceSpeaker.stop()
                 },
                 onTranscript: { updated in pilotText = updated },
                 onInterrupted: { _ in
                     handsFreePilot = false
+                    voiceSpeaker.stop()
                 }
             )
             if !ok {
                 handsFreePilot = false
+                voiceSpeaker.stop()
                 if !store.voice.errorMessage.isEmpty {
                     store.showToast(store.voice.errorMessage, isError: true)
                 }
@@ -3105,7 +3374,7 @@ struct LiveStageOverlayView: View {
                     .contentShape(Rectangle())
             }
             HStack(spacing: 4) {
-                Circle().fill(ls.latencyToneColor).frame(width: 6, height: 6)
+                Circle().fill(ls.rateState == "throttled" ? VeecoPalette.warn : ls.latencyToneColor).frame(width: 6, height: 6)
                 Text(ls.telemetryCompactLabel)
                     .font(.caption2.monospacedDigit().weight(.medium))
             }
@@ -3234,7 +3503,7 @@ struct LiveStageOverlayView: View {
             .shadow(color: Color.black.opacity(0.32), radius: 12, y: 5)
             .overlay(alignment: .topLeading) {
                 Circle()
-                    .fill(ls.latencyToneColor)
+                    .fill(ls.rateState == "throttled" ? VeecoPalette.warn : ls.latencyToneColor)
                     .frame(width: 7, height: 7)
                     .padding(7)
             }

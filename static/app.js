@@ -17358,3 +17358,94 @@ document.addEventListener('keyup',e=>{
     uploadComposerImageFiles(files,meta.scope,meta);
   });
 })();
+
+(()=>{
+  let lastSessions=[];
+  let lastPolicy={allow_view:true,allow_control:true,local_yield:true};
+  let busy=false;
+
+  function removeBanner(){
+    const el=document.getElementById('apLiveStageDesktopBanner');
+    if(el)el.remove();
+  }
+
+  function renderBanner(summary){
+    const count=Number(summary?.active_count||0);
+    const sessions=Array.isArray(summary?.sessions)?summary.sessions:[];
+    const policy=summary?.policy||{allow_view:true,allow_control:true,local_yield:true};
+    lastSessions=sessions;
+    lastPolicy=policy;
+    if(count<=0||!sessions.length){
+      removeBanner();
+      return;
+    }
+    const host=document.getElementById('workspace')||document.body;
+    if(!host)return;
+    let bar=document.getElementById('apLiveStageDesktopBanner');
+    if(!bar){
+      bar=document.createElement('div');
+      bar.id='apLiveStageDesktopBanner';
+      bar.className='ap-ls-desktop-banner';
+      bar.setAttribute('role','status');
+      bar.setAttribute('aria-live','polite');
+      bar.innerHTML=
+        '<span class="ap-ls-dot" aria-hidden="true"></span>'
+        +'<span class="ap-ls-label"></span>'
+        +'<button type="button" class="ap-ls-btn" data-ls-act="toggle-control"></button>'
+        +'<button type="button" class="ap-ls-btn is-danger" data-ls-act="disconnect">断开</button>';
+      bar.addEventListener('click',async ev=>{
+        const btn=ev.target?.closest?.('button[data-ls-act]');
+        if(!btn||busy)return;
+        const act=btn.dataset.lsAct;
+        busy=true;
+        try{
+          if(act==='toggle-control'){
+            const nextCtrl=!lastPolicy.allow_control;
+            const res=await api('/api/live-stage/policy',{allow_control:nextCtrl});
+            if(res)renderBanner(res);
+          }else if(act==='disconnect'){
+            await Promise.allSettled(
+              lastSessions.map(s=>s?.session_id?api('/api/live-stage/stop',{session_id:s.session_id}):Promise.resolve())
+            );
+            removeBanner();
+          }
+        }catch{}
+        finally{busy=false;}
+      });
+      host.appendChild(bar);
+    }
+    const first=sessions[0]||{};
+    const title=String(first.window_title||((first.mode==='window')?'单窗口':'全屏桌面')).slice(0,28);
+    const dot=bar.querySelector('.ap-ls-dot');
+    const label=bar.querySelector('.ap-ls-label');
+    const toggleBtn=bar.querySelector('button[data-ls-act="toggle-control"]');
+    const allowCtrl=policy.allow_control!==false;
+    if(dot)dot.classList.toggle('is-paused',!allowCtrl);
+    if(label){
+      label.textContent=(allowCtrl?'手机正在控屏 · ':'手机正在观看 · ')+title;
+    }
+    if(toggleBtn){
+      toggleBtn.textContent=allowCtrl?'暂停控屏':'恢复控屏';
+    }
+  }
+
+  async function pollLiveStageDesktopBanner(){
+    if(document.hidden||window.innerWidth<720)return;
+    if(typeof activePeerId!=='undefined'&&activePeerId)return;
+    try{
+      const res=await fetch('/api/live-stage/status',{credentials:'same-origin'});
+      if(!res.ok){
+        removeBanner();
+        return;
+      }
+      const data=await res.json();
+      renderBanner(data);
+    }catch{}
+  }
+
+  setTimeout(pollLiveStageDesktopBanner,1800);
+  setInterval(pollLiveStageDesktopBanner,5000);
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden)pollLiveStageDesktopBanner();
+  });
+})();

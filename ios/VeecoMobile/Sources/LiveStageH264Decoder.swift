@@ -11,7 +11,16 @@ final class LiveStageH264Decoder: @unchecked Sendable {
     private var lastPps: Data?
     private var lastSeq: UInt32 = 0
     private var waitingForKeyframe: Bool = true
+    private var droppedOrGapCount: Int = 0
     private let lock = NSLock()
+
+    func consumeDroppedCount() -> Int {
+        lock.lock()
+        let v = droppedOrGapCount
+        droppedOrGapCount = 0
+        lock.unlock()
+        return v
+    }
 
     private final class DecodedBox: @unchecked Sendable {
         var pixelBuffer: CVPixelBuffer?
@@ -147,6 +156,7 @@ final class LiveStageH264Decoder: @unchecked Sendable {
         }
         let expectedNext: UInt32 = (lastSeq % 0xFFFFFF) + 1
         if !isKey && (waitingForKeyframe || session == nil || formatDesc == nil || (lastSeq != 0 && seq != expectedNext)) {
+            droppedOrGapCount += 1
             waitingForKeyframe = true
             lock.unlock()
             onNeedKeyframe()
@@ -223,6 +233,9 @@ final class LiveStageH264Decoder: @unchecked Sendable {
         }
 
         if decodeStatus != noErr || box.status != noErr {
+            lock.lock()
+            droppedOrGapCount += 1
+            lock.unlock()
             reset()
             onNeedKeyframe()
             return nil

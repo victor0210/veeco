@@ -132,6 +132,7 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
     private let pinProvider: @Sendable () -> String
     private let onFrame: @Sendable (LiveStageDecodedFrame) -> Void
     private let onNeedKeyframe: @Sendable () -> Void
+    private let onDropped: @Sendable (Int) -> Void
     private let onFinish: @Sendable (Error?) -> Void
     private let h264Decoder = LiveStageH264Decoder()
     private var buffer = Data()
@@ -142,15 +143,21 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
         pinProvider: @escaping @Sendable () -> String,
         onFrame: @escaping @Sendable (LiveStageDecodedFrame) -> Void,
         onNeedKeyframe: @escaping @Sendable () -> Void,
+        onDropped: @escaping @Sendable (Int) -> Void = { _ in },
         onFinish: @escaping @Sendable (Error?) -> Void
     ) {
         self.pinProvider = pinProvider
         self.onFrame = onFrame
         self.onNeedKeyframe = onNeedKeyframe
+        self.onDropped = onDropped
         self.onFinish = onFinish
     }
 
     private func notifyNeedKeyframeDebounced() {
+        let drops = h264Decoder.consumeDroppedCount()
+        if drops > 0 {
+            onDropped(drops)
+        }
         let now = Date().timeIntervalSinceReferenceDate
         guard (now - lastKeyframeReqAt) >= 0.45 else { return }
         lastKeyframeReqAt = now
@@ -1961,7 +1968,8 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     func streamLiveStageFrames(
         sessionId: String,
-        onNeedKeyframe: (@Sendable () -> Void)? = nil
+        onNeedKeyframe: (@Sendable () -> Void)? = nil,
+        onDropped: (@Sendable (Int) -> Void)? = nil
     ) -> AsyncThrowingStream<LiveStageDecodedFrame, Error> {
         let box = self.pinBox
         final class StreamBox: @unchecked Sendable {
@@ -2032,6 +2040,9 @@ final class VeecoAPIClient: @unchecked Sendable {
                         onNeedKeyframe: {
                             onNeedKeyframe?()
                         },
+                        onDropped: { count in
+                            onDropped?(count)
+                        },
                         onFinish: { err in
                             finishOnce(err)
                         }
@@ -2054,7 +2065,11 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
     }
 
-    func pingLiveStage(sessionId: String) async throws -> (
+    func pingLiveStage(
+        sessionId: String,
+        lastRttMs: Int = 0,
+        dropped: Int = 0
+    ) async throws -> (
         rttMs: Int,
         pilotActive: Bool,
         pilotStatus: String,
@@ -2062,29 +2077,51 @@ final class VeecoAPIClient: @unchecked Sendable {
         pilotInstruction: String,
         pilotConfirmId: String,
         pilotEngineLabel: String,
+        pilotRunToken: Int,
+        speakText: String,
         secureInput: Bool,
         mode: String,
         windowId: String,
-        windowTitle: String
+        windowTitle: String,
+        rateState: String,
+        rateBitrateKbps: Int,
+        rateFps: Int,
+        allowControl: Bool
     ) {
+        var qs = "session_id=\(sessionId)"
+        if lastRttMs > 0 {
+            qs += "&rtt_ms=\(lastRttMs)"
+        }
+        if dropped > 0 {
+            qs += "&dropped=\(dropped)"
+        }
         let t0 = Date()
-        let (data, _) = try await performRaw(path: "/api/live-stage/pilot?session_id=\(sessionId)", method: "GET", timeout: 6)
+        let (data, _) = try await performRaw(path: "/api/live-stage/pilot?\(qs)", method: "GET", timeout: 6)
         let rtt = max(1, Int(Date().timeIntervalSince(t0) * 1000.0))
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         let sec = (obj["secure_input"] as? Bool) ?? false
         let pilot = (obj["pilot"] as? [String: Any]) ?? [:]
+        let rate = (obj["rate"] as? [String: Any]) ?? [:]
+        let policy = (obj["policy"] as? [String: Any]) ?? [:]
+        let summary = (pilot["summary"] as? String) ?? ""
         return (
             rttMs: rtt,
             pilotActive: (pilot["active"] as? Bool) ?? false,
             pilotStatus: (pilot["status"] as? String) ?? "idle",
-            pilotSummary: (pilot["summary"] as? String) ?? "",
+            pilotSummary: summary,
             pilotInstruction: (pilot["instruction"] as? String) ?? "",
             pilotConfirmId: (pilot["confirm_id"] as? String) ?? "",
             pilotEngineLabel: (pilot["engine_label"] as? String) ?? "",
+            pilotRunToken: (pilot["run_token"] as? Int) ?? 0,
+            speakText: (pilot["speak_text"] as? String) ?? String(summary.prefix(60)),
             secureInput: sec,
             mode: (obj["mode"] as? String) ?? "",
             windowId: (obj["window_id"] as? String) ?? "",
-            windowTitle: (obj["window_title"] as? String) ?? ""
+            windowTitle: (obj["window_title"] as? String) ?? "",
+            rateState: (rate["state"] as? String) ?? "steady",
+            rateBitrateKbps: (rate["bitrate_kbps"] as? Int) ?? 0,
+            rateFps: (rate["fps"] as? Int) ?? 0,
+            allowControl: (policy["allow_control"] as? Bool) ?? true
         )
     }
 

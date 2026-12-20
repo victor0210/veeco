@@ -30,12 +30,32 @@ private final class TapThrottleState: @unchecked Sendable {
     var lastEmitTime: TimeInterval = 0
 }
 
+private final class ActiveRequestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+
+    func set(_ req: SFSpeechAudioBufferRecognitionRequest?) {
+        lock.lock()
+        request = req
+        lock.unlock()
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let req = request
+        lock.unlock()
+        req?.append(buffer)
+    }
+}
+
 private final class VoiceAudioBackend: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.veeco.mobile.voice-audio", qos: .userInitiated)
     private var audioEngine: AVAudioEngine?
+    private let activeRequestBox = ActiveRequestBox()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
+    private var tapInstalled: Bool = false
 
     static func requestSpeechAndMicPermissions() async -> (speech: SFSpeechRecognizerAuthorizationStatus, mic: Bool) {
         let currentSpeech = SFSpeechRecognizer.authorizationStatus()
@@ -72,6 +92,7 @@ private final class VoiceAudioBackend: @unchecked Sendable {
     func startSessionAndSegment(
         localeIdentifier: String = "zh-CN",
         configureSession: Bool,
+        fullDuplexVoiceChat: Bool = false,
         onLevel: @escaping @Sendable (CGFloat) -> Void,
         onResult: @escaping @Sendable (_ text: String?, _ isFinal: Bool, _ hadError: Bool) -> Void
     ) async throws {
@@ -94,13 +115,25 @@ private final class VoiceAudioBackend: @unchecked Sendable {
 
                     if configureSession {
                         let session = AVAudioSession.sharedInstance()
-                        let opts: AVAudioSession.CategoryOptions = [
-                            .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .duckOthers,
-                        ]
-                        do {
-                            try session.setCategory(.playAndRecord, mode: .measurement, options: opts)
-                        } catch {
-                            try session.setCategory(.playAndRecord, mode: .default, options: opts)
+                        if fullDuplexVoiceChat {
+                            // Hardware AEC via .voiceChat so TTS playback does not feed back into mic.
+                            let opts: AVAudioSession.CategoryOptions = [
+                                .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP,
+                            ]
+                            do {
+                                try session.setCategory(.playAndRecord, mode: .voiceChat, options: opts)
+                            } catch {
+                                try session.setCategory(.playAndRecord, mode: .default, options: opts)
+                            }
+                        } else {
+                            let opts: AVAudioSession.CategoryOptions = [
+                                .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .duckOthers,
+                            ]
+                            do {
+                                try session.setCategory(.playAndRecord, mode: .measurement, options: opts)
+                            } catch {
+                                try session.setCategory(.playAndRecord, mode: .default, options: opts)
+                            }
                         }
                         try session.setActive(true, options: .notifyOthersOnDeactivation)
                     }
@@ -109,6 +142,7 @@ private final class VoiceAudioBackend: @unchecked Sendable {
                     self.audioEngine = engine
                     let inputNode = engine.inputNode
                     inputNode.removeTap(onBus: 0)
+                    self.tapInstalled = false
 
                     let hwFormat = inputNode.inputFormat(forBus: 0)
                     let outFormat = inputNode.outputFormat(forBus: 0)
@@ -122,10 +156,12 @@ private final class VoiceAudioBackend: @unchecked Sendable {
                     req.shouldReportPartialResults = true
                     req.addsPunctuation = true
                     self.recognitionRequest = req
+                    self.activeRequestBox.set(req)
 
                     let throttle = TapThrottleState()
-                    inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak req] buffer, _ in
-                        req?.append(buffer)
+                    let box = self.activeRequestBox
+                    inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                        box.append(buffer)
                         let now = Date().timeIntervalSinceReferenceDate
                         guard now - throttle.lastEmitTime >= 0.065 else { return }
                         throttle.lastEmitTime = now
@@ -143,6 +179,7 @@ private final class VoiceAudioBackend: @unchecked Sendable {
                         let norm = CGFloat(min(1.0, max(0.05, rms * 11.0)))
                         onLevel(norm)
                     }
+                    self.tapInstalled = true
 
                     engine.prepare()
                     try engine.start()
@@ -161,7 +198,48 @@ private final class VoiceAudioBackend: @unchecked Sendable {
         }
     }
 
+    func rotateRecognitionOnly(
+        localeIdentifier: String = "zh-CN",
+        onResult: @escaping @Sendable (_ text: String?, _ isFinal: Bool, _ hadError: Bool) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation(isolation: nil) { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [weak self] in
+                guard let self else {
+                    cont.resume(throwing: VoiceAudioError.recognizerUnavailable)
+                    return
+                }
+                guard let engine = self.audioEngine, engine.isRunning, self.tapInstalled else {
+                    cont.resume(throwing: VoiceAudioError.invalidInputFormat)
+                    return
+                }
+                if self.speechRecognizer == nil {
+                    self.speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+                        ?? SFSpeechRecognizer()
+                }
+                guard let recognizer = self.speechRecognizer, recognizer.isAvailable else {
+                    cont.resume(throwing: VoiceAudioError.recognizerUnavailable)
+                    return
+                }
+                // Rotate only the speech request/task so AVAudioEngine keeps streaming with 0ms gap.
+                self.recognitionRequest?.endAudio()
+                self.recognitionTask?.cancel()
+                let req = SFSpeechAudioBufferRecognitionRequest()
+                req.shouldReportPartialResults = true
+                req.addsPunctuation = true
+                self.recognitionRequest = req
+                self.activeRequestBox.set(req)
+                self.recognitionTask = recognizer.recognitionTask(with: req) { result, error in
+                    let text = result?.bestTranscription.formattedString
+                    let isFinal = result?.isFinal ?? false
+                    onResult(text, isFinal, error != nil)
+                }
+                cont.resume()
+            }
+        }
+    }
+
     private func teardownSegmentLocked() {
+        activeRequestBox.set(nil)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
@@ -170,7 +248,12 @@ private final class VoiceAudioBackend: @unchecked Sendable {
             if engine.isRunning {
                 engine.stop()
             }
-            engine.inputNode.removeTap(onBus: 0)
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            } else {
+                engine.inputNode.removeTap(onBus: 0)
+            }
         }
     }
 
@@ -211,6 +294,8 @@ final class VoiceInputController {
     private var silenceTask: Task<Void, Never>?
     private var silenceSendDelay: TimeInterval = 0
     private var minAutoSendChars: Int = 2
+    private var fullDuplexVoiceChat: Bool = false
+    private var continuousStream: Bool = false
     private var onSilenceAutoSendCallback: ((String) -> Void)?
     private var onSpeechDetectedCallback: ((String) -> Void)?
     private var isStarting: Bool = false
@@ -305,12 +390,19 @@ final class VoiceInputController {
         return true
     }
 
+    func updateTiming(silenceSendDelay: TimeInterval, minEffectiveChars: Int) {
+        self.silenceSendDelay = max(0, silenceSendDelay)
+        self.minAutoSendChars = max(1, minEffectiveChars)
+    }
+
     func start(
         targetID: String = "default",
         existingPrefix: String,
         initialMode: VoicePTTMode,
         silenceSendDelay: TimeInterval = 0,
         minEffectiveChars: Int = 2,
+        fullDuplexVoiceChat: Bool = false,
+        continuousStream: Bool = false,
         onSilenceAutoSend: ((String) -> Void)? = nil,
         onSpeechDetected: ((String) -> Void)? = nil,
         onTranscript: @escaping (String) -> Void,
@@ -329,6 +421,8 @@ final class VoiceInputController {
         liveSegment = ""
         self.silenceSendDelay = max(0, silenceSendDelay)
         self.minAutoSendChars = max(1, minEffectiveChars)
+        self.fullDuplexVoiceChat = fullDuplexVoiceChat
+        self.continuousStream = continuousStream
         self.onSilenceAutoSendCallback = onSilenceAutoSend
         self.onSpeechDetectedCallback = onSpeechDetected
         onTranscriptCallback = onTranscript
@@ -348,61 +442,58 @@ final class VoiceInputController {
         }
     }
 
-    private func startSegment(configureSession: Bool) async throws {
-        generation += 1
-        let myGen = generation
-        try await backend.startSessionAndSegment(
-            localeIdentifier: "zh-CN",
-            configureSession: configureSession,
-            onLevel: { [weak self] norm in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isRecording, self.generation == myGen else { return }
-                    self.audioLevel = norm * 0.65 + self.audioLevel * 0.35
-                }
-            },
-            onResult: { [weak self] text, isFinal, hadError in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == myGen else { return }
-                    var didChange = false
-                    if let text {
-                        didChange = (text != self.liveSegment)
-                        self.liveSegment = text
-                        self.onTranscriptCallback?(self.combinedText())
-                    }
-                    if hadError || isFinal {
-                        if self.isRecording, !hadError, let seg = self.liveSegment.nilIfEmpty {
-                            self.committedText = self.appendSegment(self.committedText, seg)
-                            self.liveSegment = ""
+    private func handleRecognitionResult(myGen: Int, text: String?, isFinal: Bool, hadError: Bool) {
+        guard generation == myGen else { return }
+        var didChange = false
+        if let text {
+            didChange = (text != liveSegment)
+            liveSegment = text
+            onTranscriptCallback?(combinedText())
+        }
+        if hadError || isFinal {
+            if isRecording, !hadError, let seg = liveSegment.nilIfEmpty {
+                committedText = appendSegment(committedText, seg)
+                liveSegment = ""
+            }
+        }
+        let currentText = combinedText().trimmingCharacters(in: .whitespacesAndNewlines)
+        let effCount = VoiceInputController.effectiveCharCount(currentText)
+        if isRecording, didChange, effCount >= minAutoSendChars, let speechCb = onSpeechDetectedCallback {
+            speechCb(currentText)
+        }
+        if isRecording,
+           mode == .streamingDictation,
+           silenceSendDelay > 0,
+           let cb = onSilenceAutoSendCallback,
+           (didChange || isFinal) {
+            if effCount >= minAutoSendChars {
+                silenceTask?.cancel()
+                let delaySec = isFinal ? min(0.25, silenceSendDelay) : silenceSendDelay
+                silenceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+                    guard let self, !Task.isCancelled, self.isRecording, self.generation == myGen else { return }
+                    if self.continuousStream {
+                        let finalTxt = self.combinedText().trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.committedText = ""
+                        self.liveSegment = ""
+                        self.onTranscriptCallback?("")
+                        self.silenceTask = nil
+                        if VoiceInputController.effectiveCharCount(finalTxt) >= self.minAutoSendChars {
+                            cb(finalTxt)
                         }
-                    }
-                    // Command mode: notify speech start and auto-stop & send after brief silence.
-                    let currentText = self.combinedText().trimmingCharacters(in: .whitespacesAndNewlines)
-                    let effCount = VoiceInputController.effectiveCharCount(currentText)
-                    if self.isRecording, didChange, effCount >= self.minAutoSendChars, let speechCb = self.onSpeechDetectedCallback {
-                        speechCb(currentText)
-                    }
-                    if self.isRecording,
-                       self.mode == .streamingDictation,
-                       self.silenceSendDelay > 0,
-                       let cb = self.onSilenceAutoSendCallback,
-                       (didChange || isFinal) {
-                        if effCount >= self.minAutoSendChars {
-                            self.silenceTask?.cancel()
-                            let delaySec = isFinal ? min(0.25, self.silenceSendDelay) : self.silenceSendDelay
-                            self.silenceTask = Task { @MainActor [weak self] in
-                                try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
-                                guard let self, !Task.isCancelled, self.isRecording, self.generation == myGen else { return }
-                                let finalTxt = self.stop().trimmingCharacters(in: .whitespacesAndNewlines)
-                                if VoiceInputController.effectiveCharCount(finalTxt) >= self.minAutoSendChars {
-                                    cb(finalTxt)
-                                }
-                            }
+                        self.rotateContinuousSegment()
+                    } else {
+                        let finalTxt = self.stop().trimmingCharacters(in: .whitespacesAndNewlines)
+                        if VoiceInputController.effectiveCharCount(finalTxt) >= self.minAutoSendChars {
+                            cb(finalTxt)
                         }
                     }
                 }
             }
-        )
+        }
+    }
 
+    private func scheduleRollover(myGen: Int) {
         // Seamless rollover at 55s before Apple's 60s hard stop.
         rolloverTask?.cancel()
         rolloverTask = Task { @MainActor [weak self] in
@@ -413,8 +504,57 @@ final class VoiceInputController {
                 self.committedText = self.appendSegment(self.committedText, seg)
                 self.liveSegment = ""
             }
-            try? await self.startSegment(configureSession: false)
+            if self.continuousStream {
+                self.rotateContinuousSegment()
+            } else {
+                try? await self.startSegment(configureSession: false)
+            }
         }
+    }
+
+    private func rotateContinuousSegment() {
+        guard isRecording else { return }
+        generation += 1
+        let nextGen = generation
+        Task { @MainActor [weak self] in
+            guard let self, self.isRecording, self.generation == nextGen else { return }
+            do {
+                try await self.backend.rotateRecognitionOnly(
+                    localeIdentifier: "zh-CN",
+                    onResult: { [weak self] text, isFinal, hadError in
+                        Task { @MainActor [weak self] in
+                            self?.handleRecognitionResult(myGen: nextGen, text: text, isFinal: isFinal, hadError: hadError)
+                        }
+                    }
+                )
+                self.scheduleRollover(myGen: nextGen)
+            } catch {
+                guard self.isRecording, self.generation == nextGen else { return }
+                try? await self.startSegment(configureSession: false)
+            }
+        }
+    }
+
+    private func startSegment(configureSession: Bool) async throws {
+        generation += 1
+        let myGen = generation
+        try await backend.startSessionAndSegment(
+            localeIdentifier: "zh-CN",
+            configureSession: configureSession,
+            fullDuplexVoiceChat: fullDuplexVoiceChat,
+            onLevel: { [weak self] norm in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecording, self.generation == myGen else { return }
+                    self.audioLevel = norm * 0.65 + self.audioLevel * 0.35
+                }
+            },
+            onResult: { [weak self] text, isFinal, hadError in
+                Task { @MainActor [weak self] in
+                    self?.handleRecognitionResult(myGen: myGen, text: text, isFinal: isFinal, hadError: hadError)
+                }
+            }
+        )
+        scheduleRollover(myGen: myGen)
     }
 
     private func appendSegment(_ base: String, _ seg: String) -> String {
@@ -446,6 +586,8 @@ final class VoiceInputController {
         onSpeechDetectedCallback = nil
         silenceSendDelay = 0
         minAutoSendChars = 2
+        fullDuplexVoiceChat = false
+        continuousStream = false
         backend.stop(deactivateSession: restoreAudio)
         isRecording = false
         activeTargetID = ""
@@ -459,6 +601,84 @@ private extension String {
     var nilIfEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+// MARK: - Full-Duplex Live Voice Speaker (AVSpeechSynthesizer Sharing .voiceChat Hardware AEC)
+
+private final class LiveVoiceSpeakerDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    var onStateChange: (@Sendable (Bool) -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        onStateChange?(true)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        onStateChange?(false)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        onStateChange?(false)
+    }
+}
+
+@MainActor
+@Observable
+final class LiveVoiceSpeaker {
+    var isSpeaking: Bool = false
+    var isMuted: Bool = false
+
+    private let synthesizer = AVSpeechSynthesizer()
+    private let delegateProxy = LiveVoiceSpeakerDelegate()
+
+    init() {
+        synthesizer.delegate = delegateProxy
+        delegateProxy.onStateChange = { [weak self] speaking in
+            Task { @MainActor [weak self] in
+                self?.isSpeaking = speaking
+            }
+        }
+    }
+
+    func speak(_ rawText: String) {
+        guard !isMuted else { return }
+        let cleaned = Self.sanitizeForSpeech(rawText)
+        guard !cleaned.isEmpty else { return }
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        let utterance = AVSpeechUtterance(string: cleaned)
+        let asciiCount = cleaned.unicodeScalars.filter { $0.isASCII && $0.properties.isAlphabetic }.count
+        let cjkCount = cleaned.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
+        let lang = (cjkCount == 0 && asciiCount > 4) ? "en-US" : "zh-CN"
+        utterance.voice = AVSpeechSynthesisVoice(language: lang)
+        utterance.rate = 0.53
+        utterance.pitchMultiplier = 1.02
+        utterance.volume = 0.95
+        synthesizer.speak(utterance)
+    }
+
+    func stop() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        isSpeaking = false
+    }
+
+    private static func sanitizeForSpeech(_ raw: String) -> String {
+        var s = raw
+        if let rx = try? NSRegularExpression(pattern: "https?://\\S+", options: [.caseInsensitive]) {
+            s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+        s = s.replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "##", with: "")
+            .replacingOccurrences(of: "#", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 56 {
+            s = String(s.prefix(56))
+        }
+        return s
     }
 }
 

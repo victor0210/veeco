@@ -1028,6 +1028,15 @@ final class PersistentSCStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate
                     if let kbps = Int(valStr) {
                         self.h264Encoder?.updateBitrate(kbps)
                     }
+                } else if trimmed.hasPrefix("F ") {
+                    let valStr = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    if let rawFps = Double(valStr) {
+                        let clamped = max(1.0, min(60.0, rawFps))
+                        self.stateLock.lock()
+                        self.minEmitInterval = 1.0 / clamped
+                        self.stateLock.unlock()
+                        self.h264Encoder?.updateFps(clamped)
+                    }
                 } else if trimmed.hasPrefix("S ") {
                     // Format: S <mode> <displayId> <windowId> <maxDim> <fps> <bitrateKbps> <quality>
                     let parts = trimmed.split(separator: " ")
@@ -1372,7 +1381,17 @@ func detectFocusedTextInput() -> (focused: Bool, secure: Bool, role: String, pos
     return (isInput, isSecure, roleStr, pt, sz)
 }
 
-func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowID, ts: CFAbsoluteTime)) -> [String: Any] {
+struct LocalYieldState {
+    var lastSyntheticTs: CFAbsoluteTime = 0
+    var lastSyntheticPt: CGPoint? = nil
+    var yieldUntil: CFAbsoluteTime = 0
+}
+
+func executeInputObject(
+    _ obj: [String: Any],
+    cachedFocus: inout (wid: CGWindowID, ts: CFAbsoluteTime),
+    yieldState: inout LocalYieldState
+) -> [String: Any] {
     let kind = ((obj["kind"] as? String) ?? "").lowercased()
     if kind == "last_hid_idle_ms" {
         return ["ok": true, "hid_idle_ms": currentHidIdleMs(), "secure_input": IsSecureEventInputEnabled()]
@@ -1395,6 +1414,49 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
     }
     guard AXIsProcessTrusted() else {
         return ["ok": false, "error": "accessibility_permission_required"]
+    }
+
+    let yieldCheckKinds: Set<String> = [
+        "move", "click", "double_click", "right_click", "mouse_down", "mouse_drag",
+        "mouse_up", "drag", "scroll", "type_atomic", "secret_type", "key", "hotkey",
+    ]
+    let yieldEnabled = (obj["local_yield_enabled"] as? Bool) ?? true
+    let forceTakeover = (obj["force_takeover"] as? Bool) ?? false
+    if yieldCheckKinds.contains(kind) {
+        if forceTakeover {
+            yieldState.yieldUntil = 0
+        } else if yieldEnabled {
+            let now = CFAbsoluteTimeGetCurrent()
+            let idleMs = currentHidIdleMs()
+            let caseA = idleMs < 600 && (now - yieldState.lastSyntheticTs) > 0.65
+            var caseB = false
+            if let lastPt = yieldState.lastSyntheticPt,
+               (now - yieldState.lastSyntheticTs) < 2.5,
+               idleMs < 450,
+               let curPt = CGEvent(source: nil)?.location {
+                let dist = hypot(curPt.x - lastPt.x, curPt.y - lastPt.y)
+                caseB = dist > 28.0
+            }
+            if caseA || caseB {
+                yieldState.yieldUntil = max(yieldState.yieldUntil, now + 3.0)
+            }
+            if now < yieldState.yieldUntil {
+                return [
+                    "ok": true,
+                    "kind": kind,
+                    "yielded": true,
+                    "reason": "local_user_active",
+                    "retry_after_ms": Int((yieldState.yieldUntil - now) * 1000.0),
+                ]
+            }
+        }
+    }
+
+    func markSynthetic(point: CGPoint? = nil) {
+        yieldState.lastSyntheticTs = CFAbsoluteTimeGetCurrent()
+        if let p = point {
+            yieldState.lastSyntheticPt = CGEvent(source: nil)?.location ?? p
+        }
     }
 
     let mode = ((obj["mode"] as? String) ?? "desktop").lowercased()
@@ -1466,6 +1528,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
     case "move":
         let pt = resolvePoint(obj["x"], obj["y"])
         CGEvent(mouseEventSource: evSrc, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        markSynthetic(point: pt)
         return ["ok": true, "kind": kind]
     case "click", "double_click", "right_click":
         let pt = resolvePoint(obj["x"], obj["y"])
@@ -1485,6 +1548,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             up?.post(tap: .cghidEventTap)
             if c < taps { Thread.sleep(forTimeInterval: 0.020) }
         }
+        markSynthetic(point: pt)
         if kind != "right_click" {
             Thread.sleep(forTimeInterval: 0.035)
             let focusInfo = detectFocusedTextInput()
@@ -1506,18 +1570,21 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
+        markSynthetic(point: pt)
         return ["ok": true, "kind": kind]
     case "mouse_drag":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
+        markSynthetic(point: pt)
         return ["ok": true, "kind": kind]
     case "mouse_up":
         let pt = resolvePoint(obj["x"], obj["y"])
         let ev = CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
         ev?.setIntegerValueField(.mouseEventClickState, value: 1)
         ev?.post(tap: .cghidEventTap)
+        markSynthetic(point: pt)
         return ["ok": true, "kind": kind]
     case "drag":
         let startPt = resolvePoint(obj["from_x"] ?? obj["x"], obj["from_y"] ?? obj["y"])
@@ -1532,6 +1599,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             Thread.sleep(forTimeInterval: 0.012)
         }
         CGEvent(mouseEventSource: evSrc, mouseType: .leftMouseUp, mouseCursorPosition: endPt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        markSynthetic(point: endPt)
         return ["ok": true, "kind": kind]
     case "scroll":
         let pt: CGPoint = (obj["x"] != nil && obj["y"] != nil)
@@ -1554,6 +1622,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             ev.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: lineX)
             ev.post(tap: .cghidEventTap)
         }
+        markSynthetic(point: pt)
         return ["ok": true, "kind": kind, "px": Int(pt.x), "py": Int(pt.y)]
     case "type_atomic", "secret_type":
         // Type Unicode directly via CGEvent keyboard events — never touches clipboard or logs text.
@@ -1572,6 +1641,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             up?.post(tap: .cghidEventTap)
             idx = end
         }
+        markSynthetic()
         return ["ok": true, "kind": kind, "len": utf16.count]
     case "key", "hotkey":
         let kname = (obj["key"] as? String) ?? ""
@@ -1594,6 +1664,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             down?.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
+            markSynthetic()
             return ["ok": true, "kind": kind]
         } else if kname.count == 1 {
             var u = Array(kname.utf16)
@@ -1606,6 +1677,7 @@ func executeInputObject(_ obj: [String: Any], cachedFocus: inout (wid: CGWindowI
             down?.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.008)
             up?.post(tap: .cghidEventTap)
+            markSynthetic()
             return ["ok": true, "kind": kind]
         }
         return ["ok": false, "error": "unsupported_key"]
@@ -1638,11 +1710,13 @@ func runInput(args: [String]) {
         return
     }
     var cachedFocus: (wid: CGWindowID, ts: CFAbsoluteTime) = (0, 0)
-    emitJson(executeInputObject(obj, cachedFocus: &cachedFocus))
+    var yieldState = LocalYieldState()
+    emitJson(executeInputObject(obj, cachedFocus: &cachedFocus, yieldState: &yieldState))
 }
 
 func runInputLoop() {
     var cachedFocus: (wid: CGWindowID, ts: CFAbsoluteTime) = (0, 0)
+    var yieldState = LocalYieldState()
     while let line = readLine(strippingNewline: true) {
         autoreleasepool {
             guard !line.isEmpty,
@@ -1652,7 +1726,7 @@ func runInputLoop() {
                 fflush(stdout)
                 return
             }
-            emitJson(executeInputObject(obj, cachedFocus: &cachedFocus))
+            emitJson(executeInputObject(obj, cachedFocus: &cachedFocus, yieldState: &yieldState))
             fflush(stdout)
         }
     }

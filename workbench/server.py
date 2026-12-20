@@ -6058,6 +6058,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.end_headers()
                 deadline = time.monotonic() + 300.0
                 last_seq = 0
+                batch_count = 0
                 remote_screen.MANAGER.register_stream_client(sid)
                 try:
                     try:
@@ -6101,11 +6102,16 @@ def handler(store, secure=False, *, local_desktop=False):
                                     break
                                 continue
                             last_seq = seq
+                            batch_count += 1
                             try:
                                 # 4-byte BE uint32 length + raw frame bytes (V264 H.264 or JPEG, zero base64)
+                                t_send = time.monotonic()
                                 for frame in frames:
                                     self.wfile.write(struct.pack(">I", len(frame)) + frame)
                                 self.wfile.flush()
+                                send_ms = (time.monotonic() - t_send) * 1000.0
+                                if send_ms > 20.0 or (batch_count % 6 == 0):
+                                    remote_screen.MANAGER.report_stream_delivery(sid, send_ms, overflow=False)
                             except (BrokenPipeError, ConnectionResetError, OSError):
                                 break
                 finally:
@@ -6124,11 +6130,45 @@ def handler(store, secure=False, *, local_desktop=False):
                 ok = remote_screen.MANAGER.request_keyframe(sid)
                 self.reply(200, {"ok": True, "requested": ok}, headers=headers)
                 return
+            if not post and path == "/api/live-stage/status":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, remote_screen.MANAGER.get_active_summary(), headers=headers)
+                return
+            if post and path == "/api/live-stage/policy":
+                with store.read() as db:
+                    self.session(db)
+                av = data.get("allow_view") if "allow_view" in data else None
+                ac = data.get("allow_control") if "allow_control" in data else None
+                ly = data.get("local_yield") if "local_yield" in data else None
+                remote_screen.MANAGER.set_policy(
+                    allow_view=bool(av) if av is not None else None,
+                    allow_control=bool(ac) if ac is not None else None,
+                    local_yield=bool(ly) if ly is not None else None,
+                )
+                self.reply(200, {"ok": True, **remote_screen.MANAGER.get_active_summary()}, headers=headers)
+                return
             if not post and (path == "/api/live-stage/pilot" or path.startswith("/api/live-stage/pilot/")):
                 with store.read() as db:
                     self.session(db)
                 qs = parse_qs(parsed_url.query)
                 sid = path.removeprefix("/api/live-stage/pilot").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
+                raw_rtt = (qs.get("rtt_ms") or [""])[0]
+                raw_drop = (qs.get("dropped") or [""])[0]
+                rtt_val = None
+                drop_val = 0
+                if str(raw_rtt).strip() != "":
+                    try:
+                        rtt_val = int(float(raw_rtt))
+                    except (TypeError, ValueError):
+                        rtt_val = None
+                if str(raw_drop).strip() != "":
+                    try:
+                        drop_val = max(0, int(float(raw_drop)))
+                    except (TypeError, ValueError):
+                        drop_val = 0
+                if rtt_val is not None or drop_val > 0:
+                    remote_screen.MANAGER.report_client_telemetry(sid, rtt_ms=rtt_val, dropped=drop_val)
                 self.reply(200, remote_screen.MANAGER.get_pilot_status(sid), headers=headers)
                 return
             if post and path == "/api/live-stage/input":

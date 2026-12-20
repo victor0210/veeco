@@ -236,6 +236,7 @@ def _run_pilot_fast_router(
     installed_apps: list[str],
     confirmed: bool,
     barge_in: bool,
+    pending_confirm: str = "",
     data_root: str,
     still_owned,
 ) -> dict[str, Any] | None:
@@ -249,11 +250,22 @@ def _run_pilot_fast_router(
         for w in windows[:12]
         if isinstance(w, dict)
     ]
+    pending_clean = str(pending_confirm or "").strip()[:240]
+    route_union = '"fast_actions"|"full_agent"|"confirm_required"|"interrupt_stop"'
+    pending_rules = ""
+    if pending_clean:
+        route_union = '"confirm_approve"|"confirm_cancel"|"fast_actions"|"full_agent"|"confirm_required"|"interrupt_stop"'
+        pending_rules = (
+            f"\nPENDING HIGH-RISK CONFIRMATION: {pending_clean!r}\n"
+            "- confirm_approve: ONLY if the user unambiguously approves/confirms executing the pending high-risk action above (in ANY language). Return actions=[].\n"
+            "- confirm_cancel: ONLY if the user unambiguously declines/cancels/aborts the pending high-risk action above (in ANY language). Return actions=[].\n"
+        )
     router_prompt = (
         "You are Brain 1, the fast intent router for Veeco Live Stage Pilot controlling a macOS desktop.\n"
         "Respond with ONLY one compact JSON object (no markdown fences, no prose):\n"
-        '{"route":"fast_actions"|"full_agent"|"confirm_required"|"interrupt_stop","summary":"<=40 chars in user language","confirm_reason":"<=60 chars if confirm_required","actions":[...]}\n\n'
-        "Routing rules (works in ANY language):\n"
+        f'{{"route":{route_union},"summary":"<=40 chars in user language","confirm_reason":"<=60 chars if confirm_required","actions":[...]}}\n\n'
+        "Routing rules (works in ANY language):"
+        + pending_rules + "\n"
         "- interrupt_stop: ONLY if the user clearly asks to stop, cancel, pause, or abort the currently running action"
         f" (barge_in={str(bool(barge_in)).lower()}). Return actions=[].\n"
         "- confirm_required: if confirmed=false and the request involves deletion, irreversible change, system quit/shutdown, payment, password change, or sending external messages/emails.\n"
@@ -322,7 +334,10 @@ def _run_pilot_fast_router(
         if not parsed:
             return None
         route = str(parsed.get("route") or "").strip().lower()
-        if route not in ("fast_actions", "full_agent", "confirm_required", "interrupt_stop"):
+        valid_routes = ("fast_actions", "full_agent", "confirm_required", "interrupt_stop")
+        if pending_clean:
+            valid_routes = valid_routes + ("confirm_approve", "confirm_cancel")
+        if route not in valid_routes:
             return None
         return {
             "route": route,
@@ -760,6 +775,174 @@ def _read_exact(stream, n: int) -> bytes:
     return bytes(buf)
 
 
+class ScreenRateController:
+    """Closed-loop AIMD bitrate/fps controller driven by send latency, drops, and client RTT."""
+
+    def __init__(
+        self,
+        target_bitrate_kbps: int,
+        target_fps: int,
+        *,
+        min_bitrate_kbps: int = 280,
+        min_fps: int = 4,
+    ) -> None:
+        self._lock = threading.Lock()
+        self.min_bitrate_kbps = max(150, int(min_bitrate_kbps))
+        self.min_fps = max(1, int(min_fps))
+        self.target_bitrate_kbps = max(self.min_bitrate_kbps, int(target_bitrate_kbps))
+        self.target_fps = max(self.min_fps, int(target_fps))
+        self.current_bitrate_kbps = self.target_bitrate_kbps
+        self.current_fps = self.target_fps
+        self.smooth_streak = 0
+        self.slow_streak = 0
+        self.dropped_frames = 0
+        self.last_rtt_ms: int | None = None
+        self.last_adjust_ts = 0.0
+
+    def update_target(self, bitrate_kbps: int, fps: int) -> None:
+        with self._lock:
+            self.target_bitrate_kbps = max(self.min_bitrate_kbps, int(bitrate_kbps))
+            self.target_fps = max(self.min_fps, int(fps))
+            self.current_bitrate_kbps = self.target_bitrate_kbps
+            self.current_fps = self.target_fps
+            self.smooth_streak = 0
+            self.slow_streak = 0
+
+    def _step_down_locked(
+        self,
+        *,
+        br_factor: float,
+        fps_factor: float,
+        force_idr: bool,
+        reason: str,
+        now: float,
+        cooldown: float,
+    ) -> dict[str, Any] | None:
+        if self.last_adjust_ts > 0 and (now - self.last_adjust_ts) < cooldown:
+            return None
+        next_br = max(self.min_bitrate_kbps, int(self.current_bitrate_kbps * br_factor))
+        next_fps = max(self.min_fps, int(round(self.current_fps * fps_factor)))
+        changed = (next_br != self.current_bitrate_kbps) or (next_fps != self.current_fps) or force_idr
+        if not changed:
+            return None
+        self.current_bitrate_kbps = next_br
+        self.current_fps = next_fps
+        self.smooth_streak = 0
+        self.slow_streak = 0
+        self.last_adjust_ts = now
+        return {
+            "bitrate_kbps": next_br,
+            "fps": next_fps,
+            "force_idr": bool(force_idr),
+            "reason": reason,
+        }
+
+    def _step_up_locked(self, *, now: float, cooldown: float = 2.0) -> dict[str, Any] | None:
+        if self.current_bitrate_kbps >= self.target_bitrate_kbps and self.current_fps >= self.target_fps:
+            self.smooth_streak = 0
+            return None
+        if self.last_adjust_ts > 0 and (now - self.last_adjust_ts) < cooldown:
+            return None
+        next_br = min(
+            self.target_bitrate_kbps,
+            self.current_bitrate_kbps + max(180, int(self.target_bitrate_kbps * 0.16)),
+        )
+        next_fps = min(self.target_fps, self.current_fps + 3)
+        if next_br == self.current_bitrate_kbps and next_fps == self.current_fps:
+            return None
+        self.current_bitrate_kbps = next_br
+        self.current_fps = next_fps
+        self.smooth_streak = 0
+        self.last_adjust_ts = now
+        return {
+            "bitrate_kbps": next_br,
+            "fps": next_fps,
+            "force_idr": False,
+            "reason": "recovery",
+        }
+
+    def record_send(self, send_ms: float, *, overflow: bool = False, now: float | None = None) -> dict[str, Any] | None:
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if overflow:
+                self.dropped_frames += 1
+                self.smooth_streak = 0
+                return self._step_down_locked(
+                    br_factor=0.65,
+                    fps_factor=0.72,
+                    force_idr=True,
+                    reason="overflow",
+                    now=ts,
+                    cooldown=0.6,
+                )
+            if send_ms > 180.0:
+                self.slow_streak += 1
+                self.smooth_streak = 0
+                if self.slow_streak >= 2:
+                    return self._step_down_locked(
+                        br_factor=0.70,
+                        fps_factor=0.78,
+                        force_idr=False,
+                        reason="congestion",
+                        now=ts,
+                        cooldown=0.8,
+                    )
+                return None
+            if send_ms <= 65.0 and (self.last_rtt_ms is None or self.last_rtt_ms < 150):
+                self.slow_streak = 0
+                self.smooth_streak += 1
+                if self.smooth_streak >= 18:
+                    return self._step_up_locked(now=ts, cooldown=2.0)
+                return None
+            self.slow_streak = 0
+            return None
+
+    def record_client_telemetry(
+        self,
+        rtt_ms: int | None = None,
+        *,
+        dropped: int = 0,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if rtt_ms is not None:
+                self.last_rtt_ms = max(0, int(rtt_ms))
+            if dropped > 0:
+                self.dropped_frames += int(dropped)
+            if (rtt_ms is not None and rtt_ms > 260) or dropped > 0:
+                return self._step_down_locked(
+                    br_factor=0.70,
+                    fps_factor=0.78,
+                    force_idr=dropped > 0,
+                    reason="client_rtt" if dropped == 0 else "client_drop",
+                    now=ts,
+                    cooldown=1.2,
+                )
+            if rtt_ms is not None and rtt_ms < 110 and dropped == 0:
+                self.slow_streak = 0
+                self.smooth_streak += 6
+                if self.smooth_streak >= 18:
+                    return self._step_up_locked(now=ts, cooldown=2.0)
+            return None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            throttled = (
+                self.current_bitrate_kbps < int(self.target_bitrate_kbps * 0.92)
+                or self.current_fps < self.target_fps
+            )
+            return {
+                "bitrate_kbps": self.current_bitrate_kbps,
+                "fps": self.current_fps,
+                "target_bitrate_kbps": self.target_bitrate_kbps,
+                "target_fps": self.target_fps,
+                "state": "throttled" if throttled else "steady",
+                "dropped_frames": self.dropped_frames,
+                "last_rtt_ms": self.last_rtt_ms,
+            }
+
+
 class RemoteScreenManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -767,8 +950,55 @@ class RemoteScreenManager:
         self._sessions: dict[str, dict[str, Any]] = {}
         self._pilots: dict[str, dict[str, Any]] = {}
         self._spatial_cache: dict[str, dict[str, Any]] = {}
+        self._policy: dict[str, bool] = {"allow_view": True, "allow_control": True, "local_yield": True}
         self._cua_metrics: tuple[float, float, float, float] = (0.0, 1728.0, 1117.0, 2.0)  # (ts, w, h, scale)
         self._win_bounds_cache: dict[str, tuple[float, float, float, float, float, int]] = {}  # wid -> (ts, x, y, w, h, pid)
+
+    def get_policy(self) -> dict[str, bool]:
+        with self._lock:
+            return dict(self._policy)
+
+    def set_policy(
+        self,
+        *,
+        allow_view: bool | None = None,
+        allow_control: bool | None = None,
+        local_yield: bool | None = None,
+    ) -> dict[str, Any]:
+        to_cleanup: list[dict[str, Any]] = []
+        with self._cond:
+            if allow_view is not None:
+                self._policy["allow_view"] = bool(allow_view)
+            if allow_control is not None:
+                self._policy["allow_control"] = bool(allow_control)
+            if local_yield is not None:
+                self._policy["local_yield"] = bool(local_yield)
+            if allow_view is False:
+                for sid in list(self._sessions.keys()):
+                    sess = self._sessions.pop(sid, None)
+                    if sess is not None:
+                        sess["active"] = False
+                        to_cleanup.append(sess)
+                    self._pilots.pop(sid, None)
+                self._cond.notify_all()
+            policy_copy = dict(self._policy)
+        if to_cleanup:
+            threading.Thread(target=self._cleanup_many, args=(to_cleanup,), daemon=True).start()
+        return policy_copy
+
+    def get_active_summary(self) -> dict[str, Any]:
+        now_ts = time.time()
+        with self._lock:
+            expired = self._pop_expired_locked(now_ts)
+            sessions = [self._public(s, now_ts) for s in self._sessions.values()]
+            policy = dict(self._policy)
+        if expired:
+            threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
+        return {
+            "active_count": len(sessions),
+            "sessions": sessions,
+            "policy": policy,
+        }
 
     def _pop_expired_locked(self, now_ts: float) -> list[dict[str, Any]]:
         expired_ids = [sid for sid, s in self._sessions.items() if float(s.get("expires_at") or 0) <= now_ts]
@@ -992,61 +1222,75 @@ class RemoteScreenManager:
         replaced_sess: dict[str, Any] | None = None
         rep_sid = str(replace_session_id or "").strip()
         with self._cond:
-            expired = self._pop_expired_locked(now_ts)
-            if rep_sid and rep_sid in self._sessions:
-                replaced_sess = self._sessions.pop(rep_sid, None)
-                if replaced_sess is not None:
-                    replaced_sess["active"] = False
-                self._pilots.pop(rep_sid, None)
-            if len(self._sessions) >= MAX_ACTIVE_SESSIONS:
-                if caff_proc is not None:
-                    expired.append({"_caffeinate_proc": caff_proc})
-                too_many = True
+            if not self._policy.get("allow_view", True):
+                allow_view_denied = True
+                expired = []
+                too_many = False
                 sid = ""
                 pub = None
             else:
-                too_many = False
-                sid = secrets.token_hex(8)
-                sess: dict[str, Any] = {
-                    "session_id": sid,
-                    "task_id": str(task_id or "").strip(),
-                    "line_id": str(line_id or "personal").strip() or "personal",
-                    "mode": clean_mode,
-                    "display_id": str(display_id or "").strip()[:40],
-                    "window_id": str(window_id or "").strip()[:40],
-                    "window_title": str(window_title or "").strip()[:160],
-                    "slot": str(slot or "shared").strip()[:40] or "shared",
-                    "quality": clean_q,
-                    "fps": clean_fps,
-                    "codec": clean_codec,
-                    "keep_awake": bool(keep_awake and caff_proc is not None),
-                    "created": int(now_ts),
-                    "last_activity": now_ts,
-                    "expires_at": now_ts + ttl,
-                    "ttl": ttl,
-                    "last_frame_ts": 0.0,
-                    "last_frame_bytes": b"",
-                    "last_frame_mime": "video/h264" if clean_codec == "h264" else "image/jpeg",
-                    "last_keyframe_bytes": b"",
-                    "last_keyframe_seq": 0,
-                    "_h264_ring": deque(maxlen=60),
-                    "_stream_ctrl_lock": threading.Lock(),
-                    "_last_keyframe_req_ts": 0.0,
-                    "_stream_clients": 0,
-                    "_idle_reap_gen": 0,
-                    "frame_seq": 0,
-                    "active": True,
-                    "_helper_bin": helper_bin,
-                    "_data_root": str(data_root) if data_root else "",
-                    "_caffeinate_proc": caff_proc,
-                    "_stream_proc": None,
-                    "_input_proc": None,
-                    "_input_lock": threading.Lock(),
-                    "_stream_gen": 0,
-                    "_had_input": False,
-                }
-                self._sessions[sid] = sess
-                pub = self._public(sess, now_ts)
+                allow_view_denied = False
+                expired = self._pop_expired_locked(now_ts)
+                if rep_sid and rep_sid in self._sessions:
+                    replaced_sess = self._sessions.pop(rep_sid, None)
+                    if replaced_sess is not None:
+                        replaced_sess["active"] = False
+                    self._pilots.pop(rep_sid, None)
+                if len(self._sessions) >= MAX_ACTIVE_SESSIONS:
+                    if caff_proc is not None:
+                        expired.append({"_caffeinate_proc": caff_proc})
+                    too_many = True
+                    sid = ""
+                    pub = None
+                else:
+                    too_many = False
+                    sid = secrets.token_hex(8)
+                    init_prof = _quality_profile(clean_q, fps=clean_fps, codec=clean_codec)
+                    sess: dict[str, Any] = {
+                        "session_id": sid,
+                        "task_id": str(task_id or "").strip(),
+                        "line_id": str(line_id or "personal").strip() or "personal",
+                        "mode": clean_mode,
+                        "display_id": str(display_id or "").strip()[:40],
+                        "window_id": str(window_id or "").strip()[:40],
+                        "window_title": str(window_title or "").strip()[:160],
+                        "slot": str(slot or "shared").strip()[:40] or "shared",
+                        "quality": clean_q,
+                        "fps": clean_fps,
+                        "codec": clean_codec,
+                        "keep_awake": bool(keep_awake and caff_proc is not None),
+                        "created": int(now_ts),
+                        "last_activity": now_ts,
+                        "expires_at": now_ts + ttl,
+                        "ttl": ttl,
+                        "last_frame_ts": 0.0,
+                        "last_frame_bytes": b"",
+                        "last_frame_mime": "video/h264" if clean_codec == "h264" else "image/jpeg",
+                        "last_keyframe_bytes": b"",
+                        "last_keyframe_seq": 0,
+                        "_h264_ring": deque(maxlen=60),
+                        "_stream_ctrl_lock": threading.Lock(),
+                        "_last_keyframe_req_ts": 0.0,
+                        "_stream_clients": 0,
+                        "_idle_reap_gen": 0,
+                        "frame_seq": 0,
+                        "active": True,
+                        "_helper_bin": helper_bin,
+                        "_data_root": str(data_root) if data_root else "",
+                        "_caffeinate_proc": caff_proc,
+                        "_stream_proc": None,
+                        "_input_proc": None,
+                        "_input_lock": threading.Lock(),
+                        "_stream_gen": 0,
+                        "_had_input": False,
+                        "_rate_ctrl": ScreenRateController(init_prof["bitrate_kbps"], init_prof["fps"]),
+                    }
+                    self._sessions[sid] = sess
+                    pub = self._public(sess, now_ts)
+        if allow_view_denied:
+            if caff_proc is not None:
+                _terminate_proc(caff_proc, timeout=0.6)
+            raise Problem("电脑端已关闭远程观看", 403)
         if replaced_sess is not None:
             self._cleanup_session_resources(replaced_sess)
         if expired:
@@ -1080,6 +1324,8 @@ class RemoteScreenManager:
         prev_mode = ""
         prev_codec = ""
         with self._cond:
+            if not self._policy.get("allow_view", True):
+                raise Problem("电脑端已关闭远程观看", 403)
             expired = self._pop_expired_locked(now_ts)
             sess = self._sessions.get(sid)
             if not sess:
@@ -1125,6 +1371,10 @@ class RemoteScreenManager:
                     sess["_h264_ring"].clear()
                     sess["last_keyframe_bytes"] = b""
                     sess["last_keyframe_seq"] = 0
+                    rc = sess.get("_rate_ctrl")
+                    if rc is not None:
+                        np = _quality_profile(sess["quality"], fps=sess["fps"], codec=sess["codec"])
+                        rc.update_target(np["bitrate_kbps"], np["fps"])
                 sess["last_frame_ts"] = 0.0
                 sess["last_frame_bytes"] = b""
                 sess["last_activity"] = now_ts
@@ -1340,6 +1590,71 @@ class RemoteScreenManager:
                 return True
             except OSError:
                 return False
+
+    def set_stream_fps(self, session_id: str, fps: int) -> bool:
+        """Dynamically tune live SCStream/H.264 capture fps without restarting."""
+        sid = str(session_id or "").strip()
+        try:
+            clamped = max(1, min(60, int(round(float(fps)))))
+        except (TypeError, ValueError):
+            return False
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if not sess or not sess.get("active"):
+                return False
+            proc = sess.get("_stream_proc")
+            ctrl_lock = sess.get("_stream_ctrl_lock")
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                return False
+        if ctrl_lock is None:
+            return False
+        with ctrl_lock:
+            try:
+                proc.stdin.write(f"F {clamped}\n".encode("ascii"))
+                proc.stdin.flush()
+                return True
+            except OSError:
+                return False
+
+    def _apply_rate_adjustment(self, sid: str, adj: dict[str, Any] | None) -> None:
+        if not adj:
+            return
+        if adj.get("bitrate_kbps") is not None:
+            self.set_stream_bitrate(sid, int(adj["bitrate_kbps"]))
+        if adj.get("fps") is not None:
+            self.set_stream_fps(sid, int(adj["fps"]))
+        if adj.get("force_idr"):
+            self.request_keyframe(sid)
+
+    def report_stream_delivery(self, session_id: str, send_ms: float, *, overflow: bool = False) -> dict[str, Any] | None:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            rc = sess.get("_rate_ctrl") if sess else None
+        if rc is None:
+            return None
+        adj = rc.record_send(send_ms, overflow=overflow)
+        if adj:
+            self._apply_rate_adjustment(sid, adj)
+        return adj
+
+    def report_client_telemetry(
+        self,
+        session_id: str,
+        *,
+        rtt_ms: int | None = None,
+        dropped: int = 0,
+    ) -> dict[str, Any] | None:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            sess = self._sessions.get(sid)
+            rc = sess.get("_rate_ctrl") if sess else None
+        if rc is None:
+            return None
+        adj = rc.record_client_telemetry(rtt_ms=rtt_ms, dropped=dropped)
+        if adj:
+            self._apply_rate_adjustment(sid, adj)
+        return adj
 
     def get_initial_stream_frame(self, session_id: str, *, wait_timeout: float = 1.5) -> tuple[int, bytes, str]:
         """Return initial stream packet; for H.264 always guarantees an IDR keyframe."""
@@ -1940,22 +2255,27 @@ class RemoteScreenManager:
             mode = str(sess.get("mode") or "desktop") if sess else "desktop"
             display_id = str(sess.get("display_id") or "") if sess else ""
             window_id = str(sess.get("window_id") or "") if sess else ""
+            allow_ctrl = bool(self._policy.get("allow_control", True))
+            local_yield_enabled = bool(self._policy.get("local_yield", True))
             if sess:
                 sess["last_activity"] = now_ts
                 sess["expires_at"] = now_ts + sess["ttl"]
-                sess["_had_input"] = True
-                sess["_last_synthetic_ts"] = now_ts
+                if allow_ctrl:
+                    sess["_had_input"] = True
+                    sess["_last_synthetic_ts"] = now_ts
         if expired:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
             raise Problem("远程接管会话已超时断开", 410)
+        if not allow_ctrl:
+            return {"ok": False, "error": "remote_control_paused", "reason": "电脑端已暂停远程操控（仅观看模式）"}
 
         kind = str((action or {}).get("kind") or "").strip().lower()
         if kind not in VALID_INPUT_KINDS:
             raise Problem(f"不支持的输入动作：{kind}")
         if kind == "type":
             kind = "type_atomic"
-        payload = {**dict(action or {}), "kind": kind}
+        payload = {**dict(action or {}), "kind": kind, "local_yield_enabled": local_yield_enabled}
         if "mode" not in payload:
             payload["mode"] = mode
         if display_id and "display_id" not in payload:
@@ -2037,12 +2357,15 @@ class RemoteScreenManager:
             sess = self._sessions.get(sid)
             pilot = dict(self._pilots.get(sid) or {})
             helper = str((sess or {}).get("_helper_bin") or "")
+            rc = sess.get("_rate_ctrl") if sess else None
+            policy = dict(self._policy)
         if not sess:
             raise Problem("实时界面会话已结束或不存在", 410)
         secure_input = False
         if helper and Path(helper).is_file():
             _, sec = self._query_helper_guard(helper)
             secure_input = bool(sec)
+        summary = str(pilot.get("summary") or "")
         return {
             "ok": True,
             "session_id": sid,
@@ -2051,12 +2374,16 @@ class RemoteScreenManager:
             "mode": str(sess.get("mode") or "desktop"),
             "window_id": str(sess.get("window_id") or ""),
             "window_title": str(sess.get("window_title") or ""),
+            "rate": rc.snapshot() if rc is not None else {},
+            "policy": policy,
             "pilot": {
                 "active": bool(pilot.get("active")),
                 "status": str(pilot.get("status") or "idle"),
-                "summary": str(pilot.get("summary") or ""),
+                "summary": summary,
+                "speak_text": summary[:60],
                 "instruction": str(pilot.get("instruction") or ""),
                 "confirm_id": str(pilot.get("confirm_id") or ""),
+                "run_token": int(pilot.get("run_token") or 0),
                 "engine_id": str(pilot.get("engine_id") or ""),
                 "engine_label": str(pilot.get("engine_label") or ""),
                 "updated": int(pilot.get("updated") or 0),
@@ -2246,6 +2573,7 @@ class RemoteScreenManager:
         *,
         confirmed: bool = False,
         barge_in: bool = False,
+        pending_confirm: str = "",
         preferred_engine: str = "",
         line_id: str = "personal",
     ) -> None:
@@ -2255,6 +2583,7 @@ class RemoteScreenManager:
             summary: str,
             *,
             confirm_id: str = "",
+            instruction: str | None = None,
             engine_id: str = "",
             engine_label: str = "",
         ) -> None:
@@ -2266,11 +2595,13 @@ class RemoteScreenManager:
                     active=active,
                     status=status,
                     summary=str(summary or "")[:160],
-                    confirm_id=confirm_id or cur.get("confirm_id") or "",
+                    confirm_id=confirm_id if confirm_id or status in ("cancelled", "done", "error", "stopped") else cur.get("confirm_id") or "",
                     engine_id=engine_id or cur.get("engine_id") or "",
                     engine_label=engine_label or cur.get("engine_label") or "",
                     updated=int(time.time()),
                 )
+                if instruction is not None:
+                    cur["instruction"] = str(instruction)[:500]
 
         def _touch_synthetic() -> None:
             with self._lock:
@@ -2347,12 +2678,57 @@ class RemoteScreenManager:
                 installed_apps=_list_installed_mac_apps(),
                 confirmed=confirmed,
                 barge_in=barge_in,
+                pending_confirm=pending_confirm,
                 data_root=data_root,
                 still_owned=_still_owned,
             )
+            resolved_pending = False
             if isinstance(fast_res, dict):
                 f_route = fast_res.get("route")
                 f_summary = str(fast_res.get("summary") or "").strip()
+                if pending_confirm and f_route == "confirm_approve":
+                    cmd = pending_confirm
+                    confirmed = True
+                    resolved_pending = True
+                    _set_status(
+                        True,
+                        "running",
+                        "已语音确认，开始执行…",
+                        instruction=cmd,
+                        engine_id=str(engine.get("id") or ""),
+                        engine_label=str(engine.get("label") or ""),
+                    )
+                    # Re-route the approved command via Brain 1 for fast actions if applicable.
+                    fast_res = _run_pilot_fast_router(
+                        cmd,
+                        sid=sid,
+                        engine=engine,
+                        mode=mode,
+                        win_title=win_title,
+                        windows=capturable_windows,
+                        installed_apps=_list_installed_mac_apps(),
+                        confirmed=True,
+                        barge_in=False,
+                        data_root=data_root,
+                        still_owned=_still_owned,
+                    )
+                    if isinstance(fast_res, dict):
+                        f_route = fast_res.get("route")
+                        f_summary = str(fast_res.get("summary") or "").strip()
+                    else:
+                        f_route = None
+                elif pending_confirm and f_route == "confirm_cancel":
+                    _set_status(
+                        False,
+                        "cancelled",
+                        "已取消高危操作",
+                        confirm_id="",
+                        instruction="",
+                        engine_id=str(engine.get("id") or ""),
+                        engine_label=str(engine.get("label") or ""),
+                    )
+                    return
+
                 if f_route == "interrupt_stop":
                     _set_status(
                         False,
@@ -2368,6 +2744,7 @@ class RemoteScreenManager:
                         "confirm_required",
                         str(fast_res.get("confirm_reason") or f_summary or "检测到高危/不可逆操作，请确认后再执行")[:140],
                         confirm_id=str(run_token),
+                        instruction=cmd,
                     )
                     return
                 if f_route == "fast_actions" and fast_res.get("actions"):
@@ -2395,6 +2772,18 @@ class RemoteScreenManager:
                             before_pf=before_pf,
                         )
                         return
+
+            if pending_confirm and not resolved_pending and not confirmed:
+                risk_recheck = _is_high_risk_instruction(cmd)
+                if risk_recheck:
+                    _set_status(
+                        False,
+                        "confirm_required",
+                        risk_recheck[:140],
+                        confirm_id=str(run_token),
+                        instruction=cmd,
+                    )
+                    return
 
             ctx_lines = [f"当前画面模式: {mode}" + (f" ({win_title})" if win_title else "")]
             if top_windows:
@@ -2673,6 +3062,8 @@ class RemoteScreenManager:
             data_root = str(sess.get("_data_root") or "") if sess else ""
             sess_line = str(sess.get("line_id") or "personal") if sess else "personal"
             last_syn = float(sess.get("_last_synthetic_ts") or 0.0) if sess else 0.0
+            allow_ctrl = bool(self._policy.get("allow_control", True))
+            prev_pilot_snap = dict(self._pilots.get(sid) or {})
             if sess is not None and raw_eng:
                 sess["_pilot_engine"] = clean_eng
             eff_pref = clean_eng or (str(sess.get("_pilot_engine") or "") if sess else "")
@@ -2680,6 +3071,8 @@ class RemoteScreenManager:
             threading.Thread(target=self._cleanup_many, args=(expired,), daemon=True).start()
         if not sess:
             raise Problem("实时界面会话已结束或不存在", 404)
+        if not allow_ctrl:
+            return {"ok": False, "status": "paused_policy", "reason": "电脑端已暂停远程操控（仅观看模式）"}
 
         eff_idle = hid_idle_ms
         eff_secure = secure_input
@@ -2696,12 +3089,29 @@ class RemoteScreenManager:
 
         risk_reason = _is_high_risk_instruction(cmd)
         if not confirmed and risk_reason:
+            now_c = time.time()
+            cid = str(int(now_c * 1000))
+            with self._lock:
+                self._pilots[sid] = {
+                    "active": False,
+                    "status": "confirm_required",
+                    "summary": risk_reason[:140],
+                    "instruction": cmd[:500],
+                    "confirm_id": cid,
+                    "updated": int(now_c),
+                    "run_token": int(now_c * 1000),
+                }
             return {
                 "ok": False,
                 "status": "confirm_required",
                 "reason": risk_reason,
+                "confirm_id": cid,
                 "instruction": cmd[:500],
             }
+
+        pending_confirm_cmd = ""
+        if not confirmed and str(prev_pilot_snap.get("status") or "") == "confirm_required":
+            pending_confirm_cmd = str(prev_pilot_snap.get("instruction") or "").strip()
 
         cache_key = f"{sid}:{hashlib.sha256(cmd.lower().encode('utf-8')).hexdigest()[:10]}"
         now_cache = time.time()
@@ -2736,7 +3146,7 @@ class RemoteScreenManager:
             threading.Thread(
                 target=self._run_pilot_worker,
                 args=(sid, cmd, run_token, data_root),
-                kwargs={"confirmed": confirmed, "barge_in": eff_barge_in, "preferred_engine": eff_pref, "line_id": sess_line},
+                kwargs={"confirmed": confirmed, "barge_in": eff_barge_in, "pending_confirm": pending_confirm_cmd, "preferred_engine": eff_pref, "line_id": sess_line},
                 name=f"veeco-pilot-{sid[:6]}",
                 daemon=True,
             ).start()

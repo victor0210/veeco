@@ -688,6 +688,102 @@ class TestV070LiveStage(unittest.TestCase):
         self.assertIn(sid2, ids)
         self.mgr.stop_session(sid2)
 
+    def test_screen_rate_controller_aimd_and_policy(self) -> None:
+        from workbench.store import Problem
+
+        rc = remote_screen.ScreenRateController(2200, 20, min_bitrate_kbps=280, min_fps=4)
+        self.assertEqual(rc.snapshot()["state"], "steady")
+        # Single slow send does not trigger step-down yet
+        self.assertIsNone(rc.record_send(210.0, now=1.0))
+        # Second slow send triggers multiplicative step-down
+        adj1 = rc.record_send(220.0, now=2.0)
+        self.assertIsNotNone(adj1)
+        assert adj1 is not None
+        self.assertEqual(adj1["reason"], "congestion")
+        self.assertLess(adj1["bitrate_kbps"], 2200)
+        self.assertLess(adj1["fps"], 20)
+        self.assertEqual(rc.snapshot()["state"], "throttled")
+
+        # Overflow forces IDR and increments dropped_frames
+        adj_ov = rc.record_send(500.0, overflow=True, now=3.0)
+        self.assertIsNotNone(adj_ov)
+        assert adj_ov is not None
+        self.assertTrue(adj_ov["force_idr"])
+        self.assertEqual(adj_ov["reason"], "overflow")
+        self.assertGreaterEqual(rc.snapshot()["dropped_frames"], 1)
+
+        # Floor clamping
+        for i in range(10):
+            rc.record_send(500.0, overflow=True, now=4.0 + i)
+        self.assertGreaterEqual(rc.snapshot()["bitrate_kbps"], 280)
+        self.assertGreaterEqual(rc.snapshot()["fps"], 4)
+
+        # Smooth deliveries step bitrate/fps back up
+        rec_adj = None
+        for i in range(20):
+            r = rc.record_send(25.0, now=20.0 + i * 0.2)
+            if r is not None:
+                rec_adj = r
+        self.assertIsNotNone(rec_adj)
+        assert rec_adj is not None
+        self.assertEqual(rec_adj["reason"], "recovery")
+
+        # Privacy policy enforcement & local_yield passthrough
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        captured_payloads: list[dict] = []
+        self.mgr.forward_input(sid, {"kind": "click", "x": 0.5, "y": 0.5}, driver_fn=lambda k, p: (captured_payloads.append(p) or {"ok": True}))
+        self.assertTrue(captured_payloads[-1]["local_yield_enabled"])
+
+        # allow_control=False blocks input and pilot while keeping stream alive
+        self.mgr.set_policy(allow_control=False, local_yield=False)
+        inp_res = self.mgr.forward_input(sid, {"kind": "click", "x": 0.5, "y": 0.5}, driver_fn=lambda k, p: {"ok": True})
+        self.assertFalse(inp_res["ok"])
+        self.assertEqual(inp_res["error"], "remote_control_paused")
+        pil_res = self.mgr.run_pilot_command(sid, "打开微信", hid_idle_ms=5000, secure_input=False)
+        self.assertFalse(pil_res["ok"])
+        self.assertEqual(pil_res["status"], "paused_policy")
+        st = self.mgr.get_pilot_status(sid)
+        self.assertFalse(st["policy"]["allow_control"])
+        self.assertIn("rate", st)
+        self.assertEqual(self.mgr.get_active_summary()["active_count"], 1)
+
+        # allow_view=False terminates active sessions and rejects new ones
+        self.mgr.set_policy(allow_view=False)
+        self.assertEqual(self.mgr.get_active_summary()["active_count"], 0)
+        with self.assertRaises(Problem) as ctx:
+            self.mgr.start_session(mode="desktop", auto_stream=False)
+        self.assertEqual(ctx.exception.status, 403)
+        self.mgr.set_policy(allow_view=True, allow_control=True, local_yield=True)
+
+    def test_set_stream_fps_writes_F_command(self) -> None:
+        import io
+
+        buf = io.BytesIO()
+
+        class FakeProc:
+            def __init__(self, stdin_buf):
+                self.stdin = stdin_buf
+                self.stdout = None
+                self.stderr = None
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        s = self.mgr.start_session(mode="desktop", codec="h264", fps=20, auto_stream=False)
+        sid = s["session_id"]
+        with self.mgr._lock:
+            self.mgr._sessions[sid]["_stream_proc"] = FakeProc(buf)
+        self.assertTrue(self.mgr.set_stream_fps(sid, 12))
+        self.assertEqual(buf.getvalue().decode("ascii"), "F 12\n")
+        self.mgr.stop_session(sid)
+
 
 if __name__ == "__main__":
     unittest.main()

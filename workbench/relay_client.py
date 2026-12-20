@@ -307,6 +307,16 @@ def _request_local_keyframe(sid: str) -> None:
         pass
 
 
+def _report_local_delivery(sid: str, send_ms: float, *, overflow: bool = False) -> None:
+    if not sid:
+        return
+    try:
+        from . import remote_screen
+        remote_screen.MANAGER.report_stream_delivery(sid, send_ms, overflow=overflow)
+    except Exception:
+        pass
+
+
 def _pack_res_binary(req_id: str, chunk: bytes, kind: int = _BIN_KIND_RES_BODY) -> bytes:
     return bytes((kind,)) + req_id.encode("ascii")[:16] + chunk
 
@@ -1030,9 +1040,14 @@ class RelayTunnelClient:
                         except OSError:
                             pass
                     live_sid = _extract_live_stage_sid(req.path)
+
+                    def _on_live_overflow() -> None:
+                        _report_local_delivery(live_sid, 500.0, overflow=True)
+                        _request_local_keyframe(live_sid)
+
                     slot = _H264FrameMailbox(
-                        max_frames=18,
-                        on_overflow=lambda: _request_local_keyframe(live_sid),
+                        max_frames=8,
+                        on_overflow=_on_live_overflow,
                     )
 
                     def _drain_live_frames() -> None:
@@ -1066,10 +1081,12 @@ class RelayTunnelClient:
                                 if slot.closed:
                                     break
                                 continue
+                            t_send = time.monotonic()
                             ws.send_binary(
                                 _pack_res_binary(req.req_id, frame, kind=_BIN_KIND_LIVE_FRAME),
                                 droppable_media=True,
                             )
+                            _report_local_delivery(live_sid, (time.monotonic() - t_send) * 1000.0, overflow=False)
                     finally:
                         slot.close()
                         try:

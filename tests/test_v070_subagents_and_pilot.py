@@ -346,6 +346,53 @@ class TestV070SubagentsAndPilot(unittest.TestCase):
         self.assertEqual(mgr.get_pilot_status(sid)["pilot"]["status"], "done")
         mgr.stop_session(sid)
 
+    def test_voice_native_semantic_confirmation_approve_and_cancel(self) -> None:
+        mgr = remote_screen.RemoteScreenManager()
+        sess = mgr.start_session(mode="desktop", auto_stream=False)
+        sid = sess["session_id"]
+
+        # 1) High-risk instruction triggers synchronous confirm_required and persists pending state
+        r1 = mgr.run_pilot_command(sid, "执行 rm -rf ~/tmp/old", secure_input=False, hid_idle_ms=5000, async_execute=False)
+        self.assertFalse(r1["ok"])
+        self.assertEqual(r1["status"], "confirm_required")
+        self.assertEqual(mgr.get_pilot_status(sid)["pilot"]["status"], "confirm_required")
+        self.assertEqual(mgr.get_pilot_status(sid)["pilot"]["instruction"], "执行 rm -rf ~/tmp/old")
+
+        # 2) Semantic cancel clears pending confirmation cleanly
+        tok_cancel = 5001
+        mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "instruction": "算了", "run_token": tok_cancel}
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value={"ready": True, "kind": "cli", "id": "antigravity", "label": "Antigravity", "pinned": False}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", return_value={"route": "confirm_cancel", "summary": "已取消", "confirm_reason": "", "actions": []}):
+            mgr._run_pilot_worker(sid, "算了", tok_cancel, "", confirmed=False, pending_confirm="执行 rm -rf ~/tmp/old", line_id="personal")
+        st_cancel = mgr.get_pilot_status(sid)["pilot"]
+        self.assertEqual(st_cancel["status"], "cancelled")
+        self.assertEqual(st_cancel["instruction"], "")
+        self.assertEqual(st_cancel["confirm_id"], "")
+
+        # 3) Semantic approve promotes pending_confirm with confirmed=True and runs agent
+        seen_prompts: list[str] = []
+        tok_ok = 5002
+        mgr._pilots[sid] = {"active": True, "status": "running", "summary": "", "instruction": "确定", "run_token": tok_ok}
+
+        def fake_router(cmd, **kwargs):
+            if kwargs.get("pending_confirm"):
+                return {"route": "confirm_approve", "summary": "已确认", "confirm_reason": "", "actions": []}
+            return {"route": "full_agent", "summary": "", "confirm_reason": "", "actions": []}
+
+        def fake_run_agent(job, still_owned, on_live_lines=None):
+            seen_prompts.append(job["body"])
+            return {"output": "已清理完成"}
+
+        with mock.patch.object(remote_screen, "resolve_pilot_engine", return_value={"ready": True, "kind": "cli", "id": "antigravity", "label": "Antigravity", "pinned": False}), \
+             mock.patch.object(remote_screen, "_run_pilot_fast_router", side_effect=fake_router), \
+             mock.patch.object(agents, "run_agent", side_effect=fake_run_agent):
+            mgr._run_pilot_worker(sid, "确定", tok_ok, "", confirmed=False, pending_confirm="执行 rm -rf ~/tmp/old", line_id="personal")
+        self.assertEqual(len(seen_prompts), 1)
+        self.assertIn("执行 rm -rf ~/tmp/old", seen_prompts[0])
+        self.assertIn("明确二次确认", seen_prompts[0])
+        self.assertEqual(mgr.get_pilot_status(sid)["pilot"]["status"], "done")
+        mgr.stop_session(sid)
+
 
 if __name__ == "__main__":
     unittest.main()

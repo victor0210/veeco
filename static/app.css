@@ -52515,3 +52515,72 @@ html[data-theme="dark"] .bot-tree-child-stop:focus-visible,
   font-size: 12px;
   color: var(--ink-3);
 }
+
+.ap-ls-desktop-banner {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 420;
+  height: 30px;
+  max-width: min(92vw, 540px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.14);
+}
+
+.ap-ls-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.ap-ls-dot.is-paused {
+  background: #f59e0b;
+}
+
+.ap-ls-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  color: var(--ink-2, var(--text));
+  font-weight: 500;
+}
+
+.ap-ls-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ap-ls-btn:hover {
+  background: var(--bg-hover, rgba(128, 128, 128, 0.12));
+}
+
+.ap-ls-btn.is-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.ap-ls-btn.is-danger:hover {
+  background: rgba(220, 38, 38, 0.10);
+}
