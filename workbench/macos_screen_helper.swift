@@ -83,14 +83,14 @@ private let blockedWindowBundleIDs: Set<String> = [
     "com.apple.dock",
 ]
 
-func capturableWindowInfo(_ w: [String: Any]) -> (wid: Int, pid: Int, owner: String, name: String, x: Int, y: Int, width: Int, height: Int)? {
+func capturableWindowInfo(_ w: [String: Any], allowOffScreen: Bool = false) -> (wid: Int, pid: Int, owner: String, name: String, x: Int, y: Int, width: Int, height: Int)? {
     let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
     if layer != 0 { return nil }
     if let alpha = (w[kCGWindowAlpha as String] as? Double) ?? (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
        alpha <= 0.05 {
         return nil
     }
-    if let onScreen = w[kCGWindowIsOnscreen as String] as? Bool, !onScreen {
+    if !allowOffScreen, let onScreen = w[kCGWindowIsOnscreen as String] as? Bool, !onScreen {
         return nil
     }
     let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
@@ -121,30 +121,71 @@ func capturableWindowInfo(_ w: [String: Any]) -> (wid: Int, pid: Int, owner: Str
 }
 
 func listWindows(limit: Int = 25) -> [[String: String]] {
-    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-        return []
-    }
     var out: [[String: String]] = []
-    var titledPids = Set<Int>()
-    for w in info {
-        guard let item = capturableWindowInfo(w) else { continue }
-        if item.name.isEmpty && titledPids.contains(item.pid) {
-            continue
+    var seenWids = Set<Int>()
+    var seenPids = Set<Int>()
+
+    // Pass 1: Current Space in exact front-to-back z-order, 2-pass ghost dedup.
+    if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        let parsed = info.compactMap { capturableWindowInfo($0, allowOffScreen: false) }
+        let titledPids = Set(parsed.filter { !$0.name.isEmpty && $0.pid > 0 }.map(\.pid))
+        for item in parsed {
+            if item.name.isEmpty && titledPids.contains(item.pid) {
+                continue
+            }
+            if seenWids.contains(item.wid) { continue }
+            seenWids.insert(item.wid)
+            if item.pid > 0 { seenPids.insert(item.pid) }
+            out.append([
+                "id": String(item.wid),
+                "pid": String(item.pid),
+                "owner": item.owner,
+                "title": item.name.isEmpty ? item.owner : "\(item.owner) · \(item.name)",
+                "x": String(item.x),
+                "y": String(item.y),
+                "width": String(item.width),
+                "height": String(item.height),
+                "space": "current",
+            ])
+            if out.count >= limit { return out }
         }
-        if !item.name.isEmpty && item.pid > 0 {
-            titledPids.insert(item.pid)
+    }
+
+    // Pass 2: Off-Space primary windows (e.g. Desktop apps while Chrome is in Full-Screen Space, or vice versa).
+    if let allInfo = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        var bestByPid: [Int: (wid: Int, pid: Int, owner: String, name: String, x: Int, y: Int, width: Int, height: Int)] = [:]
+        var pidOrder: [Int] = []
+        for w in allInfo {
+            guard let item = capturableWindowInfo(w, allowOffScreen: true) else { continue }
+            if item.pid <= 0 || seenWids.contains(item.wid) || seenPids.contains(item.pid) { continue }
+            if item.name.isEmpty || item.width < 360 || item.height < 240 { continue }
+            if let app = NSRunningApplication(processIdentifier: pid_t(item.pid)) {
+                if app.activationPolicy != .regular && item.owner != "Veeco" { continue }
+            }
+            if let prev = bestByPid[item.pid] {
+                if item.width * item.height > prev.width * prev.height {
+                    bestByPid[item.pid] = item
+                }
+            } else {
+                bestByPid[item.pid] = item
+                pidOrder.append(item.pid)
+            }
         }
-        out.append([
-            "id": String(item.wid),
-            "pid": String(item.pid),
-            "owner": item.owner,
-            "title": item.name.isEmpty ? item.owner : "\(item.owner) · \(item.name)",
-            "x": String(item.x),
-            "y": String(item.y),
-            "width": String(item.width),
-            "height": String(item.height),
-        ])
-        if out.count >= limit { break }
+        for pid in pidOrder {
+            guard let item = bestByPid[pid] else { continue }
+            out.append([
+                "id": String(item.wid),
+                "pid": String(item.pid),
+                "owner": item.owner,
+                "title": item.name.isEmpty ? item.owner : "\(item.owner) · \(item.name)",
+                "x": String(item.x),
+                "y": String(item.y),
+                "width": String(item.width),
+                "height": String(item.height),
+                "space": "other",
+            ])
+            if out.count >= limit { break }
+        }
     }
     return out
 }
@@ -189,7 +230,16 @@ func ensureWindowFrontmost(_ windowId: CGWindowID) -> Bool {
     if isTopmostLayer0Window(windowId, pid: info.pid) {
         return true
     }
-    _ = NSRunningApplication(processIdentifier: info.pid)?.activate()
+    let appSwitched = (NSWorkspace.shared.frontmostApplication?.processIdentifier != info.pid)
+    if let app = NSRunningApplication(processIdentifier: info.pid) {
+        _ = app.activate()
+        if appSwitched, let url = app.bundleURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            cfg.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, _ in }
+        }
+    }
     let axApp = AXUIElementCreateApplication(info.pid)
     _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
 
@@ -226,7 +276,7 @@ func ensureWindowFrontmost(_ windowId: CGWindowID) -> Bool {
             _ = AXUIElementSetAttributeValue(targetWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
     }
-    Thread.sleep(forTimeInterval: 0.032)
+    Thread.sleep(forTimeInterval: appSwitched ? 0.08 : 0.032)
     return true
 }
 
@@ -294,7 +344,7 @@ final class ShareableContentCache: @unchecked Sendable {
                 return hit
             }
         }
-        guard let fresh = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+        guard let fresh = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
             return nil
         }
         lock.lock()

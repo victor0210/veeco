@@ -494,6 +494,11 @@ final class LiveStageController {
             )
             session = updated
             statusText = "已切换至\(sourceLabel)"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard let self, self.isActive else { return }
+                await self.refreshPreflight(api: api)
+            }
         } catch {
             await startOrRestartSession(api: api)
         }
@@ -2163,7 +2168,7 @@ struct LiveStageOverlayView: View {
     // MARK: - 1-Tap Quick Window Focus Strip
 
     private var quickWindowStrip: some View {
-        let topWindows = Array(ls.availableWindows.prefix(6))
+        let topWindows = Array(ls.availableWindows.prefix(10))
         let ownerCounts = Dictionary(grouping: topWindows, by: { $0.owner.lowercased() }).mapValues(\.count)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
