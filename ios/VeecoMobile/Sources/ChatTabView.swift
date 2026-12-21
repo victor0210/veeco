@@ -739,6 +739,20 @@ struct ChatTabView: View {
     private var chatMenu: some View {
         Menu {
             Button {
+                Haptics.selection()
+                isComposerFocused = false
+                KeyboardHelper.dismiss()
+                store.liveStage.open(lineId: store.botChatLine.isEmpty ? "personal" : store.botChatLine, api: store.api)
+            } label: {
+                Label(
+                    store.liveStage.isActive ? "展开电脑实时画面（常驻中）" : "电脑实时画面",
+                    systemImage: "display"
+                )
+            }
+
+            Divider()
+
+            Button {
                 Haptics.light()
                 isComposerFocused = false
                 KeyboardHelper.dismiss()
@@ -1206,34 +1220,62 @@ struct ChatTabView: View {
                     .padding(.vertical, 12)
                     .frame(minHeight: 44, alignment: .center)
 
-                    // Right Send circular button (36x36 visual inside 44x44 hit target)
-                    Button {
-                        sendCurrentDraft()
-                    } label: {
-                        Group {
-                            if busy {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(GrokBotStyle.primaryPillInk)
-                                    .frame(width: 36, height: 36)
-                                    .background(GrokBotStyle.primaryPillFill, in: Circle())
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 16.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(canSend ? GrokBotStyle.primaryPillInk : Color.secondary.opacity(0.5))
-                                    .frame(width: 36, height: 36)
-                                    .background(
-                                        canSend ? GrokBotStyle.primaryPillFill : Color.primary.opacity(0.065),
-                                        in: Circle()
-                                    )
+                    // Right voice/send slot: empty -> clean Mic button; non-empty/recording -> Mic + Send
+                    if !canSend && !(store.voice.isRecording && store.voice.activeTargetID == "bot-chat") && !busy {
+                        VoiceMicButton(
+                            voice: store.voice,
+                            targetID: "bot-chat",
+                            text: $draftText,
+                            visualSize: 36,
+                            hitSize: 44,
+                            fillsWhenIdle: true,
+                            foregroundColor: .primary,
+                            accessibilityHintText: "轻点听写，长按说话松手发送给 Bot",
+                            onAutoSend: { _ in sendCurrentDraft() },
+                            onNotice: { msg, err in store.showToast(msg, isError: err) }
+                        )
+                    } else {
+                        VoiceMicButton(
+                            voice: store.voice,
+                            targetID: "bot-chat",
+                            text: $draftText,
+                            visualSize: 32,
+                            hitSize: 38,
+                            fillsWhenIdle: false,
+                            foregroundColor: .secondary,
+                            accessibilityHintText: "轻点继续听写，长按说话松手发送",
+                            onAutoSend: { _ in sendCurrentDraft() },
+                            onNotice: { msg, err in store.showToast(msg, isError: err) }
+                        )
+
+                        Button {
+                            sendCurrentDraft()
+                        } label: {
+                            Group {
+                                if busy {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(GrokBotStyle.primaryPillInk)
+                                        .frame(width: 36, height: 36)
+                                        .background(GrokBotStyle.primaryPillFill, in: Circle())
+                                } else {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 16.5, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(canSend ? GrokBotStyle.primaryPillInk : Color.secondary.opacity(0.5))
+                                        .frame(width: 36, height: 36)
+                                        .background(
+                                            canSend ? GrokBotStyle.primaryPillFill : Color.primary.opacity(0.065),
+                                            in: Circle()
+                                        )
+                                }
                             }
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                         }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .disabled(!canSend || busy)
+                        .accessibilityLabel("发送")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend || busy)
-                    .accessibilityLabel("发送")
                 }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 4)
@@ -1277,6 +1319,9 @@ struct ChatTabView: View {
     // MARK: - Actions & Uploads
 
     private func sendCurrentDraft() {
+        if store.voice.isRecording && store.voice.activeTargetID == "bot-chat" {
+            draftText = store.voice.stop()
+        }
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let atts = pendingAttachments
         guard !trimmed.isEmpty || !atts.isEmpty else { return }

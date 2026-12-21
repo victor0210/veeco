@@ -4198,6 +4198,71 @@ def _parse_data_image_url(url: str) -> tuple[str, str] | None:
     return (mime, b64) if b64 else None
 
 
+def apply_anthropic_cache_control(req_obj: dict, *, cache_messages: bool = True) -> dict:
+    """Idempotently attach up to 4 Anthropic ephemeral cache breakpoints without breaking tests."""
+    if not isinstance(req_obj, dict):
+        return req_obj
+    breakpoints = 0
+    # 1) System prompt (handles str or list; skips empty text blocks to avoid 400).
+    sys_val = req_obj.get("system")
+    if isinstance(sys_val, str) and sys_val.strip():
+        req_obj["system"] = [{"type": "text", "text": sys_val, "cache_control": {"type": "ephemeral"}}]
+        breakpoints += 1
+    elif isinstance(sys_val, list) and sys_val:
+        already = any(isinstance(b, dict) and b.get("cache_control") for b in sys_val)
+        if already:
+            breakpoints += sum(1 for b in sys_val if isinstance(b, dict) and b.get("cache_control"))
+        else:
+            for b in reversed(sys_val):
+                if isinstance(b, dict) and (b.get("type") != "text" or str(b.get("text") or "").strip()):
+                    b["cache_control"] = {"type": "ephemeral"}
+                    breakpoints += 1
+                    break
+    # 2) Last tool schema definition (count all pre-existing tool breakpoints).
+    tools = req_obj.get("tools")
+    if isinstance(tools, list) and tools:
+        existing_tool_bp = sum(1 for t in tools if isinstance(t, dict) and t.get("cache_control"))
+        breakpoints += existing_tool_bp
+        if existing_tool_bp == 0 and breakpoints < 4 and isinstance(tools[-1], dict):
+            tools[-1]["cache_control"] = {"type": "ephemeral"}
+            breakpoints += 1
+    # 3) Rolling breakpoint on the latest non-empty user message in multi-step loops.
+    # Strip older message cache_control markers first so 24-step loops never exceed Anthropic's 4-breakpoint cap.
+    msgs = req_obj.get("messages")
+    if cache_messages and isinstance(msgs, list) and msgs:
+        for msg in msgs:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                for blk in content:
+                    if isinstance(blk, dict) and "cache_control" in blk:
+                        blk.pop("cache_control", None)
+        if breakpoints < 4 and len(msgs) >= 3:
+            for msg in reversed(msgs):
+                if not isinstance(msg, dict) or msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                if isinstance(content, list) and content:
+                    target = None
+                    for blk in reversed(content):
+                        if not isinstance(blk, dict):
+                            continue
+                        if blk.get("type") == "text" and not str(blk.get("text") or "").strip():
+                            continue
+                        target = blk
+                        break
+                    if target is not None:
+                        target["cache_control"] = {"type": "ephemeral"}
+                        breakpoints += 1
+                        break
+                elif isinstance(content, str) and content.strip():
+                    msg["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+                    breakpoints += 1
+                    break
+    return req_obj
+
+
 def _anthropic_request_from_openai(payload: dict) -> dict:
     raw_msgs = payload.get("messages") or []
     system_parts = []

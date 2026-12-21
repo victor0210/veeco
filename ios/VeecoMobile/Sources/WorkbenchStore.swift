@@ -17,6 +17,8 @@ final class WorkbenchStore {
     let connection: ConnectionManager
     var api: VeecoAPIClient { connection.api }
     let liveActivity = LiveActivityManager()
+    let liveStage = LiveStageController()
+    let voice = VoiceInputController()
 
     var state: WorkbenchState = .empty
     var crossHostAttention: [CrossHostAttentionItem] = []
@@ -78,6 +80,7 @@ final class WorkbenchStore {
 
     init(connection: ConnectionManager) {
         self.connection = connection
+        self.liveStage.connection = connection
         self.hydrateFromLocalCacheIfMatching()
         self.connection.onReadyForSync = { [weak self] in
             await self?.refresh(force: false)
@@ -325,6 +328,7 @@ final class WorkbenchStore {
                     next.tasks.removeAll { pendingDeletedTaskIDs.contains($0.id) }
                 }
                 state = next
+                connection.syncAuthenticatedTerminalInfo(next.terminal)
                 hasLoadedOnce = true
                 lastError = ""
                 consecutiveRefreshFailures = 0

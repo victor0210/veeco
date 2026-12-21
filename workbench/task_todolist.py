@@ -13,7 +13,7 @@ from .store import event, now, rows, task_phases, task_stage_specs
 
 TODOLIST_META_PREFIX = "task_todolist:"
 VALID_STATUSES = ("pending", "in_progress", "done", "failed", "skipped")
-MAX_ITEMS = 8
+MAX_ITEMS = 16
 MONITOR_THROTTLE_SEC = 12.0
 
 _LOCK = threading.Lock()
@@ -130,12 +130,13 @@ def _normalize_todolist(raw: dict | None, *, default_round: int = 1) -> dict | N
     except (TypeError, ValueError):
         rnd = default_round
     source = str(raw.get("source") or "heuristic").strip().lower()
-    if source not in ("heuristic", "brain", "plan"):
+    if source not in ("heuristic", "brain", "plan", "agent"):
         source = "heuristic"
     mode = str(raw.get("mode") or "routing").strip().lower()
     if mode not in ("routing", "shadow"):
         mode = "routing"
-    brain_label = " ".join(str(raw.get("brain_label") or ("旁路追踪" if mode == "shadow" else "调度大脑")).split()).strip()[:48] or "调度大脑"
+    default_lbl = "执行清单" if source == "agent" else ("旁路追踪" if mode == "shadow" else "调度大脑")
+    brain_label = " ".join(str(raw.get("brain_label") or default_lbl).split()).strip()[:48] or default_lbl
     summary = " ".join(str(raw.get("summary") or "").split()).strip()[:160]
     try:
         updated_at = int(raw.get("updated_at") or now())
@@ -539,6 +540,42 @@ def sync_from_stream_signals(
             snap = None
     if not isinstance(snap, dict):
         return None
+    agent_steps = snap.get("todo_steps")
+    if isinstance(agent_steps, list) and agent_steps:
+        runner_lbl = _agent_label(runner)
+        clean_agent_items: list[dict] = []
+        for idx, raw_st in enumerate(agent_steps[:MAX_ITEMS]):
+            if not isinstance(raw_st, dict):
+                continue
+            title = " ".join(str(raw_st.get("title") or "").split()).strip()[:120]
+            if not title:
+                continue
+            st_val = str(raw_st.get("status") or "pending").strip().lower()
+            if st_val not in VALID_STATUSES:
+                st_val = "pending"
+            clean_agent_items.append({
+                "id": f"a{idx + 1}",
+                "title": title,
+                "status": st_val,
+                "stage": int(stage or 0),
+                "agent": runner_lbl,
+                "note": "",
+                "updated_at": now(),
+            })
+        if clean_agent_items:
+            active_it = next((it for it in clean_agent_items if it["status"] == "in_progress"), None)
+            done_cnt = sum(1 for it in clean_agent_items if it["status"] == "done")
+            cur["source"] = "agent"
+            cur["brain_label"] = "执行清单"
+            cur["items"] = clean_agent_items
+            if active_it:
+                cur["summary"] = f"{active_it['title'][:48]}（{done_cnt}/{len(clean_agent_items)}）"
+            else:
+                cur["summary"] = f"已完成 {done_cnt}/{len(clean_agent_items)} 步"
+            return save_todolist(db, clean_id, cur, bump_version=True)
+    # Protect agent-authored checklists (`update_steps` / `TodoWrite` / `update_plan`) from heuristic overwrite
+    if cur.get("source") == "agent":
+        return cur
     s_tools = list(snap.get("tools") or [])
     if not s_tools and isinstance(snap.get("blocks"), list):
         for blk in snap["blocks"]:
@@ -780,7 +817,7 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
             if not t_now or t_now["status"] == "done":
                 return
             cur = get_todolist(db, tid)
-            if cur and (cur["source"] == "plan" or int(cur.get("round") or 1) > round_no):
+            if cur and (cur["source"] in ("plan", "agent") or int(cur.get("round") or 1) > round_no):
                 return
             cur_stage = int(t_now["stage"] or 0)
             cur_runner = _agent_label(
@@ -862,7 +899,7 @@ def _apply_note_fallback(store, tid: str, *, stage: int, latest_line: str, round
         if not t_now or t_now["status"] in ("done", "paused"):
             return
         cur = get_todolist(db, tid)
-        if not cur or int(cur.get("round") or 1) > round_no:
+        if not cur or cur.get("source") == "agent" or int(cur.get("round") or 1) > round_no:
             return
         target = next((it for it in cur["items"] if it["status"] == "in_progress" and int(it.get("stage") or 0) == int(stage or 0)), None) or next(
             (it for it in cur["items"] if int(it.get("stage") or 0) == int(stage or 0) and it["status"] != "done"), None
@@ -902,7 +939,7 @@ def _run_brain_monitor(
             # Tier-1 zero-cost native signal sync before optional LLM brain monitor
             sync_from_stream_signals(db, tid, stage=int(stage or 0), runner=runner)
             cur = get_todolist(db, tid)
-            if not cur or int(cur.get("round") or 1) > round_no:
+            if not cur or cur.get("source") == "agent" or int(cur.get("round") or 1) > round_no:
                 return
             brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn, agent_spec=str(c_row["agent"] or ""))
             if not brain and cur.get("source") == "heuristic":
@@ -957,7 +994,7 @@ def _run_brain_monitor(
             if not t_now or t_now["status"] == "done":
                 return
             latest = get_todolist(db, tid)
-            if not latest or int(latest.get("round") or 1) > round_no:
+            if not latest or latest.get("source") == "agent" or int(latest.get("round") or 1) > round_no:
                 return
             live_stage = int(t_now["stage"] or 0)
             changed = False

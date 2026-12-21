@@ -1,0 +1,29 @@
+[package]
+name = "veeco_p2p"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Veeco native iroh QUIC P2P tunnel (macOS sidecar + iOS staticlib C FFI)."
+
+[lib]
+name = "veeco_p2p"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "veeco-p2p-helper"
+path = "src/bin/veeco-p2p-helper.rs"
+
+[dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "portmapper"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+libc = "=0.2.189"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

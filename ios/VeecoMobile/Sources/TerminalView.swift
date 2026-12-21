@@ -104,6 +104,30 @@ struct TerminalView: View {
                     terminalHeroContent
                         .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
 
+                    Button {
+                        Haptics.selection()
+                        store.liveStage.open(lineId: store.selectedLineID.isEmpty ? "personal" : store.selectedLineID, api: store.api)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "display")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(store.liveStage.isActive ? VeecoPalette.ok : .primary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(store.liveStage.isActive ? "展开电脑实时画面" : "查看电脑实时界面（全屏）")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(store.liveStage.isActive ? "常驻运行中 · 支持悬浮小窗与语音操控" : "低延迟触控板、横屏沉浸与语音操控")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if store.liveStage.isActive {
+                                StatusPill(text: "运行中", tone: .ok, showDot: true)
+                            }
+                        }
+                    }
+
                     Picker("连接策略", selection: preferenceBinding) {
                         ForEach(EndpointPreference.allCases) { pref in
                             Text(pref.label).tag(pref)
@@ -353,7 +377,7 @@ struct TerminalView: View {
                         Text("版本")
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Text("v0.5.0")
+                        Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0")")
                             .font(.footnote.monospaced())
                             .foregroundStyle(.secondary)
                     }

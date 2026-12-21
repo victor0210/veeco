@@ -30,6 +30,8 @@ final class ConnectionManager {
     var onReadyForSync: (@MainActor () async -> Void)?
     var onProfileUnbound: (@MainActor () -> Void)?
     var onHostSwitched: (@MainActor () -> Void)?
+    let p2p = VeecoP2PBridge()
+    @ObservationIgnored private var isUpgradingP2P: Bool = false
     @ObservationIgnored private var clientsByHostID: [String: VeecoAPIClient] = [:]
     @ObservationIgnored private lazy var fallbackClient: VeecoAPIClient = makeScopedAPIClient(for: "__fallback__")
     var api: VeecoAPIClient {
@@ -182,6 +184,7 @@ final class ConnectionManager {
         guard let target = savedHosts.first(where: { $0.stableID == hostID }) else { return }
         guard profile?.stableID != target.stableID else { return }
         probeRevision += 1
+        p2p.stop()
         isProbing = true
         needsRelayAddress = false
         activeURL = nil
@@ -414,6 +417,9 @@ final class ConnectionManager {
             return false
         }
         await onReadyForSync?()
+        Task { @MainActor [weak self] in
+            await self?.triggerBackgroundP2PUpgradeIfOnRelay()
+        }
         return true
     }
 
@@ -425,6 +431,169 @@ final class ConnectionManager {
         Task { await resolveEndpoint(forceReconnect: true) }
     }
 
+    /// Auto-heal drifted LAN IP / cert fingerprint learned from an authenticated state payload
+    /// and silently upgrade from Cloud Relay to LAN when reachable.
+    func syncAuthenticatedTerminalInfo(_ term: TerminalInfo?) {
+        guard let term, term.lanListening, !term.lanURL.isEmpty, var current = profile else { return }
+        let cleanLan = PairPayload.normalizeBaseURL(term.lanURL)
+        guard !cleanLan.isEmpty, !RelayEndpoint.isInvalid(cleanLan) else { return }
+        let cleanFP = term.lanCertSHA256.lowercased().filter { $0.isHexDigit }
+        let lanChanged = current.lanURL.caseInsensitiveCompare(cleanLan) != .orderedSame
+        let fpChanged = (cleanFP.count == 64 && current.normalizedFingerprint != cleanFP)
+        if lanChanged || fpChanged {
+            current.lanURL = cleanLan
+            if cleanFP.count == 64 {
+                current.certSHA256 = cleanFP
+            }
+            profile = upsertHostInRoster(current)
+        }
+        guard current.preference != .tailscale, activeChannel != .lan, !isProbing else { return }
+        let probePin = (cleanFP.count == 64 ? cleanFP : current.normalizedFingerprint)
+        let probeRev = probeRevision
+        let client = api
+        Task { @MainActor [weak self] in
+            let health = await client.probeHealth(baseURLString: cleanLan, pinnedSHA256: probePin)
+            guard let self, self.probeRevision == probeRev, health == .ready,
+                  self.profile?.preference != .tailscale,
+                  let nextURL = URL(string: cleanLan) else { return }
+            self.activeURL = nextURL
+            self.activeChannel = .lan
+            self.lastWorkingBaseURL = cleanLan
+            self.p2p.stop()
+        }
+    }
+
+    /// Actively check if direct LAN / Bonjour is reachable and upgrade off Cloud Relay.
+    /// Fetches uncached `/api/state` once if current LAN candidates fail, auto-healing drifted IPs.
+    func upgradeToLANIfReachable() async -> Bool {
+        guard var current = profile, current.preference != .tailscale, !isOnCellularOnly, !isProbing else {
+            return activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local
+        }
+        if activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local {
+            return true
+        }
+        let rev = probeRevision
+        let client = api
+
+        func probeLANCandidates(for p: HostProfile) async -> (ActiveChannel, URL)? {
+            let lan = p.lanURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pin = p.normalizedFingerprint
+            var checks: [(ActiveChannel, String)] = []
+            if !lan.isEmpty && !RelayEndpoint.isInvalid(lan) {
+                let kind: ActiveChannel = (lan.contains("127.0.0.1") || lan.contains("localhost")) ? .local : .lan
+                checks.append((kind, lan))
+            }
+            if let bj = discoveredHosts.first(where: { item in
+                guard !item.httpsURL.isEmpty else { return false }
+                if !pin.isEmpty && !item.fingerprintPrefix.isEmpty {
+                    return pin.hasPrefix(item.fingerprintPrefix)
+                }
+                return item.name.localizedCaseInsensitiveContains(p.hostname)
+            }), bj.httpsURL != lan {
+                checks.append((.bonjour, bj.httpsURL))
+            }
+            for (ch, base) in checks {
+                let h = await client.probeHealth(baseURLString: base, pinnedSHA256: pin)
+                if h == .ready, let url = URL(string: base) {
+                    return (ch, url)
+                }
+            }
+            return nil
+        }
+
+        if let (ch, url) = await probeLANCandidates(for: current) {
+            guard probeRevision == rev else { return false }
+            activeURL = url
+            activeChannel = ch
+            lastWorkingBaseURL = url.absoluteString
+            p2p.stop()
+            return true
+        }
+
+        // Fast LAN probe missed — fetch uncached state once to learn any drifted Mac IP or cert fingerprint.
+        if let fetched = try? await client.fetchState(etag: nil, timeout: 4),
+           let term = fetched.state?.terminal,
+           term.lanListening,
+           !term.lanURL.isEmpty {
+            let cleanLan = PairPayload.normalizeBaseURL(term.lanURL)
+            if !cleanLan.isEmpty, !RelayEndpoint.isInvalid(cleanLan) {
+                let cleanFP = term.lanCertSHA256.lowercased().filter { $0.isHexDigit }
+                let lanChanged = current.lanURL.caseInsensitiveCompare(cleanLan) != .orderedSame
+                let fpChanged = (cleanFP.count == 64 && current.normalizedFingerprint != cleanFP)
+                if lanChanged || fpChanged {
+                    current.lanURL = cleanLan
+                    if cleanFP.count == 64 { current.certSHA256 = cleanFP }
+                    current = upsertHostInRoster(current)
+                    profile = current
+                }
+                if let (ch, url) = await probeLANCandidates(for: current) {
+                    guard probeRevision == rev else { return false }
+                    activeURL = url
+                    activeChannel = ch
+                    lastWorkingBaseURL = url.absoluteString
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    func triggerBackgroundP2PUpgradeIfOnRelay() async {
+        guard activeChannel == .relay || activeChannel == .cloudflare,
+              !(sessionToken ?? "").isEmpty,
+              !requiresPairing else { return }
+        guard let info = try? await api.fetchP2PInfo(), info.ready == true else { return }
+        _ = await upgradeToP2PIfAvailable(info)
+    }
+
+    /// Progressive P2P accelerator: when currently on Cloud Relay, dial the Mac over iroh QUIC
+    /// and promote `activeChannel = .p2p` ONLY after a verified direct UDP path passes `/health`.
+    func upgradeToP2PIfAvailable(_ info: P2PPeerInfo) async -> Bool {
+        guard !isUpgradingP2P, !isProbing else { return activeChannel == .p2p }
+        if activeChannel == .lan || activeChannel == .bonjour || activeChannel == .local {
+            return false
+        }
+        if activeChannel == .p2p && p2p.isConnected && p2p.isDirect {
+            return true
+        }
+        guard activeChannel == .relay || activeChannel == .cloudflare else {
+            return false
+        }
+        guard info.ready == true else { return false }
+        isUpgradingP2P = true
+        defer { isUpgradingP2P = false }
+        let rev = probeRevision
+        guard let p2pURL = await p2p.connectAndWaitForDirect(info: info, timeoutSec: 12.0) else {
+            if let snap = p2p.readStatusSnapshot() {
+                p2p.isActive = snap.active ?? false
+                p2p.isConnected = snap.connected ?? false
+                p2p.isDirect = snap.isDirect ?? false
+                p2p.path = snap.path ?? "relay"
+                p2p.rttMs = max(0, snap.rttMs ?? 0)
+                p2p.lastError = snap.error ?? ""
+            }
+            return false
+        }
+        guard probeRevision == rev,
+              activeChannel == .relay || activeChannel == .cloudflare else {
+            return false
+        }
+        let h = await api.probeHealth(baseURLString: p2pURL.absoluteString, pinnedSHA256: "")
+        guard h == .ready, probeRevision == rev else {
+            p2p.stop()
+            return false
+        }
+        activeURL = p2pURL
+        activeChannel = .p2p
+        statusMessage = p2p.rttMs > 0 ? "P2P 直连（\(p2p.rttMs)ms）" : "P2P 直连"
+        p2p.startMonitor { [weak self] in
+            guard let self, self.activeChannel == .p2p else { return }
+            self.p2p.stop()
+            await self.resolveEndpoint(forceReconnect: false)
+        }
+        return true
+    }
+
     func unbindProfile() {
         let curID = profile?.stableID ?? ""
         if !curID.isEmpty && savedHosts.count > 1 {
@@ -432,6 +601,7 @@ final class ConnectionManager {
             return
         }
         probeRevision += 1
+        p2p.stop()
         isProbing = false
         needsRelayAddress = false
         lastWorkingBaseURL = nil
@@ -491,6 +661,9 @@ final class ConnectionManager {
                 return
             }
             await onReadyForSync?()
+            Task { @MainActor [weak self] in
+                await self?.triggerBackgroundP2PUpgradeIfOnRelay()
+            }
             return
         }
 
@@ -534,7 +707,7 @@ final class ConnectionManager {
                 let (channel, base) = candidate
                 group.addTask {
                     if race && index > 0 {
-                        try? await Task.sleep(nanoseconds: UInt64(index) * 140_000_000)
+                        try? await Task.sleep(nanoseconds: UInt64(index) * 90_000_000)
                     }
                     let health = await client.probeHealth(baseURLString: base, pinnedSHA256: pin)
                     return Probe(channel: channel, base: base, health: health)
@@ -586,17 +759,11 @@ final class ConnectionManager {
                 if !lan.isEmpty { list.append((lanKind, lan)) }
                 if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
             } else {
+                // On Wi-Fi always prefer direct LAN / Bonjour ahead of Cloud Relay so
+                // a previous away-from-home relay session never pins LAN users onto relay.
                 if !lan.isEmpty { list.append((lanKind, lan)) }
                 if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
                 if !remote.isEmpty { list.append((remoteKind, remote)) }
-                // Put the last working URL first if it's remote so repeated away-from-home launches win immediately
-                if let lastWorking = lastWorkingBaseURL,
-                   lastWorking == remote,
-                   let idx = list.firstIndex(where: { $0.1 == remote }),
-                   idx > 0 {
-                    let chosen = list.remove(at: idx)
-                    list.insert(chosen, at: 0)
-                }
             }
         }
         return list

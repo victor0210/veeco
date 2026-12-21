@@ -270,13 +270,15 @@ def _clean_prompt_headline(body: str, fallback_title: str = "") -> str:
     return str(fallback_title or "").strip()[:60]
 
 
-CRITERION_KINDS = ("command", "diff", "artifact", "rubric", "human")
+CRITERION_KINDS = ("command", "diff", "artifact", "rubric", "human", "repro_test")
 CRITERION_STATUSES = ("pending", "passed", "failed", "need_human")
 DEFAULT_GOAL_BUDGET: dict[str, Any] = {
     "max_replan_rounds": 2,
     "replan_rounds_used": 0,
     "max_same_failure_streak": 2,
     "stop_on_proxy_violation": True,
+    "max_parallel_milestones": 3,
+    "worktree_isolation": True,
 }
 
 
@@ -294,11 +296,17 @@ def _normalize_budget(raw_budget) -> dict[str, Any]:
         max_streak = max(1, min(5, int(src.get("max_same_failure_streak", DEFAULT_GOAL_BUDGET["max_same_failure_streak"]))))
     except (TypeError, ValueError):
         max_streak = DEFAULT_GOAL_BUDGET["max_same_failure_streak"]
+    try:
+        max_par = max(1, min(6, int(src.get("max_parallel_milestones", DEFAULT_GOAL_BUDGET["max_parallel_milestones"]))))
+    except (TypeError, ValueError):
+        max_par = DEFAULT_GOAL_BUDGET["max_parallel_milestones"]
     return {
         "max_replan_rounds": max_rounds,
         "replan_rounds_used": used,
         "max_same_failure_streak": max_streak,
         "stop_on_proxy_violation": bool(src.get("stop_on_proxy_violation", True)),
+        "max_parallel_milestones": max_par,
+        "worktree_isolation": bool(src.get("worktree_isolation", True)),
     }
 
 
@@ -3392,12 +3400,41 @@ def _advance_goal_after_node_done(
         and not m.get("task_id")
         and _deps_ready(m)
     ]
+    budget_cfg = _normalize_budget(_safe_json_loads(spec.get("budget_json"), {}))
+    max_par = int(budget_cfg.get("max_parallel_milestones") or 3)
+    active_task_ids = [
+        str(m.get("task_id") or "")
+        for m in milestones
+        if m.get("enabled", True) and m.get("task_id") and m.get("status") in ("running", "waiting", "queued")
+    ]
+    active_slots = len(active_task_ids)
+    if active_task_ids:
+        ph = ",".join("?" for _ in active_task_ids)
+        cnt_row = db.execute(
+            f"SELECT COUNT(*) FROM tasks WHERE id IN ({ph}) AND status IN ('queued','running','waiting')",
+            active_task_ids,
+        ).fetchone()
+        active_slots = int(cnt_row[0] or 0) if cnt_row else active_slots
+    par_budget = max(0, max_par - active_slots)
+
     if spec.get("canvas"):
         ready_indices = [i for i in ready_indices if goal_canvas.ready(milestones[i], milestones, spec)]
         auto = [i for i in ready_indices if milestones[i]["owner_type"] == "agent"
                 and milestones[i].get("risk") != "external"]
-        if auto and spec["autonomy"] == "auto":
-            ids = [_dispatch_milestone_task(db, gid, i) for i in auto]
+        if auto and spec["autonomy"] == "auto" and par_budget > 0:
+            batch = auto[:par_budget]
+            mark_isolated = bool(budget_cfg.get("worktree_isolation", True))
+            ids = [
+                _dispatch_milestone_task(db, gid, i, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt)
+                for i in batch
+            ]
+            if mark_isolated:
+                for bi, dtid in zip(batch, ids):
+                    if dtid:
+                        db.execute(
+                            "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                            (f"goal_wt_isolate:{dtid}", pack({"goal_id": gid, "node_id": str(milestones[bi].get("id") or ""), "enabled": True})),
+                        )
             all_ids = [*ids, *cadence_dispatched_ids]
             state = "blocked" if any(m["status"] == "blocked" for m in milestones) else "active"
             db.execute("UPDATE goal_specs SET status=?,revision=revision+1,updated=? WHERE goal=?",
@@ -3450,9 +3487,27 @@ def _advance_goal_after_node_done(
             )
             return {"dispatched_task_id": ""}
         if spec["autonomy"] == "auto":
-            dtid = _dispatch_milestone_task(db, gid, next_idx, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt, auto_confirm=True)
+            auto_ready = [
+                i for i in ready_indices
+                if milestones[i].get("owner_type", "agent") == "agent"
+                and milestones[i].get("risk") != "external"
+            ]
+            batch = auto_ready[:max(1, par_budget)] if (auto_ready and par_budget > 0) else ([next_idx] if par_budget > 0 else [])
+            if not batch:
+                return {"dispatched_task_id": "", "dispatched_task_ids": cadence_dispatched_ids}
+            mark_isolated = bool(budget_cfg.get("worktree_isolation", True))
+            dispatched_ids: list[str] = []
+            for bi in batch:
+                dtid = _dispatch_milestone_task(db, gid, bi, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt, auto_confirm=True)
+                if dtid:
+                    dispatched_ids.append(dtid)
+                    if mark_isolated:
+                        db.execute(
+                            "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                            (f"goal_wt_isolate:{dtid}", pack({"goal_id": gid, "node_id": str(milestones[bi].get("id") or ""), "enabled": True})),
+                        )
             db.execute("UPDATE goal_specs SET status='active',revision=revision+1,updated=? WHERE goal=?", (stamp, gid))
-            return {"dispatched_task_id": dtid}
+            return {"dispatched_task_id": dispatched_ids[0] if dispatched_ids else "", "dispatched_task_ids": dispatched_ids}
         _dispatch_milestone_task(db, gid, next_idx, prev_task_id=prev_task_id, prev_excerpt=prev_excerpt, auto_confirm=False)
         db.execute(
             "UPDATE goal_specs SET status='blocked',summary=?,revision=revision+1,updated=? WHERE goal=?",

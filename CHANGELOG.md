@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.7.0] - 2026-12-20
+
+### Highlights (English)
+
+- **Speed, parallel Goal DAG worktrees & failover**: Moved `intent_memory.reflect()` off HTTP via a snapshot-verified async executor; added opt-in Anthropic rolling `cache_control` (`<=4` breakpoints), `native_agent.py` Head(35%)/Tail(65%) truncation and parallel read-only tools, sibling Git worktree isolation (`goal_worktrees.py`, `max_parallel_milestones=3`, merged before downstream dispatch), zero-I/O engine cooldown failover (`MAX_STAGE_FAILOVERS=2`), 6s push coalescing, and schedule misfire skip / 3-strike auto-pause.
+- **Anti-context-rot intelligence, subagent inspector & evaluation**: Added 5-section `semantic_compaction.py` (70% background pre-gen, `meta: thread_compact:<tid>` watermarks preserving legacy prefix), shared cross-engine tools (`veeco_crop_zoom`, `veeco_consult_advisor`, `veeco_read_skill`), `subagent_inspector.py` progress inspector, upgraded `goal_evaluator.py` (`stop_on_proxy_violation`, `repro_test`, diff hunks, `409` human-verdict preservation), and `:memory:` FTS5 + CJK bigram recall.
+- **Full-screen Live Stage, VideoToolbox H.264 & Pilot safety**: Added native macOS `ScreenCaptureKit` + VideoToolbox H.264 streaming (`macos_screen_helper.swift`, `--stdin` JSON), zero-restart `SCStream` hot-switch, full-screen Spaces window discovery, GOP-aware priority relay (`0x03` droppable frames, Cloud Relay v2), AIMD rate control, resident PiP with iPad-style touch/tactile trackpad/live-typing and 10/20/30 FPS modes, Brain-1 fast router with hands-free voice barge-in and silence auto-send, Pilot engine picker/failover and `cua-driver` fallback, plus Tier 1 physical HID tap, Esc emergency stop, and modifier failsafe (`local_yield` defaults off).
+- **Native iroh QUIC P2P & cross-platform alignment**: Integrated `p2p/` Rust sidecar, `workbench/p2p_tunnel.py`, and iOS `VeecoP2PBridge.swift` with TUN fake-IP filtering and diagnostics (optional at runtime when sidecar binary is absent). Aligned desktop, iOS, Android, and Chrome extension display versions to `0.7.0` (store build numbers preserved) and resolved independent `open-code-review` P0/P1 findings.
+
+### 更新摘要（简体中文）
+
+- **提速、并行专项工作树与 failover**：`intent_memory.reflect()` 异步化（快照复核）；支持 Anthropic 滚动 `cache_control`（`<=4` 断点）；`native_agent.py` 首尾 35%/65% 截断与只读工具并行；并行里程碑隔离工作树（`goal_worktrees.py`，`max_parallel_milestones=3`，合入后再派下游）；零 I/O 引擎冷却与自动 failover（`MAX_STAGE_FAILOVERS=2`）；6s 通知合并与定时任务逾期跳过/连续失败 3 次暂停。
+- **抗上下文腐烂、子代理检查与实证验收**：五段式 `semantic_compaction.py`（70% 预生成，`meta: thread_compact:<tid>` 水位保留旧前缀）；跨引擎工具 `veeco_crop_zoom`、`veeco_consult_advisor`、`veeco_read_skill`；新增 `subagent_inspector.py` 进度检查；`goal_evaluator.py` 落实 `stop_on_proxy_violation`、`repro_test`、diff hunks 与 `409` 人工裁决保留；内存态 FTS5 + 中文双字召回。
+- **全屏 Live Stage、H.264 推流与 Pilot 安全**：原生 macOS `ScreenCaptureKit` + VideoToolbox H.264（`macos_screen_helper.swift`，`--stdin` 传参）、零重启 `SCStream` 热切、全屏 Space 窗口发现、GOP 优先级中继（`0x03` 可丢帧，Cloud Relay v2）、AIMD 控速、常驻画中画与触控/触感板/实时键入及 10/20/30 FPS；Brain-1 快路由、免提语音打断与静音自动发送；Pilot 引擎选择/failover 与 `cua-driver` 回退；Tier 1 物理 HID 监听、Esc 急停与修饰键复位（`local_yield` 默认关闭）。
+- **原生 iroh QUIC P2P 与跨端对齐**：接入 `p2p/` Rust 侧车、`workbench/p2p_tunnel.py` 与 iOS `VeecoP2PBridge.swift`（过滤 TUN 假 IP、含诊断信息，缺少二进制时自动降级不影响中继）。桌面、iOS、Android 与 Chrome 扩展显示版本统一对齐 `0.7.0`（保留构建号），清零独立 `open-code-review` P0/P1 问题。
+
+---
+
 ## [v0.6.2] - 2026-12-18
 
 ### Highlights (English)

@@ -77,6 +77,89 @@ def relevance_score(query_tokens: set[str], doc_tokens: set[str]) -> float:
     return round(0.6 * overlap + 0.4 * dice, 4)
 
 
+_FTS5_OK: bool | None = None
+
+
+def _fts5_supported(db) -> bool:
+    """Probe SQLite FTS5 compile support once and cache at module level."""
+    global _FTS5_OK
+    if _FTS5_OK is not None:
+        return _FTS5_OK
+    if db is None:
+        return False
+    try:
+        opts = {str(r[0]) for r in db.execute("PRAGMA compile_options").fetchall()}
+        _FTS5_OK = any("ENABLE_FTS5" in o for o in opts)
+        return _FTS5_OK
+    except Exception:
+        _FTS5_OK = False
+        return False
+
+
+def escape_fts5_query(tokens: set[str] | list[str]) -> str:
+    """Quote and escape alphanumeric/CJK-bigram tokens into a safe FTS5 OR MATCH query."""
+    safe = []
+    for raw in list(tokens or [])[:16]:
+        clean = re.sub(r'["\'*():^~\\]', "", str(raw or "").strip())
+        if len(clean) >= 2:
+            safe.append(f'"{clean}"')
+    return " OR ".join(safe)
+
+
+def hybrid_rank_documents(
+    db,
+    query: str,
+    docs: list[dict],
+    *,
+    text_fn=None,
+    limit: int = 8,
+) -> list[tuple[float, dict]]:
+    """Hybrid FTS5 BM25 (when available) + CJK bigram lexical recall with zero cross-line bleed."""
+    q_tokens = tokenize_memory_text(query)
+    if not q_tokens or not docs:
+        return []
+    bm25_scores: dict[int, float] = {}
+    if _fts5_supported(db) and len(docs) >= 2:
+        match_q = escape_fts5_query(q_tokens)
+        if match_q:
+            try:
+                # Ephemeral in-memory FTS5 virtual table inside a fresh sqlite3 :memory: connection
+                # keeps zero persistent migration/write lock on the live WAL database!
+                import sqlite3
+                mem = sqlite3.connect(":memory:")
+                try:
+                    mem.execute("CREATE VIRTUAL TABLE _mem_fts USING fts5(idx UNINDEXED, tok)")
+                    batch = []
+                    for i, d in enumerate(docs):
+                        d_txt = str(text_fn(d) if callable(text_fn) else (d.get("text") or d.get("summary") or d.get("advice") or ""))
+                        d_toks = " ".join(sorted(tokenize_memory_text(d_txt)))
+                        batch.append((str(i), d_toks))
+                    mem.executemany("INSERT INTO _mem_fts(idx, tok) VALUES(?, ?)", batch)
+                    rows_hit = mem.execute(
+                        "SELECT idx, -bm25(_mem_fts) AS score FROM _mem_fts WHERE _mem_fts MATCH ? ORDER BY bm25(_mem_fts) ASC LIMIT ?",
+                        (match_q, max(limit * 2, 16)),
+                    ).fetchall()
+                    if rows_hit:
+                        mx = max(max(float(r[1] or 0.0), 0.001) for r in rows_hit)
+                        for r in rows_hit:
+                            bm25_scores[int(r[0])] = max(0.0, float(r[1] or 0.0)) / mx
+                finally:
+                    mem.close()
+            except Exception:
+                bm25_scores = {}
+
+    ranked: list[tuple[float, dict]] = []
+    for i, d in enumerate(docs):
+        d_txt = str(text_fn(d) if callable(text_fn) else (d.get("text") or d.get("summary") or d.get("advice") or ""))
+        lex = relevance_score(q_tokens, tokenize_memory_text(d_txt))
+        fts = bm25_scores.get(i, 0.0)
+        score = round(0.55 * fts + 0.45 * lex, 4) if bm25_scores else lex
+        if score > 0:
+            ranked.append((score, d))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return ranked[: max(1, int(limit or 8))]
+
+
 def jaccard_similarity(a_text: str, b_text: str) -> float:
     ta = tokenize_memory_text(a_text)
     tb = tokenize_memory_text(b_text)
@@ -335,12 +418,17 @@ def select_task_memory(db, task: dict, *, stage: int = 0, phase_name: str = "") 
                LIMIT 15""",
             (task["line"], task["flow"], task["id"]),
         )
-        scored_fb = []
-        for r in fb_rows:
-            rel = relevance_score(q_tokens, tokenize_memory_text(f"{r['title']} {r['body']}"))
-            if rel >= MIN_FEEDBACK_RELEVANCE:
-                scored_fb.append((rel, r))
-        scored_fb.sort(key=lambda x: x[0], reverse=True)
+        scored_fb = [
+            (rel, r)
+            for rel, r in hybrid_rank_documents(
+                db,
+                _task_query_text(task),
+                fb_rows,
+                text_fn=lambda row: f"{row['title']} {row['body']}",
+                limit=3,
+            )
+            if rel >= MIN_FEEDBACK_RELEVANCE
+        ]
         for rel, r in scored_fb[:1]:
             clean = distill_tip_advice(r["body"]) or str(r["body"]).strip()[:MAX_TIP_CHARS]
             try_add(f"fb:{r['id']}", "feedback", clean, f"历史使用反馈：{clean}", score=rel)

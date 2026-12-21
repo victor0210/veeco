@@ -425,6 +425,18 @@ struct InboxView: View {
     private var overflowMenu: some View {
         Menu {
             Button {
+                Haptics.selection()
+                store.liveStage.open(lineId: store.selectedLineID.isEmpty ? "personal" : store.selectedLineID, api: store.api)
+            } label: {
+                Label(
+                    store.liveStage.isActive ? "展开电脑实时画面（常驻中）" : "电脑实时画面",
+                    systemImage: "display"
+                )
+            }
+
+            Divider()
+
+            Button {
                 Haptics.light()
                 store.requestedTab = .chat
             } label: {

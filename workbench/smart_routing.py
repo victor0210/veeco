@@ -1229,6 +1229,15 @@ def resolve_route(
     st_boosts = parsed_nl["stage_boosts"].get(stage_kind, {})
     penalties = parsed_nl["penalties"]
 
+    # Zero-I/O live cooldown penalty from cached runner rate-limit/quota state
+    cooldown_map: dict[str, dict] = {}
+    try:
+        from . import agent_quota
+        cooldown_map = agent_quota.get_active_cooldowns(db)
+    except Exception:
+        cooldown_map = {}
+    has_healthy_alt = any(str(a).strip().lower() not in cooldown_map for a in candidates)
+
     custom_agents_map = {}
     if db is not None:
         from . import custom_agents
@@ -1270,9 +1279,10 @@ def resolve_route(
         # L2/L3 heterogeneous cross-review: penalize repeating the exact same engine on review stage
         cross_rev_penalty = -0.65 if (stage_kind == "review" and has_non_excluded and aid == clean_excl and nl_bonus <= 0.0) else 0.0
         peer_penalty = -0.95 if (aid in peers and len(candidates) > 1) else 0.0
+        cooldown_penalty = -1.50 if (has_healthy_alt and str(aid).strip().lower() in cooldown_map) else 0.0
         local_penalty = -0.85 if (_is_local_model_id(aid, db) and nl_bonus <= 0.0 and len(candidates) > 1) else 0.0
         tie_eps = -idx * 0.005
-        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + cli_domain_bonus + cross_rev_penalty + peer_penalty + local_penalty + tie_eps
+        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + cli_domain_bonus + cross_rev_penalty + peer_penalty + cooldown_penalty + local_penalty + tie_eps
         if total > best_score:
             best_score = total
             best_agent = aid
@@ -1283,6 +1293,8 @@ def resolve_route(
                 parts.append("命中自然语言偏好")
             elif learn_bonus > 0.1:
                 parts.append("沿用历史改派偏好")
+            elif has_healthy_alt and cooldown_map:
+                parts.append("避开限流冷却引擎")
             elif strategy == "quality":
                 parts.append("质量优先")
             elif strategy == "fast":

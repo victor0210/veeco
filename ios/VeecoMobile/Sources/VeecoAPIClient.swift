@@ -123,6 +123,144 @@ private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @u
     }
 }
 
+struct LiveStageDecodedFrame: Sendable {
+    let image: UIImage
+    let byteCount: Int
+    let v264Seq: UInt32
+
+    init(image: UIImage, byteCount: Int, v264Seq: UInt32 = 0) {
+        self.image = image
+        self.byteCount = byteCount
+        self.v264Seq = v264Seq
+    }
+}
+
+private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let pinProvider: @Sendable () -> String
+    private let onFrame: @Sendable (LiveStageDecodedFrame) -> Void
+    private let onNeedKeyframe: @Sendable () -> Void
+    private let onDropped: @Sendable (Int) -> Void
+    private let onFinish: @Sendable (Error?) -> Void
+    private let h264Decoder = LiveStageH264Decoder()
+    private var buffer = Data()
+    private var lastKeyframeReqAt: TimeInterval = 0
+    private let maxFrameBytes = 8 * 1024 * 1024
+
+    init(
+        pinProvider: @escaping @Sendable () -> String,
+        onFrame: @escaping @Sendable (LiveStageDecodedFrame) -> Void,
+        onNeedKeyframe: @escaping @Sendable () -> Void,
+        onDropped: @escaping @Sendable (Int) -> Void = { _ in },
+        onFinish: @escaping @Sendable (Error?) -> Void
+    ) {
+        self.pinProvider = pinProvider
+        self.onFrame = onFrame
+        self.onNeedKeyframe = onNeedKeyframe
+        self.onDropped = onDropped
+        self.onFinish = onFinish
+    }
+
+    private func notifyNeedKeyframeDebounced() {
+        let drops = h264Decoder.consumeDroppedCount()
+        if drops > 0 {
+            onDropped(drops)
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard (now - lastKeyframeReqAt) >= 0.45 else { return }
+        lastKeyframeReqAt = now
+        onNeedKeyframe()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let host = challenge.protectionSpace.host
+        if CertificatePinning.evaluate(serverTrust: trust, host: host, pinnedSHA256: pinProvider()) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            completionHandler(.cancel)
+            onFinish(VeecoAPIError.serverError(status: http.statusCode, message: "实时流连接失败（HTTP \(http.statusCode)）"))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        buffer.append(data)
+        var packets: [Data] = []
+        var consumedTotal = 0
+        while buffer.count >= 4 {
+            let b0 = Int(buffer[buffer.startIndex])
+            let b1 = Int(buffer[buffer.startIndex + 1])
+            let b2 = Int(buffer[buffer.startIndex + 2])
+            let b3 = Int(buffer[buffer.startIndex + 3])
+            let flen = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+            if flen <= 0 || flen > maxFrameBytes {
+                dataTask.cancel()
+                onFinish(VeecoAPIError.decodingFailed("帧头异常"))
+                return
+            }
+            if buffer.count < 4 + flen {
+                break
+            }
+            let start = buffer.startIndex + 4
+            let end = start + flen
+            packets.append(buffer.subdata(in: start..<end))
+            consumedTotal += flen
+            buffer.removeSubrange(buffer.startIndex..<end)
+        }
+        guard !packets.isEmpty else { return }
+
+        if packets.contains(where: { LiveStageH264Decoder.isV264Packet($0) }) {
+            let v264Packets = packets.filter { LiveStageH264Decoder.isV264Packet($0) }
+            let lastIdx = v264Packets.count - 1
+            var latestImage: UIImage?
+            for (idx, pkt) in v264Packets.enumerated() {
+                if let img = h264Decoder.decodePacket(
+                    pkt,
+                    emitImage: idx == lastIdx,
+                    onNeedKeyframe: { notifyNeedKeyframeDebounced() }
+                ) {
+                    latestImage = img
+                }
+            }
+            if let img = latestImage {
+                onFrame(LiveStageDecodedFrame(image: img, byteCount: consumedTotal, v264Seq: h264Decoder.currentLastSeq))
+            }
+            return
+        }
+
+        if let payload = packets.last, let rawImg = UIImage(data: payload) {
+            // Decode off the main thread so SwiftUI only blits a ready bitmap.
+            let ready = rawImg.preparingForDisplay() ?? rawImg
+            onFrame(LiveStageDecodedFrame(image: ready, byteCount: consumedTotal))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        h264Decoder.reset()
+        onFinish(error)
+    }
+}
+
 final class VeecoAPIClient: @unchecked Sendable {
     private let baseURLProvider: @MainActor @Sendable () -> URL?
     private let pinProvider: @MainActor @Sendable () -> String
@@ -1748,6 +1886,305 @@ final class VeecoAPIClient: @unchecked Sendable {
 
     func revokeDevice(id: String) async throws {
         _ = try await performRaw(path: "/api/device/revoke", method: "POST", body: ["id": id])
+    }
+
+    // MARK: - Live Stage (Full-Screen / Window / Browser)
+
+    func fetchP2PInfo() async throws -> P2PPeerInfo? {
+        struct Wrapper: Decodable {
+            let p2p: P2PPeerInfo?
+        }
+        return try await performJSON(Wrapper.self, path: "/api/p2p/info", method: "GET").p2p
+    }
+
+    func liveStagePreflight() async throws -> LiveStagePreflightResponse {
+        try await performJSON(LiveStagePreflightResponse.self, path: "/api/live-stage/preflight", method: "GET")
+    }
+
+    func startLiveStage(
+        taskId: String = "",
+        lineId: String = "personal",
+        mode: String = "desktop",
+        displayId: String = "",
+        windowId: String = "",
+        windowTitle: String = "",
+        quality: String = "auto",
+        fps: Int = 10,
+        codec: String = "h264",
+        keepAwake: Bool = true,
+        replaceSessionId: String = ""
+    ) async throws -> LiveStageSession {
+        var body: [String: Any] = [
+            "task_id": taskId,
+            "line_id": lineId,
+            "mode": mode,
+            "quality": quality,
+            "fps": fps,
+            "codec": codec,
+            "keep_awake": keepAwake,
+        ]
+        if !replaceSessionId.isEmpty { body["replace_session_id"] = replaceSessionId }
+        if !displayId.isEmpty { body["display_id"] = displayId }
+        if !windowId.isEmpty { body["window_id"] = windowId }
+        if !windowTitle.isEmpty { body["window_title"] = windowTitle }
+        let resp: LiveStageStartResponse = try await performJSON(
+            LiveStageStartResponse.self,
+            path: "/api/live-stage/start",
+            method: "POST",
+            body: body
+        )
+        return resp.session
+    }
+
+    func switchLiveStage(
+        sessionId: String,
+        mode: String,
+        quality: String,
+        fps: Int? = nil,
+        codec: String? = nil,
+        displayId: String = "",
+        windowId: String = "",
+        windowTitle: String = ""
+    ) async throws -> LiveStageSession {
+        var body: [String: Any] = [
+            "session_id": sessionId,
+            "mode": mode,
+            "quality": quality,
+        ]
+        if let fps { body["fps"] = fps }
+        if let codec, !codec.isEmpty { body["codec"] = codec }
+        body["display_id"] = displayId
+        body["window_id"] = windowId
+        body["window_title"] = windowTitle
+        let resp: LiveStageStartResponse = try await performJSON(
+            LiveStageStartResponse.self,
+            path: "/api/live-stage/switch",
+            method: "POST",
+            body: body
+        )
+        return resp.session
+    }
+
+    func stopLiveStage(sessionId: String) async throws {
+        _ = try await performRaw(path: "/api/live-stage/stop", method: "POST", body: ["session_id": sessionId])
+    }
+
+    func fetchLiveStageFrame(sessionId: String) async throws -> Data {
+        let (data, _) = try await performRaw(path: "/api/live-stage/frame/\(sessionId)", method: "GET", timeout: 10)
+        return data
+    }
+
+    func requestLiveStageKeyframe(sessionId: String, bitrateKbps: Int? = nil) async throws {
+        var body: [String: Any] = ["session_id": sessionId]
+        if let bitrateKbps { body["bitrate_kbps"] = bitrateKbps }
+        _ = try await performRaw(path: "/api/live-stage/keyframe", method: "POST", body: body, timeout: 6)
+    }
+
+    func streamLiveStageFrames(
+        sessionId: String,
+        onNeedKeyframe: (@Sendable () -> Void)? = nil,
+        onDropped: (@Sendable (Int) -> Void)? = nil
+    ) -> AsyncThrowingStream<LiveStageDecodedFrame, Error> {
+        let box = self.pinBox
+        final class StreamBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var session: URLSession?
+            private var finished = false
+
+            func attach(_ s: URLSession) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return false }
+                session = s
+                return true
+            }
+
+            func finish() -> (alreadyFinished: Bool, session: URLSession?) {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return (true, nil) }
+                finished = true
+                let s = session
+                session = nil
+                return (false, s)
+            }
+        }
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let state = StreamBox()
+            let finishOnce: @Sendable (Error?) -> Void = { err in
+                let res = state.finish()
+                guard !res.alreadyFinished else { return }
+                res.session?.invalidateAndCancel()
+                if let err {
+                    continuation.finish(throwing: err)
+                } else {
+                    continuation.finish()
+                }
+            }
+
+            let starter = Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else {
+                    finishOnce(nil)
+                    return
+                }
+                do {
+                    let req = try await self.buildRequest(
+                        path: "/api/live-stage/stream/\(sessionId)?format=bin",
+                        extraHeaders: ["Accept": "application/octet-stream"],
+                        timeout: 300
+                    )
+                    if Task.isCancelled {
+                        finishOnce(nil)
+                        return
+                    }
+                    let cfg = URLSessionConfiguration.ephemeral
+                    cfg.timeoutIntervalForRequest = 30
+                    cfg.timeoutIntervalForResource = 3600
+                    cfg.httpShouldSetCookies = false
+                    cfg.httpCookieAcceptPolicy = .never
+                    cfg.waitsForConnectivity = false
+                    let q = OperationQueue()
+                    q.maxConcurrentOperationCount = 1
+                    q.qualityOfService = .userInteractive
+                    let delegate = LiveStageStreamSessionDelegate(
+                        pinProvider: { box.get() },
+                        onFrame: { frame in
+                            continuation.yield(frame)
+                        },
+                        onNeedKeyframe: {
+                            onNeedKeyframe?()
+                        },
+                        onDropped: { count in
+                            onDropped?(count)
+                        },
+                        onFinish: { err in
+                            finishOnce(err)
+                        }
+                    )
+                    let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: q)
+                    if !state.attach(session) {
+                        session.invalidateAndCancel()
+                        return
+                    }
+                    session.dataTask(with: req).resume()
+                } catch {
+                    finishOnce(error)
+                }
+            }
+
+            continuation.onTermination = { _ in
+                starter.cancel()
+                finishOnce(nil)
+            }
+        }
+    }
+
+    func pingLiveStage(
+        sessionId: String,
+        lastRttMs: Int = 0,
+        dropped: Int = 0,
+        clientV264Seq: Int = 0
+    ) async throws -> (
+        rttMs: Int,
+        pilotActive: Bool,
+        pilotStatus: String,
+        pilotSummary: String,
+        pilotInstruction: String,
+        pilotConfirmId: String,
+        pilotEngineLabel: String,
+        pilotRunToken: Int,
+        speakText: String,
+        secureInput: Bool,
+        mode: String,
+        windowId: String,
+        windowTitle: String,
+        rateState: String,
+        rateBitrateKbps: Int,
+        rateFps: Int,
+        allowControl: Bool,
+        serverV264Seq: Int,
+        lagFrames: Int
+    ) {
+        var qs = "session_id=\(sessionId)"
+        if lastRttMs > 0 {
+            qs += "&rtt_ms=\(lastRttMs)"
+        }
+        if dropped > 0 {
+            qs += "&dropped=\(dropped)"
+        }
+        if clientV264Seq > 0 {
+            qs += "&client_v264_seq=\(clientV264Seq)"
+        }
+        let t0 = Date()
+        let (data, _) = try await performRaw(path: "/api/live-stage/pilot?\(qs)", method: "GET", timeout: 6)
+        let rtt = max(1, Int(Date().timeIntervalSince(t0) * 1000.0))
+        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let sec = (obj["secure_input"] as? Bool) ?? false
+        let pilot = (obj["pilot"] as? [String: Any]) ?? [:]
+        let rate = (obj["rate"] as? [String: Any]) ?? [:]
+        let policy = (obj["policy"] as? [String: Any]) ?? [:]
+        let summary = (pilot["summary"] as? String) ?? ""
+        return (
+            rttMs: rtt,
+            pilotActive: (pilot["active"] as? Bool) ?? false,
+            pilotStatus: (pilot["status"] as? String) ?? "idle",
+            pilotSummary: summary,
+            pilotInstruction: (pilot["instruction"] as? String) ?? "",
+            pilotConfirmId: (pilot["confirm_id"] as? String) ?? "",
+            pilotEngineLabel: (pilot["engine_label"] as? String) ?? "",
+            pilotRunToken: (pilot["run_token"] as? Int) ?? 0,
+            speakText: (pilot["speak_text"] as? String) ?? String(summary.prefix(60)),
+            secureInput: sec,
+            mode: (obj["mode"] as? String) ?? "",
+            windowId: (obj["window_id"] as? String) ?? "",
+            windowTitle: (obj["window_title"] as? String) ?? "",
+            rateState: (rate["state"] as? String) ?? "steady",
+            rateBitrateKbps: (rate["bitrate_kbps"] as? Int) ?? 0,
+            rateFps: (rate["fps"] as? Int) ?? 0,
+            allowControl: (policy["allow_control"] as? Bool) ?? true,
+            serverV264Seq: (obj["server_v264_seq"] as? Int) ?? 0,
+            lagFrames: (obj["lag_frames"] as? Int) ?? 0
+        )
+    }
+
+    @discardableResult
+    func sendLiveStageInput(sessionId: String, payload: [String: Any]) async throws -> [String: Any] {
+        var body = payload
+        body["session_id"] = sessionId
+        let (data, _) = try await performRaw(path: "/api/live-stage/input", method: "POST", body: body, timeout: 8)
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    func sendLiveStagePilot(
+        sessionId: String,
+        instruction: String,
+        confirmed: Bool = false,
+        engine: String = "",
+        bargeIn: Bool = false
+    ) async throws -> [String: Any] {
+        var body: [String: Any] = ["session_id": sessionId, "instruction": instruction, "confirmed": confirmed]
+        body["engine"] = engine.isEmpty ? "auto" : engine
+        if bargeIn {
+            body["barge_in"] = true
+        }
+        let (data, _) = try await performRaw(
+            path: "/api/live-stage/pilot",
+            method: "POST",
+            body: body
+        )
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    func stopLiveStagePilot(sessionId: String) async throws {
+        _ = try await performRaw(path: "/api/live-stage/pilot/stop", method: "POST", body: ["session_id": sessionId])
+    }
+
+    func handbackLiveStage(sessionId: String, taskId: String) async throws {
+        _ = try await performRaw(
+            path: "/api/live-stage/handback",
+            method: "POST",
+            body: ["session_id": sessionId, "task_id": taskId]
+        )
     }
 
     // MARK: - Live SSE Stream

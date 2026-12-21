@@ -251,6 +251,29 @@ def _format_thread_item_tool(item: dict) -> dict[str, Any] | None:
             "label": f"搜索 {q[:96]}" if q else "搜索网页",
             "ok": ok,
         }
+    if itype in ("collabAgentToolCall", "collabToolCall"):
+        tool = str(item.get("tool") or item.get("name") or "collab").strip()
+        low = tool.lower()
+        lbl_map = {
+            "spawn_agent": "启动子 Agent",
+            "send_input": "向子 Agent 发送协作消息",
+            "followup_task": "向子 Agent 追派任务",
+            "wait": "等待子 Agent 响应",
+            "close_agent": "回收子 Agent 实例",
+        }
+        base_lbl = lbl_map.get(low, f"子 Agent 协作：{tool}")
+        rec_id = str(item.get("receiverThreadIds") or item.get("agentId") or "")
+        if isinstance(item.get("receiverThreadIds"), list) and item["receiverThreadIds"]:
+            rec_id = str(item["receiverThreadIds"][0])
+        return {
+            "call_id": call_id,
+            "name": tool[:64],
+            "kind": "collab",
+            "label": base_lbl[:160],
+            "has_subagents": True,
+            **({"subagent_id": rec_id[:64]} if rec_id else {}),
+            "ok": ok,
+        }
     if itype == "imageView":
         p = str(item.get("path") or "").strip()
         disp = Path(p).name if p else "图片"
@@ -582,6 +605,15 @@ def _checkout_client(
             raise Problem("任务已暂停或领取失效", 409)
         if alt_client._turn_lock.acquire(timeout=1.0):
             return alt_client, alt_lane
+
+
+def get_active_thread_id(tid: str) -> str:
+    clean = str(tid or "").strip()
+    if not clean:
+        return ""
+    with _ACTIVE_TURNS_LOCK:
+        entry = _ACTIVE_TURNS.get(clean)
+    return str(entry[1] or "") if entry else ""
 
 
 def cancel_task(tid: str) -> bool:

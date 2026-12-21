@@ -6438,13 +6438,15 @@ function buildTaskIslandPopoverParts(snap){
     const timeTxt=section==='review'?_islandFmtRelTime(it.updatedAt):(section==='running'?(it.status==='queued'?appUiText('排队中'):_islandFmtElapsed(it.updatedAt)):'');
     const subParts=[ag,actText,section==='review'?timeTxt:''].filter(Boolean);
     const subLine=subParts.join(' · ');
+    const isDaemon=it.kind==='daemon';
     const hasAck=section==='review';
-    const rowCls=[section==='attention'?'is-warn':(hasAck?'is-unread':''),hasAck?'has-ack':''].filter(Boolean).join(' ');
+    const hasAction=hasAck||isDaemon;
+    const rowCls=[section==='attention'?'is-warn':(hasAck?'is-unread':''),hasAction?'has-ack':''].filter(Boolean).join(' ');
     const tagCls=section==='attention'?'is-warn':(hasAck?'is-ok':'is-run');
-    const tagTxt=hasAck?'去查看':(section==='running'?timeTxt:(it.tag||appUiText('待处理')));
+    const tagTxt=hasAck?'去查看':(isDaemon?(it.tag||'常驻'):(section==='running'?timeTxt:(it.tag||appUiText('待处理'))));
     const ackBtn=hasAck
       ?`<button type="button" class="ti-row-ack" data-cmd="taskislandackone" data-key="${esc(it.id)}" data-tip="标为已读" data-tip-pos="left" aria-label="标为已读">${ICONS.check||'✓'}</button>`
-      :'';
+      :(isDaemon?`<button type="button" class="ti-row-ack is-stop-dm" data-cmd="taskislandstopdm" data-daemon="${esc(it.daemonId||'')}" data-label="${esc(it.title||'')}" data-pid="${Number(it.daemonPid||0)}" data-health="${it.daemonHealthBad?'bad':''}" data-tip="停止常驻服务" data-tip-pos="left" aria-label="停止常驻服务：${esc(it.title||'')}">停</button>`:'');
     return `<div class="ti-row ${rowCls}">
       <button type="button" class="ti-row-main" data-cmd="taskislandjump" data-key="${esc(it.id)}" data-island-kind="${esc(it.kind||'task')}" title="${esc(it.title||appUiText('未命名任务'))}">
         <span class="ti-row-text">
@@ -7947,7 +7949,22 @@ async function openConnectMobileModal(){
       +`<button type="button" class="primary" data-close-modal="1">${appUiText('完成')}</button>`
     +'</div>'
     +'</div>';
-  show(appUiText('连接手机端'),statusBar+qrHtml+codeRow+footer,{qr:true});
+  const readinessBar='<div id="mobileLiveReadiness" class="connect-status-bar">'
+    +'<div class="connect-status-items"><span class="connect-stat is-off"><i class="connect-stat-dot" aria-hidden="true"></i>'+appUiText('外出就绪自检：检测中…')+'</span></div>'
+    +'</div>';
+  show(appUiText('连接手机端'),statusBar+readinessBar+qrHtml+codeRow+footer,{qr:true});
+  fetch('/api/live-stage/preflight',{credentials:'same-origin'}).then(res=>res.ok?res.json():null).then(pf=>{
+    const el=document.getElementById('mobileLiveReadiness');
+    if(!el||!pf)return;
+    const item=(ok,label)=>`<span class="connect-stat ${ok?'is-ok':'is-warn'}"><i class="connect-stat-dot" aria-hidden="true"></i>${appUiText(label)}</span>`;
+    const rOk=Boolean(pf.relay&&pf.relay.live_stage);
+    el.innerHTML='<div class="connect-status-items">'
+      +item(Boolean(pf.screen_recording),'屏幕录制')
+      +item(Boolean(pf.accessibility),'辅助功能')
+      +item(Boolean(pf.keep_awake_supported),'防休眠')
+      +item(rOk,rOk?'云中继 v2 就绪':'云中继待升 v2')
+      +'</div>';
+  }).catch(()=>{});
   const cv=document.getElementById('mobilePairQrCanvas');
   const cap=document.getElementById('mobilePairQrCaption');
   const linkBtn=document.getElementById('mobileCopyLinkBtn');
@@ -9766,7 +9783,7 @@ async function command(cmd,key,triggerEl=null){
   }
   if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
   if(cmd!=='artifacts'&&typeof closeOverviewPopover==='function')closeOverviewPopover();
-  if(!['taskisland','taskislandclose','taskislandjump','taskislandackone','taskislandmarkall','togglenotchpet'].includes(cmd)&&typeof closeTaskIslandPopover==='function')closeTaskIslandPopover();
+  if(!['taskisland','taskislandclose','taskislandjump','taskislandackone','taskislandmarkall','taskislandstopdm','togglenotchpet'].includes(cmd)&&typeof closeTaskIslandPopover==='function')closeTaskIslandPopover();
   if(!['togglesettingsmenu','sqmtoggleflyout','sqmcheckupdate','togglenotchpet','toggletheme','settheme','bubbleskin'].includes(cmd)&&typeof closeSettingsQuickMenu==='function')closeSettingsQuickMenu();
   if(cmd!=='itemmenu')closeItemMenu();
   if(cmd!=='sessionmenu')closeSessionMenu();
@@ -13628,6 +13645,44 @@ async function command(cmd,key,triggerEl=null){
       }
       break;}
     case 'taskislandmarkall':await markAllTaskIslandRead();break;
+    case 'taskislandstopdm':{
+      const did=String(triggerEl?.dataset?.daemon||'').trim();
+      const lbl=String(triggerEl?.dataset?.label||did).trim();
+      const pid=Number(triggerEl?.dataset?.pid||0);
+      const bad=triggerEl?.dataset?.health==='bad';
+      if(!did)break;
+      const doStop=async()=>{
+        await api(`/api/daemons/${encodeURIComponent(did)}/stop`,{reason:'stopped_by_user'});
+        toast(`已停止常驻进程「${lbl}」`);
+        await refresh(true);
+        if(typeof renderAppTitlebar==='function')renderAppTitlebar();
+        refreshTaskIslandPopoverInPlace();
+      };
+      if(typeof window.veecoConfirmStopDaemons==='function'){
+        window.veecoConfirmStopDaemons([{id:did,label:lbl,pid,health_ok:!bad}],{title:'确认停服务',onConfirm:doStop});
+      }else{
+        await doStop();
+      }
+      break;}
+    case 'togglesubagentdetail':{
+      const tid=String(triggerEl?.dataset?.task||'').trim();
+      const sid=String(triggerEl?.dataset?.sub||'').trim();
+      if(!tid||!sid)break;
+      const k=`${tid}:${sid}`;
+      if(_openSubagentDetailIds.has(k)){
+        _openSubagentDetailIds.delete(k);
+        render();
+      }else{
+        _openSubagentDetailIds.add(k);
+        const existing=_subagentTimelinesCache.get(k);
+        if(!existing||!Array.isArray(existing.timeline)){
+          _subagentTimelinesCache.set(k,{loading:true,timeline:null,fetchedAt:Date.now()});
+        }
+        render();
+        const tObj=(data?.tasks||[]).find(x=>x&&x.id===tid)||{id:tid,status:'running',updated:Date.now()};
+        _maybeFetchTaskSubagents(tid,tObj,{force:true,subId:sid});
+      }
+      break;}
     case 'taskbackground':await openTaskBackground(key);break;
     case 'previewartifact':await openArtifactPreviewModal(key);break;
     case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;
@@ -17301,5 +17356,96 @@ document.addEventListener('keyup',e=>{
     if(!files.length)return;
     e.preventDefault();
     uploadComposerImageFiles(files,meta.scope,meta);
+  });
+})();
+
+(()=>{
+  let lastSessions=[];
+  let lastPolicy={allow_view:true,allow_control:true,local_yield:true};
+  let busy=false;
+
+  function removeBanner(){
+    const el=document.getElementById('apLiveStageDesktopBanner');
+    if(el)el.remove();
+  }
+
+  function renderBanner(summary){
+    const count=Number(summary?.active_count||0);
+    const sessions=Array.isArray(summary?.sessions)?summary.sessions:[];
+    const policy=summary?.policy||{allow_view:true,allow_control:true,local_yield:true};
+    lastSessions=sessions;
+    lastPolicy=policy;
+    if(count<=0||!sessions.length){
+      removeBanner();
+      return;
+    }
+    const host=document.getElementById('workspace')||document.body;
+    if(!host)return;
+    let bar=document.getElementById('apLiveStageDesktopBanner');
+    if(!bar){
+      bar=document.createElement('div');
+      bar.id='apLiveStageDesktopBanner';
+      bar.className='ap-ls-desktop-banner';
+      bar.setAttribute('role','status');
+      bar.setAttribute('aria-live','polite');
+      bar.innerHTML=
+        '<span class="ap-ls-dot" aria-hidden="true"></span>'
+        +'<span class="ap-ls-label"></span>'
+        +'<button type="button" class="ap-ls-btn" data-ls-act="toggle-control"></button>'
+        +'<button type="button" class="ap-ls-btn is-danger" data-ls-act="disconnect">断开</button>';
+      bar.addEventListener('click',async ev=>{
+        const btn=ev.target?.closest?.('button[data-ls-act]');
+        if(!btn||busy)return;
+        const act=btn.dataset.lsAct;
+        busy=true;
+        try{
+          if(act==='toggle-control'){
+            const nextCtrl=!lastPolicy.allow_control;
+            const res=await api('/api/live-stage/policy',{allow_control:nextCtrl});
+            if(res)renderBanner(res);
+          }else if(act==='disconnect'){
+            await Promise.allSettled(
+              lastSessions.map(s=>s?.session_id?api('/api/live-stage/stop',{session_id:s.session_id}):Promise.resolve())
+            );
+            removeBanner();
+          }
+        }catch{}
+        finally{busy=false;}
+      });
+      host.appendChild(bar);
+    }
+    const first=sessions[0]||{};
+    const title=String(first.window_title||((first.mode==='window')?'单窗口':'全屏桌面')).slice(0,28);
+    const dot=bar.querySelector('.ap-ls-dot');
+    const label=bar.querySelector('.ap-ls-label');
+    const toggleBtn=bar.querySelector('button[data-ls-act="toggle-control"]');
+    const allowCtrl=policy.allow_control!==false;
+    if(dot)dot.classList.toggle('is-paused',!allowCtrl);
+    if(label){
+      label.textContent=(allowCtrl?'手机正在控屏 · ':'手机正在观看 · ')+title;
+    }
+    if(toggleBtn){
+      toggleBtn.textContent=allowCtrl?'暂停控屏':'恢复控屏';
+    }
+  }
+
+  async function pollLiveStageDesktopBanner(){
+    if(document.hidden||window.innerWidth<720)return;
+    if(typeof activePeerId!=='undefined'&&activePeerId)return;
+    try{
+      const res=await fetch('/api/live-stage/status',{credentials:'same-origin'});
+      if(!res.ok){
+        removeBanner();
+        return;
+      }
+      const data=await res.json();
+      renderBanner(data);
+    }catch{}
+  }
+
+  setTimeout(pollLiveStageDesktopBanner,1800);
+  setInterval(pollLiveStageDesktopBanner,5000);
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden)pollLiveStageDesktopBanner();
   });
 })();

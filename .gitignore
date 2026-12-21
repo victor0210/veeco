@@ -21,3 +21,5 @@ relay-node.json
 **/xcuserdata/
 *.xcuserstate
 **/project.xcworkspace/xcuserdata/
+p2p/target/
+ios/VeecoMobile/Vendor/

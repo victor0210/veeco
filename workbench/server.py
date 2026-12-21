@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_auth, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, device_identity, ext_bridge,
-               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, peers, platform_os, providers, relay_client, relay_push,
+               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, p2p_tunnel, peers, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, session_scope, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
                work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -87,7 +87,17 @@ def _safe_rmtree_under(base_dir: Path, target: Path) -> None:
 
 def get_subsystem_health() -> dict[str, dict]:
     with _SUBSYSTEM_LOCK:
-        return {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
+        out = {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
+    try:
+        p2p_st = p2p_tunnel.MANAGER.get_health_status()
+        out["p2p_tunnel"] = {
+            "status": str(p2p_st.get("status") or "idle"),
+            "detail": str(p2p_st.get("detail") or ""),
+            "updated": int(time.time()),
+        }
+    except Exception:
+        pass
+    return out
 
 
 def set_lan_listener_status(
@@ -5970,6 +5980,278 @@ def handler(store, secure=False, *, local_desktop=False):
                 sid = field(data, "session_id", 120)
                 self.reply(200, remote_screen.MANAGER.forward_input(sid, data), headers=headers)
                 return
+            if not post and path == "/api/p2p/info":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, {"ok": True, "p2p": p2p_tunnel.MANAGER.get_client_info()}, headers=headers)
+                return
+            if not post and path == "/api/live-stage/preflight":
+                with store.read() as db:
+                    self.session(db)
+                relay_st = {}
+                try:
+                    st = relay_client.get_relay_tunnel_status(store.root)
+                    if isinstance(st, dict):
+                        relay_st = {"version": st.get("relay_version") or 1, "capabilities": st.get("capabilities") or {}}
+                except Exception:
+                    relay_st = {}
+                pf = remote_screen.run_preflight(store.root, relay_health=relay_st, compile_if_missing=True)
+                self.reply(
+                    200,
+                    {**pf, "p2p": p2p_tunnel.MANAGER.get_client_info(), "sessions": remote_screen.MANAGER.list_sessions()},
+                    headers=headers,
+                )
+                return
+            if post and path == "/api/live-stage/start":
+                with store.read() as db:
+                    self.session(db)
+                sess = remote_screen.MANAGER.start_session(
+                    task_id=str(data.get("task_id") or ""),
+                    line_id=str(data.get("line_id") or data.get("line") or "personal"),
+                    mode=str(data.get("mode") or "desktop"),
+                    display_id=str(data.get("display_id") or ""),
+                    window_id=str(data.get("window_id") or ""),
+                    window_title=str(data.get("window_title") or ""),
+                    slot=str(data.get("slot") or "shared"),
+                    quality=str(data.get("quality") or "auto"),
+                    fps=data.get("fps"),
+                    codec=str(data.get("codec") or "jpeg"),
+                    keep_awake=bool(data.get("keep_awake")),
+                    ttl_seconds=float(data.get("ttl_seconds") or remote_screen.IDLE_TIMEOUT_SEC),
+                    data_root=store.root,
+                    replace_session_id=str(data.get("replace_session_id") or ""),
+                )
+                self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
+            if post and path == "/api/live-stage/switch":
+                with store.read() as db:
+                    self.session(db)
+                sess = remote_screen.MANAGER.switch_session(
+                    field(data, "session_id", 120),
+                    mode=data.get("mode"),
+                    display_id=data.get("display_id"),
+                    window_id=data.get("window_id"),
+                    window_title=data.get("window_title"),
+                    slot=data.get("slot"),
+                    quality=data.get("quality"),
+                    fps=data.get("fps"),
+                    codec=data.get("codec"),
+                )
+                self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
+            if post and path == "/api/live-stage/stop":
+                with store.read() as db:
+                    self.session(db)
+                res = remote_screen.MANAGER.stop_session(field(data, "session_id", 120))
+                self.reply(200, {**res, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
+            if not post and (path == "/api/live-stage/frame" or path.startswith("/api/live-stage/frame/")):
+                with store.read() as db:
+                    self.session(db)
+                sid = path.removeprefix("/api/live-stage/frame").strip("/") or str((parse_qs(parsed_url.query).get("session_id") or [""])[0]).strip()
+                raw = remote_screen.MANAGER.capture_frame(sid)
+                mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
+                self.reply(200, raw, mime, headers={**headers, "Cache-Control": "no-store"})
+                return
+            if not post and (path == "/api/live-stage/stream" or path.startswith("/api/live-stage/stream/")):
+                with store.read() as db:
+                    self.session(db)
+                qs = parse_qs(parsed_url.query)
+                sid = path.removeprefix("/api/live-stage/stream").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
+                fmt = str((qs.get("format") or ["bin"])[0]).strip().lower()
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    # Cap kernel send buffer so 4-5 KB H.264 P-frames cannot silently pile up for seconds.
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
+                except OSError:
+                    pass
+                if fmt == "mjpeg":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=veecoframe")
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                for hk, hv in headers.items():
+                    self.send_header(hk, hv)
+                self.end_headers()
+                deadline = time.monotonic() + 300.0
+                last_seq = 0
+                batch_count = 0
+                remote_screen.MANAGER.register_stream_client(sid)
+                try:
+                    try:
+                        if fmt == "mjpeg":
+                            first_frame = remote_screen.MANAGER.capture_frame(sid)
+                            last_seq = remote_screen.MANAGER.current_frame_seq(sid)
+                            mime = "image/jpeg" if first_frame[:2] == b"\xff\xd8" else "image/png"
+                            hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
+                            self.wfile.write(hdr + first_frame + b"\r\n")
+                        else:
+                            last_seq, first_frame, _mime = remote_screen.MANAGER.get_initial_stream_frame(sid)
+                            self.wfile.write(struct.pack(">I", len(first_frame)) + first_frame)
+                        self.wfile.flush()
+                    except (Problem, BrokenPipeError, ConnectionResetError, OSError):
+                        return
+                    while time.monotonic() < deadline:
+                        if fmt == "mjpeg":
+                            try:
+                                seq, frame, _mime = remote_screen.MANAGER.wait_next_frame(sid, after_seq=last_seq, timeout=1.5)
+                            except Problem:
+                                break
+                            if not frame:
+                                if not remote_screen.MANAGER.touch_session(sid):
+                                    break
+                                continue
+                            last_seq = seq
+                            mime = "image/jpeg" if frame[:2] == b"\xff\xd8" else "image/png"
+                            try:
+                                hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                                self.wfile.write(hdr + frame + b"\r\n")
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                break
+                        else:
+                            try:
+                                seq, frames, _mime = remote_screen.MANAGER.wait_next_stream_frames(sid, after_seq=last_seq, timeout=1.5)
+                            except Problem:
+                                break
+                            if not frames:
+                                if not remote_screen.MANAGER.touch_session(sid):
+                                    break
+                                continue
+                            last_seq = seq
+                            batch_count += 1
+                            try:
+                                # 4-byte BE uint32 length + raw frame bytes (V264 H.264 or JPEG, zero base64)
+                                t_send = time.monotonic()
+                                for frame in frames:
+                                    self.wfile.write(struct.pack(">I", len(frame)) + frame)
+                                self.wfile.flush()
+                                send_ms = (time.monotonic() - t_send) * 1000.0
+                                if send_ms > 20.0 or (batch_count % 6 == 0):
+                                    remote_screen.MANAGER.report_stream_delivery(sid, send_ms, overflow=False)
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                break
+                finally:
+                    remote_screen.MANAGER.unregister_stream_client(sid)
+                return
+            if post and path == "/api/live-stage/keyframe":
+                with store.read() as db:
+                    self.session(db)
+                sid = field(data, "session_id", 120)
+                raw_br = data.get("bitrate_kbps")
+                if raw_br is not None and str(raw_br).strip() != "":
+                    try:
+                        remote_screen.MANAGER.set_stream_bitrate(sid, int(raw_br))
+                    except (TypeError, ValueError):
+                        pass
+                ok = remote_screen.MANAGER.request_keyframe(sid)
+                self.reply(200, {"ok": True, "requested": ok}, headers=headers)
+                return
+            if not post and path == "/api/live-stage/status":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, remote_screen.MANAGER.get_active_summary(), headers=headers)
+                return
+            if post and path == "/api/live-stage/policy":
+                with store.read() as db:
+                    self.session(db)
+                av = data.get("allow_view") if "allow_view" in data else None
+                ac = data.get("allow_control") if "allow_control" in data else None
+                ly = data.get("local_yield") if "local_yield" in data else None
+                remote_screen.MANAGER.set_policy(
+                    allow_view=bool(av) if av is not None else None,
+                    allow_control=bool(ac) if ac is not None else None,
+                    local_yield=bool(ly) if ly is not None else None,
+                )
+                self.reply(200, {"ok": True, **remote_screen.MANAGER.get_active_summary()}, headers=headers)
+                return
+            if not post and (path == "/api/live-stage/pilot" or path.startswith("/api/live-stage/pilot/")):
+                with store.read() as db:
+                    self.session(db)
+                qs = parse_qs(parsed_url.query)
+                sid = path.removeprefix("/api/live-stage/pilot").strip("/") or str((qs.get("session_id") or [""])[0]).strip()
+                raw_rtt = (qs.get("rtt_ms") or [""])[0]
+                raw_drop = (qs.get("dropped") or [""])[0]
+                raw_cseq = (qs.get("client_v264_seq") or [""])[0]
+                rtt_val = None
+                drop_val = 0
+                cseq_val = None
+                if str(raw_rtt).strip() != "":
+                    try:
+                        rtt_val = int(float(raw_rtt))
+                    except (TypeError, ValueError):
+                        rtt_val = None
+                if str(raw_drop).strip() != "":
+                    try:
+                        drop_val = max(0, int(float(raw_drop)))
+                    except (TypeError, ValueError):
+                        drop_val = 0
+                if str(raw_cseq).strip() != "":
+                    try:
+                        cseq_val = max(0, int(float(raw_cseq)))
+                    except (TypeError, ValueError):
+                        cseq_val = None
+                if rtt_val is not None or drop_val > 0 or (cseq_val is not None and cseq_val > 0):
+                    remote_screen.MANAGER.report_client_telemetry(sid, rtt_ms=rtt_val, dropped=drop_val, client_v264_seq=cseq_val)
+                self.reply(200, remote_screen.MANAGER.get_pilot_status(sid), headers=headers)
+                return
+            if post and path == "/api/live-stage/input":
+                with store.read() as db:
+                    self.session(db)
+                sid = field(data, "session_id", 120)
+                self.reply(200, remote_screen.MANAGER.forward_input(sid, data), headers=headers)
+                return
+            if post and path == "/api/live-stage/pilot":
+                with store.read() as db:
+                    self.session(db)
+                sid = field(data, "session_id", 120)
+                res = remote_screen.MANAGER.run_pilot_command(
+                    sid,
+                    str(data.get("instruction") or ""),
+                    confirmed=bool(data.get("confirmed")),
+                    barge_in=bool(data.get("barge_in")),
+                    engine=str(data.get("engine") or ""),
+                    async_execute=True,
+                )
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/live-stage/pilot/stop":
+                with store.read() as db:
+                    self.session(db)
+                sid = field(data, "session_id", 120)
+                self.reply(200, remote_screen.MANAGER.stop_pilot(sid), headers=headers)
+                return
+            if post and path == "/api/live-stage/handback":
+                task_id = str(data.get("task_id") or "").strip()
+                sid = str(data.get("session_id") or "").strip()
+                resumed = False
+                with store.tx() as db:
+                    self.session(db)
+                    if task_id:
+                        t_row = db.execute("SELECT status, stage FROM tasks WHERE id=?", (task_id,)).fetchone()
+                        if t_row and t_row["status"] == "blocked":
+                            db.execute("DELETE FROM meta WHERE key=?", (f"takeover:{task_id}",))
+                            event(db, task_id, "material", "用户已通过 Live Stage 完成手动处理并交还 Agent 继续执行。")
+                            db.execute(
+                                "UPDATE tasks SET status='queued', lease='', expires=0, reason='', wake=0, updated=? WHERE id=?",
+                                (now(), task_id),
+                            )
+                            resumed = True
+                stopped = False
+                if sid:
+                    try:
+                        remote_screen.MANAGER.stop_session(sid)
+                        stopped = True
+                    except Problem:
+                        pass
+                if resumed:
+                    agents.wake_workers()
+                self.reply(200, {"ok": True, "stopped": stopped, "resumed": resumed, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
             if post and path == "/api/ssh/nodes/test":
                 nid = field(data, "id", 120)
                 with store.tx() as db:
@@ -6247,6 +6529,44 @@ def handler(store, secure=False, *, local_desktop=False):
                 qs = parse_qs(parsed_url.query)
                 wait = str((qs.get("wait") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
                 res = followup_hints.resolve_task_followup_hint(store, tid, wait_llm=wait)
+                self.reply(200, res, headers=headers)
+                return
+            if not post and path.startswith("/api/task/") and path.endswith("/subagents"):
+                from . import subagent_inspector
+                tid = path.removeprefix("/api/task/").removesuffix("/subagents").strip("/")
+                qs = parse_qs(parsed_url.query)
+                sub_id = str((qs.get("sub_id") or [""])[0] or "").strip()
+                sess_meta: dict = {}
+                saved_blocks: list = []
+                with store.read() as db:
+                    self.session(db)
+                    t_row = one(db, "SELECT id, line, status, updated FROM tasks WHERE id=?", (tid,))
+                    sm_row = db.execute("SELECT value FROM meta WHERE key=?", (f"task_session:{tid}",)).fetchone()
+                    if sm_row and sm_row["value"]:
+                        try:
+                            parsed_sm = json.loads(sm_row["value"])
+                            if isinstance(parsed_sm, dict):
+                                sess_meta = parsed_sm
+                        except (ValueError, TypeError):
+                            sess_meta = {}
+                    ev_row = db.execute(
+                        "SELECT body FROM events WHERE task=? AND kind='turn_assistant' ORDER BY id DESC LIMIT 1",
+                        (tid,),
+                    ).fetchone()
+                    if ev_row and ev_row["body"]:
+                        try:
+                            parsed_ev = json.loads(ev_row["body"])
+                            if isinstance(parsed_ev, dict) and isinstance(parsed_ev.get("blocks"), list):
+                                saved_blocks = parsed_ev["blocks"]
+                        except (ValueError, TypeError):
+                            saved_blocks = []
+                res = subagent_inspector.inspect_task_subagents(
+                    tid,
+                    task_status=str(t_row["status"] or ""),
+                    session_meta=sess_meta,
+                    blocks=saved_blocks,
+                    detail_sub_id=sub_id,
+                )
                 self.reply(200, res, headers=headers)
                 return
             if not post and path == "/api/daemons/active":
@@ -7868,7 +8188,6 @@ def handler(store, secure=False, *, local_desktop=False):
             except (ValueError,KeyError,TypeError) as exc:
                 self.reply(400,{"error":"请求参数不完整或格式错误"})
             except Exception as exc:
-                import sqlite3
                 if isinstance(exc,sqlite3.IntegrityError):
                     self.reply(409,{"error":"关联对象不存在或名称重复"})
                 elif not isinstance(exc,(BrokenPipeError,ConnectionResetError)):

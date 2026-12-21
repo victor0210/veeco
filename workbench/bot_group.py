@@ -2468,9 +2468,18 @@ def build_group_prompt_block(
                 out.append(f"  · {p['name']}（{p['line_name']} · {p['status_label']}）：{p['focus_title'] or p['role']}")
         if shared_mems:
             out.append("- 全组最新共享记忆：")
+            _sm_chars = 0
+            _sm_count = 0
             for sm in shared_mems[:10]:
+                if _sm_count >= 5:
+                    break
                 pin_tag = "[置顶] " if sm["pinned"] else ""
-                out.append(f"  · {pin_tag}[{sm['bot_name']} · {sm['line_name']}] {sm['summary']}")
+                line_txt = f"  · {pin_tag}[{sm['bot_name']} · {sm['line_name']}] {sm['summary']}"
+                if _sm_count > 0 and (_sm_chars + len(line_txt)) > 800:
+                    break
+                out.append(line_txt[:260])
+                _sm_chars += len(line_txt[:260])
+                _sm_count += 1
         out.append("")
 
     return "\n".join(out) + ("\n" if out else "")

@@ -18,6 +18,7 @@ Security invariants:
 from __future__ import annotations
 
 import base64
+from collections import deque
 import hashlib
 import http.client
 import json
@@ -58,6 +59,7 @@ _OP_PONG = 0xA
 
 _BIN_KIND_REQ_BODY = 0x01
 _BIN_KIND_RES_BODY = 0x02
+_BIN_KIND_LIVE_FRAME = 0x03
 _BIN_HEADER_LEN = 17
 _MAX_CHUNK_BYTES = 256 * 1024
 _MAX_WS_FRAME_BYTES = 2 * 1024 * 1024
@@ -163,8 +165,160 @@ def _encode_client_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes
     return header + mask + _mask_bytes(payload, mask)
 
 
-def _pack_res_binary(req_id: str, chunk: bytes) -> bytes:
-    return bytes((_BIN_KIND_RES_BODY,)) + req_id.encode("ascii")[:16] + chunk
+class _LatestFrameSlot:
+    """1-slot Latest-Frame-Wins mailbox for real-time live-stage streaming.
+
+    A reader thread drains the local loopback stream immediately into `put()`,
+    overwriting any unsent stale frame so uplink congestion never builds a
+    multi-second FIFO backlog.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._frame: bytes | None = None
+        self._closed = False
+        self.dropped = 0
+
+    def put(self, frame: bytes) -> None:
+        with self._cond:
+            if self._frame is not None:
+                self.dropped += 1
+            self._frame = frame
+            self._cond.notify()
+
+    def get(self, timeout: float = 0.5) -> bytes | None:
+        with self._cond:
+            if self._frame is None and not self._closed:
+                self._cond.wait(timeout=timeout)
+            frame = self._frame
+            self._frame = None
+            return frame
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
+    @property
+    def closed(self) -> bool:
+        with self._cond:
+            return self._closed
+
+
+class _H264FrameMailbox:
+    """GOP-aware mailbox for `0x03` Live Stage frames.
+
+    - For JPEG frames: identical 1-slot Latest-Frame-Wins behavior.
+    - For V264 H.264 frames: keeps ordered P-frames within a GOP up to
+      `max_frames`, resets cleanly to any incoming IDR keyframe, and on
+      overflow drops orphan P-frames and triggers `on_overflow()` to request
+      an immediate fresh keyframe instead of corrupting the decoder.
+    """
+
+    def __init__(self, max_frames: int = 18, on_overflow=None) -> None:
+        self._cond = threading.Condition()
+        self._q: deque[bytes] = deque()
+        self._max_frames = max(4, int(max_frames))
+        self._on_overflow = on_overflow
+        self._need_keyframe = False
+        self._closed = False
+        self.dropped = 0
+
+    def put(self, framed_pkt: bytes) -> None:
+        trigger_overflow = False
+        is_v264 = len(framed_pkt) >= 12 and framed_pkt[4:8] == b"V264"
+        with self._cond:
+            if self._closed:
+                return
+            if not is_v264:
+                if self._q:
+                    self.dropped += len(self._q)
+                    self._q.clear()
+                self._need_keyframe = False
+                self._q.append(framed_pkt)
+                self._cond.notify()
+                return
+
+            is_key = bool(framed_pkt[8] & 0x01)
+            if is_key:
+                if self._q:
+                    self.dropped += len(self._q)
+                    self._q.clear()
+                self._need_keyframe = False
+                self._q.append(framed_pkt)
+                self._cond.notify()
+                return
+
+            if self._need_keyframe:
+                self.dropped += 1
+                return
+
+            if len(self._q) >= self._max_frames:
+                self.dropped += len(self._q) + 1
+                self._q.clear()
+                self._need_keyframe = True
+                trigger_overflow = True
+            else:
+                self._q.append(framed_pkt)
+                self._cond.notify()
+        if trigger_overflow and callable(self._on_overflow):
+            try:
+                self._on_overflow()
+            except Exception:
+                pass
+
+    def get(self, timeout: float = 0.5) -> bytes | None:
+        with self._cond:
+            if not self._q and not self._closed:
+                self._cond.wait(timeout=timeout)
+            if not self._q:
+                return None
+            return self._q.popleft()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
+    @property
+    def closed(self) -> bool:
+        with self._cond:
+            return self._closed
+
+
+def _extract_live_stage_sid(req_path: str) -> str:
+    parsed = urlsplit(req_path)
+    p = parsed.path or ""
+    if p.startswith("/api/live-stage/stream/"):
+        return p.removeprefix("/api/live-stage/stream/").strip("/")
+    for pair in (parsed.query or "").split("&"):
+        if pair.startswith("session_id="):
+            return pair.removeprefix("session_id=").strip()
+    return ""
+
+
+def _request_local_keyframe(sid: str) -> None:
+    if not sid:
+        return
+    try:
+        from . import remote_screen
+        remote_screen.MANAGER.request_keyframe(sid)
+    except Exception:
+        pass
+
+
+def _report_local_delivery(sid: str, send_ms: float, *, overflow: bool = False) -> None:
+    if not sid:
+        return
+    try:
+        from . import remote_screen
+        remote_screen.MANAGER.report_stream_delivery(sid, send_ms, overflow=overflow)
+    except Exception:
+        pass
+
+
+def _pack_res_binary(req_id: str, chunk: bytes, kind: int = _BIN_KIND_RES_BODY) -> bytes:
+    return bytes((kind,)) + req_id.encode("ascii")[:16] + chunk
 
 
 class _StdlibWSClient:
@@ -184,6 +338,8 @@ class _StdlibWSClient:
         self._buf = bytearray()
         self._buf_pos = 0
         self._send_lock = threading.Lock()
+        self._send_cond = threading.Condition(self._send_lock)
+        self._ctrl_waiters = 0
         self.closed = False
 
     def connect(self) -> None:
@@ -329,8 +485,8 @@ class _StdlibWSClient:
     def send_json(self, obj: dict) -> None:
         self.send_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
-    def send_binary(self, data: bytes) -> None:
-        self._send_frame(_OP_BIN, data)
+    def send_binary(self, data: bytes, *, droppable_media: bool = False) -> None:
+        self._send_frame(_OP_BIN, data, droppable_media=droppable_media)
 
     def send_ping(self, payload: bytes = b"") -> None:
         self._send_frame(_OP_PING, payload)
@@ -338,14 +494,27 @@ class _StdlibWSClient:
     def send_pong(self, payload: bytes = b"") -> None:
         self._send_frame(_OP_PONG, payload)
 
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
+    def _send_frame(self, opcode: int, payload: bytes, *, droppable_media: bool = False) -> None:
         sock = self.sock
         if self.closed or sock is None:
             return
         frame = _encode_client_frame(opcode, payload, fin=True)
-        with self._send_lock:
-            if not self.closed and self.sock is not None:
-                self.sock.sendall(frame)
+        if not droppable_media:
+            with self._send_cond:
+                self._ctrl_waiters += 1
+                try:
+                    if not self.closed and self.sock is not None:
+                        self.sock.sendall(frame)
+                finally:
+                    self._ctrl_waiters -= 1
+                    if self._ctrl_waiters == 0:
+                        self._send_cond.notify_all()
+        else:
+            with self._send_cond:
+                while self._ctrl_waiters > 0 and not self.closed:
+                    self._send_cond.wait(timeout=0.05)
+                if not self.closed and self.sock is not None:
+                    self.sock.sendall(frame)
 
     def interrupt(self) -> None:
         # Keep the descriptor alive until the reader leaves recv(). On macOS,
@@ -571,7 +740,8 @@ class RelayTunnelClient:
                         "node_id": cfg["node_id"],
                         "node_secret": cfg["node_secret"],
                         "hostname": hostname,
-                        "version": 1,
+                        "version": 2,
+                        "capabilities": {"live_stage": True, "binary_live_frame": True},
                     }
                 )
 
@@ -583,13 +753,18 @@ class RelayTunnelClient:
                     raise ConnectionError(str(reg.get("error") or "中继注册被拒绝"))
 
                 public_url = str(reg.get("public_url") or f"{cfg['relay_base_url']}/t/{cfg['node_id']}").rstrip("/")
+                peer_version = int(reg.get("version") or 1)
+                peer_caps = reg.get("capabilities") if isinstance(reg.get("capabilities"), dict) else {}
                 connected_ok = True
                 backoff = 1.0
                 with self._lock:
                     if self._wake.is_set() or cfg["relay_base_url"] != self._status["relay_base_url"]:
                         continue
+                    self._peer_version = peer_version
                     self._status["connected"] = True
                     self._status["public_url"] = public_url
+                    self._status["relay_version"] = peer_version
+                    self._status["capabilities"] = peer_caps
                     self._status["last_error"] = ""
                     self._status["connected_at"] = int(time.time())
 
@@ -727,8 +902,10 @@ class RelayTunnelClient:
                 )
                 return
 
+            is_live_stream = pathname.startswith("/api/live-stage/stream")
             is_stream_path = (
-                (pathname.startswith("/api/task/") and pathname.endswith("/stream"))
+                is_live_stream
+                or (pathname.startswith("/api/task/") and pathname.endswith("/stream"))
                 or (pathname.startswith("/api/bot/matters/") and pathname.endswith("/graph-stream"))
             )
             req_timeout = (
@@ -850,12 +1027,86 @@ class RelayTunnelClient:
             )
 
             if req.method != "HEAD" and status not in (204, 304):
-                read_sz = 4096 if is_sse else _MAX_CHUNK_BYTES
-                while not req.aborted.is_set() and not ws.closed:
-                    chunk = resp.read1(read_sz)
-                    if not chunk:
-                        break
-                    ws.send_binary(_pack_res_binary(req.req_id, chunk))
+                with self._lock:
+                    pv = int(getattr(self, "_peer_version", 1) or 1)
+                if is_live_stream and pv >= 2 and "application/octet-stream" in ctype:
+                    # Send complete self-contained [4-byte BE len + frame bytes] per 0x03 WS message
+                    # using a 1-slot Latest-Frame-Wins mailbox so uplink stalls drop stale frames
+                    # instead of building a multi-second FIFO backlog.
+                    import struct as _struct
+                    if conn is not None and conn.sock is not None:
+                        try:
+                            conn.sock.settimeout(None)
+                        except OSError:
+                            pass
+                    live_sid = _extract_live_stage_sid(req.path)
+
+                    def _on_live_overflow() -> None:
+                        _report_local_delivery(live_sid, 500.0, overflow=True)
+                        _request_local_keyframe(live_sid)
+
+                    slot = _H264FrameMailbox(
+                        max_frames=8,
+                        on_overflow=_on_live_overflow,
+                    )
+
+                    def _drain_live_frames() -> None:
+                        try:
+                            while not req.aborted.is_set() and not ws.closed:
+                                hdr = resp.read(4)
+                                if len(hdr) < 4:
+                                    break
+                                flen = _struct.unpack(">I", hdr)[0]
+                                if flen <= 0 or flen > 8 * 1024 * 1024:
+                                    break
+                                payload = resp.read(flen)
+                                if len(payload) < flen:
+                                    break
+                                slot.put(hdr + payload)
+                        except Exception:
+                            pass
+                        finally:
+                            slot.close()
+
+                    reader = threading.Thread(
+                        target=_drain_live_frames,
+                        name=f"veeco-relay-live-{req.req_id[:8]}",
+                        daemon=True,
+                    )
+                    reader.start()
+                    try:
+                        while not req.aborted.is_set() and not ws.closed:
+                            frame = slot.get(timeout=0.5)
+                            if frame is None:
+                                if slot.closed:
+                                    break
+                                continue
+                            t_send = time.monotonic()
+                            ws.send_binary(
+                                _pack_res_binary(req.req_id, frame, kind=_BIN_KIND_LIVE_FRAME),
+                                droppable_media=True,
+                            )
+                            _report_local_delivery(live_sid, (time.monotonic() - t_send) * 1000.0, overflow=False)
+                    finally:
+                        slot.close()
+                        try:
+                            if conn is not None and conn.sock is not None:
+                                conn.sock.shutdown(socket.SHUT_RD)
+                        except OSError:
+                            pass
+                        reader.join(timeout=0.5)
+                else:
+                    read_sz = 65536 if is_live_stream else (4096 if is_sse else _MAX_CHUNK_BYTES)
+                    if is_live_stream and conn is not None and conn.sock is not None:
+                        try:
+                            conn.sock.settimeout(None)
+                        except OSError:
+                            pass
+                    while not req.aborted.is_set() and not ws.closed:
+                        chunk = resp.read1(read_sz)
+                        if not chunk:
+                            break
+                        ws.send_binary(_pack_res_binary(req.req_id, chunk, kind=_BIN_KIND_RES_BODY))
 
             if not req.aborted.is_set() and not ws.closed:
                 ws.send_json({"type": "res_end", "id": req.req_id})

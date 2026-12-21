@@ -1631,8 +1631,16 @@ def chat_turn(
                 raise Problem("不支持的 DeepSeek 模型")
         if not chosen_model:
             raise Problem("请指定有效的模型名称")
-        from . import task_receipts
-        recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 32", (thread_id,))
+        from . import semantic_compaction, task_receipts
+        _compact_wm = semantic_compaction.load_thread_compact_watermark(db, thread_id)
+        if _compact_wm and _compact_wm["upto_rowid"] > 0:
+            recent = rows(
+                db,
+                "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? AND rowid>? ORDER BY created DESC,rowid DESC LIMIT 32",
+                (thread_id, _compact_wm["upto_rowid"]),
+            )
+        else:
+            recent = rows(db, "SELECT id,created,role,content,runtime,cards FROM agent_messages WHERE thread=? ORDER BY created DESC,rowid DESC LIMIT 32", (thread_id,))
         task_receipts.project(db, recent)
         history = [_decode_message(r) for r in reversed(recent)]
         user_msg_id = uid()
@@ -1656,6 +1664,9 @@ def chat_turn(
                         model_focus["previous_plan"] = plan
                     elif db.execute("SELECT 1 FROM secretary_turn_targets WHERE reply=?", (previous["id"],)).fetchone():
                         history = []
+        if _compact_wm and _compact_wm.get("summary"):
+            # Inject compact summary AFTER scope.filter_history() so bot threads never discard it.
+            history.insert(0, {"id": "compact_wm", "role": "assistant", "content": f"【历史会话压缩摘要】\n{_compact_wm['summary']}", "runtime": "compact", "cards": []})
         stamp = now()
         public_atts: list[dict] = []
         resolved_atts: list[dict] = []

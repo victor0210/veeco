@@ -1,6 +1,165 @@
 'use strict';
 function agentUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? source; }
 
+const _taskSubagentsCache = new Map();
+const _subagentTimelinesCache = new Map();
+const _openSubagentFoldTasks = new Set();
+const _openSubagentDetailIds = new Set();
+const _SUBAGENT_HINT_RE = /(?:invoke_subagent|define_subagent|send_message|manage_subagents|spawn_agent|send_input|followup_task|close_agent|collab|^task$|^agent$)/i;
+
+function _taskLikelyHasSubagents(t, detail, streamSnap) {
+  if (!t || !t.id) return false;
+  if (streamSnap?.has_subagents) return true;
+  const cached = _taskSubagentsCache.get(t.id);
+  if (cached?.data?.has_subagents) return true;
+  const checkBlocks = (blks) => {
+    if (!Array.isArray(blks)) return false;
+    for (const b of blks) {
+      if (b?.type === 'tool_group' && Array.isArray(b.tools)) {
+        for (const tl of b.tools) {
+          const nm = String(tl?.name || '').replace(/^run\s+/i, '').trim();
+          if (_SUBAGENT_HINT_RE.test(nm) || tl?.subagent_id) return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (checkBlocks(streamSnap?.blocks)) return true;
+  for (const turn of (detail?.turns || [])) {
+    if (checkBlocks(turn?.blocks)) return true;
+  }
+  const bodyTxt = String(detail?.delivery?.body || '');
+  if (/子\s*agent|subagent/i.test(bodyTxt)) return true;
+  return false;
+}
+
+function _maybeFetchTaskSubagents(tid, t, opts = {}) {
+  if (!tid || typeof api !== 'function') return;
+  const isRunning = t?.status === 'running';
+  const updatedKey = `${t?.status || ''}:${t?.updated || 0}`;
+  const existing = _taskSubagentsCache.get(tid);
+  const nowMs = Date.now();
+  if (existing?.loading) return;
+  if (!opts.force && existing) {
+    if (!isRunning && existing.updatedKey === updatedKey && existing.data) return;
+    if (isRunning && (nowMs - Number(existing.fetchedAt || 0)) < 2500) return;
+  }
+  const openSubId = opts.subId || [..._openSubagentDetailIds].find(k => k.startsWith(`${tid}:`))?.slice(tid.length + 1) || '';
+  const qs = openSubId ? `?sub_id=${encodeURIComponent(openSubId)}` : '';
+  const prevSig = existing?.data ? JSON.stringify((existing.data.items || []).map(x => [x.id, x.status, x.turn_count, x.step_count, x.latest_activity, (x.timeline || []).length])) : '';
+  _taskSubagentsCache.set(tid, { updatedKey, loading: true, data: existing?.data || null, fetchedAt: nowMs });
+  api(`/api/task/${encodeURIComponent(tid)}/subagents${qs}`).then(res => {
+    const nextSig = res ? JSON.stringify((res.items || []).map(x => [x.id, x.status, x.turn_count, x.step_count, x.latest_activity, (x.timeline || []).length])) : '';
+    _taskSubagentsCache.set(tid, { updatedKey, loading: false, data: res, fetchedAt: Date.now() });
+    for (const it of (res?.items || [])) {
+      if (it?.timeline_loaded && Array.isArray(it.timeline)) {
+        _subagentTimelinesCache.set(`${tid}:${it.id}`, { loading: false, timeline: it.timeline, fetchedAt: Date.now() });
+      }
+    }
+    if (nextSig !== prevSig && typeof render === 'function') render();
+  }).catch(() => {
+    _taskSubagentsCache.set(tid, { updatedKey, loading: false, data: existing?.data || null, fetchedAt: Date.now() });
+  });
+}
+
+function _renderSubagentTimelineHtml(tid, item) {
+  const tlKey = `${tid}:${item.id}`;
+  const cachedTl = _subagentTimelinesCache.get(tlKey);
+  const rows = (item.timeline_loaded && Array.isArray(item.timeline))
+    ? item.timeline
+    : (Array.isArray(cachedTl?.timeline) ? cachedTl.timeline : null);
+  if (cachedTl?.loading && !rows) {
+    return '<div class="cf-subagent-tl-empty">正在加载子 Agent 详情…</div>';
+  }
+  if (!rows || !rows.length) {
+    return '<div class="cf-subagent-tl-empty">暂无可展示的详细交互记录</div>';
+  }
+  const kindLbl = { delegated: '主 Agent 交办', thinking: '思考摘要', tool: '工具步骤', reply: '子 Agent 回复' };
+  return `<div class="cf-subagent-timeline">${rows.map(r => {
+    const k = String(r?.kind || 'reply');
+    const lbl = kindLbl[k] || '交互';
+    return `<div class="cf-subagent-tl-row is-${esc(k)}">
+      <span class="cf-subagent-tl-kind">${esc(lbl)}</span>
+      <span class="cf-subagent-tl-text">${esc(String(r?.text || ''))}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderTaskSubagentsSection(t, detail, streamSnap, opts = {}) {
+  if (!t || !t.id) return '';
+  if (!_taskLikelyHasSubagents(t, detail, streamSnap)) return '';
+  _maybeFetchTaskSubagents(t.id, t);
+  const entry = _taskSubagentsCache.get(t.id);
+  const items = Array.isArray(entry?.data?.items) ? entry.data.items : [];
+  if (!items.length) return '';
+
+  const isLive = !opts.hasDelivery;
+  const runCnt = Number(entry.data.running_count || 0);
+  const totalTurns = Number(entry.data.total_turns || 0);
+  const summaryText = isLive
+    ? (runCnt > 0 ? `子 Agent 协作 · ${runCnt} 个运行中` : `子 Agent 协作 · 共 ${items.length} 个`)
+    : `已协作 ${items.length} 个子 Agent${totalTurns > 0 ? `（共 ${totalTurns} 轮交互）` : ''}`;
+
+  const rowsHtml = items.map(it => {
+    const subKey = `${t.id}:${it.id}`;
+    const isExp = _openSubagentDetailIds.has(subKey);
+    const isRun = it.status === 'running';
+    const metaParts = [];
+    if (it.turn_count > 0) metaParts.push(`${it.turn_count} 轮交互`);
+    if (it.step_count > 0) metaParts.push(`${it.step_count} 步`);
+    if (it.tool_count > 0) metaParts.push(`${it.tool_count} 次工具`);
+    const metaText = isRun ? `执行中${metaParts.length ? ` · ${metaParts.join(' · ')}` : ''}` : (metaParts.join(' · ') || '已完成');
+    const dotHtml = isRun
+      ? '<span class="a2ui-tool-live-dot" aria-hidden="true"></span>'
+      : '<span class="cf-subagent-done-dot" aria-hidden="true">✓</span>';
+    return `<div class="cf-subagent-row${isExp ? ' is-open' : ''}${isRun ? ' is-running' : ''}">
+      <button type="button" class="cf-subagent-row-btn" data-cmd="togglesubagentdetail" data-task="${esc(t.id)}" data-sub="${esc(it.id)}" aria-expanded="${isExp ? 'true' : 'false'}">
+        <span class="cf-subagent-status">${dotHtml}</span>
+        <span class="cf-subagent-main">
+          <span class="cf-subagent-head">
+            <span class="cf-subagent-role truncate">${esc(it.role || it.type_name || '子 Agent')}</span>
+            ${it.type_name ? `<span class="cf-subagent-tag">${esc(it.type_name)}</span>` : ''}
+            ${it.model ? `<span class="cf-subagent-tag is-dim">${esc(it.model)}</span>` : ''}
+          </span>
+          <span class="cf-subagent-meta truncate">${esc(metaText)}${it.latest_activity ? ` · ${esc(it.latest_activity)}` : ''}</span>
+        </span>
+        <span class="cf-subagent-chev" aria-hidden="true">${isExp ? '收起' : '详情'} ›</span>
+      </button>
+      ${isExp ? _renderSubagentTimelineHtml(t.id, it) : ''}
+    </div>`;
+  }).join('');
+
+  if (isLive) {
+    const foldOpen = !_openSubagentFoldTasks.has(`closed:${t.id}`);
+    return `<details class="cf-subagents-sec is-live" data-subagent-fold="${esc(t.id)}"${foldOpen ? ' open' : ''}>
+      <summary class="cf-subagents-sum">${runCnt > 0 ? '<span class="a2ui-tool-live-dot" aria-hidden="true"></span>' : ''}<span>${esc(summaryText)}</span><span class="a2ui-tool-chev" aria-hidden="true">›</span></summary>
+      <div class="cf-subagents-list">${rowsHtml}</div>
+    </details>`;
+  }
+  const foldOpen = _openSubagentFoldTasks.has(`open:${t.id}`);
+  return `<details class="a2ui-worked-fold cf-subagents-fold" data-subagent-fold="${esc(t.id)}"${foldOpen ? ' open' : ''}>
+    <summary class="a2ui-worked-sum"><span>${esc(summaryText)}</span><span class="a2ui-tool-chev" aria-hidden="true">›</span></summary>
+    <div class="cf-subagents-list">${rowsHtml}</div>
+  </details>`;
+}
+
+if (typeof document !== 'undefined' && !globalThis.__veecoSubagentEventsBound) {
+  globalThis.__veecoSubagentEventsBound = true;
+  document.addEventListener('toggle', e => {
+    const det = e.target;
+    if (!det?.matches?.('details[data-subagent-fold]')) return;
+    const tid = det.dataset.subagentFold || '';
+    if (!tid) return;
+    if (det.classList.contains('is-live')) {
+      if (det.open) _openSubagentFoldTasks.delete(`closed:${tid}`);
+      else _openSubagentFoldTasks.add(`closed:${tid}`);
+    } else {
+      if (det.open) _openSubagentFoldTasks.add(`open:${tid}`);
+      else _openSubagentFoldTasks.delete(`open:${tid}`);
+    }
+  }, true);
+}
+
 const KB_CONNECTOR_LABELS={
   local_fs:'本地文件',
   public_web:'公网文档',
@@ -1282,6 +1441,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
         </div>`;
     const answerFooterHtml=`<div class="session-answer-footer"><div class="session-footer-left">${actionsRow}${traceMetaInline}</div></div>`;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
+    const subagentsFoldHtml=renderTaskSubagentsSection(t,detail,null,{hasDelivery:true});
     if(isQuick){
       streamBody=`<div class="session-stream${embeddedInBot?' is-bot-embedded':''}">
       ${leadBannerHtml}
@@ -1291,6 +1451,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
       ${curRoundSupplementsHtml}
       <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${todoCardHtml}
+        ${subagentsFoldHtml}
         ${curTurnPart.leadHtml}
         <article class="theater-msg is-delivery">
           <div class="theater-msg-body reading">${renderCurDelivProse()}</div>
@@ -1314,6 +1475,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
       <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${planCardHtml}
         ${todoCardHtml}
+        ${subagentsFoldHtml}
         ${curTurnPart.leadHtml}
         ${finalDelivText?`<article class="theater-msg is-delivery">
           <div class="theater-msg-body reading">${renderCurDelivProse()}</div>
@@ -1402,9 +1564,10 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
       ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}" data-live-since="${esc(liveSinceTs)}" data-live-alias="${esc(profAlias)}">${liveInnerHtml}</div>`
       :'';
+    const subagentsLiveHtml=renderTaskSubagentsSection(t,detail,streamSnap,{hasDelivery:false});
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
-      ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
-      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent a2ui-turn-flow">${stageDraftFoldHtml}</div>`:''));
+      ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${subagentsLiveHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
+      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${subagentsLiveHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml||subagentsLiveHtml?`<div class="cf-agent a2ui-turn-flow">${subagentsLiveHtml}${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail,curArtOpts);
     const turnChangesHtml=typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):'';

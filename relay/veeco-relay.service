@@ -12,10 +12,12 @@ Environment=VEECO_RELAY_PORT=8790
 Environment=VEECO_RELAY_STATE_PATH=/var/lib/veeco-relay/nodes.json
 Environment=VEECO_RELAY_MAX_UPLOAD_BYTES=167772160
 Environment=VEECO_RELAY_MAX_ARTIFACT_BYTES=31457280
+Environment=RELAY_ALLOW_LIVE_STAGE=1
+Environment=VEECO_RELAY_ALLOW_LIVE_STAGE=1
 Restart=always
 RestartSec=2
-MemoryMax=256M
-CPUQuota=30%
+MemoryMax=512M
+CPUQuota=80%
 TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true

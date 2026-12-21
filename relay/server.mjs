@@ -24,9 +24,11 @@ import { acceptWebSocketUpgrade } from './ws_server.mjs';
 
 const BIN_KIND_REQ_BODY = 0x01;
 const BIN_KIND_RES_BODY = 0x02;
+const BIN_KIND_LIVE_FRAME = 0x03;
 const BIN_HEADER_LEN = 17; // 1 byte kind + 16 ASCII hex chars reqId
 const MAX_WS_CHUNK_BYTES = 256 * 1024;
 const WS_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+const LIVE_FRAME_HIGH_WATER_BYTES = 64 * 1024;
 
 const NODE_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 
@@ -77,15 +79,27 @@ const STRIP_RESPONSE_HEADERS = new Set([
   'date',
 ]);
 
-export function classifySubpath(pathname) {
+export function classifySubpath(pathname, opts = {}) {
   const clean = String(pathname || '/');
+  const allowLiveStage = opts.allowLiveStage !== false;
+  if (clean.startsWith('/api/live-stage/')) {
+    if (!allowLiveStage) {
+      return { allowed: false, status: 403, error: '当前云中继节点未开启 Live Stage 实时画面通道' };
+    }
+    return { allowed: true, status: 200, error: '' };
+  }
   if (BLOCKED_EXACT.has(clean) || BLOCKED_PREFIXES.some((p) => clean.startsWith(p))) {
     return { allowed: false, status: 403, error: '该实时推流或桌面专享接口已在中继层禁用' };
   }
   if (clean.startsWith('/api/peers/') && clean.includes('/proxy/')) {
     const subIdx = clean.indexOf('/proxy/');
     const subPath = '/' + clean.slice(subIdx + '/proxy/'.length).replace(/^\/+/, '');
-    if (subPath.startsWith('/api/peers/') || BLOCKED_EXACT.has(subPath) || BLOCKED_PREFIXES.some((p) => subPath.startsWith(p))) {
+    if (
+      subPath.startsWith('/api/peers/')
+      || (!allowLiveStage && subPath.startsWith('/api/live-stage/'))
+      || BLOCKED_EXACT.has(subPath)
+      || BLOCKED_PREFIXES.some((p) => subPath.startsWith(p))
+    ) {
       return { allowed: false, status: 403, error: '禁止多跳跨机代理或受限桌面接口' };
     }
   }
@@ -252,23 +266,35 @@ class SlidingRateLimiter {
 }
 
 export function createRelayServer(userOptions = {}) {
+  const statePathEnv = process.env.VEECO_RELAY_STATE_PATH || '';
+  const defaultDataDir = statePathEnv
+    ? path.dirname(statePathEnv)
+    : process.env.RELAY_DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
+  const rawAllowLive = process.env.RELAY_ALLOW_LIVE_STAGE ?? process.env.VEECO_RELAY_ALLOW_LIVE_STAGE;
   const options = {
-    host: userOptions.host ?? process.env.RELAY_HOST ?? '127.0.0.1',
-    port: Number(userOptions.port ?? process.env.RELAY_PORT ?? 8790),
+    host: userOptions.host ?? process.env.RELAY_HOST ?? process.env.VEECO_RELAY_HOST ?? '127.0.0.1',
+    port: Number(userOptions.port ?? process.env.RELAY_PORT ?? process.env.VEECO_RELAY_PORT ?? 8790),
     publicOrigin: String(
-      userOptions.publicOrigin ?? process.env.RELAY_PUBLIC_ORIGIN ?? 'https://m.veeco.dev'
+      userOptions.publicOrigin ?? process.env.RELAY_PUBLIC_ORIGIN ?? process.env.VEECO_RELAY_PUBLIC_ORIGIN ?? 'https://m.veeco.dev'
     ).replace(/\/+$/, ''),
-    dataDir:
-      userOptions.dataDir !== undefined
-        ? userOptions.dataDir
-        : process.env.RELAY_DATA_DIR ||
-          path.join(path.dirname(fileURLToPath(import.meta.url)), 'data'),
+    dataDir: userOptions.dataDir !== undefined ? userOptions.dataDir : defaultDataDir,
+    statePath: userOptions.statePath ?? statePathEnv,
     maxBodyBytes: Number(
-      userOptions.maxBodyBytes ?? process.env.RELAY_MAX_BODY_BYTES ?? 134_217_728
+      userOptions.maxBodyBytes ??
+        process.env.RELAY_MAX_BODY_BYTES ??
+        process.env.VEECO_RELAY_MAX_UPLOAD_BYTES ??
+        134_217_728
     ), // 128 MB
     maxInflightPerNode: Number(
       userOptions.maxInflightPerNode ?? process.env.RELAY_MAX_INFLIGHT_PER_NODE ?? 40
     ),
+    maxLiveStreamsPerNode: Number(
+      userOptions.maxLiveStreamsPerNode ?? process.env.RELAY_MAX_LIVE_STREAMS_PER_NODE ?? 2
+    ),
+    allowLiveStage:
+      userOptions.allowLiveStage !== undefined
+        ? Boolean(userOptions.allowLiveStage)
+        : rawAllowLive !== '0' && String(rawAllowLive || '').toLowerCase() !== 'false',
     maxNodesPerIp: Number(
       userOptions.maxNodesPerIp ?? process.env.RELAY_MAX_NODES_PER_IP ?? 20
     ),
@@ -293,7 +319,7 @@ export function createRelayServer(userOptions = {}) {
         : process.env.RELAY_TRUST_PROXY !== '0',
   };
 
-  const registryPath = options.dataDir ? path.join(options.dataDir, 'nodes.json') : null;
+  const registryPath = options.statePath || (options.dataDir ? path.join(options.dataDir, 'nodes.json') : null);
   const registry = new NodeRegistry(registryPath);
   const pairLimiter = new SlidingRateLimiter(
     options.pairRateLimitMax,
@@ -451,7 +477,7 @@ export function createRelayServer(userOptions = {}) {
   function handleNodeBinary(session, buf) {
     if (!buf || buf.length < BIN_HEADER_LEN) return;
     const kind = buf[0];
-    if (kind !== BIN_KIND_RES_BODY) return;
+    if (kind !== BIN_KIND_RES_BODY && kind !== BIN_KIND_LIVE_FRAME) return;
     const reqId = buf.subarray(1, BIN_HEADER_LEN).toString('ascii');
     const entry = session.inflight.get(reqId);
     if (!entry || entry.done || !entry.headersSent) return;
@@ -459,6 +485,10 @@ export function createRelayServer(userOptions = {}) {
       session.inflight.delete(reqId);
       entry.done = true;
       session.ws.sendText(JSON.stringify({ type: 'req_abort', id: reqId, reason: 'client closed' }));
+      return;
+    }
+    // Droppable media frame backpressure: drop stale 0x03 Live Stage frames instead of stalling control traffic.
+    if (kind === BIN_KIND_LIVE_FRAME && entry.res.writableLength > LIVE_FRAME_HIGH_WATER_BYTES) {
       return;
     }
     const payload = buf.subarray(BIN_HEADER_LEN);
@@ -543,6 +573,11 @@ export function createRelayServer(userOptions = {}) {
           JSON.stringify({
             type: 'registered',
             node_id: nodeId,
+            version: 2,
+            capabilities: {
+              live_stage: Boolean(options.allowLiveStage),
+              binary_live_frame: true,
+            },
             public_url: `${options.publicOrigin}/t/${nodeId}`,
             max_body_bytes: options.maxBodyBytes,
             ping_ms: options.pingIntervalMs,
@@ -571,7 +606,7 @@ export function createRelayServer(userOptions = {}) {
   }
 
   function handleTunneledHttp(req, res, nodeId, subpathWithQuery, pathname) {
-    const policy = classifySubpath(pathname);
+    const policy = classifySubpath(pathname, { allowLiveStage: options.allowLiveStage });
     if (!policy.allowed) {
       sendJson(res, policy.status, { error: policy.error });
       return;
@@ -597,6 +632,19 @@ export function createRelayServer(userOptions = {}) {
     if (session.inflight.size >= options.maxInflightPerNode) {
       sendJson(res, 429, { error: '该终端并发请求数过多，请稍后重试' });
       return;
+    }
+    const isLiveStreamReq =
+      pathname.startsWith('/api/live-stage/stream')
+      || (pathname.startsWith('/api/peers/') && pathname.includes('/proxy/api/live-stage/stream'));
+    if (isLiveStreamReq) {
+      let liveCount = 0;
+      for (const e of session.inflight.values()) {
+        if (e.isLiveStream) liveCount += 1;
+      }
+      if (liveCount >= options.maxLiveStreamsPerNode) {
+        sendJson(res, 429, { error: '该终端实时画面并发路数已满，请先关闭旧窗口' });
+        return;
+      }
     }
 
     const rawContentLen = req.headers['content-length'];
@@ -634,6 +682,7 @@ export function createRelayServer(userOptions = {}) {
       ws: session.ws,
       headersSent: false,
       done: false,
+      isLiveStream: isLiveStreamReq,
       bytesReceived: 0,
       headerTimer: null,
       drainHandler: null,
@@ -742,7 +791,11 @@ export function createRelayServer(userOptions = {}) {
       sendJson(res, 200, {
         ok: true,
         service: 'veeco-relay',
-        version: 1,
+        version: 2,
+        capabilities: {
+          live_stage: Boolean(options.allowLiveStage),
+          binary_live_frame: true,
+        },
         online_nodes: onlineNodes.size,
         max_body_bytes: options.maxBodyBytes,
         uptime_s: Math.floor((Date.now() - startedAt) / 1000),

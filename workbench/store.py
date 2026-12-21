@@ -588,6 +588,16 @@ CATALOG = {
 
 
 class Store:
+    @classmethod
+    def open_existing(cls, root):
+        """Lightweight read/tx handle for an already-initialized DB without running DDL migrations."""
+        inst = cls.__new__(cls)
+        inst.root = Path(root)
+        inst.path = inst.root / "workbench.sqlite3"
+        inst._write_version = 0
+        inst._write_version_lock = threading.Lock()
+        return inst
+
     def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -619,6 +629,7 @@ class Store:
             from .context_engine import SCHEMA as context_engine_schema
             from .my_workflows import SCHEMA as my_workflows_schema
             from .daemons import SCHEMA as daemons_schema, ensure_schema_columns as ensure_daemons_columns
+            from .schedules import ensure_schema_columns as ensure_schedules_columns
             db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+secretary_scope_schema+context_engine_schema+daemons_schema+"\nPRAGMA user_version=5;")
             ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
@@ -626,6 +637,7 @@ class Store:
             ensure_secretary_columns(db)
             ensure_bot_group_columns(db)
             ensure_daemons_columns(db)
+            ensure_schedules_columns(db)
             # Legacy habit tables receive bot_id above, before its feedback index.
             db.executescript("BEGIN IMMEDIATE;\n"+intent_feedback_schema)
             # Backward-compatible additive columns on usage_records (stays v5-compatible)
@@ -3409,6 +3421,12 @@ def claim(db, available, line=None, *, remote=False):
         scene_config = composer_models.task_rules(db, c["id"]).get("review" if is_review else "execute")
         if scene_config and c["flow"] != "archive":
             agent = scene_config["agent"]
+        if c["flow"] != "archive":
+            fo_ov = db.execute("SELECT value FROM meta WHERE key=?", (f"task_runner_override:{c['id']}:{stage}",)).fetchone()
+            if fo_ov and str(fo_ov[0] or "").strip():
+                fo_cand = str(fo_ov[0]).strip()
+                if fo_cand in available:
+                    agent = fo_cand
         if remote and c["flow"] != "archive" and agent != "grokbot":
             continue
         from . import collab
@@ -4044,6 +4062,15 @@ def claim(db, available, line=None, *, remote=False):
                 and phases[stage] != PLAN_CONFIRM_PHASE
             ):
                 _known_wd = str(proj_ctx["root_path"])
+            try:
+                _wt_row = db.execute("SELECT value FROM meta WHERE key=?", (f"goal_wt_active:{c['id']}",)).fetchone()
+                if _wt_row and _wt_row["value"]:
+                    _wt_obj = json.loads(_wt_row["value"])
+                    _wt_dir = str((_wt_obj or {}).get("worktree") or "").strip()
+                    if _wt_dir and task_mode in ("full", "computer_use") and phases[stage] != PLAN_CONFIRM_PHASE:
+                        _known_wd = _wt_dir
+            except (TypeError, ValueError):
+                pass
             session_plan = task_sessions.resolve_session_plan(
                 db,
                 c["id"],
@@ -4075,7 +4102,7 @@ def claim(db, available, line=None, *, remote=False):
             if authorization:
                 event(db, c["id"], "authorization_used", "本轮明确授权已用于当前执行阶段")
         return {**c, "turn_authorization": authorization, "protected_turn": protected,
-                "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
+                "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"prev_runner":prev_runner,"indep_guard":indep_guard,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -4174,6 +4201,21 @@ _TRANSIENT_RETRYABLE_ERROR_RE = re.compile(
 )
 
 _RATE_LIMIT_RE = re.compile(r"rate[_ -]?limit|too many requests|\(429\)|http 429|status 429|请求过于频繁|触发限流", re.I)
+_FAILOVER_ELIGIBLE_RE = re.compile(
+    r"rate[_ -]?limit|too many requests|\(429\)|http 429|status 429|overloaded|"
+    r"insufficient_quota|billing_hard_limit|credit balance is too low|out of credits|"
+    r"service unavailable|\(503\)|http 503|请求过于频繁|触发限流|服务繁忙|余额不足|额度已用尽|配额已耗尽",
+    re.I,
+)
+MAX_STAGE_FAILOVERS = 2
+
+
+class _SkipFailover(Exception):
+    pass
+
+
+def is_failover_eligible_error(error: str) -> bool:
+    return bool(_FAILOVER_ELIGIBLE_RE.search(str(error or "")))
 
 
 def is_transient_retryable_error(error: str) -> bool:
@@ -4215,6 +4257,102 @@ def finish(db, job, result=None, error=None):
             _recover_execution(db, t, "busy")
             return
         observe(db,job,False,error)
+        # Runtime quota/rate-limit cooldown & automatic transparent failover before blocking/retrying same dead runner.
+        old_runner = str(job.get("runner") or "").strip()
+        if is_failover_eligible_error(error) and old_runner:
+            from . import agent_quota, handoff, providers, smart_routing, task_sessions
+            is_hard_exhaust = bool(re.search(
+                r"insufficient_quota|billing_hard_limit|credit balance|out of credits|overloaded|额度已用尽|配额已耗尽|余额不足",
+                str(error),
+                re.I,
+            ))
+            cd_sec = 300.0 if is_hard_exhaust else 90.0
+            agent_quota.record_engine_cooldown(db, old_runner, seconds=cd_sec, reason=error[:160])
+            fo_key = f"task_failover_count:{tid}:{stage}"
+            fo_row = db.execute("SELECT value FROM meta WHERE key=?", (fo_key,)).fetchone()
+            fo_count = int(fo_row[0] or 0) if (fo_row and str(fo_row[0] or "").isdigit()) else 0
+            raw_agent_spec = str(c.get("agent") or "auto").strip().lower()
+            was_pinned = raw_agent_spec not in ("", "auto") and not raw_agent_spec.startswith("route:")
+            if fo_count < MAX_STAGE_FAILOVERS:
+                try:
+                    t_mode_row = db.execute("SELECT value FROM meta WHERE key=?", (f"task_mode:{tid}",)).fetchone()
+                    t_mode = str(t_mode_row[0] or "full") if t_mode_row else "full"
+                    pol = providers.resolve_effective_routing_policy(
+                        db,
+                        agent_spec=str(c.get("agent") or "auto"),
+                        text=f"{c.get('title') or ''} {c.get('body') or ''}",
+                        flow=c["flow"],
+                        has_attachments=bool(job.get("attachments")),
+                        task_mode=t_mode,
+                    )
+                    fb_pref = str(pol.get("executor_fallback") or "").strip()
+                    if fb_pref.lower() in ("", "auto", "none"):
+                        fb_pref = ""
+                    # Honor explicit user runner pin on transient 429 (keep exponential backoff)
+                    # unless it is hard quota/overload exhaustion or user configured executor_fallback.
+                    if was_pinned and not is_hard_exhaust and not fb_pref:
+                        raise _SkipFailover()
+                    avail = set(job.get("available_runners") or ())
+                    avail.discard(old_runner)
+                    avail.discard("local")
+                    if t_mode == "computer_use":
+                        try:
+                            from . import agents as _agents_mod
+                            _cu_sup = set(_agents_mod.computer_use_capabilities().get("supported") or ("antigravity",))
+                        except Exception:
+                            _cu_sup = {"antigravity"}
+                        avail = {a for a in avail if a in _cu_sup}
+                    # Honor independent reviewer separation (never bounce review onto exec runner)
+                    prev_runner = str(job.get("prev_runner") or "").strip()
+                    if is_review and job.get("indep_guard", True) and prev_runner:
+                        avail.discard(prev_runner)
+                    cooled = set(agent_quota.get_active_cooldowns(db).keys())
+                    healthy = {a for a in avail if a.lower() not in cooled}
+                    cand_pool = healthy or avail
+                    if cand_pool:
+                        if fb_pref in cand_pool:
+                            next_runner = fb_pref
+                        else:
+                            route_alt = smart_routing.resolve_route(
+                                db,
+                                text=f"{c.get('title') or ''} {c.get('body') or ''}",
+                                flow=c["flow"],
+                                stage=stage,
+                                stage_kind="review" if is_review else "execute",
+                                line=c["line"],
+                                pool=cand_pool,
+                                has_attachments=bool(job.get("attachments")),
+                                task_mode=t_mode,
+                                routing_policy={**pol, "mode": "auto"},
+                                exclude_runner=prev_runner if is_review else old_runner,
+                            )
+                            next_runner = str(route_alt.get("agent") or "").strip()
+                        if next_runner and next_runner != old_runner:
+                            task_sessions.clear_task_sessions(db, tid, lane="review" if is_review else "exec")
+                            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (fo_key, str(fo_count + 1)))
+                            db.execute(
+                                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                                (f"task_runner_override:{tid}:{stage}", next_runner),
+                            )
+                            db.execute(
+                                "UPDATE tasks SET status='queued',lease='',reason=?,wake=?,updated=? WHERE id=?",
+                                (f"failover:{old_runner}->{next_runner}", now() + 1, now(), tid),
+                            )
+                            fo_payload = {"from": old_runner, "to": next_runner, "pinned": was_pinned, "reason": error[:200], "attempt": fo_count + 1}
+                            event(db, tid, "failover", pack(fo_payload))
+                            try:
+                                ctx_note = handoff.build_handoff_context(db, tid, target_agent=next_runner)
+                                if ctx_note:
+                                    event(db, tid, "material", f"【故障切换交接 {old_runner} → {next_runner}】{ctx_note[:1200]}")
+                            except Exception:
+                                pass
+                            _auto_sync_track(db, "task", tid)
+                            emit_stream_signal(tid, "done", {"tid": tid, "stage": stage, "status": "queued", "failover": fo_payload})
+                            return
+                except _SkipFailover:
+                    pass
+                except Exception:
+                    pass
         blocked = (not retryable) or (t["tries"] >= 3)
         backoff_sec = 0 if blocked else _retry_backoff_seconds(t["tries"], error)
         db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",
@@ -4232,6 +4370,7 @@ def finish(db, job, result=None, error=None):
         emit_stream_signal(tid, "done", {"tid": tid, "stage": stage, "status": "blocked" if blocked else "queued"})
         return
     output = field(result,"output",100000)
+    db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"task_runner_override:{tid}:{stage}", f"task_failover_count:{tid}:{stage}"))
     if isinstance(result, dict) and isinstance(result.get("usage"), dict):
         try:
             from . import usage as usage_mod
@@ -4901,7 +5040,7 @@ def finish(db, job, result=None, error=None):
             collab.on_task_finished(db, tid)
         else:
             collab.upsert_context_card(db, tid)
-    if last and c["goal"]:
+    if last and c["goal"] and not job.get("_defer_goal_advance"):
         from . import goals_plans
         goals_plans.on_goal_task_finished(db, tid)
     if last:

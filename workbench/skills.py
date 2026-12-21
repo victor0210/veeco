@@ -1160,8 +1160,13 @@ def prompt_skill_context(
     out: dict = {}
     if project_skills:
         out["project_skills"] = project_skills
+        # Progressive skill disclosure catalog: slug + short description only; full SKILL.md read on demand via veeco_read_skill.
+        out["skill_catalog"] = [
+            {"slug": s["slug"], "description": s["description"][:120]}
+            for s in project_skills[:12]
+        ]
     if disabled_slugs:
-        out["disabled_skills"] = disabled_slugs[:30]
+        out["disabled_skills"] = disabled_slugs[:12]
     if selected_skills:
         out["selected_skills"] = selected_skills
     if mode == "off":

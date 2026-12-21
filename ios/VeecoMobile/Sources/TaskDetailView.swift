@@ -724,6 +724,26 @@ struct TaskDetailView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
+            Button {
+                Haptics.selection()
+                store.liveStage.open(taskId: detail.id, lineId: detail.line, api: store.api)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "display")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(store.liveStage.isActive ? "实时画面·运行" : "实时画面")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(detail.status == "blocked" ? VeecoPalette.warn : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    (detail.status == "blocked" ? VeecoPalette.warn : Color.primary).opacity(detail.status == "blocked" ? 0.14 : 0.06),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开关联此任务的电脑实时画面")
             Text(TextClean.relativeTime(from: detail.updated))
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -963,7 +983,25 @@ struct TaskDetailView: View {
                                 .padding(.horizontal, 12)
                                 .frame(height: 38)
                                 .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VoiceMicButton(
+                                voice: store.voice,
+                                targetID: "task-question",
+                                text: $customQuestionAnswer,
+                                visualSize: 32,
+                                hitSize: 36,
+                                fillsWhenIdle: true,
+                                foregroundColor: .primary,
+                                onAutoSend: { ans in
+                                    isFollowupFocused = false
+                                    KeyboardHelper.dismiss()
+                                    Task { await submitQuestionAnswer(detail: detail, answer: ans, optionIndex: nil) }
+                                },
+                                onNotice: { msg, err in store.showToast(msg, isError: err) }
+                            )
                             PrimaryCapsuleButton(title: "回复") {
+                                if store.voice.isRecording && store.voice.activeTargetID == "task-question" {
+                                    customQuestionAnswer = store.voice.stop()
+                                }
                                 let txt = customQuestionAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !txt.isEmpty else { return }
                                 isFollowupFocused = false
@@ -1270,6 +1308,21 @@ struct TaskDetailView: View {
                         .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
 
+                    VoiceMicButton(
+                        voice: store.voice,
+                        targetID: "task-followup",
+                        text: $followupText,
+                        visualSize: 32,
+                        hitSize: 36,
+                        fillsWhenIdle: true,
+                        foregroundColor: .primary,
+                        accessibilityHintText: detail.isRunning ? "轻点听写或长按语音插话/排队" : "轻点听写或长按语音追问",
+                        onAutoSend: { _ in
+                            Task { await submitFollowup(detail) }
+                        },
+                        onNotice: { msg, err in store.showToast(msg, isError: err) }
+                    )
+
                     if detail.isRunning && !canSendFollowup {
                         Button {
                             Task { await stopRunningTask(detail) }
@@ -1281,6 +1334,9 @@ struct TaskDetailView: View {
                         .accessibilityLabel("停止执行")
                     } else {
                         Button {
+                            if store.voice.isRecording && store.voice.activeTargetID == "task-followup" {
+                                followupText = store.voice.stop()
+                            }
                             Task { await submitFollowup(detail) }
                         } label: {
                             ComposerActionCircle(

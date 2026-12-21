@@ -42,6 +42,8 @@ class _TaskStreamState:
         "_needs_para_sep",
         "status_line",
         "usage",
+        "has_subagents",
+        "todo_steps",
         "done",
         "done_at",
         "updated_at",
@@ -65,6 +67,8 @@ class _TaskStreamState:
         self._needs_para_sep = False
         self.status_line = ""
         self.usage: dict = {}
+        self.has_subagents: bool = False
+        self.todo_steps: list[dict] = []
         self.done = False
         self.done_at = 0.0
         self.updated_at = time.monotonic()
@@ -84,6 +88,8 @@ class _TaskStreamState:
         self._text_closed = False
         self._needs_para_sep = False
         self.status_line = ""
+        self.has_subagents = False
+        self.todo_steps.clear()
         self.done = False
         self.done_at = 0.0
         self.updated_at = time.monotonic()
@@ -103,6 +109,8 @@ class _TaskStreamState:
             "text_closed": self._text_closed,
             "status_line": self.status_line,
             "usage": dict(self.usage) if self.usage else {},
+            "has_subagents": bool(self.has_subagents),
+            "todo_steps": list(self.todo_steps) if self.todo_steps else [],
             "done": self.done,
             "age_sec": round(max(0.0, time.monotonic() - self.updated_at)) if self.updated_at > 0 else 0,
         }
@@ -232,10 +240,14 @@ def publish(
             kind = str(data.get("kind") or "")[:32]
             label = str(data.get("label") or name or "")[:160]
             extra_fields = {}
-            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32)):
+            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32), ("subagent_id", 64), ("subagent_role", 64), ("subagent_type", 40)):
                 val = str(data.get(k) or "").strip()
                 if val:
                     extra_fields[k] = val[:lim]
+            if data.get("has_subagents") or any(x in name.lower() for x in ("subagent", "send_message", "spawn_agent", "followup_task", "close_agent")) or name in ("Task", "Agent"):
+                st.has_subagents = True
+            if isinstance(data.get("todo_steps"), list) and data["todo_steps"]:
+                st.todo_steps = [dict(x) for x in data["todo_steps"][:16] if isinstance(x, dict)]
             for k in ("added", "removed"):
                 if isinstance(data.get(k), int) and data[k] > 0:
                     extra_fields[k] = data[k]
@@ -302,10 +314,14 @@ def publish(
             label = str(data.get("label") or "")[:160]
             ok = bool(data.get("ok", True))
             extra_fields = {}
-            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32)):
+            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32), ("subagent_id", 64), ("subagent_role", 64), ("subagent_type", 40)):
                 val = str(data.get(k) or "").strip()
                 if val:
                     extra_fields[k] = val[:lim]
+            if data.get("has_subagents"):
+                st.has_subagents = True
+            if isinstance(data.get("todo_steps"), list) and data["todo_steps"]:
+                st.todo_steps = [dict(x) for x in data["todo_steps"][:16] if isinstance(x, dict)]
             for k in ("added", "removed"):
                 if isinstance(data.get(k), int) and data[k] > 0:
                     extra_fields[k] = data[k]

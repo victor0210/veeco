@@ -53,20 +53,81 @@ def _safe_resolve(root: Path, rel_or_abs: str) -> Path:
     return target
 
 
+from concurrent.futures import ThreadPoolExecutor
+
+MAX_TOOL_RESULT_CHARS = 12_000
+MAX_FILE_READ_LINES = 400
+MAX_LOOP_TOOL_CHARS = 60_000
+KEEP_RECENT_TOOL_MSGS = 4
+_READ_ONLY_PARALLEL_TOOLS = frozenset({"read_file", "glob_files", "grep_files", "veeco_read_skill", "veeco_crop_zoom"})
+
+
 def _truncate_text(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
+    """Head(35%) + Tail(65%) truncation so trailing tracebacks and test summaries survive."""
     s = str(text or "")
     if len(s) <= limit:
         return s
-    return s[:limit] + f"\n…[已截断，原始共 {len(s)} 字符]"
+    omitted = len(s) - limit
+    marker = f"\n…[中间省略 {omitted} 字符，原始共 {len(s)} 字符]…\n"
+    if limit <= 200:
+        return s[:limit] + f"\n…[已截断，原始共 {len(s)} 字符]"
+    head_len = max(1, int(limit * 0.35))
+    tail_len = max(1, limit - head_len)
+    return s[:head_len] + marker + s[-tail_len:]
+
+
+def _fold_old_tool_results_inplace(
+    messages: list[dict[str, Any]],
+    *,
+    char_budget: int = MAX_LOOP_TOOL_CHARS,
+    keep_recent: int = KEEP_RECENT_TOOL_MSGS,
+) -> int:
+    """Stub bulky old role='tool' contents in-place without ever dropping messages or orphaning tool_use IDs."""
+    tool_indices = [i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "tool"]
+    if len(tool_indices) <= keep_recent:
+        return 0
+    total_chars = sum(len(str(messages[i].get("content") or "")) for i in tool_indices)
+    if total_chars <= char_budget:
+        return 0
+    folded = 0
+    cutoff = len(tool_indices) - keep_recent
+    for idx in tool_indices[:cutoff]:
+        raw = str(messages[idx].get("content") or "")
+        if len(raw) <= 420 or raw.startswith("[早期工具结果已折叠"):
+            continue
+        head = raw[:160].replace("\n", " ").strip()
+        tail = raw[-160:].replace("\n", " ").strip()
+        stub = f"[早期工具结果已折叠 ({len(raw)} 字符): {head} ... {tail}；如需细节可重新调用读取工具]"
+        messages[idx] = {**messages[idx], "content": stub}
+        total_chars -= (len(raw) - len(stub))
+        folded += 1
+        if total_chars <= char_budget:
+            break
+    return folded
 
 
 class LocalWorkspaceTools:
     """Scoped, sandbox-aware local tools for Veeco Native Agent."""
 
-    def __init__(self, work_dir: Path, *, allow_write: bool = True, allow_shell: bool = True) -> None:
+    def __init__(
+        self,
+        work_dir: Path,
+        *,
+        allow_write: bool = True,
+        allow_shell: bool = True,
+        store_root: str = "",
+        line: str = "",
+        extra_read_roots: list[Path] | None = None,
+        still_owned: Callable[[], bool] | None = None,
+    ) -> None:
         self.root = work_dir.resolve()
         self.allow_write = bool(allow_write)
         self.allow_shell = bool(allow_shell)
+        self.store_root = str(store_root or "")
+        self.line = str(line or "")
+        self.extra_read_roots = [Path(p) for p in (extra_read_roots or [])]
+        self.still_owned = still_owned
+        self._advisor_calls = {"n": 0}
 
     def openai_specs(self) -> list[dict]:
         specs: list[dict] = [
@@ -114,6 +175,54 @@ class LocalWorkspaceTools:
                             "limit": {"type": "integer", "description": "Max matching lines (default 60)"},
                         },
                         "required": ["pattern"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_crop_zoom",
+                    "description": "Crop and zoom a region of an authorized local image for fine-grained visual inspection.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "image_path": {"type": "string"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "scale": {"type": "number", "description": "Zoom factor 1.0-4.0 (default 2.0)"},
+                        },
+                        "required": ["image_path", "x1", "y1", "x2", "y2"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_consult_advisor",
+                    "description": "Consult a stronger reasoning advisor once stuck on architecture or tricky debugging (max 3/stage).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "context_summary": {"type": "string"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_read_skill",
+                    "description": "Progressively read the full SKILL.md body for an authorized global or current-line skill slug.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "slug": {"type": "string"},
+                        },
+                        "required": ["slug"],
                     },
                 },
             },
@@ -301,6 +410,41 @@ class LocalWorkspaceTools:
                 combined = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
                 return proc.returncode == 0, _truncate_text(f"exit={proc.returncode}\n{combined.strip()}")
 
+            if name == "veeco_crop_zoom":
+                from . import agent_tools
+                res = agent_tools.crop_zoom_image(
+                    str(args.get("image_path") or ""),
+                    float(args.get("x1") or 0),
+                    float(args.get("y1") or 0),
+                    float(args.get("x2") or 0),
+                    float(args.get("y2") or 0),
+                    allowed_roots=[self.root, *self.extra_read_roots],
+                    output_dir=((self.root / ".veeco_crops") if self.allow_write else (Path(tempfile.gettempdir()) / "veeco_crops")),
+                    scale=float(args.get("scale") or 2.0),
+                )
+                return bool(res.get("ok")), json.dumps(res, ensure_ascii=False)
+
+            if name == "veeco_consult_advisor":
+                from . import agent_tools
+                res = agent_tools.consult_advisor(
+                    str(args.get("question") or ""),
+                    str(args.get("context_summary") or ""),
+                    store_root=self.store_root,
+                    line=self.line,
+                    call_counter=self._advisor_calls,
+                    still_owned=self.still_owned,
+                )
+                return bool(res.get("ok")), json.dumps(res, ensure_ascii=False)
+
+            if name == "veeco_read_skill":
+                from . import agent_tools
+                res = agent_tools.read_authorized_skill(
+                    str(args.get("slug") or ""),
+                    line=self.line,
+                    store_root=self.store_root,
+                )
+                return bool(res.get("ok")), (str(res.get("content") or "") if res.get("ok") else str(res.get("error") or ""))
+
             return False, f"未知内置工具: {name}"
         except subprocess.TimeoutExpired:
             return False, "命令执行超时"
@@ -358,13 +502,7 @@ def _build_stream_request(
         endpoint = root if root.endswith("/messages") else f"{root}/messages"
         req_payload = providers._anthropic_request_from_openai(payload)
         req_payload["stream"] = True
-        # Enable Anthropic Prompt Caching on stable system prompt & last tool definition
-        sys_val = req_payload.get("system")
-        if isinstance(sys_val, str) and sys_val.strip():
-            req_payload["system"] = [{"type": "text", "text": sys_val, "cache_control": {"type": "ephemeral"}}]
-        ant_tools = req_payload.get("tools")
-        if isinstance(ant_tools, list) and ant_tools and isinstance(ant_tools[-1], dict):
-            ant_tools[-1]["cache_control"] = {"type": "ephemeral"}
+        providers.apply_anthropic_cache_control(req_payload, cache_messages=True)
         headers["anthropic-version"] = "2023-06-01"
         if secret:
             hdr_name = custom_key_hdr or "x-api-key"
@@ -807,6 +945,7 @@ def run_native_agent_stage(
     on_progress: Callable[[str], None] | None = None,
     finalize: Callable[[str, bool], dict] | None = None,
     max_steps: int = 16,
+    max_wall_sec: float = 1800.0,
     session_messages: list[dict[str, Any]] | None = None,
     delta_prompt: str = "",
 ) -> dict[str, Any]:
@@ -833,7 +972,27 @@ def run_native_agent_stage(
             ws_path = None
     allow_write = effective_mode in ("full", "computer_use") and not last
     allow_shell = effective_mode in ("full", "computer_use") and not last
-    local_tools = LocalWorkspaceTools(ws_path, allow_write=allow_write, allow_shell=allow_shell) if (ws_path and flow != "quick" and not last) else None
+    _att_roots: list[Path] = []
+    for _att in (job.get("current_turn_attachments") or job.get("attachments") or []):
+        if isinstance(_att, dict) and _att.get("path"):
+            try:
+                _ap = Path(str(_att["path"])).expanduser().resolve()
+                _att_roots.append(_ap.parent if _ap.is_file() else _ap)
+            except OSError:
+                pass
+    local_tools = (
+        LocalWorkspaceTools(
+            ws_path,
+            allow_write=allow_write,
+            allow_shell=allow_shell,
+            store_root=str(store_root or ""),
+            line=str(job.get("line") or ""),
+            extra_read_roots=_att_roots,
+            still_owned=still_owned,
+        )
+        if (ws_path and flow != "quick" and not last)
+        else None
+    )
 
     hub_store = Store(store_root) if store_root else None
     has_hub = bool(hub_store and job.get("_mcp_has_hub_tools"))
@@ -911,9 +1070,18 @@ def run_native_agent_stage(
             except Exception:
                 pass
 
-        for step_idx in range(max(1, int(max_steps))):
+        eff_max_steps = max(1, int(max_steps))
+        eff_max_wall = max(30.0, float(max_wall_sec or 1800.0))
+        for step_idx in range(eff_max_steps):
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
+            elapsed_s = time.monotonic() - t_start
+            rem_wall = eff_max_wall - elapsed_s
+            if step_idx > 0 and rem_wall <= 0:
+                final_text = final_text or f"已达到阶段时间上限（{int(eff_max_wall)}s），请基于已有进度继续或拆小任务。"
+                break
+            _fold_old_tool_results_inplace(messages)
+            step_http_timeout = max(15.0, min(90.0, rem_wall))
 
             turn_res = stream_provider_turn(
                 provider_cfg,
@@ -925,6 +1093,7 @@ def run_native_agent_stage(
                 effort=effort,
                 speed=speed,
                 thinking_budget=int(provider_cfg["thinking_budget"]) if isinstance(provider_cfg.get("thinking_budget"), int) else None,
+                timeout=step_http_timeout,
                 still_owned=still_owned,
                 on_text_delta=lambda d: stream_bus.publish(tid, "text_delta", {"delta": d}),
                 on_thinking_delta=lambda d: stream_bus.publish(tid, "thinking_delta", {"delta": d}),
@@ -943,9 +1112,8 @@ def run_native_agent_stage(
                 "tool_calls": tcalls,
             })
 
+            parsed_calls: list[tuple[dict, str, dict, str]] = []
             for tc in tcalls:
-                if not still_owned():
-                    raise Problem("任务已暂停或领取失效", 409)
                 fn_obj = tc.get("function") or {}
                 tname = str(fn_obj.get("name") or "")
                 raw_args = fn_obj.get("arguments") or "{}"
@@ -953,72 +1121,117 @@ def run_native_agent_stage(
                     targs = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args if isinstance(raw_args, dict) else {})
                 except json.JSONDecodeError:
                     targs = {}
-
                 call_id = str(tc.get("id") or f"call_{step_idx}_{tname}")[:64]
-                if local_tools is not None and tname in local_names:
-                    lbl = local_tools.describe_call(tname, targs)
-                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
-                    if callable(on_progress):
-                        on_progress(lbl)
-                    ok, out_txt = local_tools.execute(tname, targs)
-                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
-                elif cua_sess is not None and tname in cua_names:
-                    lbl = f"桌面/浏览器 {tname}"
-                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl})
-                    if callable(on_progress):
-                        on_progress(lbl)
-                    try:
-                        res_obj = cua_sess.call_tool(tname, targs)
-                        if isinstance(res_obj, dict):
-                            out_txt = cua.sanitize_mcp_result(res_obj)
-                            ok = not bool(res_obj.get("isError"))
-                        else:
-                            out_txt = _truncate_text(str(res_obj or ""), cua.MAX_TOOL_TEXT_BYTES)
-                            ok = not out_txt.lstrip().startswith("[MCP_TOOL_ERROR]")
-                    except Exception as exc:
-                        ok, out_txt = False, f"Cua 调用失败: {exc}"
-                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl, "ok": ok})
-                elif hub_store is not None and (
-                    tname in hub_names
-                    or (has_hub and (tname.startswith("mcp__") or tname in ("veeco_mcp_discover", "veeco_mcp_call")))
-                ):
-                    lbl = f"MCP 工具 {tname}"
-                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
-                    if callable(on_progress):
-                        on_progress(lbl)
-                    try:
-                        res_obj = mcp_hub.call_hub_tool(
-                            hub_store,
-                            line=str(job.get("line") or ""),
-                            exec_mode=effective_mode,
-                            runner=eff_runner,
-                            task_id=tid,
-                            full_tool_name=tname,
-                            arguments=targs,
-                        )
-                        if isinstance(res_obj, dict) and "content" in res_obj:
-                            out_txt = _truncate_text(cua.sanitize_mcp_result(res_obj))
-                            ok = not bool(res_obj.get("isError"))
-                        else:
-                            out_txt = _truncate_text(
-                                json.dumps(res_obj, ensure_ascii=False)
-                                if not isinstance(res_obj, str)
-                                else res_obj
-                            )
-                            ok = not (isinstance(res_obj, dict) and bool(res_obj.get("isError")))
-                    except Exception as exc:
-                        ok, out_txt = False, f"MCP 调用失败: {exc}"
-                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
-                else:
-                    ok, out_txt = False, f"未注册工具: {tname}"
+                parsed_calls.append((tc, tname, targs, call_id))
 
+            def _exec_single_local_ro(name: str, args: dict) -> tuple[bool, str]:
+                assert local_tools is not None
+                return local_tools.execute(name, args)
+
+            ro_batch = (
+                local_tools is not None
+                and len(parsed_calls) >= 2
+                and all(tn in local_names and tn in _READ_ONLY_PARALLEL_TOOLS for _, tn, _, _ in parsed_calls)
+            )
+            step_results: list[tuple[str, str]] = []
+            if ro_batch:
+                if not still_owned():
+                    raise Problem("任务已暂停或领取失效", 409)
+                labels = [local_tools.describe_call(tn, ta) for _, tn, ta, _ in parsed_calls]
+                for (_, tn, _, cid), lbl in zip(parsed_calls, labels):
+                    stream_bus.publish(tid, "tool_start", {"call_id": cid, "name": tn, "label": lbl})
+                    if callable(on_progress):
+                        on_progress(lbl)
+                with ThreadPoolExecutor(max_workers=min(6, len(parsed_calls))) as pool:
+                    futs = [pool.submit(_exec_single_local_ro, tn, ta) for _, tn, ta, _ in parsed_calls]
+                    outcomes = []
+                    for f in futs:
+                        try:
+                            outcomes.append(f.result())
+                        except Exception as _ro_exc:
+                            outcomes.append((False, f"工具并行执行异常: {_ro_exc}"))
+                if not still_owned():
+                    raise Problem("任务已暂停或领取失效", 409)
+                for (tc, tn, _, cid), lbl, (ok, out_txt) in zip(parsed_calls, labels, outcomes):
+                    stream_bus.publish(tid, "tool_end", {"call_id": cid, "name": tn, "label": lbl, "ok": ok})
+                    step_results.append((str(tc.get("id") or f"call_{step_idx}"), out_txt))
+            else:
+                for tc, tname, targs, call_id in parsed_calls:
+                    if not still_owned():
+                        raise Problem("任务已暂停或领取失效", 409)
+                    if local_tools is not None and tname in local_names:
+                        lbl = local_tools.describe_call(tname, targs)
+                        stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
+                        if callable(on_progress):
+                            on_progress(lbl)
+                        ok, out_txt = local_tools.execute(tname, targs)
+                        stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
+                    elif cua_sess is not None and tname in cua_names:
+                        lbl = f"桌面/浏览器 {tname}"
+                        stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl})
+                        if callable(on_progress):
+                            on_progress(lbl)
+                        try:
+                            res_obj = cua_sess.call_tool(tname, targs)
+                            if isinstance(res_obj, dict):
+                                out_txt = cua.sanitize_mcp_result(res_obj)
+                                ok = not bool(res_obj.get("isError"))
+                            else:
+                                out_txt = _truncate_text(str(res_obj or ""), cua.MAX_TOOL_TEXT_BYTES)
+                                ok = not out_txt.lstrip().startswith("[MCP_TOOL_ERROR]")
+                        except Exception as exc:
+                            ok, out_txt = False, f"Cua 调用失败: {exc}"
+                        stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl, "ok": ok})
+                    elif hub_store is not None and (
+                        tname in hub_names
+                        or (has_hub and (tname.startswith("mcp__") or tname in ("veeco_mcp_discover", "veeco_mcp_call")))
+                    ):
+                        lbl = f"MCP 工具 {tname}"
+                        stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
+                        if callable(on_progress):
+                            on_progress(lbl)
+                        try:
+                            res_obj = mcp_hub.call_hub_tool(
+                                hub_store,
+                                line=str(job.get("line") or ""),
+                                exec_mode=effective_mode,
+                                runner=eff_runner,
+                                task_id=tid,
+                                full_tool_name=tname,
+                                arguments=targs,
+                            )
+                            if isinstance(res_obj, dict) and "content" in res_obj:
+                                out_txt = _truncate_text(cua.sanitize_mcp_result(res_obj))
+                                ok = not bool(res_obj.get("isError"))
+                            else:
+                                out_txt = _truncate_text(
+                                    json.dumps(res_obj, ensure_ascii=False)
+                                    if not isinstance(res_obj, str)
+                                    else res_obj
+                                )
+                                ok = not (isinstance(res_obj, dict) and bool(res_obj.get("isError")))
+                        except Exception as exc:
+                            ok, out_txt = False, f"MCP 调用失败: {exc}"
+                        stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
+                    else:
+                        ok, out_txt = False, f"未注册工具: {tname}"
+                    step_results.append((str(tc.get("id") or f"call_{step_idx}"), out_txt))
+
+            # Append Stop+Signal pacing suffix to the very last tool result (cache-prefix friendly).
+            elapsed_after = int(time.monotonic() - t_start)
+            rem_after = eff_max_wall - (time.monotonic() - t_start)
+            pacing = f"\n\n[elapsed {elapsed_after}s | step {step_idx + 1}/{eff_max_steps}]"
+            if (step_idx + 1) >= eff_max_steps - 1 or rem_after < 45.0:
+                pacing += " 提示：即将到达步骤或时间上限，请立即收敛并给出当前结论、已完成改动与未尽项。"
+            for r_i, (tool_call_id, out_txt) in enumerate(step_results):
+                content_out = (out_txt + pacing) if r_i == len(step_results) - 1 else out_txt
                 messages.append({
                     "role": "tool",
-                    "tool_call_id": str(tc.get("id") or f"call_{step_idx}"),
-                    "content": out_txt,
+                    "tool_call_id": tool_call_id,
+                    "content": content_out,
                 })
 
-            if step_idx == max_steps - 1 and not final_text:
+            if step_idx == eff_max_steps - 1 and not final_text:
                 final_text = str(turn_res.get("text") or "").strip() or "已完成工具步骤执行。"
 
     if final_text:

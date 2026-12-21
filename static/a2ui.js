@@ -341,7 +341,31 @@ function a2uiHumanizeTool(tool) {
 
   let baseName = rawName;
   if (baseName.includes('__')) baseName = baseName.split('__').pop();
+  baseName = baseName.replace(/^run\s+/i, '').trim();
   const lowName = baseName.toLowerCase();
+
+  const ORCHESTRATION_TOOL_MAP = {
+    define_subagent: ['定义', '协作子 Agent'],
+    invoke_subagent: ['启动', '子 Agent'],
+    spawn_agent: ['启动', '子 Agent'],
+    send_message: ['发送', '子 Agent 协作消息'],
+    send_input: ['发送', '子 Agent 协作消息'],
+    followup_task: ['派发', '子 Agent 后续任务'],
+    manage_subagents: ['核对', '子 Agent 状态'],
+    close_agent: ['回收', '子 Agent 实例'],
+    update_steps: ['更新', '执行清单'],
+    update_focus: ['更新', '当前执行焦点'],
+    update_plan: ['更新', '执行清单'],
+    todowrite: ['更新', '执行清单'],
+  };
+  if (ORCHESTRATION_TOOL_MAP[lowName]) {
+    let [verb, tgt] = ORCHESTRATION_TOOL_MAP[lowName];
+    const subRole = String(t.subagent_role || t.subagent_type || '').trim();
+    if ((lowName === 'invoke_subagent' || lowName === 'spawn_agent') && subRole) {
+      tgt = `子 Agent · ${subRole.slice(0, 40)}`;
+    }
+    return { category: 'organize', verb, target: tgt, status };
+  }
 
   if (A2UI_MCP_TOOL_MAP[lowName]) {
     const [verb, defTarget] = A2UI_MCP_TOOL_MAP[lowName];

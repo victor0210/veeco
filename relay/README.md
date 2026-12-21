@@ -34,3 +34,34 @@ m.veeco.dev {
     }
 }
 ```
+
+## v2 Live Stage Upgrade Guide (`veeco-test.oneday.xin` / `m.veeco.dev`)
+
+Veeco v0.7.0 introduces authenticated **Live Stage** (`/api/live-stage/*`, supporting full-screen `desktop`, `window`, and `browser` CDP) over the outbound WSS tunnel using droppable binary frame kind `0x03` (`BIN_KIND_LIVE_FRAME`, dropped when per-stream `writableLength > 512 KB` so control/API traffic never stalls).
+
+Legacy `/api/remote-screen/*`, `/api/browser/stream/*`, `/api/internal/*`, `/api/desktop/*`, and `/api/notch/*` remain hard-blocked at the relay layer.
+
+### Required Server Config Upgrades
+1. Deploy updated `relay/server.mjs` and `relay/veeco-relay.service` (`MemoryMax=512M`, `CPUQuota=80%`, `RELAY_ALLOW_LIVE_STAGE=1`).
+2. Both `RELAY_*` and `VEECO_RELAY_*` environment variables are now supported.
+3. Verify health endpoint advertises `"version": 2` and `"live_stage": true`:
+   ```bash
+   curl -s https://veeco-test.oneday.xin/health
+   curl -s https://m.veeco.dev/health
+   ```
+4. If using **Nginx** instead of Caddy, disable proxy buffering and extend read timeouts for `/t/` streams:
+   ```nginx
+   location /t/ {
+       proxy_pass http://127.0.0.1:8790;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_buffering off;
+       proxy_request_buffering off;
+       proxy_read_timeout 3600s;
+       proxy_send_timeout 3600s;
+   }
+   ```
+   On Caddy, keep `flush_interval -1` and `read_timeout 0` / `write_timeout 0` (already shown above).
+5. To disable Live Stage on a specific relay node without rolling back, set `RELAY_ALLOW_LIVE_STAGE=0` and restart `veeco-relay.service`.

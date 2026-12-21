@@ -397,7 +397,27 @@ def run_claude_stream_turn(
                                 extra["path"] = fpath[:240]
                             if cmd_s:
                                 extra["cmd"] = cmd_s[:600]
-                            if desc_s:
+                            if tb["name"] in ("Task", "Agent"):
+                                sub_type = str(inp.get("subagent_type") or "").strip()
+                                extra["has_subagents"] = True
+                                if sub_type:
+                                    extra["subagent_type"] = sub_type[:40]
+                                if desc_s or sub_type:
+                                    extra["subagent_role"] = (desc_s or sub_type)[:64]
+                                extra["label"] = f"启动子 Agent · {(desc_s or sub_type)[:80]}" if (desc_s or sub_type) else "启动子 Agent"
+                            elif tb["name"] == "TodoWrite" and isinstance(inp.get("todos"), list):
+                                clean_todos = [
+                                    {
+                                        "title": str(it.get("content") or it.get("title") or "").strip()[:120],
+                                        "status": "done" if it.get("status") == "completed" else str(it.get("status") or "pending").strip().lower(),
+                                    }
+                                    for it in inp["todos"][:16]
+                                    if isinstance(it, dict) and str(it.get("content") or it.get("title") or "").strip()
+                                ]
+                                if clean_todos:
+                                    extra["todo_steps"] = clean_todos
+                                extra["label"] = "更新执行清单"
+                            elif desc_s:
                                 extra["label"] = desc_s[:140]
                             elif fpath:
                                 extra["label"] = f"{tb['name']} {Path(fpath).name}"[:140]
@@ -412,8 +432,17 @@ def run_claude_stream_turn(
                         if isinstance(blk, dict) and blk.get("type") == "tool_result":
                             t_id = str(blk.get("tool_use_id") or "")[:64]
                             is_err = bool(blk.get("is_error"))
+                            out_txt = ""
+                            rc = blk.get("content")
+                            if isinstance(rc, str):
+                                out_txt = rc.strip()
+                            elif isinstance(rc, list):
+                                out_txt = "\n".join(str(x.get("text") or "").strip() for x in rc if isinstance(x, dict) and x.get("text")).strip()
                             if t_id:
-                                on_stream_event("tool_end", {"call_id": t_id, "ok": not is_err})
+                                ev_payload: dict[str, Any] = {"call_id": t_id, "ok": not is_err}
+                                if out_txt:
+                                    ev_payload["output"] = out_txt[:1200]
+                                on_stream_event("tool_end", ev_payload)
             elif mtype == "assistant":
                 msg_obj = payload.get("message") or {}
                 if isinstance(msg_obj, dict):
