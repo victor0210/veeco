@@ -22,6 +22,22 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.6.2] - 2026-12-18
+
+### Highlights (English)
+
+- **Host-managed task daemons & background tray**: Added SQLite-backed `task_daemons` registry, REST APIs, and MCP tools (`veeco_start_daemon`, `veeco_list_daemons`, `veeco_stop_daemon`, `veeco_restart_daemon`) with restart policies, log rotation, crash alerts, archive guards, running daemon badges, detail log modals, a collapsible background tasks tray, and borderless inline stop/restart controls across desktop task rows.
+- **Mobile task deletion & quick-action feedback**: iOS and Android now apply immediate optimistic removal with collapse transitions, rollback protection (`pendingDeletedTaskIDs`), haptics, instant detail-screen dismissal, and lightweight `light: true` delete/pin API responses (moving artifact directory cleanup out of SQLite transactions).
+- **Mobile video upload acceleration**: Added VideoToolbox hardware H.264 transcoding (`<=1280px`, `<=30fps`) and dedicated file-streaming uploads with per-stage progress indicators on iOS, streaming upload staging outside SQLite transactions with background keyframe prewarming on the backend, chunked POST forwarding in `gateway_proxy`, and `256KB` chunks + `4MB` high-water buffer + 32-bit XOR WebSocket unmasking in the Relay stack.
+
+### 更新摘要（简体中文）
+
+- **常驻后台任务托管与控制托盘**：新增宿主托管的 `task_daemons` 注册表、REST API 与 MCP 工具（`veeco_start_daemon` / `veeco_list_daemons` / `veeco_stop_daemon` / `veeco_restart_daemon`），支持自动重启策略、日志轮转、崩溃告警与归档防误杀；桌面端同步上线运行态徽章、详情日志弹窗、后台运行托盘以及高对比无边框行内停止/重启按钮。
+- **移动端删除与快捷操作即时反馈**：iOS 与 Android 删除、置顶、归档改为乐观更新并配退场动画、触觉反馈、详情页秒退与失败原位回滚（`pendingDeletedTaskIDs` 防轮询闪回）；后端 `/api/item/delete` 与 `/api/pin` 支持 `light: true` 跳过全量快照，并将产物清理移至 SQLite 事务提交后执行。
+- **手机端视频上传全链路提速**：iOS 新增 VideoToolbox 硬件 H.264 压缩（最高边 `1280px`、`<=30fps`）、独立文件流式上传会话与分段进度条；后端改为事务外流式写盘抽封面并异步预热关键帧，`gateway_proxy` 大包分块直转，Relay 隧道升级为 `256KB` 分片、`4MB` 高水位与 32 位整字 XOR 解掩码。
+
+---
+
 ## [v0.6.1] - 2026-12-18
 
 ### Highlights (English)
