@@ -341,6 +341,7 @@ class _StdlibWSClient:
         self._send_cond = threading.Condition(self._send_lock)
         self._ctrl_waiters = 0
         self.closed = False
+        self.last_rx_ts = time.monotonic()
 
     def connect(self) -> None:
         raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
@@ -399,7 +400,8 @@ class _StdlibWSClient:
         if rest:
             self._buf.extend(rest)
             self._buf_pos = 0
-        sock.settimeout(65.0)
+        self.last_rx_ts = time.monotonic()
+        sock.settimeout(20.0)
 
     def _read_exact(self, n: int) -> bytes:
         assert self.sock is not None
@@ -415,6 +417,7 @@ class _StdlibWSClient:
             chunk = self.sock.recv(max(65536, min(262144, need)))
             if not chunk:
                 raise EOFError("WebSocket 连接已关闭")
+            self.last_rx_ts = time.monotonic()
             self._buf.extend(chunk)
         start = self._buf_pos
         end = start + n
@@ -817,6 +820,8 @@ class RelayTunnelClient:
             try:
                 item = ws.recv_message()
             except socket.timeout:
+                if (time.monotonic() - ws.last_rx_ts) > 55.0:
+                    raise TimeoutError("中继心跳超时，正在重连")
                 ws.send_ping(b"hb")
                 continue
             if item is None:

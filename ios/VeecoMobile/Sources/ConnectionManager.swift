@@ -32,6 +32,8 @@ final class ConnectionManager {
     var onHostSwitched: (@MainActor () -> Void)?
     let p2p = VeecoP2PBridge()
     @ObservationIgnored private var isUpgradingP2P: Bool = false
+    @ObservationIgnored private var pathDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var lastWasCellularOnly: Bool?
     @ObservationIgnored private var clientsByHostID: [String: VeecoAPIClient] = [:]
     @ObservationIgnored private lazy var fallbackClient: VeecoAPIClient = makeScopedAPIClient(for: "__fallback__")
     var api: VeecoAPIClient {
@@ -538,6 +540,28 @@ final class ConnectionManager {
         return false
     }
 
+    func verifyOrReconnectOnForeground() async {
+        guard let current = profile, current.hasAnyEndpoint, !isPairing else { return }
+        guard isConnectedAndPaired, let url = activeURL else {
+            await resolveEndpoint(forceReconnect: false)
+            return
+        }
+        let pin = activeChannel == .p2p ? "" : current.normalizedFingerprint
+        let health = await api.probeHealth(baseURLString: url.absoluteString, pinnedSHA256: pin)
+        if health == .ready {
+            if activeChannel == .relay || activeChannel == .cloudflare {
+                Task { @MainActor [weak self] in
+                    await self?.triggerBackgroundP2PUpgradeIfOnRelay()
+                }
+            }
+            return
+        }
+        if activeChannel == .p2p {
+            p2p.stop()
+        }
+        await resolveEndpoint(forceReconnect: true)
+    }
+
     func triggerBackgroundP2PUpgradeIfOnRelay() async {
         guard activeChannel == .relay || activeChannel == .cloudflare,
               !(sessionToken ?? "").isEmpty,
@@ -775,16 +799,31 @@ final class ConnectionManager {
             let ifaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
             let gateways = path.gateways.map { "\($0)" }.sorted().joined(separator: ",")
             let summary = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))-\(ifaces)-\(gateways)"
+            let satisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isOnCellularOnly = cellularOnly
                 let wasEmptySummary = self.lastPathSummary.isEmpty
                 guard summary != self.lastPathSummary else { return }
                 self.lastPathSummary = summary
+                let prevCellular = self.lastWasCellularOnly
+                self.lastWasCellularOnly = cellularOnly
                 if wasEmptySummary && (self.isProbing || self.isConnectedAndPaired) {
                     return
                 }
-                if path.status == .satisfied && self.profile != nil {
+                guard satisfied, self.profile != nil else { return }
+                let switchedToWiFi = (prevCellular == true && !cellularOnly)
+                self.pathDebounceTask?.cancel()
+                self.pathDebounceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled, let self, let current = self.profile else { return }
+                    if !switchedToWiFi, self.isConnectedAndPaired, let url = self.activeURL {
+                        let pin = self.activeChannel == .p2p ? "" : current.normalizedFingerprint
+                        let h = await self.api.probeHealth(baseURLString: url.absoluteString, pinnedSHA256: pin)
+                        if h == .ready {
+                            return
+                        }
+                    }
                     await self.resolveEndpoint(forceReconnect: false)
                 }
             }
