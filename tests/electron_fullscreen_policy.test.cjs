@@ -21,6 +21,7 @@ const {
   readFullscreenPrefs,
   writeFullscreenPrefs,
   resolveWindowFullscreenConfig,
+  planMacWindowChromeSync,
   planFullscreenToggle,
   planFullscreenModeSwitch,
   planHideWindowFullscreen,
@@ -76,17 +77,17 @@ test('isMacOsTahoeOrNewer, getMacTrafficLightPosition, and getMacSheetOffset ada
   assert.equal(getMacSheetOffset('24.6.0'), 28);
 });
 
-test('resolveWindowFullscreenConfig enables macOS native Spaces fullscreen with titleBarOverlay by default', () => {
+test('resolveWindowFullscreenConfig uses hidden titlebar without macOS titleBarOverlay and adapts by Darwin release', () => {
   assert.deepEqual(resolveWindowFullscreenConfig('darwin', 'native', { darwinRelease: '25.4.0' }), {
     titleBarStyle: 'hidden',
-    titleBarOverlay: true,
+    titleBarOverlay: false,
     trafficLightPosition: { x: 14, y: 14 },
     sheetOffset: 32,
     fullscreenable: true,
   });
   assert.deepEqual(resolveWindowFullscreenConfig('darwin', 'simple', { darwinRelease: '24.6.0' }), {
     titleBarStyle: 'hidden',
-    titleBarOverlay: true,
+    titleBarOverlay: false,
     trafficLightPosition: { x: 14, y: 13 },
     sheetOffset: 28,
     fullscreenable: false,
@@ -96,6 +97,84 @@ test('resolveWindowFullscreenConfig enables macOS native Spaces fullscreen with 
     titleBarOverlay: false,
     fullscreenable: true,
   });
+});
+
+test('planMacWindowChromeSync restores traffic lights in normal windows and preserves fullscreen semantics', () => {
+  assert.deepEqual(
+    planMacWindowChromeSync({
+      platform: 'darwin',
+      fullscreenMode: 'native',
+      isSimpleFullScreen: false,
+      isNativeFullScreen: false,
+      darwinRelease: '25.5.0',
+    }),
+    {
+      shouldApply: true,
+      visible: true,
+      sheetOffset: 32,
+      trafficLightPosition: { x: 14, y: 14 },
+    }
+  );
+  assert.deepEqual(
+    planMacWindowChromeSync({
+      platform: 'darwin',
+      fullscreenMode: 'simple',
+      isSimpleFullScreen: false,
+      isNativeFullScreen: false,
+      darwinRelease: '24.6.0',
+    }),
+    {
+      shouldApply: true,
+      visible: true,
+      sheetOffset: 28,
+      trafficLightPosition: { x: 14, y: 13 },
+    }
+  );
+  assert.deepEqual(
+    planMacWindowChromeSync({
+      platform: 'darwin',
+      fullscreenMode: 'simple',
+      isSimpleFullScreen: true,
+      isNativeFullScreen: false,
+      darwinRelease: '25.5.0',
+    }),
+    {
+      shouldApply: true,
+      visible: false,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    }
+  );
+  // Native fullscreen lets AppKit manage reveal without setting sticky window_button_visibility_ = false
+  assert.deepEqual(
+    planMacWindowChromeSync({
+      platform: 'darwin',
+      fullscreenMode: 'native',
+      isSimpleFullScreen: false,
+      isNativeFullScreen: true,
+      darwinRelease: '25.5.0',
+    }),
+    {
+      shouldApply: false,
+      visible: null,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    }
+  );
+  assert.deepEqual(
+    planMacWindowChromeSync({
+      platform: 'linux',
+      fullscreenMode: 'native',
+      isSimpleFullScreen: false,
+      isNativeFullScreen: false,
+    }),
+    {
+      shouldApply: false,
+      visible: null,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    }
+  );
 });
 
 test('planFullscreenToggle handles all enter/exit combinations accurately', () => {
@@ -237,10 +316,15 @@ test('Electron packaging, launcher, main, preload, and frontend source wiring', 
   assert.ok(mainJs.includes('installMacFullscreenEdgeClamp'));
   assert.ok(mainJs.includes('refreshMacFullscreenEdgeClamp'));
   assert.ok(mainJs.includes('applyMacWindowChrome'));
+  assert.ok(mainJs.includes('syncMainWindowMacChrome'));
   assert.ok(mainJs.includes('setSheetOffset'));
   assert.ok(mainJs.includes('setWindowButtonPosition'));
-  assert.ok(mainJs.includes('titleBarOverlay'));
-  assert.ok(!mainJs.includes('trafficLightPosition:'), 'main.js must not pass trafficLightPosition in BrowserWindow constructor alongside titleBarOverlay');
+  assert.ok(mainJs.includes('setWindowButtonVisibility'));
+  assert.ok(mainJs.includes('trafficLightPosition:'), 'main.js passes trafficLightPosition cleanly when macOS titleBarOverlay is disabled');
+  assert.ok(mainJs.includes("mainWin.once('ready-to-show'"), 'main.js calibrates macOS chrome before showing mainWin');
+  assert.ok(mainJs.includes("mainWin.on('close'"), 'main.js preserves macOS close-to-hide semantics without killing background tasks');
+  assert.ok(mainJs.includes('handleCloseWindowShortcut'), 'main.js preserves Cmd+W panel/tab close behavior');
+  assert.ok(mainJs.includes('handleMenuCloseCommand'), 'main.js preserves Cmd+W menu close behavior');
   assert.ok(mainJs.includes('applyMainSimpleFullScreen'));
   assert.ok(mainJs.includes('mainWin.setMovable(false)'));
   assert.ok(mainJs.includes('mainWin.setMovable(true)'));
@@ -267,6 +351,7 @@ test('Electron packaging, launcher, main, preload, and frontend source wiring', 
   const appCss = fs.readFileSync(path.join(ROOT, 'static/app.css'), 'utf8');
   assert.ok(appCss.includes('.tb-btn.tb-fs-exit-btn{display:none}'));
   assert.ok(appCss.includes('html.is-native-macos.is-native-simple-fullscreen .tb-btn.tb-fs-exit-btn{display:inline-grid}'));
+  assert.ok(appCss.includes('html.is-native-macos .app-traffic-lights{width:calc(68px / var(--ap-zoom-factor, 1));visibility:hidden;-webkit-app-region:no-drag}'));
   assert.ok(appCss.includes('html.is-native-app.is-native-fullscreen #appTitlebar'));
   assert.ok(appCss.includes('-webkit-app-region:no-drag'));
 });
