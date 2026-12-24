@@ -11022,6 +11022,24 @@ async function command(cmd,key,triggerEl=null){
       toast(/回执|核实|核对|发布/.test(fresh.reason||'')?'已重新发起回执核对':'已恢复任务执行');
       scheduleNextRefresh();
       break;}
+    case 'retryreview':{
+      if(!key)break;
+      const parts=String(key).split(':');
+      const tid=parts[0]||'';
+      const altRunner=parts.slice(1).join(':').trim();
+      if(!tid)break;
+      const fresh=await api('/api/task/'+tid);
+      const payload={id:tid,revision:fresh.revision,action:'retry_review',...(altRunner?{runner:altRunner}:{})};
+      await api('/api/task/action',payload);
+      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
+      data=await api('/api/state');
+      if(editingTask?.id===tid)editingTask=await api('/api/task/'+tid);
+      if(typeof refreshBotMatterDetailIfActive==='function')refreshBotMatterDetailIfActive(tid,{quiet:false,refreshWorkspace:true});
+      render();
+      const altLbl=altRunner&&typeof agentDisplayLabel==='function'?agentDisplayLabel(altRunner):altRunner;
+      toast(altRunner?`已切换至 ${altLbl} 仅重试验收节点`:'已重新入队仅重试验收节点');
+      scheduleNextRefresh();
+      break;}
     case 'line':if(typeof closeApPicker==='function')closeApPicker();closeOrgViewMenu();openLineModal(null);break;
     case 'linecfg':{closeOrgMenu();const targetLine=data.lines.find(l=>l.id===key);if(!targetLine)throw Error('项目不存在，请刷新');openLineModal(targetLine);break;}
     case 'clearlinedefault':{

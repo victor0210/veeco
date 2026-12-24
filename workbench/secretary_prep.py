@@ -3898,7 +3898,12 @@ def execute_matter_action(
         tid = str(payload.get("task_id") or "").strip() or next((lk["source_id"] for lk in links if lk["source_kind"] == "task"), "")
         if not tid:
             raise Problem("未找到可重试的关联任务")
-        db.execute("UPDATE tasks SET status='queued', tries=0, lease='', expires=0, reason='', wake=0, updated=? WHERE id=?", (stamp, tid))
+        req_runner = str(payload.get("runner") or "").strip()
+        if req_runner or bool(payload.get("review_only")):
+            t_cur = one(db, "SELECT revision FROM tasks WHERE id=?", (tid,))
+            _st.task_action(db, tid, "retry_review", {"revision": int(t_cur["revision"]), "runner": req_runner})
+        else:
+            db.execute("UPDATE tasks SET status='queued', tries=0, lease='', expires=0, reason='', wake=0, updated=? WHERE id=?", (stamp, tid))
         updated = ss.bump_matter_state(
             db,
             mat["id"],

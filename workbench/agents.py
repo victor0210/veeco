@@ -242,15 +242,195 @@ def antigravity_slot(still_owned, *, lane: str = ""):
         yield
 
 
-def _finalize_stage_result(raw_text, last):
+SAFE_LOCAL_REVIEW_RUNNERS = ("codex", "antigravity", "claude", "gemini")
+_RUNNER_DISPLAY_LABELS = {
+    "claude": "Claude",
+    "codex": "Codex",
+    "antigravity": "Antigravity",
+    "gemini": "Gemini",
+}
+
+_SENSITIVE_ID_RE = re.compile(
+    r"\b(?:req|resp|trace|corr)_[A-Za-z0-9_-]{4,}\b"
+    r"|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+    r"|(?:request[_-]?id|trace[_-]?id|x-request-id|cf-ray)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]+['\"]?",
+    re.I,
+)
+_SENSITIVE_SECRET_RE = re.compile(
+    r"\bsk-[A-Za-z0-9_-]{6,}\b"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{6,}"
+    r"|(?:api[_-]?key|x-api-key|auth[_-]?token|access[_-]?token|secret|password)\s*[:=]\s*['\"]?[^\s\"',;}{]+['\"]?",
+    re.I,
+)
+_SENSITIVE_LOC_RE = re.compile(
+    r"https?://[^\s\"'<>]+"
+    r"|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"
+    r"|(?:/Users/|/home/)[^\s\"'<>]+",
+    re.I,
+)
+
+_HTTP_426_RE = re.compile(
+    r"(?:api\s*error\s*:\s*426\b|\bhttp(?:/\d(?:\.\d)?)?\s*426\b|\bstatus(?:\s*code)?\s*[:=]?\s*426\b|\(426\)|\"status(?:_code)?\"\s*:\s*426|\bupgrade\s+required\b)",
+    re.I,
+)
+_CLIENT_OUTDATED_RE = re.compile(
+    r"(?:client\s+(?:version\s+)?(?:is\s+)?(?:too\s+old|outdated|unsupported|deprecated|no\s+longer\s+supported)"
+    r"|please\s+(?:update|upgrade)\s+(?:your\s+)?(?:claude|cli|client)"
+    r"|客户端版本(?:过旧|太旧|不受支持)|请(?:先)?升级.*客户端)",
+    re.I,
+)
+_HTTP_421_RE = re.compile(
+    r"(?:api\s*error\s*:\s*421\b|\bhttp(?:/\d(?:\.\d)?)?\s*421\b|\bstatus(?:\s*code)?\s*[:=]?\s*421\b|\(421\)|\"status(?:_code)?\"\s*:\s*421)",
+    re.I,
+)
+_SUBSCRIPTION_EXPIRED_RE = re.compile(
+    r"(?:subscription\s+(?:has\s+)?expired|plan\s+(?:has\s+)?expired|membership\s+(?:has\s+)?expired"
+    r"|account\s+subscription\s+expired|订阅(?:已)?到期|订阅(?:已)?过期|套餐(?:已)?到期|套餐(?:已)?过期)",
+    re.I,
+)
+_API_ERROR_PREFIX_RE = re.compile(
+    r"^(?:api\s*error\s*:\s*(\d{3})\b|http(?:/\d(?:\.\d)?)?\s*(\d{3})\b|error\s*:\s*(?:http\s*)?(\d{3})\b)",
+    re.I,
+)
+_SAFE_ERR_TYPE_RE = re.compile(r"^[a-z0-9_.-]{2,40}$", re.I)
+
+
+def _runner_display_label(runner: str) -> str:
+    clean = str(runner or "").strip().lower()
+    if not clean:
+        return "当前引擎"
+    return _RUNNER_DISPLAY_LABELS.get(clean, clean)
+
+
+def sanitize_provider_error_text(raw_text: str, *, max_len: int = 160) -> str:
+    """Redact request IDs, keys/tokens, URLs, emails, and personal paths from provider errors."""
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return ""
+    txt = _SENSITIVE_SECRET_RE.sub("[redacted]", txt)
+    txt = _SENSITIVE_ID_RE.sub("[redacted]", txt)
+    txt = _SENSITIVE_LOC_RE.sub("[redacted]", txt)
+    txt = " ".join(txt.split()).strip()
+    return txt[:max_len]
+
+
+def _extract_provider_error_envelope(raw_text: str) -> tuple[int, str] | None:
+    """Detect explicit provider/API JSON error envelopes without matching valid acceptance verdicts."""
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return None
+    m_pref = _API_ERROR_PREFIX_RE.match(txt)
+    pref_code = 0
+    if m_pref:
+        pref_code = int(next((g for g in m_pref.groups() if g), 0) or 0)
+    idx = txt.find("{")
+    if idx >= 0:
+        try:
+            obj, _ = json.JSONDecoder(strict=False).raw_decode(txt[idx:])
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and not isinstance(obj.get("pass"), bool):
+            err_obj = obj.get("error") if isinstance(obj.get("error"), dict) else None
+            if obj.get("type") == "error" or err_obj is not None:
+                code_raw = obj.get("status") or obj.get("status_code") or (err_obj.get("code") if err_obj else 0) or pref_code
+                try:
+                    code_int = int(code_raw or 0)
+                except (TypeError, ValueError):
+                    code_int = pref_code
+                etype = str((err_obj.get("type") if err_obj else "") or "").strip()
+                if not _SAFE_ERR_TYPE_RE.match(etype):
+                    etype = ""
+                if code_int >= 400 or etype or obj.get("type") == "error":
+                    return (code_int if code_int >= 400 else 502, etype)
+    if pref_code >= 400:
+        return (pref_code, "")
+    return None
+
+
+def classify_provider_error(
+    raw_text: str,
+    *,
+    runner: str = "",
+    is_review: bool = False,
+    is_error: bool = False,
+    returncode: int = 0,
+) -> dict | None:
+    """Classify known provider/client errors separately from malformed acceptance JSON.
+
+    Always returns a fixed, sanitized user-facing summary with actionable next steps and
+    never echoes raw request IDs, secrets, relay URLs, or internal business payloads.
+    """
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return None
+    label = _runner_display_label(runner)
+    envelope = _extract_provider_error_envelope(txt)
+    looks_like_err = bool(is_error or returncode != 0 or envelope is not None)
+
+    is_426 = bool(_HTTP_426_RE.search(txt) or (looks_like_err and _CLIENT_OUTDATED_RE.search(txt)))
+    if is_426:
+        msg = (
+            f"独立验收引擎（{label}）返回 HTTP 426（客户端版本过旧），已停止自动重试并保留上一阶段产物。"
+            f"请手动更新本机 {label} 客户端后点击「仅重试验收」，或在下方改用其他已就绪的本地引擎（如 Codex / Antigravity）重新验收。"
+            if is_review
+            else f"执行引擎（{label}）返回 HTTP 426（客户端版本过旧），已停止自动重试。"
+                 f"请手动更新本机 {label} 客户端后重试，或切换其他已就绪的本地引擎。"
+        )
+        return {
+            "kind": "provider_client_outdated",
+            "http_status": 426,
+            "retryable": False,
+            "message": msg,
+        }
+
+    is_421 = bool(_HTTP_421_RE.search(txt) or (looks_like_err and _SUBSCRIPTION_EXPIRED_RE.search(txt)))
+    if is_421:
+        msg = (
+            f"独立验收引擎（{label}）返回 HTTP 421（订阅或套餐已到期），已停止自动重试并保留上一阶段产物。"
+            f"请检查并续费对应订阅后点击「仅重试验收」，或在下方改用其他已就绪的本地引擎（如 Codex / Antigravity）重新验收。"
+            if is_review
+            else f"执行引擎（{label}）返回 HTTP 421（订阅或套餐已到期），已停止自动重试。"
+                 f"请检查并续费对应订阅后重试，或切换其他已就绪的本地引擎。"
+        )
+        return {
+            "kind": "provider_subscription_expired",
+            "http_status": 421,
+            "retryable": False,
+            "message": msg,
+        }
+
+    if envelope is not None:
+        status_code, etype = envelope
+        code_part = f"HTTP {status_code}" + (f" / {etype}" if etype else "")
+        msg = (
+            f"独立验收引擎（{label}）返回提供方接口错误（{code_part}），已保留上一阶段产物。"
+            f"请检查该引擎账号或服务状态后点击「仅重试验收」，或在下方改用其他已就绪的本地引擎重新验收。"
+            if is_review
+            else f"执行引擎（{label}）返回提供方接口错误（{code_part}）。请检查该引擎账号或服务状态后重试。"
+        )
+        return {
+            "kind": "provider_api_error",
+            "http_status": status_code,
+            "retryable": status_code in (429, 500, 502, 503, 504),
+            "message": msg,
+        }
+    return None
+
+
+def _finalize_stage_result(raw_text, last, *, runner=""):
     result = str(raw_text or "").strip()
     if last:
         if result.startswith("```") and result.endswith("```"):
             result = result.split("\n", 1)[1].rsplit("```", 1)[0].strip()
         review = None
+        parsed_top = None
         try:
-            review = json.loads(result, strict=False)
+            parsed_top = json.loads(result, strict=False)
+            if isinstance(parsed_top, dict) and isinstance(parsed_top.get("pass"), bool):
+                review = parsed_top
         except ValueError:
+            parsed_top = None
+        if review is None:
             dec = json.JSONDecoder(strict=False)
             for idx in range(len(result) - 1, -1, -1):
                 if result[idx] != "{":
@@ -263,6 +443,11 @@ def _finalize_stage_result(raw_text, last):
                     review = cand
                     break
         if review is None:
+            prov_err = classify_provider_error(result, runner=runner, is_review=True)
+            if prov_err is not None:
+                raise Problem(prov_err["message"], prov_err["http_status"])
+            if parsed_top is not None:
+                raise Problem("缺少验收结论")
             raise Problem("验收结果格式错误，保留上一阶段产物")
         if not isinstance(review, dict) or not isinstance(review.get("pass"), bool):
             raise Problem("缺少验收结论")
@@ -2493,7 +2678,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                             continue
                                         seen_targets.update(new_tgts)
                                         gen_imgs.append({**img_item, "targets": new_tgts})
-                            finalized = _finalize_stage_result(cdx_res["text"], last)
+                            finalized = _finalize_stage_result(cdx_res["text"], last, runner=executor)
                             if isinstance(finalized, dict):
                                 if cdx_res.get("usage"):
                                     finalized["usage"] = cdx_res["usage"]
@@ -2666,8 +2851,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             max_wall=_stage_max_wall_sec(),
                             on_live_update=_claude_live,
                             on_stream_event=lambda ev, data: stream_bus.publish(tid, ev, data),
+                            is_review=last,
                         )
-                        finalized = _finalize_stage_result(c_res["text"], last)
+                        finalized = _finalize_stage_result(c_res["text"], last, runner=executor)
                         if isinstance(finalized, dict):
                             if c_res.get("usage"):
                                 finalized["usage"] = c_res["usage"]
@@ -2808,7 +2994,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                         continue
                                     seen_targets.update(new_tgts)
                                     gen_imgs.append({**img_item, "targets": new_tgts})
-                        finalized = _finalize_stage_result(acp_res["text"], last)
+                        finalized = _finalize_stage_result(acp_res["text"], last, runner=executor)
                         if isinstance(finalized, dict):
                             if acp_res.get("usage"):
                                 finalized["usage"] = acp_res["usage"]
@@ -2993,7 +3179,19 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     if proc.returncode:
                         if executor == "antigravity" and ("print_timeout" in err_tail or "DEADLINE_EXCEEDED" in err_tail):
                             raise Problem("antigravity 单轮执行达到 CLI 超时阈值尚未结束（中间产物已保留在任务目录），可检查 APLIOT_AGY_PRINT_TIMEOUT 配置")
-                        detail = f"：{err_tail}" if err_tail else ""
+                        stdout.seek(0)
+                        err_stdout = stdout.read(8192).decode("utf-8", "replace").strip()
+                        prov_err = classify_provider_error(
+                            "\n".join(x for x in (err_stdout, err_tail) if x),
+                            runner=executor,
+                            is_review=last,
+                            is_error=True,
+                            returncode=int(proc.returncode or 1),
+                        )
+                        if prov_err is not None:
+                            raise Problem(prov_err["message"], prov_err["http_status"])
+                        safe_tail = sanitize_provider_error_text(err_tail)
+                        detail = f"：{safe_tail}" if safe_tail else ""
                         raise Problem(f"{executor} 退出码 {proc.returncode}，请检查该节点的账号、网络与 CLI 权限{detail}")
                     stdout.seek(0)
                     raw_stdout = stdout.read(400001).decode("utf-8", "replace")
@@ -3039,7 +3237,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             proc.wait()
                 if full_local:
                     task_background.track_after_exit(env, proc_pid)
-        finalized = _finalize_stage_result(result, last)
+        finalized = _finalize_stage_result(result, last, runner=executor)
         if cli_usage and isinstance(finalized, dict):
             finalized["usage"] = cli_usage
             if eff_cli_params.get("model"):

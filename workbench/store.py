@@ -2293,6 +2293,82 @@ def task_action(db, tid, action, data):
                 "stage": int(t["stage"] or 0),
                 "steer_feedback": fb,
             }
+    elif action == "retry_review" or (action == "resume" and str(data.get("runner") or "").strip()):
+        release = db.execute("SELECT state FROM releases WHERE task=?", (tid,)).fetchone()
+        if release:
+            raise Problem("外部交付已开始，请等待核实结果", 409)
+        if t["status"] not in ("blocked", "paused", "waiting"):
+            raise Problem("任务当前无需重试验收", 409)
+        c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+        if c["flow"] == "archive":
+            raise Problem("原文归档任务不支持切换验收引擎", 400)
+        stage = int(t["stage"] or 0)
+        phases = task_phases(db, tid, c["flow"])
+        specs = task_stage_specs(db, tid)
+        stage_spec = specs[stage] if 0 <= stage < len(specs) else None
+        phase_name = phases[stage] if 0 <= stage < len(phases) else ""
+        is_review = (stage_spec["role"] == "review") if stage_spec else (phase_name in REVIEW_PHASES)
+        if not is_review:
+            raise Problem("当前阶段不是独立验收节点，无法执行仅重试验收", 409)
+
+        from . import agents as _ag_rr, providers as _prov_rr, task_sessions as _ts_rr, workflow_hub as _wh_rr
+        stage_key = (stage_spec.get("id") if stage_spec else "") or "review"
+        live_stage = _wh_rr.get_stage_runtime(db, stage_key) or {}
+        live_guard = live_stage.get("guardrails") if isinstance(live_stage, dict) and isinstance(live_stage.get("guardrails"), dict) else {}
+        spec_guard = stage_spec.get("guardrails") if isinstance(stage_spec, dict) and isinstance(stage_spec.get("guardrails"), dict) else {}
+        indep_guard = bool(
+            stage > 0
+            and (
+                live_guard.get("independent_reviewer")
+                or spec_guard.get("independent_reviewer")
+                or phase_name == "独立验收"
+            )
+        )
+        prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone() if stage > 0 else None
+        prev_runner = str(prev_row["agent"] or "").strip().lower() if prev_row and prev_row["agent"] else ""
+
+        raw_runner = str(data.get("runner") or "").strip()
+        chosen_runner = ""
+        if raw_runner:
+            norm_runner = _prov_rr.normalize_agent_spec(raw_runner).strip().lower()
+            if norm_runner not in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
+                raise Problem("仅支持切换至本机已就绪的本地引擎（如 Codex / Antigravity），不会自动切换到额外付费服务", 400)
+            avail_override = data.get("_available_runners")
+            avail_set = {str(x).strip().lower() for x in (avail_override if avail_override is not None else _ag_rr.available())}
+            if norm_runner not in avail_set:
+                raise Problem(f"本机未检测到已就绪的 {norm_runner} 引擎，请先手动配置并登录后再试", 400)
+            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+            task_mode = mode_row[0] if mode_row else "full"
+            if task_mode == "computer_use":
+                _ag_rr.validate_computer_use_assignment(norm_runner, c["flow"])
+            if indep_guard and prev_runner and norm_runner == prev_runner:
+                raise Problem("该验收节点已开启独立验收门禁，不能复用上一阶段执行引擎，请选择其他已就绪本地引擎", 409)
+            chosen_runner = norm_runner
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                (f"task_runner_override:{tid}:{stage}", chosen_runner),
+            )
+
+        _ts_rr.clear_task_sessions(db, tid, lane="review")
+        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", ("archive:task:" + tid, "takeover:" + tid, "task_question:" + tid))
+        try:
+            from . import stream_bus
+            stream_bus.reset(tid)
+        except Exception:
+            pass
+        new_rev = int(t["revision"] or 0) + 1
+        db.execute(
+            """UPDATE tasks SET status='queued',reason='',wake=0,lease='',expires=0,tries=0,revision=?,updated=? WHERE id=?""",
+            (new_rev, now(), tid),
+        )
+        ev_msg = (
+            f"仅重试验收节点（阶段 {stage + 1} · {phase_name}），改用 {chosen_runner} 引擎，保留上一阶段产物"
+            if chosen_runner
+            else f"仅重试验收节点（阶段 {stage + 1} · {phase_name}），保留上一阶段产物"
+        )
+        event(db, tid, "retry_review", ev_msg)
+        _auto_sync_track(db, "task", tid)
+        return {"ok": True, "stage": stage, "runner": chosen_runner, "revision": new_rev}
     elif action in ("pause","stop","resume","wait"):
         state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
         release = db.execute("SELECT state FROM releases WHERE task=?",(tid,)).fetchone()
@@ -4182,6 +4258,8 @@ _PERMANENT_ERROR_RE = re.compile(
     r"command not found|no such file or directory|enoent|unknown option|unrecognized option|"
     r"invalid argument|model_not_found|model is not supported|unrecognized key|config invalid|"
     r"context_length_exceeded|maximum context length|prompt is too long|\(400\)|\(404\)|\(422\)|"
+    r"http 426|\(426\)|status 426|upgrade required|客户端版本过旧|"
+    r"http 421|\(421\)|status 421|subscription[_ ]?(?:has[_ ]?)?expired|订阅(?:已)?到期|订阅(?:已)?过期|套餐(?:已)?到期|套餐(?:已)?过期|提供方接口错误|"
     r"未配置|未检测到|未找到.*(?:cli|命令)|命令未就绪|需要登录|尚未登录|鉴权失败|凭证已过期|余额不足|额度已用尽|配额已耗尽",
     re.I,
 )
@@ -4223,6 +4301,91 @@ def is_transient_retryable_error(error: str) -> bool:
     if not txt or _PERMANENT_ERROR_RE.search(txt):
         return False
     return bool(is_sqlite_busy(txt) or _TRANSIENT_RETRYABLE_ERROR_RE.search(txt))
+
+
+def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=None) -> dict | None:
+    """Return safe acceptance-stage recovery options when a task is blocked on a review node."""
+    t = dict(task_row) if isinstance(task_row, dict) else None
+    if t is None:
+        row = db.execute(
+            "SELECT t.*, c.flow, c.agent, c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",
+            (tid,),
+        ).fetchone()
+        if not row:
+            return None
+        t = dict(row)
+    if t.get("status") != "blocked" or t.get("flow") == "archive":
+        return None
+    if db.execute("SELECT 1 FROM releases WHERE task=?", (tid,)).fetchone():
+        return None
+    stage = int(t.get("stage") or 0)
+    phases = task_phases(db, tid, str(t.get("flow") or "brief"))
+    specs = task_stage_specs(db, tid)
+    stage_spec = specs[stage] if 0 <= stage < len(specs) else None
+    phase_name = phases[stage] if 0 <= stage < len(phases) else ""
+    is_review = (stage_spec["role"] == "review") if stage_spec else (phase_name in REVIEW_PHASES)
+    if not is_review:
+        return None
+
+    from . import agents as _ag_rr, workflow_hub as _wh_rr
+    stage_key = (stage_spec.get("id") if stage_spec else "") or "review"
+    live_stage = _wh_rr.get_stage_runtime(db, stage_key) or {}
+    live_guard = live_stage.get("guardrails") if isinstance(live_stage, dict) and isinstance(live_stage.get("guardrails"), dict) else {}
+    spec_guard = stage_spec.get("guardrails") if isinstance(stage_spec, dict) and isinstance(stage_spec.get("guardrails"), dict) else {}
+    indep_guard = bool(
+        stage > 0
+        and (
+            live_guard.get("independent_reviewer")
+            or spec_guard.get("independent_reviewer")
+            or phase_name == "独立验收"
+        )
+    )
+    prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone() if stage > 0 else None
+    prev_runner = str(prev_row["agent"] or "").strip().lower() if prev_row and prev_row["agent"] else ""
+
+    failed_runner = ""
+    ov_row = db.execute("SELECT value FROM meta WHERE key=?", (f"task_runner_override:{tid}:{stage}",)).fetchone()
+    if ov_row and str(ov_row[0] or "").strip():
+        failed_runner = str(ov_row[0]).strip().lower()
+    if not failed_runner:
+        reason_txt = str(t.get("reason") or "")
+        m_eng = re.search(r"独立验收引擎（([^）]+)）", reason_txt)
+        if m_eng:
+            failed_runner = m_eng.group(1).strip().lower()
+    if not failed_runner:
+        cand_rev = str(t.get("reviewer") or t.get("agent") or "").strip().lower()
+        if cand_rev in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
+            failed_runner = cand_rev
+
+    avail_set = {
+        str(x).strip().lower()
+        for x in (available_runners if available_runners is not None else _ag_rr.available())
+    }
+    mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+    task_mode = mode_row[0] if mode_row else "full"
+    cu_supported = set(_ag_rr.computer_use_capabilities().get("supported") or ()) if task_mode == "computer_use" else None
+
+    alt_runners: list[str] = []
+    for cand in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
+        if cand not in avail_set:
+            continue
+        if failed_runner and cand == failed_runner:
+            continue
+        if indep_guard and prev_runner and cand == prev_runner:
+            continue
+        if cu_supported is not None and cand not in cu_supported:
+            continue
+        alt_runners.append(cand)
+
+    return {
+        "can_retry_review": True,
+        "stage": stage,
+        "phase": phase_name,
+        "failed_runner": failed_runner,
+        "prev_runner": prev_runner,
+        "indep_guard": indep_guard,
+        "alternative_runners": alt_runners,
+    }
 
 
 def _retry_backoff_seconds(tries: int, error: str) -> int:

@@ -7979,6 +7979,10 @@ def handler(store, secure=False, *, local_desktop=False):
                         if steer_fb_one:
                             result["steer_feedback"] = steer_fb_one
                         result["pending_question"] = task_queue.get_effective_pending_question(db, tid, task_row=result)
+                        from .store import get_review_recovery_info
+                        rev_rec = get_review_recovery_info(db, tid, task_row=result)
+                        if rev_rec:
+                            result["review_recovery"] = rev_rec
                         result["track_detail"] = work_tracks.get_track_detail_for_entity(db, "task", tid)
                         if result.get("status") == "done" and result.get("delivery") and result.get("flow") != "archive":
                             from . import turn_distill
