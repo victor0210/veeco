@@ -134,20 +134,23 @@ final class VeecoP2PBridge {
     func startMonitor(onDirectLost: @escaping @MainActor () async -> Void) {
         monitorTask?.cancel()
         monitorTask = Task { @MainActor [weak self] in
-            var lostStreak = 0
+            var disconnectedStreak = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let self, self.isActive else { break }
                 guard let snap = self.readStatusSnapshot() else { continue }
                 self.applySnapshot(snap)
-                if !(snap.active ?? false) || !(snap.connected ?? false) || !(snap.isDirect ?? false) {
-                    lostStreak += 1
-                    if lostStreak >= 3 {
-                        await onDirectLost()
-                        break
-                    }
+                if !(snap.active ?? false) {
+                    disconnectedStreak += 4
+                } else if !(snap.connected ?? false) {
+                    disconnectedStreak += 1
                 } else {
-                    lostStreak = 0
+                    // Keep the local loopback alive while connected (including brief relay bounce during 5G/NAT re-punch).
+                    disconnectedStreak = 0
+                }
+                if disconnectedStreak >= 8 {
+                    await onDirectLost()
+                    break
                 }
             }
         }

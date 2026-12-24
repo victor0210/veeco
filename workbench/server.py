@@ -6077,9 +6077,11 @@ def handler(store, secure=False, *, local_desktop=False):
                 for hk, hv in headers.items():
                     self.send_header(hk, hv)
                 self.end_headers()
-                deadline = time.monotonic() + 300.0
+                deadline = time.monotonic() + 1800.0
                 last_seq = 0
                 batch_count = 0
+                last_emit_ts = time.monotonic()
+                last_sent_frame = b""
                 remote_screen.MANAGER.register_stream_client(sid)
                 try:
                     try:
@@ -6089,10 +6091,13 @@ def handler(store, secure=False, *, local_desktop=False):
                             mime = "image/jpeg" if first_frame[:2] == b"\xff\xd8" else "image/png"
                             hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(first_frame)}\r\n\r\n".encode("ascii")
                             self.wfile.write(hdr + first_frame + b"\r\n")
+                            last_sent_frame = first_frame
                         else:
                             last_seq, first_frame, _mime = remote_screen.MANAGER.get_initial_stream_frame(sid)
                             self.wfile.write(struct.pack(">I", len(first_frame)) + first_frame)
+                            last_sent_frame = first_frame
                         self.wfile.flush()
+                        last_emit_ts = time.monotonic()
                     except (Problem, BrokenPipeError, ConnectionResetError, OSError):
                         return
                     while time.monotonic() < deadline:
@@ -6104,6 +6109,15 @@ def handler(store, secure=False, *, local_desktop=False):
                             if not frame:
                                 if not remote_screen.MANAGER.touch_session(sid):
                                     break
+                                if last_sent_frame and (time.monotonic() - last_emit_ts) >= 15.0:
+                                    mime = "image/jpeg" if last_sent_frame[:2] == b"\xff\xd8" else "image/png"
+                                    try:
+                                        hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(last_sent_frame)}\r\n\r\n".encode("ascii")
+                                        self.wfile.write(hdr + last_sent_frame + b"\r\n")
+                                        self.wfile.flush()
+                                        last_emit_ts = time.monotonic()
+                                    except (BrokenPipeError, ConnectionResetError, OSError):
+                                        break
                                 continue
                             last_seq = seq
                             mime = "image/jpeg" if frame[:2] == b"\xff\xd8" else "image/png"
@@ -6111,6 +6125,8 @@ def handler(store, secure=False, *, local_desktop=False):
                                 hdr = f"--veecoframe\r\nContent-Type: {mime}\r\nContent-Length: {len(frame)}\r\n\r\n".encode("ascii")
                                 self.wfile.write(hdr + frame + b"\r\n")
                                 self.wfile.flush()
+                                last_sent_frame = frame
+                                last_emit_ts = time.monotonic()
                             except (BrokenPipeError, ConnectionResetError, OSError):
                                 break
                         else:
@@ -6121,6 +6137,16 @@ def handler(store, secure=False, *, local_desktop=False):
                             if not frames:
                                 if not remote_screen.MANAGER.touch_session(sid):
                                     break
+                                idle_s = time.monotonic() - last_emit_ts
+                                if idle_s >= 12.0:
+                                    remote_screen.MANAGER.request_keyframe(sid, min_interval=8.0)
+                                if last_sent_frame and idle_s >= 16.0:
+                                    try:
+                                        self.wfile.write(struct.pack(">I", len(last_sent_frame)) + last_sent_frame)
+                                        self.wfile.flush()
+                                        last_emit_ts = time.monotonic()
+                                    except (BrokenPipeError, ConnectionResetError, OSError):
+                                        break
                                 continue
                             last_seq = seq
                             batch_count += 1
@@ -6130,7 +6156,9 @@ def handler(store, secure=False, *, local_desktop=False):
                                 for frame in frames:
                                     self.wfile.write(struct.pack(">I", len(frame)) + frame)
                                 self.wfile.flush()
-                                send_ms = (time.monotonic() - t_send) * 1000.0
+                                last_sent_frame = frames[-1]
+                                last_emit_ts = time.monotonic()
+                                send_ms = (last_emit_ts - t_send) * 1000.0
                                 if send_ms > 20.0 or (batch_count % 6 == 0):
                                     remote_screen.MANAGER.report_stream_delivery(sid, send_ms, overflow=False)
                             except (BrokenPipeError, ConnectionResetError, OSError):

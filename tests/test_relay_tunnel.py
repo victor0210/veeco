@@ -442,6 +442,45 @@ class TestRelayTunnelAndStability(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     relay_proc.kill()
 
+    def test_ws_heartbeat_timeout_and_stale_rx_reconnect(self) -> None:
+        import socket as _socket
+        import tempfile as _tempfile
+        import threading as _threading
+        import time as _time
+        from workbench import relay_client
+
+        class FakeWS:
+            def __init__(self, last_rx_ts: float) -> None:
+                self.closed = False
+                self.last_rx_ts = last_rx_ts
+                self.pings: list[bytes] = []
+                self._calls = 0
+
+            def recv_message(self):
+                self._calls += 1
+                if self._calls == 1:
+                    raise _socket.timeout("idle")
+                return None
+
+            def send_ping(self, payload: bytes = b"") -> None:
+                self.pings.append(payload)
+
+        with _tempfile.TemporaryDirectory() as td:
+            client = relay_client.RelayTunnelClient(
+                Path(td),
+                local_host="127.0.0.1",
+                local_port=8765,
+            )
+            # Fresh rx -> sends ping and continues cleanly
+            ws_ok = FakeWS(last_rx_ts=_time.monotonic())
+            client._serve_ws(ws_ok, _threading.Event())
+            self.assertEqual(ws_ok.pings, [b"hb"])
+
+            # Stale rx (>55s) -> raises TimeoutError to trigger clean reconnect
+            ws_stale = FakeWS(last_rx_ts=_time.monotonic() - 60.0)
+            with self.assertRaises(TimeoutError):
+                client._serve_ws(ws_stale, _threading.Event())
+
 
 if __name__ == "__main__":
     unittest.main()

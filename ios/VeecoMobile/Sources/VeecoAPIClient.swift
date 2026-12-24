@@ -213,7 +213,11 @@ private final class LiveStageStreamSessionDelegate: NSObject, URLSessionDataDele
             let b2 = Int(buffer[buffer.startIndex + 2])
             let b3 = Int(buffer[buffer.startIndex + 3])
             let flen = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
-            if flen <= 0 || flen > maxFrameBytes {
+            if flen == 0 {
+                buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + 4))
+                continue
+            }
+            if flen < 0 || flen > maxFrameBytes {
                 dataTask.cancel()
                 onFinish(VeecoAPIError.decodingFailed("帧头异常"))
                 return
@@ -2038,7 +2042,7 @@ final class VeecoAPIClient: @unchecked Sendable {
                         return
                     }
                     let cfg = URLSessionConfiguration.ephemeral
-                    cfg.timeoutIntervalForRequest = 30
+                    cfg.timeoutIntervalForRequest = 90
                     cfg.timeoutIntervalForResource = 3600
                     cfg.httpShouldSetCookies = false
                     cfg.httpCookieAcceptPolicy = .never

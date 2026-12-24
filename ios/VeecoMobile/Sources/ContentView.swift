@@ -56,9 +56,9 @@ struct ContentView: View {
                 store.endBackgroundLiveSync()
                 store.liveActivity.refreshActivityStatusFromSystem()
                 store.startPolling()
-                if store.connection.profile != nil && !store.connection.isConnectedAndPaired {
+                if store.connection.profile != nil {
                     Task {
-                        await store.connection.resolveEndpoint(forceReconnect: false)
+                        await store.connection.verifyOrReconnectOnForeground()
                     }
                 }
             } else if phase == .background {

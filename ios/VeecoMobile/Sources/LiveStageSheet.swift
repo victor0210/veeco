@@ -246,6 +246,7 @@ final class LiveStageController {
     private var highRttStreak: Int = 0
     private var lowRttStreak: Int = 0
     private var telemetryTickCount: Int = 0
+    private var consecutivePingFailures: Int = 0
 
     // Single-flight coalesced cursor mover so moves NEVER starve click/pilot HTTP pool
     private var pendingMovePoint: (CGFloat, CGFloat, String)?
@@ -416,10 +417,14 @@ final class LiveStageController {
             telemetryTask?.cancel()
             telemetryTask = nil
         } else if phase == .active, let sid = session?.sessionId {
-            startStreamLoop(sessionId: sid, api: api)
-            startTelemetryLoop(sessionId: sid, api: api)
-            if isOnCloudRelay {
-                attemptLANUpgrade(sessionId: sid, api: api)
+            Task { @MainActor [weak self] in
+                await self?.connection?.verifyOrReconnectOnForeground()
+                guard let self, self.isActive, self.session?.sessionId == sid else { return }
+                self.startStreamLoop(sessionId: sid, api: api)
+                self.startTelemetryLoop(sessionId: sid, api: api)
+                if self.isOnCloudRelay {
+                    self.attemptLANUpgrade(sessionId: sid, api: api)
+                }
             }
         }
     }
@@ -840,12 +845,14 @@ final class LiveStageController {
                 }
                 let sendDropped = self.pendingDroppedFrames
                 self.pendingDroppedFrames = 0
-                if let res = try? await api.pingLiveStage(
-                    sessionId: sessionId,
-                    lastRttMs: self.rttMs,
-                    dropped: sendDropped,
-                    clientV264Seq: Int(self.lastDecodedV264Seq)
-                ) {
+                do {
+                    let res = try await api.pingLiveStage(
+                        sessionId: sessionId,
+                        lastRttMs: self.rttMs,
+                        dropped: sendDropped,
+                        clientV264Seq: Int(self.lastDecodedV264Seq)
+                    )
+                    self.consecutivePingFailures = 0
                     if self.lastFrameDecodedAt > 0 && (Date().timeIntervalSinceReferenceDate - self.lastFrameDecodedAt) > 1.8 {
                         self.fps = 0
                     }
@@ -931,6 +938,21 @@ final class LiveStageController {
                         } else {
                             self.highRttStreak = 0
                             self.lowRttStreak = 0
+                        }
+                    }
+                } catch is CancellationError {
+                    break
+                } catch VeecoAPIError.serverError(let status, _) where status == 410 || status == 404 {
+                    self.statusText = "会话已过期，正在重连…"
+                    await self.startOrRestartSession(api: api)
+                    return
+                } catch {
+                    self.consecutivePingFailures += 1
+                    if self.consecutivePingFailures >= 3 {
+                        self.consecutivePingFailures = 0
+                        await self.connection?.verifyOrReconnectOnForeground()
+                        if self.isActive && self.session?.sessionId == sessionId {
+                            self.startStreamLoop(sessionId: sessionId, api: api)
                         }
                     }
                 }

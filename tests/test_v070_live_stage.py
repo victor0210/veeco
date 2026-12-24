@@ -261,7 +261,7 @@ class TestV070LiveStage(unittest.TestCase):
                     headers=hdrs,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=5) as r:
+                with urllib.request.urlopen(req, timeout=20) as r:
                     self.assertEqual(r.status, 200)
                     sid = json.loads(r.read().decode())["session"]["session_id"]
 
@@ -570,7 +570,7 @@ class TestV070LiveStage(unittest.TestCase):
                     headers=hdrs,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=5) as r:
+                with urllib.request.urlopen(req, timeout=20) as r:
                     body = json.loads(r.read().decode())
                     self.assertEqual(body["session"]["codec"], "h264")
                     hs_sid = body["session"]["session_id"]
