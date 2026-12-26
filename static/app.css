@@ -2138,7 +2138,7 @@ html[data-theme="dark"] .tb-browser-slot .ap-tab-proj.is-other,#workspace:has(.s
 .app-traffic-lights:hover i:nth-child(2){background:#FFBD2E}
 .app-traffic-lights:hover i:nth-child(3){background:#27C93F}
 html[data-native-titlebar="on"] .app-traffic-lights i{opacity:0}
-html.is-native-macos .app-traffic-lights{width:calc(68px / var(--ap-zoom-factor, 1));visibility:hidden}
+html.is-native-macos .app-traffic-lights{width:calc(68px / var(--ap-zoom-factor, 1));visibility:hidden;-webkit-app-region:no-drag}
 html.is-native-macos:not(.is-native-fullscreen) .app-titlebar{--tb-pad-l:calc(14px / var(--ap-zoom-factor, 1));height:max(42px,calc(38px / var(--ap-zoom-factor, 1)))}
 html.is-native-macos:not(.is-native-fullscreen) #workspace:has(.sidebar:not([hidden])){grid-template-rows:max(42px,calc(38px / var(--ap-zoom-factor, 1))) minmax(0,1fr)}
 html.is-native-macos.is-native-fullscreen .app-traffic-lights{display:none;width:0}

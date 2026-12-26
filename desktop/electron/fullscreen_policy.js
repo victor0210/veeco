@@ -149,9 +149,10 @@ function writeFullscreenPrefs(prefsPath, prefs) {
 
 /**
  * Resolve BrowserWindow chrome and fullscreen options for the current platform and mode.
- * On macOS, default 'native' enables Lion Spaces fullscreen paired with Electron 44+ (macOS 26 SDK)
- * titleBarStyle: 'hidden' + titleBarOverlay: true so NSToolbarFullScreenWindow only reveals when
- * hovering into the top system menu edge. Optional 'simple' keeps Simple Fullscreen fallback.
+ * On macOS, use `titleBarStyle: 'hidden'` with explicit `trafficLightPosition` (and without
+ * `titleBarOverlay`, which is a Windows/Linux WCO API and causes macOS traffic-light/WCO bugs
+ * in Electron 38-45). Default 'native' enables Lion Spaces fullscreen paired with Electron 44+
+ * (macOS 26 SDK) and `macos_fullscreen_edge.node`. Optional 'simple' keeps Simple Fullscreen.
  */
 function resolveWindowFullscreenConfig(platform, mode, opts = {}) {
   if (platform === 'darwin') {
@@ -159,7 +160,7 @@ function resolveWindowFullscreenConfig(platform, mode, opts = {}) {
     const darwinRelease = opts.darwinRelease !== undefined ? opts.darwinRelease : os.release();
     return {
       titleBarStyle: 'hidden',
-      titleBarOverlay: true,
+      titleBarOverlay: false,
       trafficLightPosition: getMacTrafficLightPosition(darwinRelease, opts.titlebarHeight),
       sheetOffset: getMacSheetOffset(darwinRelease),
       fullscreenable: normalized === 'native',
@@ -169,6 +170,57 @@ function resolveWindowFullscreenConfig(platform, mode, opts = {}) {
     titleBarStyle: 'default',
     titleBarOverlay: false,
     fullscreenable: true,
+  };
+}
+
+/**
+ * Plan macOS window chrome & traffic-light visibility sync for the current window state.
+ * - Normal window: explicitly ensure buttons are visible, positioned, and sheet offset applied.
+ * - Simple fullscreen: explicitly hide traffic lights.
+ * - Native fullscreen: let AppKit own fullscreen titlebar reveal without poisoning Electron's
+ *   sticky `window_button_visibility_` flag to false.
+ */
+function planMacWindowChromeSync({
+  platform,
+  fullscreenMode = DEFAULT_FULLSCREEN_MODE,
+  isSimpleFullScreen = false,
+  isNativeFullScreen = false,
+  darwinRelease,
+  titlebarHeight,
+} = {}) {
+  if (platform !== 'darwin') {
+    return {
+      shouldApply: false,
+      visible: null,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    };
+  }
+  if (Boolean(isSimpleFullScreen)) {
+    return {
+      shouldApply: true,
+      visible: false,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    };
+  }
+  if (Boolean(isNativeFullScreen)) {
+    return {
+      shouldApply: false,
+      visible: null,
+      sheetOffset: null,
+      trafficLightPosition: null,
+    };
+  }
+  const cfg = resolveWindowFullscreenConfig(platform, fullscreenMode, {
+    darwinRelease,
+    titlebarHeight,
+  });
+  return {
+    shouldApply: true,
+    visible: true,
+    sheetOffset: cfg.sheetOffset,
+    trafficLightPosition: cfg.trafficLightPosition,
   };
 }
 
@@ -260,6 +312,7 @@ module.exports = {
   readFullscreenPrefs,
   writeFullscreenPrefs,
   resolveWindowFullscreenConfig,
+  planMacWindowChromeSync,
   planFullscreenToggle,
   planFullscreenModeSwitch,
   planHideWindowFullscreen,

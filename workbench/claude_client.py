@@ -170,6 +170,7 @@ def run_claude_stream_turn(
     max_wall: float = 0.0,
     on_live_update: Callable[[str, list[str]], None] | None = None,
     on_stream_event: Callable[[str, dict], None] | None = None,
+    is_review: bool = False,
 ) -> dict[str, Any]:
     """Execute one Claude Code turn in streaming NDJSON mode (`stream-json`)."""
     t0 = time.monotonic()
@@ -518,9 +519,9 @@ def run_claude_stream_turn(
                     pass
 
     final_text = ("".join(final_chunks).strip() or "".join(text_chunks).strip() or fallback_text.strip())
-    if rc != 0 and not final_text:
-        err_msg = error_detail or " | ".join(list(err_tail)[-4:])
-        if prev_sid and ("session" in err_msg.lower() or "resume" in err_msg.lower() or "not found" in err_msg.lower()):
+    if rc != 0 or is_error_result:
+        err_msg = error_detail or " | ".join(list(err_tail)[-4:]) or final_text
+        if prev_sid and (not final_text or is_error_result) and ("session" in err_msg.lower() or "resume" in err_msg.lower() or "not found" in err_msg.lower()):
             clear_task_session(tid)
             if fallback_prompt:
                 return run_claude_stream_turn(
@@ -543,12 +544,27 @@ def run_claude_stream_turn(
                     max_wall=max_wall,
                     on_live_update=on_live_update,
                     on_stream_event=on_stream_event,
+                    is_review=is_review,
                 )
-        if "unknown option" in err_msg.lower() or "stream-json" in err_msg.lower():
+        if (not final_text or is_error_result) and ("unknown option" in err_msg.lower() or "stream-json" in err_msg.lower()):
             raise ClaudeStreamUnavailableError(err_msg)
-        raise Problem(f"Claude 执行失败（exit {rc}）：{err_msg[:240]}", 502)
-    if is_error_result and not final_text:
-        raise Problem(f"Claude 执行失败：{error_detail[:240]}", 502)
+        from .agents import classify_provider_error, sanitize_provider_error_text
+        combined_err = "\n".join(x for x in (error_detail, final_text, " | ".join(list(err_tail)[-4:])) if x)
+        prov_err = classify_provider_error(
+            combined_err,
+            runner="claude",
+            is_review=is_review,
+            is_error=True,
+            returncode=int(rc or 0),
+        )
+        if prov_err is not None:
+            raise Problem(prov_err["message"], prov_err["http_status"])
+        if is_error_result:
+            safe_detail = sanitize_provider_error_text(error_detail or final_text) or "提供方返回错误"
+            raise Problem(f"Claude 执行失败：{safe_detail}", 502)
+        if rc != 0 and not final_text:
+            safe_detail = sanitize_provider_error_text(err_msg) or "进程异常退出"
+            raise Problem(f"Claude 执行失败（exit {rc}）：{safe_detail}", 502)
 
     if session_id and tid:
         set_task_session(tid, session_id)

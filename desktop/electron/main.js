@@ -60,6 +60,7 @@ const {
   readFullscreenPrefs,
   writeFullscreenPrefs,
   resolveWindowFullscreenConfig,
+  planMacWindowChromeSync,
   planFullscreenToggle,
   planFullscreenModeSwitch,
   planHideWindowFullscreen,
@@ -1987,16 +1988,31 @@ function refreshMacFullscreenEdgeClamp() {
 }
 
 /**
- * Apply macOS window chrome positioning (sheet offset + traffic-light placement) after BrowserWindow creation.
+ * Apply macOS window chrome visibility and positioning (traffic lights + sheet offset).
  */
-function applyMacWindowChrome(win, cfg) {
-  if (process.platform !== 'darwin' || !win || win.isDestroyed() || !cfg) return;
-  if (typeof cfg.sheetOffset === 'number' && typeof win.setSheetOffset === 'function') {
-    try { win.setSheetOffset(cfg.sheetOffset); } catch {}
+function applyMacWindowChrome(win, plan) {
+  if (process.platform !== 'darwin' || !win || win.isDestroyed() || !plan) return;
+  if (plan.shouldApply === false) return;
+  if (typeof plan.visible === 'boolean' && typeof win.setWindowButtonVisibility === 'function') {
+    try { win.setWindowButtonVisibility(plan.visible); } catch {}
   }
-  if (cfg.trafficLightPosition && typeof win.setWindowButtonPosition === 'function') {
-    try { win.setWindowButtonPosition({ ...cfg.trafficLightPosition }); } catch {}
+  if (typeof plan.sheetOffset === 'number' && typeof win.setSheetOffset === 'function') {
+    try { win.setSheetOffset(plan.sheetOffset); } catch {}
   }
+  if (plan.trafficLightPosition && typeof win.setWindowButtonPosition === 'function') {
+    try { win.setWindowButtonPosition({ ...plan.trafficLightPosition }); } catch {}
+  }
+}
+
+function syncMainWindowMacChrome(win = mainWin) {
+  if (process.platform !== 'darwin' || !win || win.isDestroyed()) return;
+  const plan = planMacWindowChromeSync({
+    platform: process.platform,
+    fullscreenMode,
+    isSimpleFullScreen: isMainWindowSimpleFullScreen(),
+    isNativeFullScreen: isMainWindowNativeFullScreen(),
+  });
+  applyMacWindowChrome(win, plan);
 }
 
 function applyMainSimpleFullScreen(active) {
@@ -2008,13 +2024,15 @@ function applyMainSimpleFullScreen(active) {
   } else {
     try { mainWin.setSimpleFullScreen(false); } catch {}
     try { mainWin.setMovable(true); } catch {}
-    try { mainWin.setWindowButtonVisibility(true); } catch {}
-    applyMacWindowChrome(mainWin, resolveWindowFullscreenConfig(process.platform, fullscreenMode));
+    syncMainWindowMacChrome(mainWin);
   }
   emitFullscreenState();
   applyVisibleBounds();
   setTimeout(() => {
-    if (mainWin && !mainWin.isDestroyed()) applyVisibleBounds();
+    if (mainWin && !mainWin.isDestroyed()) {
+      if (!active) syncMainWindowMacChrome(mainWin);
+      applyVisibleBounds();
+    }
   }, 80);
 }
 
@@ -2330,6 +2348,7 @@ function showMainWindow() {
     try { app.focus({ steal: true }); } catch {}
   }
   mainWin.show();
+  syncMainWindowMacChrome(mainWin);
   mainWin.focus();
 }
 
@@ -2936,11 +2955,15 @@ async function openMainWindow() {
     height: 920,
     minWidth: 960,
     minHeight: 620,
+    show: false,
     backgroundColor: '#181818',
     title: APP_NAME,
     ...(appIcon && !appIcon.isEmpty() ? { icon: appIcon } : {}),
     titleBarStyle: winFsCfg.titleBarStyle,
     ...(winFsCfg.titleBarOverlay ? { titleBarOverlay: true } : {}),
+    ...(!winFsCfg.titleBarOverlay && winFsCfg.trafficLightPosition
+      ? { trafficLightPosition: { ...winFsCfg.trafficLightPosition } }
+      : {}),
     fullscreenable: winFsCfg.fullscreenable,
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {
@@ -2951,9 +2974,25 @@ async function openMainWindow() {
     },
   });
 
-  // Apply post-creation sheet offset and button position (avoids constructor titleBarOverlay + trafficLightPosition bug)
-  applyMacWindowChrome(mainWin, winFsCfg);
+  // Ensure macOS traffic-light visibility, positioning, and sheet offset are calibrated before show.
+  syncMainWindowMacChrome(mainWin);
   installMacFullscreenEdgeClamp();
+
+  let revealedMainWin = false;
+  let revealFallbackTimer = null;
+  const revealMainWin = () => {
+    if (revealedMainWin) return;
+    revealedMainWin = true;
+    if (revealFallbackTimer) {
+      clearTimeout(revealFallbackTimer);
+      revealFallbackTimer = null;
+    }
+    if (isQuitting || !mainWin || mainWin.isDestroyed()) return;
+    syncMainWindowMacChrome(mainWin);
+    if (!mainWin.isVisible()) mainWin.show();
+  };
+  mainWin.once('ready-to-show', revealMainWin);
+  revealFallbackTimer = setTimeout(revealMainWin, 1200);
 
   attachMainWindowLinkHandlers(mainWin);
 
@@ -2981,11 +3020,12 @@ async function openMainWindow() {
         try { mainWin.setFullScreenable(nextFullScreenable); } catch {}
       }
     }
-    applyMacWindowChrome(mainWin, resolveWindowFullscreenConfig(process.platform, fullscreenMode));
+    syncMainWindowMacChrome(mainWin);
     emitFullscreenState();
     applyVisibleBounds();
     setTimeout(() => {
       if (mainWin && !mainWin.isDestroyed()) {
+        syncMainWindowMacChrome(mainWin);
         applyVisibleBounds();
         refreshMacFullscreenEdgeClamp();
       }
@@ -3000,8 +3040,20 @@ async function openMainWindow() {
   mainWin.on('resize', () => applyVisibleBounds());
   mainWin.on('hide', () => emitMainWindowVisibility(false));
   mainWin.on('minimize', () => emitMainWindowVisibility(false));
-  mainWin.on('show', () => emitMainWindowVisibility(true));
-  mainWin.on('restore', () => emitMainWindowVisibility(true));
+  mainWin.on('show', () => {
+    syncMainWindowMacChrome(mainWin);
+    setTimeout(() => {
+      if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) syncMainWindowMacChrome(mainWin);
+    }, 60);
+    emitMainWindowVisibility(true);
+  });
+  mainWin.on('restore', () => {
+    syncMainWindowMacChrome(mainWin);
+    setTimeout(() => {
+      if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) syncMainWindowMacChrome(mainWin);
+    }, 60);
+    emitMainWindowVisibility(true);
+  });
   mainWin.on('focus', () => {
     if (lastNotchData) sendNotchDataToWindow(lastNotchData);
   });
@@ -3049,6 +3101,10 @@ async function openMainWindow() {
     }
   });
   mainWin.on('closed', () => {
+    if (revealFallbackTimer) {
+      clearTimeout(revealFallbackTimer);
+      revealFallbackTimer = null;
+    }
     if (mainLoadRetryTimer) {
       clearTimeout(mainLoadRetryTimer);
       mainLoadRetryTimer = null;
@@ -3173,6 +3229,7 @@ app.on('before-quit', () => {
   if (isMainWindowSimpleFullScreen()) {
     try { mainWin.setSimpleFullScreen(false); } catch {}
     try { mainWin.setMovable(true); } catch {}
+    try { mainWin.setWindowButtonVisibility(true); } catch {}
   }
   if (mainLoadRetryTimer) {
     clearTimeout(mainLoadRetryTimer);

@@ -7133,6 +7133,28 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   if (takeover) {
     actionHint = '点上方按钮在专属浏览器完成验证/登录；解除后约 3 秒自动继续，也可点「我已完成，继续执行」立即交回。';
   }
+  const revRec = (!takeover && !verifyReceipt && t.status === 'blocked' && detail?.review_recovery?.can_retry_review)
+    ? detail.review_recovery
+    : null;
+  const revAlts = Array.isArray(revRec?.alternative_runners) ? revRec.alternative_runners : [];
+  const reviewRecoveryHtml = revRec
+    ? `<div class="cf-takeover-bar">
+        <div class="cf-takeover-head">
+          <span class="cf-takeover-title">仅重试验收节点（上一阶段产物已保留）</span>
+          ${revRec.phase ? `<span class="cf-takeover-slot">${esc(revRec.phase)}</span>` : ''}
+        </div>
+        <div class="cf-takeover-acts">
+          <button type="button" class="btn-sm primary" data-cmd="retryreview" data-key="${esc(t.id)}">${ICONS.play}<span>仅重试验收</span></button>
+          ${revAlts.map(alt => {
+            const altLbl = typeof agentDisplayLabel === 'function' ? agentDisplayLabel(alt) : (names[alt] || alt);
+            return `<button type="button" class="btn-sm" data-cmd="retryreview" data-key="${esc(t.id)}:${esc(alt)}"><span>改用 ${esc(altLbl)} 重试验收</span></button>`;
+          }).join('')}
+        </div>
+      </div>`
+    : '';
+  if (revRec) {
+    actionHint = '上一阶段产物与独立验收门禁均已保留；不会自动升级客户端或切换额外付费服务，请修复原引擎后重试验收或改用已就绪本地引擎。';
+  }
 
   let clockHtml = '';
   if (isBackoff && wakeAt > 0) {
@@ -7213,6 +7235,7 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     </button>` : ''}
     ${guide.issueText ? `<div class="cf-callout-err reading">${renderOfficeRichText('brief', guide.issueText)}</div>` : ''}
     ${takeoverHtml}
+    ${reviewRecoveryHtml}
     ${actionHint ? `<p class="cf-work-action-hint">${esc(actionHint)}</p>` : ''}
   </div>`;
 }
