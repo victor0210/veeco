@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -44,7 +45,7 @@ class SecretaryPulseKernelTests(unittest.TestCase):
                 "title": "音视频翻译 V2 商业化上线",
                 "summary": "打通支付与多语配音交付",
                 "metric": "全链路验收通过",
-                "due": "2026-12-01",  # overdue -> risk
+                "due": (date.today() - timedelta(days=3)).isoformat(),  # overdue -> risk
                 "launch_first": False,
                 "milestones": [
                     {"id": "m_r1", "title": "支付网关回调联调", "owner_type": "agent", "status": "blocked"},
@@ -57,7 +58,7 @@ class SecretaryPulseKernelTests(unittest.TestCase):
                 "title": "Veeco v0.3.0 秘书与目标树打磨",
                 "summary": "完成轻问答秒回与微视图",
                 "metric": "端到端回归全绿",
-                "due": "2026-12-28",
+                "due": (date.today() + timedelta(days=20)).isoformat(),
                 "launch_first": False,
                 "milestones": [
                     {"id": "m_p1", "title": "调度内核实现", "owner_type": "agent", "status": "done"},
@@ -70,7 +71,7 @@ class SecretaryPulseKernelTests(unittest.TestCase):
                 "title": "海外达人渠道冷启动盘点",
                 "summary": "摸底 20 个高转化渠道",
                 "metric": "输出渠道清单",
-                "due": "2026-12-30",
+                "due": (date.today() + timedelta(days=20)).isoformat(),
                 "launch_first": False,
                 "milestones": [
                     {"id": "m_u1", "title": "样本池初筛", "owner_type": "agent", "status": "pending"},
@@ -192,6 +193,14 @@ class SecretaryPulseKernelTests(unittest.TestCase):
         self.assertFalse(
             secretary_pulse.classify_workspace_pulse_intent("今天需要做什么？", has_focused_card=True)["is_pulse"]
         )
+
+    def test_lagging_in_progress_goal_remains_risk(self):
+        item = secretary_pulse._classify_goal_pulse_item({
+            "id": "fixture-lag", "status": "active", "pct": 50, "time_pct": 75, "days_left": 1,
+            "status_counts": {"done": 1, "running": 1}, "nodes": [],
+        })
+        self.assertEqual(item["state"], "risk")
+        self.assertEqual(item["state_label"], "进度滞后风险")
 
     def test_running_only_uses_live_scoped_task_snapshot(self):
         with tempfile.TemporaryDirectory() as td:

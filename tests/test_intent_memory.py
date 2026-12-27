@@ -1,6 +1,8 @@
 """Synthetic secretary turns. No model calls or external data."""
 import json
+import os
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -165,9 +167,32 @@ class IntentMemoryTests(unittest.TestCase):
 
 class IntentFeedbackIntegrationTests(unittest.TestCase):
     def test_chat_turn_recalls_correction_without_starting_work(self):
+        self._exercise_delayed_reflection()
+
+    def test_delayed_reflection_cannot_learn_after_permission_revoked(self):
+        self._exercise_delayed_reflection(invalidation="permission")
+
+    def test_reflection_permission_revoked_during_first_model_call(self):
+        self._exercise_delayed_reflection(invalidation="mid_permission")
+
+    def test_delayed_reflection_cannot_learn_after_new_user_turn(self):
+        self._exercise_delayed_reflection(invalidation="new_user")
+
+    def _exercise_delayed_reflection(self, invalidation=""):
         from workbench import secretary_pulse
 
+        # Deliberately delay the async worker until the main response has
+        # committed and moved latest-intent. This is the normal slow model case.
+        release_worker = threading.Event()
+        original_worker = intent_memory._evaluate_reflection
+        def delayed_worker(**kwargs):
+            if not release_worker.wait(timeout=10):
+                raise AssertionError("reflection worker was never released")
+            return original_worker(**kwargs)
+        self.addCleanup(release_worker.set)
         with (tempfile.TemporaryDirectory() as root,
+              patch.dict(os.environ, {"APLIOT_SYNC_REFLECT": "0"}),
+              patch.object(intent_memory, "_evaluate_reflection", side_effect=delayed_worker),
               patch.object(agent_core, "agent_status", return_value={
                   "configured_mode": "auto", "preferred_runtime": "local-deterministic",
                   "has_enabled_agent": True, "default_model": "fixture",
@@ -185,6 +210,9 @@ class IntentFeedbackIntegrationTests(unittest.TestCase):
                     if json.loads(kw["user_text"]).get("阶段") == "原意回看":
                         return json.dumps({"verdict":"mismatch","evidence":first}), "cli-light:stub", "fixture"
                     if json.loads(kw["user_text"]).get("阶段") == "反馈复核":
+                        if invalidation == "mid_permission":
+                            with store.tx() as db:
+                                db.execute("UPDATE lines SET learn=0 WHERE id='personal'")
                         return json.dumps({**CORRECTION, "cue": "inline", "retention": "eligible"}), "cli-light:stub", "fixture"
                     return json.dumps(decision), "cli-light:stub", "fixture"
                 model.side_effect = opinion
@@ -195,7 +223,29 @@ class IntentFeedbackIntegrationTests(unittest.TestCase):
             first = "可以讨论一下方案吗"
             send(first, {"intent": "execute", "request": first, "summary": first, "constraints": []})
             discuss = {"intent": "chat", "answer": "可以先比较两种方案。"}
-            self.assertEqual(send(QUOTE, {**discuss, "correction": CORRECTION})["上轮意图"], "execute")
+            try:
+                self.assertEqual(send(QUOTE, {**discuss, "correction": CORRECTION})["上轮意图"], "execute")
+                if invalidation in ("permission", "new_user"):
+                    with store.tx() as db:
+                        if invalidation == "permission":
+                            # off/on invalidates the captured epoch, even if final value matches
+                            db.execute("UPDATE lines SET learn=0 WHERE id='personal'")
+                            db.execute("UPDATE lines SET learn=1 WHERE id='personal'")
+                        else:
+                            db.execute("INSERT INTO agent_messages(id,thread,role,content,created) VALUES(?,?,?,?,?)",
+                                       (uid(),thread,"user","不保留旧反馈",now()))
+            finally:
+                release_worker.set()
+                intent_memory.wait_pending_reflections(timeout=5)
+            if invalidation:
+                stages = [json.loads(c.kwargs["user_text"]).get("阶段") for c in model.call_args_list]
+                self.assertEqual("反馈复核" in stages, invalidation == "mid_permission")
+                self.assertNotIn("原意回看", stages)
+                with store.read() as db:
+                    self.assertEqual(habits.list_habit_lessons(db, line="personal", bot_id="master"), [])
+                    self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+                return
+            self.assertTrue(any(json.loads(c.kwargs["user_text"]).get("阶段") == "原意回看" for c in model.call_args_list))
             context = send("先比较两个方案", discuss)
             self.assertEqual(context["上轮意图"], "chat")
             self.assertEqual(len(context["纠偏经验"]), 1)

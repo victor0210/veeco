@@ -7164,7 +7164,8 @@ def goal_action(db, data: dict) -> dict:
         paused_tasks = rows(
             db,
             """SELECT t.id FROM tasks t JOIN candidates c ON c.id=t.id
-               WHERE c.goal=? AND t.status='paused' AND (?=0 OR t.reason='目标已暂停')""",
+               WHERE c.goal=? AND t.status='paused' AND t.reason!='已手动停止'
+                 AND (?=0 OR t.reason='目标已暂停')""",
             (gid, int(bool(spec.get("canvas")))),
         )
         for row in paused_tasks:

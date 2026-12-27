@@ -2152,9 +2152,8 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
         )
     if path in ("/api/candidate","/api/candidate/run"):
         key = field(data,"request_id",120)
-        exec_mode = str(data.get("exec_mode") or "full").strip().lower()
-        if exec_mode not in ("full", "sandbox", "computer_use"):
-            raise Problem("无效的执行审批模式")
+        from .store import validate_task_exec_mode
+        exec_mode = validate_task_exec_mode(data.get("exec_mode"))
         # Pre-dispatch project (`line`) analysis BEFORE flow inference & silent collab routing
         orig_line = str(data.get("_orig_line") or line or "").strip()
         auto_line_req = bool(data.get("auto_line")) or not orig_line
@@ -2540,8 +2539,8 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
             mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
             cur_mode = mode_row[0] if mode_row else "full"
             next_mode = str(data.get("exec_mode") or cur_mode).strip().lower()
-            if next_mode not in ("full", "sandbox", "computer_use"):
-                raise Problem("无效的执行审批模式")
+            from .store import validate_task_exec_mode
+            next_mode = validate_task_exec_mode(next_mode)
             if next_mode == "computer_use":
                 validate_computer_use_assignment(agent, flow)
                 validate_computer_use_assignment(reviewer, flow)
@@ -2578,7 +2577,9 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
         confirm(db,data["items"])
         return {}
     if path == "/api/task/action":
-        res = task_action(db,data["id"],data["action"],data)
+        # Availability override is only an internal fixture input, never client authority.
+        task_data = {k: v for k, v in data.items() if k != "_available_runners"}
+        res = task_action(db,data["id"],data["action"],task_data)
         return res if isinstance(res, dict) else {}
     if path == "/api/task/followup":
         tid = field(data, "id", 120)
@@ -7979,10 +7980,12 @@ def handler(store, secure=False, *, local_desktop=False):
                         if steer_fb_one:
                             result["steer_feedback"] = steer_fb_one
                         result["pending_question"] = task_queue.get_effective_pending_question(db, tid, task_row=result)
-                        from .store import get_review_recovery_info
-                        rev_rec = get_review_recovery_info(db, tid, task_row=result)
-                        if rev_rec:
-                            result["review_recovery"] = rev_rec
+                        from .store import get_stage_recovery_info
+                        recovery = get_stage_recovery_info(db, tid, task_row=result)
+                        if recovery:
+                            result["stage_recovery"] = recovery
+                            if recovery["can_retry_review"]:
+                                result["review_recovery"] = recovery
                         result["track_detail"] = work_tracks.get_track_detail_for_entity(db, "task", tid)
                         if result.get("status") == "done" and result.get("delivery") and result.get("flow") != "archive":
                             from . import turn_distill

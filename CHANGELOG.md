@@ -11,11 +11,17 @@ All notable changes to **Veeco** are documented in this file.
 - **macOS window controls & fullscreen sync**: Fixed missing red/yellow/green traffic-light buttons in normal macOS windows by removing `titleBarOverlay` on macOS and calibrating button visibility and placement before first show, on minimize/hide restore, and across Simple and native Spaces fullscreen transitions (compatible with macOS Tahoe and earlier). Top-bar drag exclusions and `⌘W` close-before-hide behavior remain unchanged.
 - **Provider error guidance & review-only recovery**: Separated provider API failures (including HTTP 426 client-version-outdated and HTTP 421 subscription-expired errors) from malformed acceptance JSON across execution and review stages. Veeco now stops blind auto-retries, never silently fails over to paid external APIs, and shows sanitized guidance (redacting request IDs, tokens, URLs, and local paths). Tasks blocked in review can now **Retry review only** or switch to another ready local CLI engine while keeping prior stage outputs and enforcing the independent-reviewer check.
 
+- **Explicit offline sandbox and controlled-read-only boundary**: Clarified that offline analysis does not actively read the host or live Gateway. Requests for a separate controlled-read-only mode are rejected until a verified scoped tool bridge is available; no fallback to full permissions. Native sandbox stages do not mount host workspace/Cua/MCP tools. Actual controlled CLI/Gateway reads remain unavailable.
+- **ACP recovery and safe single-run stop**: Empty-text and timed-out ACP turns report bounded event counts and fixed diagnostic categories, preserve stage artifacts and require explicit recovery rather than blind retries. A blocked execution node can be requeued with a ready local engine while preserving its stage plan and reviewer. Historical scheduled runs can be stopped via their own task action, without deleting artifacts or changing the schedule.
+
 ### 更新摘要（简体中文）
 
 - **macOS 窗口红黄绿按钮与全屏状态同步**：修复 macOS 普通窗口左上角红黄绿控制按钮缺失的问题（停用 macOS 上的 `titleBarOverlay`），在窗口首次展示前、最小化/隐藏恢复以及无框全屏与系统原生全屏切换时同步校准按钮显隐与位置，兼容 macOS Tahoe 及更早版本。顶栏拖拽避让与 `⌘W` 关闭隐藏操作保持不变。
 - **服务商接口错误识别与仅重试验收**：在执行与独立验收阶段将 HTTP 426（客户端版本过旧）、HTTP 421（订阅或套餐已到期）等提供方接口错误与真实的验收 JSON 格式错误区分开，停止无效自动重试，且绝不静默切换至额外付费 API；错误提示自动脱敏（不回显请求 ID、密钥、内部地址或个人路径）。卡在验收节点的任务现支持点击「仅重试验收」，或直接改用本机其他已就绪引擎重新验收，完整保留上一阶段产物并继续执行独立验收门禁（自动避开上一阶段执行引擎）。
 
+
+- **离线沙盒与受控只读边界**：明确离线分析不能主动读取本机与 Gateway 实时数据。未建立可信限定工具桥时，拒绝独立的受控只读请求并禁止静默退化为完全授权；Native 沙盒不挂载宿主工作区、Cua、MCP 工具。实际 CLI/Gateway 受控读取仍未启用。
+- **ACP 原节点恢复与安全停止单次运行**：空正文与执行超时提供限定的事件计数和固定诊断类别、保留阶段产物并等待人工恢复，不盲重试。非验收受阻节点可用其他已就绪本地引擎仅恢复当前节点，保留阶段计划与验收人。定时任务的历史运行可通过其独立任务动作停止，不删除产物、不更改定时计划。
 ---
 
 ## [v0.7.0] - 2026-12-20

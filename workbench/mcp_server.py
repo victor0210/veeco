@@ -421,7 +421,8 @@ class ScopedToolbox:
         self.line = line or ""
         self.thread_id = thread_id or ""
         self.task_id = str(task_id or "").strip()
-        self.exec_mode = str(exec_mode or "full").strip().lower()
+        from .store import validate_task_exec_mode
+        self.exec_mode = validate_task_exec_mode(exec_mode)
         self.emitted_cards = []
 
     def schemas(self) -> list[dict]:
@@ -1536,9 +1537,8 @@ class ScopedToolbox:
             agent = "auto"
         if reviewer not in AGENTS:
             reviewer = "auto"
-        exec_mode = str(args.get("exec_mode") or "full").strip().lower()
-        if exec_mode not in ("full", "sandbox", "computer_use"):
-            exec_mode = "full"
+        from .store import validate_task_exec_mode
+        exec_mode = validate_task_exec_mode(args.get("exec_mode"))
         if exec_mode == "computer_use":
             validate_computer_use_assignment(agent, flow)
             if reviewer not in ("auto", "antigravity", "codex"):

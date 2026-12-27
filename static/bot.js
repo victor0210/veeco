@@ -5177,7 +5177,9 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
     : '';
   const mFp = String(m.source_fingerprint || '');
   const directTaskId = mFp.startsWith('task:') ? mFp.slice(5).trim() : String(m.task_id || '').trim();
-  const rowStopBtnHtml = isRunning
+  const directTask = directTaskId && typeof data !== 'undefined' && Array.isArray(data.tasks)
+    ? data.tasks.find(t => t.id === directTaskId) : null;
+  const rowStopBtnHtml = isRunning || (directTask && ['blocked','waiting'].includes(directTask.status) && !directTask.release)
     ? `<button type="button" class="bot-row-stop-btn" data-cmd="botrowstoptask" data-matter="${_botEsc(m.id)}" data-task="${_botEsc(directTaskId)}" title="停止任务" aria-label="停止任务：${_botEsc(rowTitleText)}">${_botStopSquareSvg('bot-stop-sq-ico')}</button>`
     : '';
   const pinActionLabel = isPinned ? botUiText('取消置顶') : botUiText('置顶任务');
@@ -7314,7 +7316,7 @@ function _renderBotCandidateDraftViewHtml(cand, { matter = null, isNarrow = fals
   </div>`;
 
   const createdStr = cand.created && typeof time === 'function' ? time(cand.created) : '';
-  const metaParts = [cand.origin || cand.source || 'Agent 起草', createdStr, cand.exec_mode === 'sandbox' ? '沙盒只读' : ''].filter(Boolean);
+  const metaParts = [cand.origin || cand.source || 'Agent 起草', createdStr, cand.exec_mode === 'sandbox' ? '离线沙盒' : ''].filter(Boolean);
   const attsList = Array.isArray(cand.attachments) ? cand.attachments : [];
   const attsInner = attsList.length
     ? (typeof renderCfAttachments === 'function'
@@ -7665,7 +7667,8 @@ function _renderBotEmbeddedCoreShellHtml({
   const upgradeBtnHtml = (mat && tl.can_upgrade_verify)
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="upgrade_l2_verify" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}" title="在当前执行完成后自动追加一步异构独立验收">+ 独立验收</button>`
     : '';
-  const retryBtnHtml = (mat && isBlk)
+  const isManualAcpBlock = isBlk && /^(ACP 需人工恢复：|antigravity \(ACP\) (未返回文本输出|执行超时|连续))/.test(String(live.reason || ''));
+  const retryBtnHtml = (mat && isBlk && !isManualAcpBlock)
     ? `<button type="button" class="bot-btn-primary" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="retry_task" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}">${botUiText('重试执行')}</button>`
     : '';
   const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}`;
@@ -7820,6 +7823,8 @@ function _renderTrackingRightHtml() {
   const allTasks = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks : [];
   const linkedTaskLive = linkedTid ? (allTasks.find(x => x && x.id === linkedTid) || ((typeof sessionTaskDetail !== 'undefined' && sessionTaskDetail?.id === linkedTid) ? sessionTaskDetail : null)) : null;
   const canEmbedNodeCore = Boolean(!isPano && linkedTid && linkedTaskLive && typeof renderTaskCoreConversation === 'function');
+  const manualAcpBlock = Boolean(linkedTid && isBlk && [focusNode.error_summary,linkedTaskLive?.reason].some(reason =>
+    /^(ACP 需人工恢复：|antigravity \(ACP\) (未返回文本输出|执行超时|连续))/.test(String(reason || ''))));
   const composerTargetsMatter = botState.dagComposerTarget === 'matter';
 
   const isArchivedMat = mat.bucket === 'archived';
@@ -7831,7 +7836,7 @@ function _renderTrackingRightHtml() {
     ? botUiText('重试')
     : (isPaused ? botUiText('恢复') : (focusNode.status === 'running' ? (isPano ? '暂停本节点' : botUiText('暂停')) : '重跑'));
   const showTopNodeCtrl = isPano || !canEmbedNodeCore || composerTargetsMatter;
-  const topActionsHtml = showTopNodeCtrl
+  const topActionsHtml = showTopNodeCtrl && !manualAcpBlock
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="${topCtrlOp}">${topCtrlLabel}</button>`
     : '';
   const matTitle = _botMatterDisplayTitle(mat);
@@ -7916,7 +7921,12 @@ function _renderTrackingRightHtml() {
       ? _renderBotMatterActionBarHtml(mat, dagSourceActs, { taskId: linkedTid, extraClass: 'bot-single-acts' })
       : '');
 
-    const unblockBarHtml = isBlk
+    const unblockBarHtml = manualAcpBlock
+      ? `<div class="bot-unblock-bar"><div class="bot-unblock-copy">
+          <div class="bot-unblock-title">ACP 当前节点需人工恢复</div>
+          <div class="bot-unblock-sub">副作用未知。请在任务详情核对产物，使用原节点恢复；不会自动唤醒下游。</div>
+        </div><div class="bot-unblock-acts"><button type="button" class="bot-btn-primary" data-cmd="task" data-key="${_botEsc(linkedTid)}">打开任务详情</button></div></div>`
+      : isBlk
       ? `<div class="bot-unblock-bar">
           <div class="bot-unblock-copy">
             <div class="bot-unblock-title">${_botEsc(focusNode.error_summary || '节点受阻，需要放行或补充权限')}</div>
@@ -8682,7 +8692,7 @@ function _renderRulesRightHtml() {
       : [
         { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
         { value: 'review', label: '每次审批', selected: curApprovalMode === 'review' },
-        { value: 'sandbox', label: '仅只读', selected: curApprovalMode === 'sandbox' },
+        { value: 'sandbox', label: '离线沙盒', selected: curApprovalMode === 'sandbox' },
       ],
   }) : '';
   const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [
@@ -11241,8 +11251,8 @@ function _openBotMatterContextMenu(mat, triggerEl, ev) {
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="candidate:${_botEsc(candObj.id)}">${ICONS.compose}<span>重命名待确认项</span></button>`);
   }
   items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="botcopymattertitle" data-key="${_botEsc(mat.id)}">${copyIcon}<span>复制标题</span></button>`);
-  if (taskObj && ['running', 'queued', 'publishing', 'remote'].includes(taskObj.status) && typeof ICONS !== 'undefined') {
-    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${_botEsc(taskObj.id)}">${ICONS.stopCircle}<span>停止执行</span></button>`);
+  if (taskObj && ['running', 'queued', 'publishing', 'remote', 'blocked', 'waiting'].includes(taskObj.status) && (!taskObj.release || taskObj.release.state === 'ready') && typeof ICONS !== 'undefined') {
+    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${_botEsc(taskObj.id)}">${ICONS.stopCircle}<span>停止此运行（保留产物）</span></button>`);
   }
 
   const menu = document.createElement('div');
@@ -13401,8 +13411,9 @@ async function handleBotCommand(cmd, key, el) {
     if (el) el.disabled = true;
     try {
       if (tid) {
-        const liveObj = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks.find(x => x && x.id === tid) : null;
-        await api('/api/task/action', { id: tid, action: 'stop', revision: Number(liveObj?.revision || 0) || undefined });
+        const fresh = await api('/api/task/'+encodeURIComponent(tid));
+        if(!['blocked','waiting','running','queued','remote','paused'].includes(fresh.status))throw Error('任务状态已变化，请刷新');
+        if(fresh.status !== 'paused') await api('/api/task/action', { id: tid, action: 'stop', revision: fresh.revision });
       } else if (mid) {
         const det = await api(`/api/bot/matters/${encodeURIComponent(mid)}`);
         const activeNodes = (det?.graph?.nodes || []).filter(n => n && n.status === 'running');

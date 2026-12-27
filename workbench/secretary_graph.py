@@ -2960,6 +2960,14 @@ def control_node(
     stamp = now()
     woken_downstream: list[str] = []
     linked_tid = str(nd.get("linked_task_id") or "").strip()
+    if linked_tid:
+        from .store import requires_manual_acp_recovery
+        linked = db.execute("SELECT status,stage,reason FROM tasks WHERE id=?", (linked_tid,)).fetchone()
+        if linked and (
+            (linked["status"] == "blocked" and requires_manual_acp_recovery(linked["reason"]))
+            or (nd.get("status") == "blocked" and requires_manual_acp_recovery(nd.get("error_summary")))
+        ):
+            raise Problem("ACP 受阻节点必须从带阶段及版本校验的任务恢复/停止入口处理；不可通过旧节点控制放行下游", 409)
 
     if clean_op == "pause":
         next_status = "paused"

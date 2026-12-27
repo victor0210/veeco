@@ -103,6 +103,13 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
         elif method == "session/prompt":
             sid = params.get("sessionId", "")
             prompt_txt = ((params.get("prompt") or [{{}}])[0]).get("text", "")
+            if "EMPTY_TOOL_END" in prompt_txt:
+                sys.stderr.write("HTTP 426 fixture-secret request-local url-private\\n")
+                sys.stderr.flush()
+                send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call","toolCallId":"t1","title":"fixture private path","status":"in_progress"}}}}}})
+                send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call_update","toolCallId":"t1","title":"fixture private path","status":"completed"}}}}}})
+                send({{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}})
+                continue
             if "CHECK_ARGS" in prompt_txt:
                 send({{
                     "jsonrpc": "2.0", "method": "session/update",
@@ -956,6 +963,26 @@ class AcpClientTests(unittest.TestCase):
             lane="quick",
         )
         self.assertNotIn("--include-default-customizations=false", r_fb["text"])
+
+    def test_empty_tool_turn_blocks_with_fixed_metadata_and_closes_session(self):
+        from workbench.store import is_failover_eligible_error, is_transient_retryable_error
+        with self.assertRaises(Problem) as err:
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path), tid="fixture-empty", prompt="EMPTY_TOOL_END",
+                work_dir=self.tmp.name, full_local=False, env=dict(os.environ),
+                keep_session_open=True,
+            )
+        msg = str(err.exception)
+        self.assertIn("ACP 需人工恢复", msg)
+        self.assertIn("stopReason=end_turn", msg)
+        self.assertIn("工具事件=2", msg)
+        self.assertIn("结束状态事件=1", msg)
+        self.assertIn("实际副作用尚未核实", msg)
+        for never in ("fixture-secret", "request-local", "url-private", "fixture private path"):
+            self.assertNotIn(never, msg)
+        self.assertFalse(is_transient_retryable_error(msg))
+        self.assertFalse(is_failover_eligible_error(msg))
+        self.assertFalse(any(w._open_session_id for bucket in acp_client._POOL.values() for w in bucket))
 
     def test_timeout_settles_and_preserves_warm_worker_without_cross_session_leak(self):
         r_warm = acp_client.run_agy_acp_turn(

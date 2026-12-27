@@ -8316,8 +8316,8 @@ function openItemMenu(itemKey,triggerEl){
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="${esc(kind)}:${esc(id)}">${ICONS.compose}<span>${renameLabel}</span></button>`,
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copyitemtitle" data-key="${esc(kind)}:${esc(id)}">${ICONS.copy}<span>复制标题</span></button>`,
   );
-  if(isLive){
-    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${esc(id)}">${ICONS.stopCircle}<span>停止执行</span></button>`);
+  if(isLive||(kind==='task'&&['blocked','waiting'].includes(item.status)&&!item.release)){
+    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${esc(id)}">${ICONS.stopCircle}<span>停止此运行（保留产物）</span></button>`);
   }
   if(isArchived){
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="unarchive" data-key="${esc(kind)}:${esc(id)}">${ICONS.restore}<span>恢复显示</span></button>`);
@@ -8538,6 +8538,9 @@ function openSessionMenu(triggerEl){
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="tasksaveworkflow" data-key="${esc(task.id)}">${ICONS.branch}<span>存为自定义流程</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="opendebug" data-key="${esc(task.id)}">${ICONS.clock}<span>耗时诊断 (Debug)</span></button>`);
       if(task.status!=='done'){
+        if(['blocked','waiting'].includes(task.status)&&!task.release){
+          items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${esc(task.id)}">${ICONS.stopCircle}<span>停止此运行（保留产物）</span></button>`);
+        }
         if(!task.release){
           items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="wait" data-key="">${ICONS.clock}<span>等待或复查</span></button>`);
         }
@@ -8689,6 +8692,9 @@ function openBriefingMenu(taskId,triggerEl){
   items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="uploadartifact" data-key="${esc(t.id)}">${ICONS.folder}<span>上传文件到本任务目录</span></button>`);
   if(['antigravity','codex','claude','deepseek'].includes(eng)){
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="browserpool" data-key="${esc(eng)}">${ICONS.laptop}<span>专属浏览器实时接管</span></button>`);
+  }
+  if(['blocked','waiting'].includes(t.status)&&!t.release){
+    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${esc(t.id)}">${ICONS.stopCircle}<span>停止此运行（保留产物）</span></button>`);
   }
   if(canArch){
     items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="archive" data-key="task:${esc(t.id)}">${ICONS.archive}<span>归档任务</span></button>`);
@@ -11022,14 +11028,30 @@ async function command(cmd,key,triggerEl=null){
       toast(/回执|核实|核对|发布/.test(fresh.reason||'')?'已重新发起回执核对':'已恢复任务执行');
       scheduleNextRefresh();
       break;}
+    case 'retrystage':{
+      if(!key)break;
+      const [tid,observedStage,observedRevision,...parts]=String(key).split(':');
+      const runner=parts.join(':').trim();
+      const stage=Number(observedStage), revision=Number(observedRevision);
+      if(!tid||!observedStage||!observedRevision||!Number.isInteger(stage)||!Number.isInteger(revision))throw Error('当前节点信息失效，请刷新后重试');
+      const fresh=await api('/api/task/'+tid);
+      if(fresh.status!=='blocked'||Number(fresh.stage)!==stage||Number(fresh.revision)!==revision)throw Error('当前节点状态已变化，请刷新后重试');
+      await api('/api/task/action',{id:tid,revision,expected_stage:stage,action:'retry_stage',...(runner?{runner}:{})});
+      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
+      data=await api('/api/state');
+      if(editingTask?.id===tid)editingTask=await api('/api/task/'+tid);
+      if(typeof refreshBotMatterDetailIfActive==='function')refreshBotMatterDetailIfActive(tid,{quiet:false,refreshWorkspace:true});
+      render();toast('已恢复当前受阻节点，前序产物与阶段计划保留');
+      scheduleNextRefresh();break;}
     case 'retryreview':{
       if(!key)break;
-      const parts=String(key).split(':');
-      const tid=parts[0]||'';
-      const altRunner=parts.slice(1).join(':').trim();
-      if(!tid)break;
+      const [tid,observedStage,observedRevision,...parts]=String(key).split(':');
+      const altRunner=parts.join(':').trim();
+      const stage=Number(observedStage), revision=Number(observedRevision);
+      if(!tid||!observedStage||!observedRevision||!Number.isInteger(stage)||!Number.isInteger(revision))throw Error('当前验收节点信息失效，请刷新');
       const fresh=await api('/api/task/'+tid);
-      const payload={id:tid,revision:fresh.revision,action:'retry_review',...(altRunner?{runner:altRunner}:{})};
+      if(fresh.status!=='blocked'||Number(fresh.stage)!==stage||Number(fresh.revision)!==revision)throw Error('当前验收节点状态已变化，请刷新');
+      const payload={id:tid,revision,expected_stage:stage,action:'retry_review',...(altRunner?{runner:altRunner}:{})};
       await api('/api/task/action',payload);
       if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
       data=await api('/api/state');
@@ -15292,7 +15314,7 @@ document.addEventListener('submit',async e=>{
             if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
             officeState.selected={kind:run?'task':'candidate',id:submitted.id};
           }
-          render();toast(isPlan?'已进入 Plan 只读调研':(replyMode==='review'?'已加入待确认，可在 Veeco Bot 拍板':replyMode==='sandbox'?'已以沙盒只读下发给员工继续处理':'已下发给员工继续处理'));
+          render();toast(isPlan?'已进入 Plan 只读调研':(replyMode==='review'?'已加入待确认，可在 Veeco Bot 拍板':replyMode==='sandbox'?'已以离线沙盒下发给员工继续处理':'已下发给员工继续处理'));
           scheduleNextRefresh();
         }
       }else{
@@ -15388,7 +15410,7 @@ document.addEventListener('submit',async e=>{
       }
       if(typeof isFloatInspector==='function'&&isFloatInspector())officeState.floatDrawerOpen=false;
       render();
-      toast(isPlan?'已进入 Plan 只读规划，方案就绪后将弹出确认表单':(mode==='review'?'已收集到 CEO 待审批清单':execMode==='computer_use'?'已授权本机操作派工 · 仅分配支持电脑操控的员工':mode==='sandbox'?'已派工（沙盒只读）· 点击高亮工位查看进展':'已直接派工 · 员工正在前往工位'));
+      toast(isPlan?'已进入 Plan 只读规划，方案就绪后将弹出确认表单':(mode==='review'?'已收集到 CEO 待审批清单':execMode==='computer_use'?'已授权本机操作派工 · 仅分配支持电脑操控的员工':mode==='sandbox'?'已派工（离线沙盒）· 点击高亮工位查看进展':'已直接派工 · 员工正在前往工位'));
       scheduleNextRefresh();
     }catch(err){toast(err.message||'下发失败');}
     finally{officeState.omniBusy=false;render();}

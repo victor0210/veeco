@@ -990,14 +990,14 @@ def run_native_agent_stage(
             extra_read_roots=_att_roots,
             still_owned=still_owned,
         )
-        if (ws_path and flow != "quick" and not last)
+        if (effective_mode != "sandbox" and ws_path and flow != "quick" and not last)
         else None
     )
 
-    hub_store = Store(store_root) if store_root else None
+    hub_store = Store(store_root) if store_root and effective_mode != "sandbox" else None
     has_hub = bool(hub_store and job.get("_mcp_has_hub_tools"))
     eff_runner = str(runner or job.get("runner") or "")
-    cua_bin = cua.driver_bin() if (use_cua and not last) else ""
+    cua_bin = cua.driver_bin() if (effective_mode != "sandbox" and use_cua and not last) else ""
     cua_ws_dir: str | None = str(ws_path) if ws_path else None
     if cua_ws_dir is None:
         raw_job_ws = str(job.get("workspace_dir") or "").strip()

@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 from . import bot_hub, intent_feedback, secretary_store
-from .store import Store, now, pack
+from .store import Problem, Store, now, pack
 
 _REFLECT_LOCK = threading.Lock()
 _REFLECT_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="veeco-reflect")
@@ -532,7 +532,8 @@ def _evaluate_reflection(
     line: str,
     expected_epoch: tuple,
     expected_binding: str,
-    projects: tuple[str, ...],
+    projects: dict[str, str],
+    question_id: str,
     last_intent: str,
     used_meta: dict | None,
     user_msg: dict,
@@ -558,28 +559,49 @@ def _evaluate_reflection(
     bg_session = ModelSession(bg_store, engine, dict(params or {}), None, audit, has_media=has_media)
     rid = str(reply_msg.get("id") or "")
     uid_prev = str(user_msg.get("id") or "")
+    def valid_snapshot(db):
+        # The mutable latest-intent pointer advances when the main reply commits.
+        # The caller already validated it at scheduling; use the immutable prior
+        # receipt and current correction question for delayed work instead.
+        from .secretary_scope import TurnScope, _projects
+        if _owner(db, thread_id, line) != bot or intent_feedback.epoch(db, bot, line) != expected_epoch:
+            return False
+        scope = TurnScope(thread_id, question_id, line, bot, owner, _projects(db, line),
+                          {line: expected_binding} if line else {})
+        try:
+            scope.verify(db, line, latest=True)
+        except Problem:
+            return False
+        rec = db.execute(
+            """SELECT t.line,t.binding,t.intent,q.created,a.created,c.created
+               FROM secretary_turns t JOIN agent_messages q ON q.id=t.question
+               JOIN agent_messages a ON a.id=t.reply JOIN agent_messages c ON c.id=?
+               WHERE t.reply=? AND t.question=? AND t.owner=? AND t.bot=? AND t.result='ok'
+                 AND q.thread=? AND a.thread=? AND c.thread=?
+                 AND q.role='user' AND a.role='assistant' AND c.role='user'
+                 AND q.rowid<a.rowid AND a.rowid<c.rowid AND c.content=?
+                 AND NOT EXISTS(SELECT 1 FROM agent_messages i WHERE i.thread=c.thread
+                   AND i.role IN ('user','assistant') AND i.rowid>a.rowid AND i.rowid<c.rowid)""",
+            (question_id, rid, uid_prev, owner, bot, thread_id, thread_id, thread_id, text),
+        ).fetchone()
+        if not rec or rec[2] != last_intent or not (now()-_TTL <= rec[3] <= rec[4] <= rec[5] <= now()):
+            return False
+        rec_line, rec_binding = rec[0], rec[1]
+        if line:
+            return rec_line == line and rec_binding == expected_binding
+        if rec_line:
+            try:
+                return (rec_line in projects and rec_binding == projects[rec_line]
+                        and scope.binding(rec_line) == rec_binding and _owner(db, thread_id, rec_line) == bot)
+            except Problem:
+                return False
+        return True
+
     with bg_store.read() as db:
-        if _owner(db, thread_id, line) != bot:
-            return
-        if intent_feedback.epoch(db, bot, line) != expected_epoch:
-            return
-        if _previous(db, thread_id, bot, line, rid) != last_intent:
+        if not valid_snapshot(db):
             return
         used = intent_feedback.previous_use(db, rid, bot, line)
         if not used and signal != "correction":
-            return
-        rec = db.execute(
-            """SELECT line, binding FROM secretary_turns WHERE reply=? AND question=? AND owner=?
-               AND bot=? AND result='ok'""",
-            (rid, uid_prev, owner, bot),
-        ).fetchone()
-        if not rec:
-            return
-        rec_line, rec_binding = rec[0], rec[1]
-        if line:
-            if rec_line != line or rec_binding != expected_binding:
-                return
-        elif rec_line and rec_line not in projects:
             return
 
     payload = {
@@ -624,6 +646,11 @@ def _evaluate_reflection(
                 "当时回复": str(reply_msg.get("content") or "")[:600],
                 "当时动作": _INTENTS[last_intent],
             }
+            # A user can revoke memory or move to another turn while the first
+            # independent model call is in flight. Recheck before sending again.
+            with bg_store.read() as db:
+                if not valid_snapshot(db):
+                    return
             p_res = bg_session.ask(PAST, p_payload, cap=6)
             if p_res:
                 p_vote = parse_fn(p_res[0])
@@ -646,7 +673,7 @@ def _evaluate_reflection(
     if not assessment and not correction:
         return
     with bg_store.tx() as db:
-        if _owner(db, thread_id, line) != bot or intent_feedback.epoch(db, bot, line) != expected_epoch:
+        if not valid_snapshot(db):
             return
         if assessment:
             intent_feedback.assess(db, rid, bot, line, assessment)
@@ -697,6 +724,9 @@ def schedule_reflect_async(session, scope, text, history, parse) -> bool:
         return False
     try:
         with session.store.read() as db:
+            scope.verify(db, line, latest=True)
+            if _owner(db, scope.thread, line) != bot or intent_feedback.epoch(db, bot, line) != memory["epoch"]:
+                return False
             last_intent = _previous(db, scope.thread, bot, line, rid)
             used_meta = intent_feedback.previous_use(db, rid, bot, line)
             if not last_intent or (not used_meta and signal != "correction"):
@@ -713,7 +743,8 @@ def schedule_reflect_async(session, scope, text, history, parse) -> bool:
         "line": line,
         "expected_epoch": tuple(memory.get("epoch") or ()),
         "expected_binding": expected_binding,
-        "projects": tuple(scope.projects or ()),
+        "projects": {lid: scope.binding(lid) for lid in scope.projects},
+        "question_id": str(scope.question),
         "last_intent": last_intent,
         "used_meta": dict(used_meta) if isinstance(used_meta, dict) else None,
         "user_msg": {"id": str(user.get("id") or ""), "content": str(user.get("content") or "")[:1000]},

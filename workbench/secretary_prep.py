@@ -1491,8 +1491,11 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
         if st == "blocked":
             bucket, sub, meta, pri = "tracking", "blocked", "卡住", 91
             digest_md = f"任务执行受阻：{reason or '需要人工介入或补充权限'}。"
+            from .store import requires_manual_acp_recovery
             actions = [
-                {"id": "retry_task", "label": "重试执行", "style": "primary", "task_id": tid},
+                {"id": "open_task" if requires_manual_acp_recovery(reason) else "retry_task",
+                 "label": "进入原节点恢复" if requires_manual_acp_recovery(reason) else "重试执行",
+                 "style": "primary", "task_id": tid},
                 {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
             ]
         elif st == "waiting" and reason in ("plan_confirm", "agent_question"):
@@ -3895,9 +3898,13 @@ def execute_matter_action(
         return {"ok": True, "action": op, "matter": updated, "proposal_info": proposal_info}
 
     if op == "retry_task":
+        from . import store as _st
         tid = str(payload.get("task_id") or "").strip() or next((lk["source_id"] for lk in links if lk["source_kind"] == "task"), "")
         if not tid:
             raise Problem("未找到可重试的关联任务")
+        task_now = one(db, "SELECT status,reason FROM tasks WHERE id=?", (tid,))
+        if task_now["status"] == "blocked" and _st.requires_manual_acp_recovery(task_now["reason"]):
+            raise Problem("ACP 受阻节点必须使用带阶段及版本核验的恢复入口", 409)
         req_runner = str(payload.get("runner") or "").strip()
         if req_runner or bool(payload.get("review_only")):
             t_cur = one(db, "SELECT revision FROM tasks WHERE id=?", (tid,))
