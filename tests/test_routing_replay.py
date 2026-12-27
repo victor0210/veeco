@@ -67,6 +67,11 @@ def replay():
           patch.dict(os.environ, {"APLIOT_AGENT_MODE": "local", "APLIOT_DISABLE_LARK_PROBE": "1",
                                   "APLIOT_DISABLE_REMOTE_ACCESS": "1", "APLIOT_DISABLE_UPDATE_CHECK": "1",
                                   "HOME": root, "CODEX_HOME": root, "PATH": ""}, clear=True),
+          # Empty HOME/PATH alone does not hide macOS app bundles or Homebrew.
+          # Supply an explicit machine-independent discovery fixture; retain the
+          # no-process gate so any actual execution attempt still fails the replay.
+          patch("workbench.providers._cli_fallback_dirs", return_value=[]),
+          patch("workbench.providers._CODEX_APP_BUNDLE_BINS", ()),
           patch.object(socket.socket, "connect", local_connect),
           patch.object(subprocess, "Popen", no_process)):
         for case in CASES:

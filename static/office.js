@@ -7144,10 +7144,10 @@ function renderInlineWorkStream(t, detail, opts = {}) {
           ${revRec.phase ? `<span class="cf-takeover-slot">${esc(revRec.phase)}</span>` : ''}
         </div>
         <div class="cf-takeover-acts">
-          <button type="button" class="btn-sm primary" data-cmd="retryreview" data-key="${esc(t.id)}">${ICONS.play}<span>仅重试验收</span></button>
+          <button type="button" class="btn-sm primary" data-cmd="retryreview" data-key="${esc(t.id)}:${revRec.stage}:${revRec.revision}">${ICONS.play}<span>仅重试验收</span></button>
           ${revAlts.map(alt => {
             const altLbl = typeof agentDisplayLabel === 'function' ? agentDisplayLabel(alt) : (names[alt] || alt);
-            return `<button type="button" class="btn-sm" data-cmd="retryreview" data-key="${esc(t.id)}:${esc(alt)}"><span>改用 ${esc(altLbl)} 重试验收</span></button>`;
+            return `<button type="button" class="btn-sm" data-cmd="retryreview" data-key="${esc(t.id)}:${revRec.stage}:${revRec.revision}:${esc(alt)}"><span>改用 ${esc(altLbl)} 重试验收</span></button>`;
           }).join('')}
         </div>
       </div>`
@@ -7155,6 +7155,22 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   if (revRec) {
     actionHint = '上一阶段产物与独立验收门禁均已保留；不会自动升级客户端或切换额外付费服务，请修复原引擎后重试验收或改用已就绪本地引擎。';
   }
+  const stageRec = !revRec && !takeover && !verifyReceipt && t.status === 'blocked' && detail?.stage_recovery?.can_retry_stage
+    ? detail.stage_recovery : null;
+  const stageRecoveryHtml = stageRec
+    ? `<div class="cf-takeover-bar">
+        <div class="cf-takeover-head"><span class="cf-takeover-title">仅恢复当前节点（前序产物与计划保留）</span>
+          ${stageRec.phase ? `<span class="cf-takeover-slot">${esc(stageRec.phase)}</span>` : ''}</div>
+        <div class="cf-takeover-acts">
+          <button type="button" class="btn-sm primary" data-cmd="retrystage" data-key="${esc(t.id)}:${stageRec.stage}:${stageRec.revision}">${ICONS.play}<span>恢复当前节点</span></button>
+          ${(Array.isArray(stageRec.alternative_runners) ? stageRec.alternative_runners : []).map(alt => {
+            const label = typeof agentDisplayLabel === 'function' ? agentDisplayLabel(alt) : (names[alt] || alt);
+            return `<button type="button" class="btn-sm" data-cmd="retrystage" data-key="${esc(t.id)}:${stageRec.stage}:${stageRec.revision}:${esc(alt)}"><span>改用 ${esc(label)} 恢复本节点</span></button>`;
+          }).join('')}
+        </div></div>` : '';
+  const blockedStopHtml = t.status === 'blocked' && !detail?.release
+    ? `<div class="cf-takeover-acts"><button type="button" class="btn-sm" data-cmd="stoptask" data-key="${esc(t.id)}"><span>停止此运行（保留产物，不影响定时计划）</span></button></div>` : '';
+  if (stageRec) actionHint = '当前节点未交付；请先核实已执行动作与产物，再明确恢复或停止，不自动重试或切换付费引擎。';
 
   let clockHtml = '';
   if (isBackoff && wakeAt > 0) {
@@ -7235,7 +7251,7 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     </button>` : ''}
     ${guide.issueText ? `<div class="cf-callout-err reading">${renderOfficeRichText('brief', guide.issueText)}</div>` : ''}
     ${takeoverHtml}
-    ${reviewRecoveryHtml}
+    ${reviewRecoveryHtml}${stageRecoveryHtml}${blockedStopHtml}
     ${actionHint ? `<p class="cf-work-action-hint">${esc(actionHint)}</p>` : ''}
   </div>`;
 }
@@ -7359,7 +7375,7 @@ function renderOfficeTheater(g, avail) {
       </div>`)
     : `<div class="theater-stream-inner">
         <article class="theater-msg is-user">
-          <div class="theater-msg-head"><strong>你的交办</strong>${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}<span class="hint theater-time">${time(t.created || t.updated)}</span></div>
+          <div class="theater-msg-head"><strong>你的交办</strong>${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 离线沙盒</span>' : ''}<span class="hint theater-time">${time(t.created || t.updated)}</span></div>
           ${renderOfficeAttachments(t.attachments)}
           <div class="theater-msg-body"><pre class="theater-raw">${esc(t.body || t.title)}</pre></div>
           <div class="theater-meta-chips">
@@ -7917,7 +7933,7 @@ function renderOfficeInspector(g, avail) {
 
   return `<aside class="office-drawer" aria-label="任务执行细节">
     <div class="office-drawer-head">
-      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : (isPausedTask ? 'muted' : 'run'))} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
+      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : (isPausedTask ? 'muted' : 'run'))} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 离线沙盒</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
       <div class="office-head-btns">
         <button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${esc(t.id)}" title="全宽会话窗口打开">💬</button>
         <button type="button" class="btn-ghost btn-sm" data-office-theater="open" title="大屏对话式查看与回复">⤢ 展开</button>

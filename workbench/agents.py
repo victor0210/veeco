@@ -1965,6 +1965,8 @@ def is_review_job(job) -> bool:
 
 
 def run_agent(job, still_owned, *, on_live_lines=None):
+    from .store import validate_task_exec_mode
+    task_mode = validate_task_exec_mode(job.get("exec_mode"))
     last = is_review_job(job)
     if job["runner"] == "local":
         if not last:
@@ -1972,7 +1974,6 @@ def run_agent(job, still_owned, *, on_live_lines=None):
         equal = job["previous"][-1]["output"] == job["body"]
         return {"pass":equal,"output":"逐字比对原文，SHA-256 "+digest(job["body"])}
     host_mode = exec_mode()
-    task_mode = (job.get("exec_mode") or "full").strip().lower()
     plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
     if plan_readonly:
         effective_mode = "sandbox"
@@ -1988,6 +1989,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
         effective_mode = "sandbox"
     else:
         effective_mode = "full"
+    if effective_mode == "sandbox" and (
+        job["runner"] in ("gemini", "grokbot") or str(job["runner"]).startswith("cli:")
+    ):
+        raise Problem("离线沙盒能力未配置：此引擎没有经过验证的无工具通道，已拒绝执行；请选择有明确隔离能力的引擎", 409)
     full_local = effective_mode in ("full", "computer_use") and job["runner"] in ("antigravity", "codex", "claude")
     runner_cu = (effective_mode == "computer_use") or full_local
     raw_job_atts = job.get("current_turn_attachments") if "current_turn_attachments" in job else job.get("attachments")
@@ -2116,7 +2121,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 (agy_core.run_model_task_stage is not _REAL_AGY_RUN_STAGE and agy_core.is_enabled())
                 or (agy_core.is_enabled() and effective_mode != "direct_only" and env_agy_force)
             )
-            if use_agy_core and effective_mode != "direct_only":
+            if use_agy_core and effective_mode not in ("direct_only", "sandbox"):
                 ws_dir_raw = str(job.get("workspace_dir") or "").strip()
                 proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
                 proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
@@ -2150,7 +2155,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     finalize=_finalize_stage_result,
                     timeout=_stage_max_wall_sec(),
                 )
-            has_hub_mcps = bool(job.get("_mcp_has_hub_tools") and job.get("_store_root"))
+            has_hub_mcps = bool(effective_mode != "sandbox" and job.get("_mcp_has_hub_tools") and job.get("_store_root"))
             use_cua_direct = effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True)
             if (use_cua_direct or has_hub_mcps) and cua.run_provider_computer_use is not _REAL_CUA_RUN_STAGE:
                 set_live_activity(
@@ -3044,7 +3049,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     except acp_client.AcpUnavailableError:
                         if job.get("turn_authorization"):
                             raise Problem("本轮执行结果未知，请先核实，未切换通道重发", 409)
+                        if effective_mode == "sandbox":
+                            raise Problem("离线沙盒能力未配置：Antigravity 无工具 ACP 通道不可用，未降级到未验证的 CLI", 409)
                         pass
+                if effective_mode == "sandbox":
+                    raise Problem("离线沙盒能力未配置：Antigravity 仅支持经过隔离的 ACP 通道，未降级到 CLI", 409)
                 agy_timeout_arg = _agy_print_timeout_arg()
                 if full_local:
                     args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout",agy_timeout_arg]
@@ -3327,6 +3336,8 @@ def _execute_claimed_job(store, job):
         with store.tx(busy_timeout_ms=60_000) as db:
             if _lease_expiry(db, job) <= now():
                 return True
+            from .store import validate_task_exec_mode
+            validate_task_exec_mode(job.get("exec_mode"))
             if job.get("turn_authorization"):
                 from .turn_grant import validate_before_start
                 validate_before_start(db, job)

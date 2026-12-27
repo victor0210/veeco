@@ -724,7 +724,8 @@ function officeModeOptions(cuEnabled,allowCu=true,selected='turbo'){
   return [
     {value:'turbo',label:viewUiText('自动推进'),badge:viewUiText('默认'),icon:'shieldAlert',desc:viewUiText(turboDesc),selected:normSel==='turbo'},
     {value:'review',label:viewUiText('每次审批'),icon:'hand',desc:viewUiText('先入待审清单，拍板后再执行'),selected:normSel==='review'},
-    {value:'sandbox',label:viewUiText('仅只读'),icon:'shield',desc:viewUiText('只读分析，不改文件与外部系统'),selected:normSel==='sandbox'},
+    {value:'sandbox',label:viewUiText('离线沙盒'),icon:'shield',desc:viewUiText('仅基于已有输入分析；不能主动读取本机或 Gateway 实时数据'),selected:normSel==='sandbox'},
+    {value:'read_only',label:viewUiText('受控只读工具（未启用）'),icon:'eye',desc:viewUiText('需经过验证的限定工具与路径权限；当前 CLI / Gateway 不支持，不会扩大权限'),disabled:true,baseDisabled:true},
   ];
 }
 function officeFlowOptions(curFlow='brief',isCu=false){
@@ -6106,7 +6107,7 @@ function isComputerUseSupported(agent){
 function execModeChip(mode){
   const m=String(mode||'full').toLowerCase();
   if(m==='computer_use')return '<span class="chip is-cu" title="已授权操作本机电脑（支持 Cua Driver 后台操控）">授权操作电脑</span>';
-  if(m==='sandbox')return '<span class="chip">沙盒只读</span>';
+  if(m==='sandbox')return '<span class="chip">离线沙盒</span>';
   return '';
 }
 function engineRows(){
@@ -11270,9 +11271,12 @@ function schedulesView(){
           const openBtn=srcKind==='workflow'&&cur.session_id
             ?button('查看流程运行','mwopengate',cur.session_id,'btn-ghost btn-sm')
             :(canOpen?button('查看会话','session','task:'+r.task_id,'btn-ghost btn-sm'):'');
+          const taskStatus = ({blocked:'需处理',paused:'已停止',done:'已交付',running:'执行中',queued:'待执行',waiting:'等待'})[r.task_status] || '';
+          const stopBtn = r.task_id && ['blocked','waiting','running','queued','remote'].includes(r.task_status)
+            ? button('停止此运行（保留产物）','stoptask',r.task_id,'btn-ghost btn-sm') : '';
           return `<div class="sched-run-row">
-            <div class="sched-run-info"><strong>${esc(r.task_title||cur.title)}</strong><small>${time(r.started_at)} · ${esc(r.summary||rLbl)}</small></div>
-            ${openBtn}
+            <div class="sched-run-info"><strong>${esc(r.task_title||cur.title)}</strong><small>${time(r.started_at)} · ${esc(r.summary||rLbl)}${taskStatus?' · '+esc(taskStatus):''}</small></div>
+            ${openBtn}${stopBtn}
           </div>`;
         }).join('')}</div>`:`<p class="hint">尚未触发过。点击右上角「立即运行」可立刻测试一次。</p>`}
       </div>

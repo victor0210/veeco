@@ -1132,7 +1132,7 @@ def _continue_locked_task(db, target, focus, text, attachment_ids, referenced_ta
 def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids, delivery_mode: str = "steer"):
     """Apply the original instruction to the validated task only. No policy parsing."""
     from . import collab, secretary_graph, task_queue, uploads
-    from .store import continue_task, event, maybe_escalate_task_to_build, steer_task, task_phases
+    from .store import continue_task, event, maybe_escalate_task_to_build, requires_manual_acp_recovery, steer_task, task_phases
     tid, line, status = target["id"], target["line"], target["status"]
     label, mid, nid = target["label"], target["matter"], target["node"]
     eff_mode = "queue" if str(delivery_mode or "").strip().lower() == "queue" else "steer"
@@ -1191,6 +1191,9 @@ def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids, de
         if attachment_ids:
             attachments = uploads.append_attachments(db, tid, line, attachment_ids)
             uploads.bind_message_attachments(db, "event_attachments", ev_id, attachments)
+        if status == "blocked" and requires_manual_acp_recovery(target["reason"]):
+            # Record the user's material without replaying tools or changing stages.
+            return "已保留当前节点补充材料。ACP 副作用尚未核实，请使用「恢复当前节点」或停止此运行。", [], None
         upgrade = maybe_escalate_task_to_build(db, tid, text, source="interject")
         if upgrade:
             phases = upgrade.get("phases") or []

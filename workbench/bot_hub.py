@@ -122,6 +122,9 @@ DEFAULT_APPROVAL_MODE = "turbo"
 def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE, strict: bool = False) -> str:
     """Normalize Bot approval mode (`turbo` | `sandbox` | `review`)."""
     val = str(raw or "").strip().lower()
+    if val == "read_only":
+        from .store import validate_task_exec_mode
+        validate_task_exec_mode(val)
     if val in APPROVAL_MODES:
         return val
     if strict:

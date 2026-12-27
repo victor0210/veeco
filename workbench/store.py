@@ -1269,7 +1269,9 @@ def maybe_escalate_task_to_build(db, tid: str, prompt: str, *, source: str = "in
     if old_flow in ("build", "archive") or str(c["agent"] or "").strip().lower() == "local":
         return None
     t_status = str(t["status"] or "").strip().lower()
-    if t_status == "done":
+    if t_status == "done" or (t_status == "blocked" and requires_manual_acp_recovery(t["reason"])):
+        # ACP recovery commentary is not authority to replace an agreed workflow.
+        # Preserve ordinary explicit non-ACP implementation requests.
         return None
     if db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone():
         return None
@@ -1465,6 +1467,8 @@ def _promote_supplement_and_escalate(db, tid: str, prompt: str, *, source: str =
     t = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
     if not c or not t or str(t["status"] or "").strip().lower() == "done":
         return None
+    if t["status"] == "blocked" and requires_manual_acp_recovery(t["reason"]):
+        return None
 
     # 1. If current round body was just a short ack/ping (e.g. "ok" / "好的" / "收到") and supplement is
     #    a real instruction (e.g. "发到线上吧"), merge into candidates.body so routing/prompting treat
@@ -1567,7 +1571,23 @@ def _promote_supplement_and_escalate(db, tid: str, prompt: str, *, source: str =
     }
 
 
+CONTROLLED_READ_ONLY_UNAVAILABLE = (
+    "受控只读未启用：当前 CLI/Gateway 尚无经过验证的限定工具和路径权限桥。"
+    "离线沙盒没有主动本机及实时外部工具，不能核实生产数据；请选择已有离线资料或等待受控能力接入，未扩大权限。"
+)
+
+
+def validate_task_exec_mode(raw) -> str:
+    mode = str(raw or "full").strip().lower()
+    if mode == "read_only":
+        raise Problem(CONTROLLED_READ_ONLY_UNAVAILABLE, 409)
+    if mode not in ("full", "sandbox", "computer_use"):
+        raise Problem("无效的执行审批模式，未扩大权限", 400)
+    return mode
+
+
 def create_candidate(db, data, source="手动", external=None):
+    validate_task_exec_mode(data.get("exec_mode"))
     line = field(data,"line",64)
     one(db,"SELECT id FROM lines WHERE id=?", (line,))
     goal = data.get("goal") or None
@@ -2015,7 +2035,7 @@ def confirm(db, ids):
         if c["status"] == "confirmed":
             continue
         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
-        mode = mode_row[0] if mode_row else "full"
+        mode = validate_task_exec_mode(mode_row[0] if mode_row else "full")
         if mode == "computer_use":
             from .agents import validate_computer_use_assignment
             validate_computer_use_assignment(c["agent"], c["flow"])
@@ -2099,6 +2119,8 @@ def task_action(db, tid, action, data):
     if data.get("revision") != t["revision"]:
         raise Problem("任务已在其他终端更新，请刷新后重试",409)
     if action == "config":
+        if t["status"] == "blocked" and requires_manual_acp_recovery(t["reason"]):
+            raise Problem("ACP 受阻任务请使用「恢复当前节点」或「改用其他引擎恢复本节点」，不修改整项任务配置", 409)
         if t["status"] == "publishing":
             raise Problem("外部交付已开始，请等待核实结果", 409)
         c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
@@ -2116,7 +2138,14 @@ def task_action(db, tid, action, data):
         db.execute("DELETE FROM composer_task_models WHERE candidate=?", (tid,))
         if data.get("remember_selection") is False:
             db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", ("candidate:skip_last_exec:" + tid, "1"))
-        next_reviewer = next_agent
+        # Explicit recovery controls change only the failed node. A generic
+        # configuration update must not erase an existing plan or reviewer.
+        existing_plan = bool(db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone())
+        existing_phases = task_phases(db, tid, c["flow"])
+        preserve_stage_plan = t["status"] == "blocked" or int(t["stage"] or 0) > 0 or existing_plan or (
+            len(existing_phases) > 1 and data.get("preserve_phases") is True
+        )
+        next_reviewer = c["reviewer"] if preserve_stage_plan else next_agent
         db.execute("UPDATE candidates SET agent=?,reviewer=?,version=version+1 WHERE id=?", (next_agent, next_reviewer, tid))
         saved_params = {}
         if _is_routing_agent(next_agent):
@@ -2126,10 +2155,10 @@ def task_action(db, tid, action, data):
         else:
             saved_params = task_params_map(db).get(tid, {})
         is_dir_next = bool(providers.is_direct_model_agent(db, next_agent, saved_params))
-        if is_dir_next or next_agent == "local" or c["flow"] in ("archive", "quick"):
+        if not preserve_stage_plan and (is_dir_next or next_agent == "local" or c["flow"] in ("archive", "quick")):
             from . import task_todolist
             task_todolist.delete_todolist(db, tid)
-        rebuild_stages = (t["status"] != "done" and int(t["stage"] or 0) == 0
+        rebuild_stages = (not preserve_stage_plan and t["status"] != "done" and int(t["stage"] or 0) == 0
                           and data.get("preserve_phases") is not True)
         if rebuild_stages and is_dir_next and c["flow"] != "archive":
             db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
@@ -2293,7 +2322,7 @@ def task_action(db, tid, action, data):
                 "stage": int(t["stage"] or 0),
                 "steer_feedback": fb,
             }
-    elif action == "retry_review" or (action == "resume" and str(data.get("runner") or "").strip()):
+    elif action in ("retry_review", "retry_stage") or (action == "resume" and str(data.get("runner") or "").strip()):
         release = db.execute("SELECT state FROM releases WHERE task=?", (tid,)).fetchone()
         if release:
             raise Problem("外部交付已开始，请等待核实结果", 409)
@@ -2308,16 +2337,27 @@ def task_action(db, tid, action, data):
         stage_spec = specs[stage] if 0 <= stage < len(specs) else None
         phase_name = phases[stage] if 0 <= stage < len(phases) else ""
         is_review = (stage_spec["role"] == "review") if stage_spec else (phase_name in REVIEW_PHASES)
-        if not is_review:
+        if not is_review and action == "retry_review":
             raise Problem("当前阶段不是独立验收节点，无法执行仅重试验收", 409)
+        if not is_review and t["status"] != "blocked":
+            raise Problem("非验收节点仅支持恢复当前受阻阶段", 409)
+        if not 0 <= stage < len(phases):
+            raise Problem("当前阶段已失效，请刷新后重试", 409)
+        # New stage-scoped route requires the exact observed stage and task
+        # revision. Existing review clients may omit expected_stage unless this
+        # is a manually-recoverable ACP failure; they must never replay it.
+        expected_stage = data.get("expected_stage")
+        if action == "retry_stage" or not is_review or requires_manual_acp_recovery(t["reason"]) or expected_stage is not None:
+            if type(expected_stage) is not int or expected_stage != stage:
+                raise Problem("任务阶段已变化，请刷新后重新选择恢复节点", 409)
 
         from . import agents as _ag_rr, providers as _prov_rr, task_sessions as _ts_rr, workflow_hub as _wh_rr
-        stage_key = (stage_spec.get("id") if stage_spec else "") or "review"
+        stage_key = (stage_spec.get("id") if stage_spec else "") or ("review" if is_review else "execute")
         live_stage = _wh_rr.get_stage_runtime(db, stage_key) or {}
         live_guard = live_stage.get("guardrails") if isinstance(live_stage, dict) and isinstance(live_stage.get("guardrails"), dict) else {}
         spec_guard = stage_spec.get("guardrails") if isinstance(stage_spec, dict) and isinstance(stage_spec.get("guardrails"), dict) else {}
         indep_guard = bool(
-            stage > 0
+            is_review and stage > 0
             and (
                 live_guard.get("independent_reviewer")
                 or spec_guard.get("independent_reviewer")
@@ -2327,18 +2367,23 @@ def task_action(db, tid, action, data):
         prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone() if stage > 0 else None
         prev_runner = str(prev_row["agent"] or "").strip().lower() if prev_row and prev_row["agent"] else ""
 
+        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+        task_mode = validate_task_exec_mode(mode_row[0] if mode_row else "full")
         raw_runner = str(data.get("runner") or "").strip()
         chosen_runner = ""
         if raw_runner:
+            from . import turn_grant
+            if db.execute("SELECT 1 FROM meta WHERE key=?", (turn_grant.KEY + tid,)).fetchone():
+                raise Problem("任务受单轮授权保护，不能切引擎重放", 409)
             norm_runner = _prov_rr.normalize_agent_spec(raw_runner).strip().lower()
             if norm_runner not in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
                 raise Problem("仅支持切换至本机已就绪的本地引擎（如 Codex / Antigravity），不会自动切换到额外付费服务", 400)
             avail_override = data.get("_available_runners")
             avail_set = {str(x).strip().lower() for x in (avail_override if avail_override is not None else _ag_rr.available())}
             if norm_runner not in avail_set:
-                raise Problem(f"本机未检测到已就绪的 {norm_runner} 引擎，请先手动配置并登录后再试", 400)
-            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
-            task_mode = mode_row[0] if mode_row else "full"
+                raise Problem(f"本机未检测到已配置的 {norm_runner} 引擎，请先手动配置并确认登录后再试", 400)
+            if task_mode == "sandbox" and norm_runner == "gemini":
+                raise Problem("Gemini CLI 的无工具沙盒通道未经验证，不能恢复离线任务", 409)
             if task_mode == "computer_use":
                 _ag_rr.validate_computer_use_assignment(norm_runner, c["flow"])
             if indep_guard and prev_runner and norm_runner == prev_runner:
@@ -2349,8 +2394,20 @@ def task_action(db, tid, action, data):
                 (f"task_runner_override:{tid}:{stage}", chosen_runner),
             )
 
-        _ts_rr.clear_task_sessions(db, tid, lane="review")
-        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", ("archive:task:" + tid, "takeover:" + tid, "task_question:" + tid))
+        _ts_rr.clear_task_sessions(db, tid, lane="review" if is_review else "exec")
+        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?, ?)", (
+            "archive:task:" + tid, "takeover:" + tid, "task_question:" + tid,
+            f"task_failover_count:{tid}:{stage}",
+        ))
+        from . import task_todolist
+        todo = task_todolist.get_todolist(db, tid)
+        if todo:
+            for item in todo["items"]:
+                if int(item.get("stage") or 0) == stage and item["status"] in ("failed", "in_progress"):
+                    item["status"] = "pending"
+                    item["note"] = "待恢复当前节点"
+            todo["summary"] = "待恢复当前节点，前序产物已保留"
+            task_todolist.save_todolist(db, tid, todo)
         try:
             from . import stream_bus
             stream_bus.reset(tid)
@@ -2361,12 +2418,12 @@ def task_action(db, tid, action, data):
             """UPDATE tasks SET status='queued',reason='',wake=0,lease='',expires=0,tries=0,revision=?,updated=? WHERE id=?""",
             (new_rev, now(), tid),
         )
-        ev_msg = (
-            f"仅重试验收节点（阶段 {stage + 1} · {phase_name}），改用 {chosen_runner} 引擎，保留上一阶段产物"
-            if chosen_runner
-            else f"仅重试验收节点（阶段 {stage + 1} · {phase_name}），保留上一阶段产物"
-        )
-        event(db, tid, "retry_review", ev_msg)
+        label = "仅重试验收节点" if is_review else "仅恢复当前节点"
+        ev_msg = f"{label}（阶段 {stage + 1} · {phase_name}）"
+        if chosen_runner:
+            ev_msg += f"，改用 {chosen_runner} 引擎"
+        ev_msg += "，保留前序及现有产物与阶段计划"
+        event(db, tid, "retry_review" if is_review else "retry_stage", ev_msg)
         _auto_sync_track(db, "task", tid)
         return {"ok": True, "stage": stage, "runner": chosen_runner, "revision": new_rev}
     elif action in ("pause","stop","resume","wait"):
@@ -2382,6 +2439,11 @@ def task_action(db, tid, action, data):
             return
         if action == "resume" and t["status"] not in ("blocked","paused","waiting"):
             raise Problem("任务当前无需恢复",409)
+        if action == "resume" and not release:
+            if requires_manual_acp_recovery(t["reason"]):
+                raise Problem("ACP 副作用尚未核实，必须从当前受阻节点的明确恢复入口操作", 409)
+            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+            validate_task_exec_mode(mode_row[0] if mode_row else "full")
         reason, wake = ("已手动停止" if action == "stop" else ""), 0
         if action == "wait":
             wake = int(data.get("wake") or 0)
@@ -2392,6 +2454,16 @@ def task_action(db, tid, action, data):
             elif wake <= now():
                 raise Problem("请指定未来复查时间或已绑定的信息源")
         if action == "resume":
+            if t["status"] == "blocked" and not release:
+                c = one(db, "SELECT flow FROM candidates WHERE id=?", (tid,))
+                stage = int(t["stage"] or 0)
+                phases = task_phases(db, tid, c["flow"])
+                specs = task_stage_specs(db, tid)
+                is_review = specs[stage]["role"] == "review" if 0 <= stage < len(specs) else (
+                    0 <= stage < len(phases) and phases[stage] in REVIEW_PHASES
+                )
+                from . import task_sessions
+                task_sessions.clear_task_sessions(db, tid, lane="review" if is_review else "exec")
             db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", ("archive:task:" + tid, "takeover:" + tid, "task_question:" + tid))
             try:
                 from . import stream_bus
@@ -2402,6 +2474,19 @@ def task_action(db, tid, action, data):
                    (state,reason,wake,now(),tid))
         event(db,tid,action,reason)
         if action == "stop":
+            db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (
+                "takeover:" + tid, "task_question:" + tid,
+                f"task_failover_count:{tid}:{int(t['stage'] or 0)}",
+            ))
+            from . import task_todolist
+            todo = task_todolist.get_todolist(db, tid)
+            if todo:
+                for item in todo["items"]:
+                    if int(item.get("stage") or 0) == int(t["stage"] or 0) and item["status"] in ("failed", "in_progress"):
+                        item["status"] = "pending"
+                        item["note"] = "已手动停止（未验收）"
+                todo["summary"] = "已手动停止；保留产物，未验收"
+                task_todolist.save_todolist(db, tid, todo)
             try:
                 from . import browser_auth, tab_bridge
                 tab_bridge.revoke_task_grants(db, tid)
@@ -2910,8 +2995,7 @@ def continue_task(db, tid, data):
     cur_mode = mode_row[0] if mode_row else "full"
     raw_mode = data.get("exec_mode")
     mode = (cur_mode if raw_mode is None or str(raw_mode).strip() == "" else str(raw_mode)).strip().lower()
-    if mode not in ("full", "sandbox", "computer_use"):
-        raise Problem("无效的执行模式")
+    mode = validate_task_exec_mode(mode)
     raw_agent = data.get("agent")
     from . import providers
     agent = providers.normalize_agent_spec(c["agent"] if raw_agent is None or str(raw_agent).strip() == "" else str(raw_agent))
@@ -3472,7 +3556,13 @@ def claim(db, available, line=None, *, remote=False):
         atts = uploads.resolved_attachments(db, c["id"])
         current_turn_atts, round_materials = _current_round_attachments_and_materials(db, c["id"], atts)
         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
-        task_mode = mode_row[0] if mode_row else "full"
+        try:
+            task_mode = validate_task_exec_mode(mode_row[0] if mode_row else "full")
+        except Problem as exc:
+            db.execute("UPDATE tasks SET status='blocked',reason=?,updated=? WHERE id=?", (str(exc), stamp, c["id"]))
+            event(db, c["id"], "error", str(exc))
+            _auto_sync_track(db, "task", c["id"])
+            continue
         phases = task_phases(db, c["id"], c["flow"])
         stage = c["stage"]
         if stage >= len(phases):
@@ -3501,8 +3591,11 @@ def claim(db, available, line=None, *, remote=False):
             fo_ov = db.execute("SELECT value FROM meta WHERE key=?", (f"task_runner_override:{c['id']}:{stage}",)).fetchone()
             if fo_ov and str(fo_ov[0] or "").strip():
                 fo_cand = str(fo_ov[0]).strip()
-                if fo_cand in available:
-                    agent = fo_cand
+                if fo_cand not in available:
+                    db.execute("UPDATE tasks SET status='blocked',reason=?,updated=? WHERE id=?",
+                               ("当前节点指定的恢复引擎不再就绪，请重新选择；未自动切换", stamp, c["id"]))
+                    continue
+                agent = fo_cand
         if remote and c["flow"] != "archive" and agent != "grokbot":
             continue
         from . import collab
@@ -4292,19 +4385,31 @@ class _SkipFailover(Exception):
     pass
 
 
+def requires_manual_acp_recovery(error: str) -> bool:
+    return str(error or "").startswith((
+        "ACP 需人工恢复：", "antigravity (ACP) 未返回文本输出",
+        "antigravity (ACP) 执行超时", "antigravity (ACP) 连续",
+    ))
+
+
 def is_failover_eligible_error(error: str) -> bool:
-    return bool(_FAILOVER_ELIGIBLE_RE.search(str(error or "")))
+    return not requires_manual_acp_recovery(error) and bool(_FAILOVER_ELIGIBLE_RE.search(str(error or "")))
 
 
 def is_transient_retryable_error(error: str) -> bool:
     txt = str(error or "").strip()
-    if not txt or _PERMANENT_ERROR_RE.search(txt):
+    if not txt or requires_manual_acp_recovery(txt) or _PERMANENT_ERROR_RE.search(txt):
         return False
     return bool(is_sqlite_busy(txt) or _TRANSIENT_RETRYABLE_ERROR_RE.search(txt))
 
 
 def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=None) -> dict | None:
-    """Return safe acceptance-stage recovery options when a task is blocked on a review node."""
+    """Legacy acceptance-only boundary."""
+    return get_stage_recovery_info(db, tid, task_row=task_row, available_runners=available_runners, review_only=True)
+
+
+def get_stage_recovery_info(db, tid: str, *, task_row=None, available_runners=None, review_only=False) -> dict | None:
+    """Return safe recovery options for the current blocked stage only."""
     t = dict(task_row) if isinstance(task_row, dict) else None
     if t is None:
         row = db.execute(
@@ -4324,16 +4429,18 @@ def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=N
     stage_spec = specs[stage] if 0 <= stage < len(specs) else None
     phase_name = phases[stage] if 0 <= stage < len(phases) else ""
     is_review = (stage_spec["role"] == "review") if stage_spec else (phase_name in REVIEW_PHASES)
-    if not is_review:
+    if review_only and not is_review:
+        return None
+    if not 0 <= stage < len(phases):
         return None
 
     from . import agents as _ag_rr, workflow_hub as _wh_rr
-    stage_key = (stage_spec.get("id") if stage_spec else "") or "review"
+    stage_key = (stage_spec.get("id") if stage_spec else "") or ("review" if is_review else "execute")
     live_stage = _wh_rr.get_stage_runtime(db, stage_key) or {}
     live_guard = live_stage.get("guardrails") if isinstance(live_stage, dict) and isinstance(live_stage.get("guardrails"), dict) else {}
     spec_guard = stage_spec.get("guardrails") if isinstance(stage_spec, dict) and isinstance(stage_spec.get("guardrails"), dict) else {}
     indep_guard = bool(
-        stage > 0
+        is_review and stage > 0
         and (
             live_guard.get("independent_reviewer")
             or spec_guard.get("independent_reviewer")
@@ -4353,7 +4460,7 @@ def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=N
         if m_eng:
             failed_runner = m_eng.group(1).strip().lower()
     if not failed_runner:
-        cand_rev = str(t.get("reviewer") or t.get("agent") or "").strip().lower()
+        cand_rev = str((t.get("reviewer") if is_review else "") or t.get("agent") or "").strip().lower()
         if cand_rev in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
             failed_runner = cand_rev
 
@@ -4362,12 +4469,21 @@ def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=N
         for x in (available_runners if available_runners is not None else _ag_rr.available())
     }
     mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
-    task_mode = mode_row[0] if mode_row else "full"
+    try:
+        task_mode = validate_task_exec_mode(mode_row[0] if mode_row else "full")
+    except Problem:
+        return None
     cu_supported = set(_ag_rr.computer_use_capabilities().get("supported") or ()) if task_mode == "computer_use" else None
 
+    from . import turn_grant
+    turn_locked = bool(db.execute("SELECT 1 FROM meta WHERE key=?", (turn_grant.KEY + tid,)).fetchone())
     alt_runners: list[str] = []
     for cand in _ag_rr.SAFE_LOCAL_REVIEW_RUNNERS:
+        if turn_locked:
+            continue
         if cand not in avail_set:
+            continue
+        if task_mode == "sandbox" and cand == "gemini":
             continue
         if failed_runner and cand == failed_runner:
             continue
@@ -4378,7 +4494,9 @@ def get_review_recovery_info(db, tid: str, *, task_row=None, available_runners=N
         alt_runners.append(cand)
 
     return {
-        "can_retry_review": True,
+        "can_retry_review": is_review,
+        "can_retry_stage": True,
+        "revision": int(t.get("revision") or 0),
         "stage": stage,
         "phase": phase_name,
         "failed_runner": failed_runner,

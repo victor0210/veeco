@@ -454,8 +454,34 @@ class _AcpWorker:
                         pass
 
     def _stderr_summary(self) -> str:
-        lines = [ln for ln in self._stderr_tail if ln.strip()]
-        return " | ".join(lines[-4:])[:240]
+        # Only fixed categories cross the provider boundary. Regex redaction alone
+        # cannot guarantee that arbitrary stderr does not contain private payloads.
+        raw = "\n".join(self._stderr_tail)
+        if not raw.strip():
+            return ""
+        categories = []
+        for code in (401, 403, 421, 426, 429, 500, 502, 503, 504):
+            if re.search(rf"(?:HTTP\s+|status(?:_code)?[=: ]+|error\s+code[=: ]+|\()({code})\b", raw, re.I):
+                categories.append(f"HTTP {code}")
+        if "include-default-customizations" in raw and "flags provided but not defined" in raw:
+            categories.append("flags provided but not defined: -include-default-customizations")
+        return "；".join(categories) or "提供方标准错误输出存在（原文未披露）"
+
+    def _manual_recovery_problem(self, *, stop_reason="", saw_tool=False, thought_events=0,
+                                 tool_events=0, completed_events=0, elapsed_ms=0, timeout=False) -> Problem:
+        # Never label an absent/partial tool event as evidence that nothing changed.
+        known_reasons = {"end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"}
+        stop = stop_reason if stop_reason in known_reasons else ("unknown" if stop_reason else "empty")
+        err_hint = self._stderr_summary()
+        provider_hint = f"；提供方诊断：{err_hint}" if err_hint else ""
+        return Problem(
+            "ACP 需人工恢复：" + ("执行超时" if timeout else "未返回文本输出")
+            + f"（stopReason={stop}；{max(0, elapsed_ms)}ms；思考事件={thought_events}；"
+            + f"工具事件={tool_events}；结束状态事件={completed_events}；"
+            + ("已观察到工具活动" if saw_tool else "未收到工具活动事件")
+            + f"）{provider_hint}。实际副作用尚未核实，已保留阶段产物与计划；请检查现场，再明确恢复原节点或停止运行。",
+            504 if timeout else 502,
+        )
 
     def _next_id(self) -> int:
         self._req_id += 1
@@ -990,6 +1016,7 @@ class _AcpWorker:
             last_ctx_used = 0
             last_ctx_size = 0
             saw_tool_call = False
+            thought_events = tool_events = completed_events = 0
             t_prompt0 = time.monotonic()
 
             def _push_live(line_text: str, *, replace_title: str = "") -> None:
@@ -1016,7 +1043,7 @@ class _AcpWorker:
                         pass
 
             def _on_notif(msg: dict) -> None:
-                nonlocal first_output_mono, last_ctx_used, last_ctx_size, saw_tool_call
+                nonlocal first_output_mono, last_ctx_used, last_ctx_size, saw_tool_call, thought_events, tool_events, completed_events
                 if msg.get("method") != "session/update":
                     return
                 params_n = msg.get("params") or {}
@@ -1042,6 +1069,7 @@ class _AcpWorker:
                                 except Exception:
                                     pass
                 elif kind == "agent_thought_chunk":
+                    thought_events += 1
                     content = upd.get("content") or {}
                     if isinstance(content, dict) and content.get("type") == "text":
                         txt = str(content.get("text") or "")
@@ -1082,6 +1110,9 @@ class _AcpWorker:
                         last_ctx_size = size_v
                 elif kind in ("tool_call", "tool_call_update"):
                     saw_tool_call = True
+                    tool_events += 1
+                    if str(upd.get("status") or "") in ("completed", "failed"):
+                        completed_events += 1
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
                     # Text emitted BEFORE a subsequent tool call is intermediate progress
@@ -1180,7 +1211,10 @@ class _AcpWorker:
                     allow_tools=(self.full_local and not plan_readonly and not no_tools),
                     session_id=session_id,
                 )
-                turn_ok = isinstance(p_resp, dict) and ("error" not in p_resp)
+                turn_ok = (
+                    isinstance(p_resp, dict) and "error" not in p_resp
+                    and bool("".join(final_chunks).strip() or "".join(text_chunks).strip())
+                )
             except Problem as exc:
                 # On graceful task pause/interrupt (409) or pre-tool timeout (504), settle the
                 # cancelled turn so the warm ACP worker stays reusable across retries.
@@ -1190,13 +1224,21 @@ class _AcpWorker:
                     recycle_worker = _settle_cancelled_prompt(already_cancelled=False)
                 else:
                     recycle_worker = True
+                if exc.status == 504:
+                    raise self._manual_recovery_problem(saw_tool=saw_tool_call,
+                        thought_events=thought_events, tool_events=tool_events,
+                        completed_events=completed_events, elapsed_ms=int((time.monotonic()-t_prompt0)*1000),
+                        timeout=True) from exc
                 raise
             except TimeoutError as exc:
                 if not saw_tool_call:
                     recycle_worker = _settle_cancelled_prompt(already_cancelled=True)
                 else:
                     recycle_worker = True
-                raise Problem(f"antigravity (ACP) 执行超时：{exc}", 504) from exc
+                raise self._manual_recovery_problem(saw_tool=saw_tool_call,
+                    thought_events=thought_events, tool_events=tool_events,
+                    completed_events=completed_events, elapsed_ms=int((time.monotonic()-t_prompt0)*1000),
+                    timeout=True) from exc
             except Exception as exc:
                 recycle_worker = True
                 raise Problem(f"antigravity (ACP) 执行异常：{exc}") from exc
@@ -1249,7 +1291,9 @@ class _AcpWorker:
                 raise Problem(f"antigravity (ACP) 连接中断：{clean_fatal}")
             if not out_text:
                 stop_reason = str(p_res.get("stopReason") or "")
-                raise Problem(f"antigravity (ACP) 未返回文本输出（stopReason={stop_reason or 'empty'}）")
+                raise self._manual_recovery_problem(stop_reason=stop_reason,
+                    saw_tool=saw_tool_call, thought_events=thought_events, tool_events=tool_events,
+                    completed_events=completed_events, elapsed_ms=int((time.monotonic()-t_prompt0)*1000))
 
             usage_norm = _normalize_acp_usage(
                 p_res.get("usage"),

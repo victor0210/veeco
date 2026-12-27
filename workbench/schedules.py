@@ -351,7 +351,7 @@ def _enrich_rows(db, items: list[dict], *, include_runs: bool = True) -> list[di
         run_rows = rows(
             db,
             """SELECT r.id, r.schedule_id, r.scheduled_for, r.started_at, r.task_id, r.status, r.summary,
-                      c.title AS task_title, t.status AS task_status
+                      c.title AS task_title, t.status AS task_status, t.revision AS task_revision
                FROM schedule_runs r
                LEFT JOIN candidates c ON c.id = r.task_id
                LEFT JOIN tasks t ON t.id = r.task_id
@@ -517,8 +517,8 @@ def _normalize_spec(db, data: dict, *, existing: dict | None = None) -> dict:
         raise Problem("未知的执行引擎")
 
     exec_mode = str(data.get("exec_mode") if data.get("exec_mode") is not None else (existing["exec_mode"] if existing else "full")).strip().lower() or "full"
-    if exec_mode not in EXEC_MODES:
-        raise Problem("未知的执行模式")
+    from .store import validate_task_exec_mode
+    exec_mode = validate_task_exec_mode(exec_mode)
 
     confirm_mode = str(data.get("confirm_mode") if data.get("confirm_mode") is not None else (existing["confirm_mode"] if existing else "auto")).strip().lower() or "auto"
     if confirm_mode not in CONFIRM_MODES:

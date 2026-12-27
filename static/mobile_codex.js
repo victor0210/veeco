@@ -1316,7 +1316,7 @@ function mobileComposeView() {
   const modeMeta = {
     review: { icon: ICONS.hand, cls: 'is-review', title: '审批模式：先存待确认（点击切换）' },
     plan: { icon: ICONS.list, cls: 'is-plan', title: '审批模式：先规划确认（点击切换）' },
-    sandbox: { icon: ICONS.shield, cls: 'is-sandbox', title: '审批模式：沙盒只读（点击切换）' },
+    sandbox: { icon: ICONS.shield, cls: 'is-sandbox', title: '审批模式：离线沙盒（点击切换）' },
     turbo: { icon: ICONS.shieldAlert, cls: 'is-turbo', title: '审批模式：确认后自动推进（点击切换）' },
   }[cmp.execMode || 'turbo'] || { icon: ICONS.shield, cls: 'is-turbo', title: mobileUiText('审批模式') };
 
@@ -1605,7 +1605,7 @@ function openMcApprovalSheet() {
     { id: 'turbo', icon: ICONS.bolt, title: mobileUiText('自动推进'), desc: '确认后在已授权任务边界内自动推进（含 Cua 与浏览器）', tone: 'warn' },
     { id: 'plan', icon: ICONS.list, title: '先规划确认', desc: '先只读调研输出执行方案表单，批准后再动手修改' },
     { id: 'review', icon: ICONS.hand, title: '请求批准', desc: '先存入「待我确认」，编辑外部文件或启动任务前始终询问' },
-    { id: 'sandbox', icon: ICONS.shield, title: '沙盒只读', desc: '仅只读分析与起草，不改动本机文件或外部系统' },
+    { id: 'sandbox', icon: ICONS.shield, title: '离线沙盒', desc: '仅基于已有输入分析，不能主动读取本机或 Gateway；受控只读工具尚未启用' },
     { id: 'form', icon: ICONS.settings, title: '完整确认单 (高级参数)', desc: '打开包含验收条件与预判记录的完整交办表单' },
   ];
   const html = `<div class="mc-sheet-box">`+
