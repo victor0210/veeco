@@ -416,13 +416,16 @@ class TeamUnitAndTwoNodeTests(unittest.TestCase):
                 }
             )
             fake_proc = mock.Mock(returncode=0, stdout=sample_stdout, stderr="")
-            with mock.patch.object(ceo_channels, "_find_lark_cli", return_value="/usr/local/bin/lark-cli"), \
-                 mock.patch.object(
-                     ceo_channels,
-                     "feishu_auth_status",
-                     return_value={"user_logged_in": True, "user_open_id": "ou_self_01"},
-                 ), \
-                 mock.patch.object(ceo_channels.subprocess, "run", return_value=fake_proc) as run_mock:
+            # Synthetic contact discovery has no real CLI/auth/network. Keep
+            # actual host discovery disabled outside these explicit mocks.
+            with (mock.patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "0"}),
+                  mock.patch.object(ceo_channels, "_find_lark_cli", return_value="/usr/local/bin/lark-cli"),
+                  mock.patch.object(
+                      ceo_channels,
+                      "feishu_auth_status",
+                      return_value={"user_logged_in": True, "user_open_id": "ou_self_01"},
+                  ),
+                  mock.patch.object(ceo_channels.subprocess, "run", return_value=fake_proc) as run_mock):
                 res = ceo_channels.search_feishu_contacts(root, query="张")
                 self.assertTrue(res["ok"])
                 self.assertTrue(res["available"])
