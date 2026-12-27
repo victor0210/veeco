@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -459,9 +460,11 @@ class FeishuProxyAndKbTests(unittest.TestCase):
                     m.stdout = "{}"
                 return m
 
-            with mock.patch.object(ceo_channels, "_find_lark_cli", return_value="/usr/local/bin/lark-cli"), mock.patch.object(
-                ceo_channels.subprocess, "run", side_effect=fake_subproc
-            ):
+            # CI disables actual Lark probing. This scope has both executable
+            # discovery and subprocess mocked, so let the synthetic probe run.
+            with (mock.patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "0"}),
+                  mock.patch.object(ceo_channels, "_find_lark_cli", return_value="/usr/local/bin/lark-cli"),
+                  mock.patch.object(ceo_channels.subprocess, "run", side_effect=fake_subproc) as cli_mock):
                 st_obj = ceo_channels.feishu_auth_status(store.root)
                 self.assertTrue(st_obj["capabilities"]["read_chats"])
                 self.assertTrue(st_obj["capabilities"]["read_messages"])
@@ -472,6 +475,8 @@ class FeishuProxyAndKbTests(unittest.TestCase):
                 self.assertTrue(grant["ok"])
                 self.assertEqual(grant["device_code"], "dev_123")
                 self.assertIn("im:message.send_as_user", grant["scopes"])
+                self.assertTrue(any("status" in c.args[0] for c in cli_mock.call_args_list))
+                self.assertTrue(any("login" in c.args[0] for c in cli_mock.call_args_list))
 
             # Verify send_item_reply raises clean human Problem (403) with structured extra, never raw JSON
             stamp = st.now()
