@@ -8,15 +8,15 @@ const vm = require('node:vm');
 
 function chat() {
   const source = name => fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8');
-  const ctx = vm.createContext({ data: {} });
+  const ctx = vm.createContext({ data: {}, activePeerId: '', crypto:require('node:crypto') });
   vm.runInContext(source('bot.js'), ctx);
   const app = source('app.js');
-  vm.runInContext(app.slice(app.indexOf('async function sendAgentMessage('),
+  vm.runInContext(app.slice(app.indexOf('const agentDraftEdits='),
     app.indexOf('async function dispatchNewSessionTask(')), ctx);
   const input = { value: '尚未发出的草稿' };
   const calls = [], cleared = [];
   Object.assign(ctx, {
-    page: 'bot', activeThread: null, isChatSending: false, agentChatAbort: null, _chatUserScrolledUp: false,
+    taskDraftKey: id=>id, loadAgentScopeDraft: ()=>'', page: 'bot', activeThread: null, isChatSending: false, agentChatAbort: null, _chatUserScrolledUp: false,
     document: { getElementById: id => id === 'agentInput' ? input : null },
     resolveBotComposerExec: () => ({ agent: 'codex', params: {} }),
     setBotThinkingPhase: undefined, clearBotThinkingState: undefined, loadBotWorkspace: undefined,
@@ -260,4 +260,80 @@ test('new Bot work keeps the explicitly selected or saved composer engine', asyn
     assert.equal(payload.model_params.model, 'gemini-pro-orchestrator-neon');
     assert.equal(payload.model_params.effort, 'high');
   }
+});
+
+test('refresh failure retains cached delivery and exposes retry without a render loop',()=>{
+  const {ctx}=chat();
+  const fetch=()=>assert.fail('unexpected auto retry');
+  fetch.failed=JSON.stringify(['','A']);
+  Object.assign(ctx,{fetchSessionTaskDetail:fetch,sessionTaskDetail:{id:'A',status:'done',body:'cached report'},
+    renderTaskCoreConversation:(t,d)=>({t,streamBody:d.body,composerHtml:'',qaDockHtml:''}),
+    _botLineNameById:()=>'',_renderBotDaemonStripHtml:()=>'',_renderBotDetailVerifyBadgeHtml:()=>''});
+  const render=()=>ctx._renderBotEmbeddedCoreShellHtml({taskId:'A'});
+  assert.match(render(),/cached report/);
+  assert.match(render(),/retrytaskdetail/);
+  ctx.sessionTaskDetail=null;
+  assert.match(render(),/retrytaskdetail/);
+  assert.doesNotMatch(render(),/cached report/);
+});
+
+test('different devices and threads send concurrently, duplicate clicks join only their own request',async()=>{
+  const {ctx,bot}=chat();
+  const calls=[],pending=[];
+  ctx.toast=()=>{};
+  ctx.api=async(path,payload,opts)=>{
+    calls.push([opts.peerId,payload.thread_id]);
+    await new Promise(r=>pending.push(r));
+    return {thread:{id:payload.thread_id},state:{peer:opts.peerId}};
+  };
+  const send=()=>ctx.sendAgentMessage('msg',{isBot:true});
+  const a=send(),again=send();
+  ctx.activePeerId='air';
+  const b=send();
+  bot.thread={id:'other'};bot.memberThreads={master:bot.thread};
+  const c=send();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,[['','demo'],['air','demo'],['air','other']]);
+  for(const done of pending.reverse())done();
+  await Promise.all([a,again,b,c]);
+  assert.equal(bot.thread.id,'other');
+  assert.equal(ctx.data.peer,'air');
+});
+
+test('same thread allows a new edit generation and ignores stale completions',async()=>{
+  const {ctx,input,bot}=chat();
+  const pending=[];
+  ctx.api=(path,payload,opts)=>new Promise(resolve=>pending.push({resolve,opts}));
+  const send=()=>ctx.sendAgentMessage('same',{isBot:true,scopeKey:'bot:global'});
+  input.value='same';
+  const one=send();
+  vm.runInContext("agentDraftEdits.set('bot:global',Symbol())",ctx);
+  const two=send(),duplicate=send();
+  assert.equal(pending.length,2);
+  assert.ok(pending[1].opts.operation);
+  for(const index of [1,0]){
+    pending[index].resolve({thread:{id:'demo',index},state:{index}});
+    await new Promise(setImmediate);
+  }
+  await Promise.all([one,two,duplicate]);
+  assert.equal(bot.thread.index,1);
+  assert.equal(ctx.data.index,1);
+});
+
+test('deferred thread lookup stays on the original peer and binds a successful first send', async()=>{
+  const {ctx,bot}=chat();
+  bot.thread=null;bot.threadLoaded=false;bot.memberThreads={};
+  ctx.toast=()=>{};
+  let resolveOld;
+  ctx.api=()=>new Promise(r=>{resolveOld=r;});
+  const old=ctx.ensureBotThread(true,'master');
+  ctx.activePeerId='mini';
+  resolveOld({thread:{id:'old',messages:[]}});
+  assert.equal(await old,null);
+  assert.equal(bot.thread,null);
+  ctx.ensureBotThread=async()=>bot.thread=bot.memberThreads.master={id:'first'};
+  ctx.api=async()=>({thread:{id:'first',messages:[{content:'delivered'}]},state:{complete:true}});
+  await ctx.sendAgentMessage('first',{isBot:true});
+  assert.equal(ctx.data.complete,true);
+  assert.equal(ctx.currentComposerFlight(),undefined);
 });

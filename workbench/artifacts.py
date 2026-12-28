@@ -6,6 +6,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import tempfile
 
@@ -53,6 +54,14 @@ _IMAGE_MIMES = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
+_AUDIO_MIMES = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".flac": "audio/flac",
+    ".aac": "audio/aac",
+}
+def is_inline_audio_mime(mime):
+    return mime in _AUDIO_MIMES.values()
+
 _FORCE_ATTACHMENT_MIMES = frozenset({
     "text/html",
     "application/xhtml+xml",
@@ -88,9 +97,12 @@ def artifacts_root(store_root: Path) -> Path:
 def task_workspace(store_root: Path, line: str, tid: str, *, create: bool = True) -> Path:
     root = artifacts_root(store_root)
     ws = root / safe_segment(line, "personal") / safe_segment(tid, "task")
+    # Never allow a task/line symlink to redirect scans or uploads into another workspace.
+    if ws.resolve() != ws or not ws.is_relative_to(root):
+        raise Problem("任务产物目录无效", 403)
     if create:
         ws.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return ws.resolve()
+    return ws
 
 
 def classify_file(path: Path) -> tuple[str, str, bool]:
@@ -103,6 +115,8 @@ def classify_file(path: Path) -> tuple[str, str, bool]:
         return ("text/markdown", "markdown", True)
     if ext in _IMAGE_MIMES:
         return (_IMAGE_MIMES[ext], "image", True)
+    if ext in _AUDIO_MIMES:
+        return (_AUDIO_MIMES[ext], "audio", True)
     if ext == ".svg":
         # Preview SVG strictly as source code and download with sandbox headers.
         return ("image/svg+xml", "code", True)
@@ -155,15 +169,18 @@ def _format_row(row: dict, store_root: Path, *, include_abs: bool = True) -> dic
     aid = row["id"]
     ws = task_workspace(store_root, row["line"], row["task"], create=False)
     full = (ws / row["rel_path"]).resolve()
-    previewable = row["kind"] in ("table", "markdown", "code", "text", "image")
+    # Backward compatible: already indexed WAV/MP3 artifacts were generic files.
+    audio_mime = _AUDIO_MIMES.get(Path(row["name"]).suffix.lower())
+    kind = "audio" if audio_mime else row["kind"]
+    previewable = kind in ("table", "markdown", "code", "text", "image", "audio")
     item = {
         "id": aid,
         "task": row["task"],
         "line": row["line"],
         "rel_path": row["rel_path"],
         "name": row["name"],
-        "mime": row["mime"],
-        "kind": row["kind"],
+        "mime": audio_mime or row["mime"],
+        "kind": kind,
         "size": int(row["size"] or 0),
         "sha256": row["sha256"],
         "stage": int(row.get("stage") or 0),
@@ -182,6 +199,85 @@ def _format_row(row: dict, store_root: Path, *, include_abs: bool = True) -> dic
     if "task_status" in row:
         item["task_status"] = row["task_status"]
     return item
+
+
+def _version_path(item):
+    return f".veeco-history/{item['id']}-{item['round']}-{item['sha256']}"
+
+
+def _check_history_fingerprint(item, path=None, payload=None):
+    """A historical artifact is immutable evidence, not merely a size match."""
+    size = int(item["size"])
+    expected = str(item["sha256"])
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or size > MAX_HASH_BYTES:
+        raise Problem("历史大文件仅有大小记录，缺少可验证 SHA-256；请显式核对原件后再继续", 409)
+    try:
+        if payload is not None:
+            actual_size = len(payload)
+            actual = hashlib.sha256(payload).hexdigest()
+        elif path is not None:
+            actual_size = path.stat().st_size
+            if actual_size != size:
+                raise Problem("历史产物大小已变化，请重新核对", 409)
+            actual = _stream_sha256(path, actual_size)
+        else:
+            return
+    except OSError as exc:
+        raise Problem("历史产物文件不可读，请重新核对", 409) from exc
+    if actual_size != size or actual != expected:
+        raise Problem("历史产物 SHA-256 校验失败，请重新核对，未返回旧交付", 409)
+
+
+def preserve_previous_round(workspace, items, round_no):
+    """Snapshot before later work can overwrite a prior file, outside the store lock."""
+    ws = Path(workspace).resolve()
+    folder = ws / ".veeco-history"
+    for item in items:
+        if item["round"] >= round_no or item["rel_path"].startswith(".veeco-history/"):
+            continue
+        src = ws / item["rel_path"]
+        if is_progress_file(src.name) or not src.is_file() or src.resolve() != src or not src.is_relative_to(ws):
+            continue
+        _check_history_fingerprint(item)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.is_symlink() or folder.resolve() != folder:
+            raise Problem("历史产物目录无效")
+        dest = ws / _version_path(item)
+        if dest.exists() or dest.is_symlink():
+            if not dest.is_file() or dest.resolve() != dest:
+                raise Problem("历史产物路径无效", 409)
+            _check_history_fingerprint(item, path=dest)
+            continue
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            try:
+                with src.open("rb") as source:
+                    # The recorded byte count bounds reads even if the source grows.
+                    remaining = int(item["size"]) + 1
+                    while remaining:
+                        chunk = source.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        tmp.write(chunk)
+                        remaining -= len(chunk)
+                tmp.flush()
+                _check_history_fingerprint(item, path=Path(tmp.name))
+                os.replace(tmp.name, dest)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
+
+def _archive_previous(db, ws, item, round_no):
+    rel = _version_path(item)
+    dest = ws / rel
+    if item["round"] >= round_no:
+        return False
+    if not dest.exists() and not dest.is_symlink():
+        return False
+    if dest.resolve() != dest or not dest.is_file():
+        raise Problem("历史产物路径无效", 409)
+    _check_history_fingerprint(item, path=dest)
+    db.execute("UPDATE task_artifacts SET rel_path=? WHERE id=?", (rel,item["id"]))
+    return True
 
 
 def scan_and_sync_artifacts(
@@ -262,7 +358,9 @@ def scan_and_sync_artifacts(
         found = dict(list({**progress, **found}.items())[:MAX_SCAN_FILES])
 
     for rel, old_row in existing.items():
-        if rel not in found:
+        if rel.startswith(".veeco-history/"):
+            continue
+        if rel not in found and not _archive_previous(db, ws, old_row, round_no):
             db.execute("DELETE FROM task_artifacts WHERE id=?", (old_row["id"],))
 
     stamp = now()
@@ -281,10 +379,14 @@ def scan_and_sync_artifacts(
         if old:
             unchanged = (
                 old["sha256"] == sha
+                and not (sha.startswith("sizecap-") and old["round"] < round_no)
                 and int(old["size"]) == size
                 and old["mime"] == mime
                 and old["kind"] == kind
             )
+            if not unchanged and _archive_previous(db, ws, old, round_no):
+                old = None
+        if old:
             db.execute(
                 """UPDATE task_artifacts
                    SET name=?, mime=?, kind=?, size=?, sha256=?, stage=?, round=?, updated=?
@@ -337,10 +439,10 @@ def list_task_artifacts(db, store_root: Path, tid: str, *, include_abs: bool = T
             )
     valid = []
     for r in indexed:
-        if _is_ignored_rel_path(r["rel_path"]):
+        if _is_ignored_rel_path(r["rel_path"]) and not r["rel_path"].startswith(".veeco-history/"):
             continue
         full = (ws / r["rel_path"]).resolve()
-        if full.is_relative_to(ws) and full.is_file():
+        if full == ws / r["rel_path"] and full.is_relative_to(ws) and full.is_file():
             valid.append(_format_row(r, store_root, include_abs=include_abs))
     return valid
 
@@ -366,13 +468,13 @@ def list_workspace_artifacts(
     raw_rows = rows(db, sql, (clean_line, clean_line, max(1, min(300, int(limit or 120)))))
     out = []
     for r in raw_rows:
-        if _is_ignored_rel_path(r["rel_path"]):
+        if _is_ignored_rel_path(r["rel_path"]) and not r["rel_path"].startswith(".veeco-history/"):
             continue
         if q and q not in r["name"].lower() and q not in (r.get("task_title") or "").lower() and q not in r["rel_path"].lower():
             continue
         ws = task_workspace(store_root, r["line"], r["task"], create=False)
         full = (ws / r["rel_path"]).resolve()
-        if full.is_relative_to(ws) and full.is_file():
+        if full == ws / r["rel_path"] and full.is_relative_to(ws) and full.is_file():
             out.append(_format_row(r, store_root, include_abs=include_abs))
     return out
 
@@ -402,21 +504,36 @@ def _resolve_artifact_file(db, store_root: Path, aid: str) -> tuple[dict, Path]:
     root = artifacts_root(store_root)
     ws = task_workspace(store_root, row["line"], row["task"], create=False)
     full = (ws / row["rel_path"]).resolve()
-    if not full.is_relative_to(ws) or not full.is_relative_to(root) or full.is_symlink() or not full.is_file():
+    if full != ws / row["rel_path"] or not full.is_relative_to(ws) or not full.is_relative_to(root) or full.is_symlink() or not full.is_file():
         raise Problem("产物文件不存在或已被清理", 404)
+    if row["rel_path"].startswith(".veeco-history/"):
+        _check_history_fingerprint(row, path=full)
     return row, full
+
+
+def _read_historical_bytes(row, full):
+    # Read exactly the verified bounded snapshot; never return a different same-size file.
+    with full.open("rb") as fp:
+        data = fp.read(int(row["size"]) + 1)
+    _check_history_fingerprint(row, payload=data)
+    return data
 
 
 def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True) -> dict:
     row, full = _resolve_artifact_file(db, store_root, aid)
     meta = _format_row(row, store_root, include_abs=include_abs)
-    kind = row["kind"]
-    if kind == "image":
-        return {"meta": meta, "kind": "image", "url": f"/api/artifact/{aid}/raw"}
+    kind = meta["kind"]
+    if kind in ("image", "audio"):
+        return {"meta": meta, "kind": kind, "url": f"/api/artifact/{aid}/raw"}
+    historic = row["rel_path"].startswith(".veeco-history/")
     if kind == "table":
-        raw = full.read_bytes()[: MAX_PREVIEW_TEXT_BYTES * 2]
+        if historic:
+            raw = _read_historical_bytes(row, full)[:MAX_PREVIEW_TEXT_BYTES * 2]
+        else:
+            with full.open("rb") as fp:
+                raw = fp.read(MAX_PREVIEW_TEXT_BYTES * 2)
         text = raw.decode("utf-8-sig", "replace")
-        delim = "\t" if full.suffix.lower() == ".tsv" else ","
+        delim = "\t" if Path(row["name"]).suffix.lower() == ".tsv" else ","
         parsed = list(csv.reader(io.StringIO(text), delimiter=delim))
         headers = parsed[0] if parsed else []
         data_rows = parsed[1 : MAX_PREVIEW_ROWS + 1] if len(parsed) > 1 else []
@@ -432,14 +549,17 @@ def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True
         }
     if kind in ("markdown", "code", "text"):
         size = full.stat().st_size
-        with full.open("rb") as fp:
-            raw = fp.read(MAX_PREVIEW_TEXT_BYTES)
+        if historic:
+            raw = _read_historical_bytes(row, full)[:MAX_PREVIEW_TEXT_BYTES]
+        else:
+            with full.open("rb") as fp:
+                raw = fp.read(MAX_PREVIEW_TEXT_BYTES)
         return {
             "meta": meta,
             "kind": kind,
             "content": raw.decode("utf-8", "replace"),
             "truncated": size > MAX_PREVIEW_TEXT_BYTES,
-            "ext": full.suffix.lower().lstrip("."),
+            "ext": Path(row["name"]).suffix.lower().lstrip("."),
         }
     return {
         "meta": meta,
@@ -448,16 +568,23 @@ def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True
     }
 
 
-def load_artifact_file_info(db, store_root: Path, aid: str) -> tuple[Path, str, str, bool]:
+def load_artifact_file_info(db, store_root: Path, aid: str, *, include_integrity=False):
     row, full = _resolve_artifact_file(db, store_root, aid)
-    mime = str(row["mime"] or "application/octet-stream")
-    force_attachment = (mime in _FORCE_ATTACHMENT_MIMES) or (mime not in _INLINE_SAFE_MIMES)
-    return full, mime, row["name"], force_attachment
+    mime = _AUDIO_MIMES.get(Path(row["name"]).suffix.lower()) or str(row["mime"] or "application/octet-stream")
+    force_attachment = (mime in _FORCE_ATTACHMENT_MIMES) or (mime not in _INLINE_SAFE_MIMES and not is_inline_audio_mime(mime))
+    result = (full, mime, row["name"], force_attachment)
+    if include_integrity:
+        return (*result, row if row["rel_path"].startswith(".veeco-history/") else None)
+    return result
+
+
+def read_artifact_response(path, integrity):
+    return _read_historical_bytes(integrity, path) if integrity is not None else path.read_bytes()
 
 
 def load_raw_artifact(db, store_root: Path, aid: str) -> tuple[bytes, str, str, bool]:
-    full, mime, fname, force_attachment = load_artifact_file_info(db, store_root, aid)
-    return full.read_bytes(), mime, fname, force_attachment
+    full, mime, fname, force_attachment, integrity = load_artifact_file_info(db, store_root, aid, include_integrity=True)
+    return read_artifact_response(full, integrity), mime, fname, force_attachment
 
 
 def _clean_filename(filename: str) -> str:
@@ -474,8 +601,8 @@ def save_user_artifact(db, store_root: Path, tid: str, filename: str, raw_bytes:
         raise Problem("文件大小须在 1B 到 10MB 之间")
     clean_name = _clean_filename(filename)
     ws = task_workspace(store_root, t["line"], tid, create=True)
-    dest = (ws / clean_name).resolve()
-    if not dest.is_relative_to(ws):
+    dest = ws / clean_name
+    if dest.resolve() != dest or not dest.is_relative_to(ws):
         raise Problem("非法文件路径")
     fd, tmp_name = tempfile.mkstemp(prefix=".apliot_up_", dir=str(ws))
     try:

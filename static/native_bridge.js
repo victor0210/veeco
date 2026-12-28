@@ -55,11 +55,16 @@
     else entry.reject(new Error(typeof payload === 'string' ? payload : (payload?.error || '原生操作失败')));
   };
 
-  window.__apliotNativeNavigateTask = async function __apliotNativeNavigateTask(tid, kind = '') {
+  window.__apliotNativeNavigateTask = async function __apliotNativeNavigateTask(tid, kind = '', sourcePeer = '', revision = '') {
     const cleanId = String(tid || '').trim();
     if (!cleanId) return;
+    const peer = String(sourcePeer || '').trim();
     try {
-      if (typeof refresh === 'function') await refresh(true);
+      if (typeof activePeerId !== 'undefined' && activePeerId !== peer) {
+        if (typeof switchActivePeer !== 'function' || !await switchActivePeer(peer)) throw new Error('原设备不可用');
+      } else if (typeof refresh === 'function') await refresh(true);
+      if ((typeof activePeerId !== 'undefined' && activePeerId !== peer) ||
+          (typeof loadedStatePeer !== 'undefined' && loadedStatePeer !== peer)) throw new Error('原设备状态未确认');
       const explicit = String(kind || '').trim().toLowerCase();
       if (explicit === 'workflow_gate') {
         const wfId = cleanId.split(':', 1)[0];
@@ -81,6 +86,12 @@
         else if (Array.isArray(data.candidates) && data.candidates.some(c => c && c.id === cleanId)) resolvedKind = 'candidate';
       }
       resolvedKind = resolvedKind || 'task';
+      const list = resolvedKind === 'task' ? data?.tasks : data?.candidates;
+      if (!Array.isArray(list) || !list.some(t => t?.id === cleanId)) throw new Error('原设备未找到任务或无权读取');
+      if (resolvedKind === 'task' && typeof api === 'function') {
+        const target = await api('/api/task/' + encodeURIComponent(cleanId), undefined, { peerId: peer, timeoutMs: 8000 });
+        if (!target || target.id !== cleanId || activePeerId !== peer) throw new Error('原设备任务不可用');
+      }
       if (typeof clearTaskIslandFlash === 'function') {
         clearTaskIslandFlash(false);
       }
@@ -97,7 +108,7 @@
       } else if (typeof selectOfficeItem === 'function') {
         selectOfficeItem(resolvedKind, cleanId, false);
       }
-    } catch {}
+    } catch (err) { if (typeof toast === 'function') toast(err?.message || '原设备任务暂不可打开'); }
   };
 
   window.__apliotNativeOpenInBrowser = async function __apliotNativeOpenInBrowser(payload) {
@@ -231,7 +242,7 @@
       else if (type === 'browser-close-tab') window.__apliotNativeBrowserCloseTab(payload);
       else if (type === 'close-surface') window.__apliotNativeCloseSurface(payload);
       else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(payload);
-      else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
+      else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '', payload.peerId || '', payload.revision || '');
       else if (type === 'open-in-browser' && (typeof payload === 'string' ? payload : payload?.url)) window.__apliotNativeOpenInBrowser(payload);
       else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
       else if (type === 'zoom') window.__apliotOnPageZoom(payload);
@@ -279,10 +290,13 @@
       }
       return (file && typeof file.path === 'string') ? file.path : '';
     },
-    notify: (title, body = '', taskId = '') => invoke('notify', {
+    notify: (title, body = '', taskId = '', source = {}) => invoke('notify', {
       title: String(title || 'Veeco'),
       body: String(body || ''),
       taskId: String(taskId || ''),
+      peerId: String(source.peerId || ''),
+      kind: String(source.kind || 'task'),
+      revision: String(source.revision || ''),
     }),
     openExternal: url => invoke('openExternal', { url: String(url || '') }),
     setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),

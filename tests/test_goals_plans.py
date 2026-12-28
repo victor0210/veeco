@@ -184,7 +184,7 @@ class GoalsPlansTests(unittest.TestCase):
                     "body": "重构目标交互并保持兼容",
                     "flow": "build",
                     "agent": "codex",
-                    "reviewer": "codex",
+                    "reviewer": "antigravity",
                     "plan_mode": True,
                     "request_id": "plan-req-1",
                 },

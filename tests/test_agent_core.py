@@ -331,11 +331,17 @@ class AgentCoreTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertTrue(created["state"]["devices"][0]["current"])
             tid = created["thread"]["id"]
-            code, chatted, _, _ = invoke(
-                "/api/agent/chat",
-                {"thread_id": tid, "message": "起草一个归档任务：系统日志异常归档", "line": "personal"},
-                cookie=cookie_val,
-            )
+            payload = {"thread_id":tid, "message":"起草一个归档任务：系统日志异常归档",
+                       "line":"personal", "request_id":"fixture-http-chat"}
+            code, _, _, _ = invoke("/api/agent/chat", dict(payload, line="wrong"), cookie=cookie_val)
+            self.assertEqual(code, 409)
+            lookup = lambda: invoke("/api/send/receipt", {"request_id":payload["request_id"]}, cookie=cookie_val)
+            self.assertEqual(lookup()[1]["status"], "missing")
+            code, chatted, _, _ = invoke("/api/agent/chat", payload, cookie=cookie_val)
+            self.assertEqual(lookup()[1]["status"], "accepted")
+            duplicate, replay, _, _ = invoke("/api/agent/chat", payload, cookie=cookie_val)
+            self.assertEqual(duplicate, 409)
+            self.assertIn("accepted_receipt", replay)
             self.assertEqual(code, 200)
             self.assertEqual(chatted["assistant_message"]["cards"][0]["kind"], "candidate")
             # Settings page renders data.devices; every state payload must carry it.

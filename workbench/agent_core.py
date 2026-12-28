@@ -1066,8 +1066,10 @@ def _continue_locked_task(db, target, focus, text, attachment_ids, referenced_ta
         raise Problem("请补充你希望这项任务继续处理的内容。")
     eff_mode = "queue" if str(delivery_mode or "").strip().lower() == "queue" else "steer"
     cancel_targets: list[dict] = []
-    if target["status"] in ("running", "remote", "queued", "publishing"):
-        if eff_mode == "queue":
+    from . import rework
+    awaiting_rework = target["status"] == "waiting" and rework.has_intent(db, tid)
+    if target["status"] in ("running", "remote", "queued", "publishing") or awaiting_rework:
+        if eff_mode == "queue" or awaiting_rework:
             if attachment_ids:
                 uploads.resolve_chat_attachments(db, line, attachment_ids)
             items = task_queue.enqueue_message(db, tid, text, attachment_ids=attachment_ids)
@@ -1143,7 +1145,9 @@ def _interject_node(db, target, text, *, attachment_ids, referenced_task_ids, de
     phases = []
     cancel_targets: list[dict] = []
     pending_graph_event = None
-    if eff_mode == "queue" and status in ("running", "remote", "queued", "publishing"):
+    from . import rework
+    awaiting_rework = status == "waiting" and rework.has_intent(db, tid)
+    if (eff_mode == "queue" and status in ("running", "remote", "queued", "publishing")) or awaiting_rework:
         if attachment_ids:
             uploads.resolve_chat_attachments(db, line, attachment_ids)
         task_queue.enqueue_message(db, tid, f"[节点插话 · {label}] {text}", attachment_ids=attachment_ids)
@@ -1502,6 +1506,7 @@ def chat_turn(
     delivery_mode: str = "",
     include_state: bool = True,
     remember_selection: bool = True,
+    send_context: tuple | None = None,
     allowed_lines: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """Execute one Agent conversation turn without holding any SQLite write lock during LLM/CLI calls."""
@@ -1514,6 +1519,12 @@ def chat_turn(
     clean_pid = str(provider_id or "").strip().lower()
 
     with store.tx() as db:
+        # Roll back the reservation with preflight errors, before any external call.
+        if send_context:
+            from . import send_receipts
+            _, cached = send_receipts.reserve(db, *send_context)
+            if cached is not None:
+                raise Problem("该消息已送达", 409, {"accepted_receipt": cached})
         thread = one(db, "SELECT * FROM agent_threads WHERE id=?", (thread_id,))
         status = agent_status(db, store.root)
         saved_exec_agent, saved_exec_params = _load_thread_exec_map(db).get(thread_id, ("", {}))

@@ -288,7 +288,7 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
                 "body": "一会儿看看这个步骤是怎么拆分出来的？有点小疑惑，只有调研和验收？没有研发？",
                 "flow": "auto",
                 "agent": "codex",
-                "reviewer": "codex",
+                "reviewer": "auto",
             })
             confirm(db, [{"id": cid, "version": 1}])
             job = claim(db, {"codex"})
@@ -312,7 +312,8 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
             j_exec = claim(db, {"codex"})
             self.assertEqual(j_exec["phase"], "研发与实现")
             finish(db, j_exec, {"output": "实现完成"})
-            j_rev = claim(db, {"codex"})
+            j_rev = claim(db, {"codex", "antigravity"})
+            self.assertEqual(j_rev["runner"], "antigravity")
             self.assertEqual(j_rev["phase"], "独立验收")
             finish(db, j_rev, {"pass": True, "output": "验收通过"})
 
@@ -376,7 +377,7 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
                 "body": "调研一下当前智能调度策略并帮我做独立验收",
                 "flow": "auto",
                 "agent": "codex",
-                "reviewer": "codex",
+                "reviewer": "auto",
             })
             confirm(db, [{"id": cid_run, "version": 1}])
             # Drain cid first or claim specifically
@@ -399,7 +400,8 @@ class P0P1ShadowDispatchTests(unittest.TestCase):
             self.assertEqual(j1["stage"], 1)
             self.assertEqual(j1["phase"], "研发与实现")
             finish(db, j1, {"output": "代码实现已完成。"})
-            j2 = claim(db, {"codex"})
+            j2 = claim(db, {"codex", "antigravity"})
+            self.assertEqual(j2["runner"], "antigravity")
             self.assertEqual(j2["stage"], 2)
             self.assertEqual(j2["phase"], "独立验收")
             finish(db, j2, {"pass": True, "output": "验收通过"})

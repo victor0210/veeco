@@ -156,9 +156,9 @@ class SilentAutoMergeTests(unittest.TestCase):
             db.execute("INSERT INTO lines(id,name,share,learn) VALUES(?,?,0,1)", (line, line))
             mutate(db, "/api/line/context", {"line": line, "root_path": str(self.proj_dir), "git_mode": "direct"})
             original = "这里有两个问题：1. 我从邮箱里接收到了系统报错以后派agent排查，但是看起来好像在查veeco的问题，明明是vmeg的啊？2. 下面这里模型的展示不太对呢？"
-            payload = {"line": line, "flow": "build", "agent": "codex", "reviewer": "codex", "collab_strategy": "auto"}
+            payload = {"line": line, "flow": "build", "agent": "codex", "reviewer": "antigravity", "collab_strategy": "auto"}
             host = mutate(db, "/api/candidate/run", {**payload, "title": original, "body": original, "request_id": "email-model"})["id"]
-            self.assertEqual(claim(db, {"codex"}, line=line)["id"], host)
+            self.assertEqual(claim(db, {"codex","antigravity"}, line=line)["id"], host)
             db.execute("UPDATE tasks SET stage=2 WHERE id=?", (host,))
             requests = [
                 "这里可以不要滚动条吗，看着也没超出啊",
@@ -178,7 +178,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 expected[result["id"]] = attachment_ids
             self.assertEqual(len({host, *expected}), 3)
             self.assertEqual(task_queue.list_queue(db, host), [])
-            jobs = [claim(db, {"codex"}, line=line) for _ in requests]
+            jobs = [claim(db, {"codex","antigravity"}, line=line) for _ in requests]
             self.assertEqual({job["id"] for job in jobs}, set(expected))
             for job in jobs:
                 self.assertEqual([a["id"] for a in job["attachments"]], expected[job["id"]])
@@ -190,8 +190,9 @@ class SilentAutoMergeTests(unittest.TestCase):
                 phases = task_phases(db, job["id"], job["flow"])
                 for stage in range(len(phases)):
                     if stage:
-                        job = claim(db, {"codex"}, line=line)
+                        job = claim(db, {"codex","antigravity"}, line=line)
                     self.assertEqual((job["id"], job["stage"]), (first_stage["id"], stage))
+                    self.assertEqual(job["runner"], "antigravity" if stage == len(phases)-1 else "codex")
                     finish(db, job, {"output": "回放阶段通过", "pass": True})
                 self.assertEqual(one(db, "SELECT status FROM tasks WHERE id=?", (job["id"],))["status"], "done")
                 self.assertEqual(one(db, "SELECT status FROM tasks WHERE id=?", (host,))["status"], "running")

@@ -1568,24 +1568,48 @@ function autoAckDeliveredTask(id){
   }).finally(()=>{autoAckInFlight.delete(id);});
   return true;
 }
-function fetchSessionTaskDetail(id){
-  if(!id||sessionTaskLoading===id)return;
-  if(sessionTaskDetail&&sessionTaskDetail.id===id){
+function fetchSessionTaskDetail(id,retry=false){
+  if(!id)return;
+  const peer=typeof activePeerId==='undefined'?'':activePeerId;
+  const loader=fetchSessionTaskDetail;
+  const flights=loader.flights??=new Map();
+  const key=JSON.stringify([peer,id]);
+  if(flights.has(key))return flights.get(key);
+  if(retry)loader.failed='';
+  if(loader.failed===key)return;
+  if(!retry&&sessionTaskDetail?.id===id){
     const live=data?.tasks?.find(x=>x.id===id);
     if(!live||!isTaskDetailStale(sessionTaskDetail,live))return;
   }
+  const current=()=>flights.get(key)===request &&
+    (typeof activePeerId==='undefined'||peer===activePeerId) &&
+    (page==='session'?sessionTarget?.id===id:
+      (page==='bot'||page==='today')&&getBotEmbeddedTaskId()===id);
   sessionTaskLoading=id;
-  api('/api/task/'+id).then(detail=>{
-    const isBotEmb=(page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===id;
-    if(sessionTarget?.id===id||isBotEmb){
-      sessionTaskDetail=detail;
-      if(page==='session'||isBotEmb)editingTask=detail;
-      if((page==='session'||isBotEmb)&&detail?.status==='done'&&!detail?.acked_at&&canAutoAckInForeground())autoAckDeliveredTask(id);
-      if((page==='session'||isBotEmb)&&canAutoAckInForeground())markNotchAttentionSeen([{kind:'task',id}]);
-      if(page==='session')render();
-      else if(isBotEmb)render({quietPoll:true});
+  const request=api('/api/task/'+encodeURIComponent(id)).then(detail=>{
+    if(!current()||detail?.id!==id)return;
+    if(sessionTaskDetail?.id===id&&Number(sessionTaskDetail.revision)>Number(detail.revision))return;
+    sessionTaskDetail=detail;
+    editingTask=detail;
+    if(canAutoAckInForeground()){
+      if(detail.status==='done'&&!detail.acked_at)autoAckDeliveredTask(id);
+      markNotchAttentionSeen([{kind:'task',id}]);
     }
-  }).catch(()=>{}).finally(()=>{if(sessionTaskLoading===id)sessionTaskLoading='';});
+    render({quietPoll:page!=='session'});
+    return detail;
+  },()=>{
+    if(!current())return;
+    loader.failed=key;
+    toast('详情加载失败，请重试');
+    render();
+  }).finally(()=>{
+    if(flights.get(key)===request){
+      flights.delete(key);
+      if(sessionTaskLoading===id)sessionTaskLoading='';
+    }
+  });
+  flights.set(key,request);
+  return request;
 }
 async function openSession(kind,id,opts={}){
   flushActiveNewChatDraft();
@@ -1632,16 +1656,15 @@ async function openSession(kind,id,opts={}){
   if(resolvedKind==='task'){
     const live=data?.tasks?.find(x=>x.id===id);
     if((!live&&sessionTaskDetail?.id!==id)||(live&&isTaskDetailStale(sessionTaskDetail,live))){
-      try{
-        const detail=await api('/api/task/'+id);
-        if(sessionTarget?.id===id){
-          sessionTaskDetail=detail;editingTask=detail;
-          if(line&&detail?.line&&detail.line!==line){
-            line=detail.line;
-            if(typeof resetOfficeDraftOnOrgSwitch==='function')resetOfficeDraftOnOrgSwitch();
-          }
-        }
-      }catch{}
+      const peer=activePeerId;
+      const loading=fetchSessionTaskDetail(id,Boolean(fetchSessionTaskDetail.failed));
+      render();
+      const detail=await loading;
+      if(peer!==activePeerId||page!=='session'||sessionTarget?.id!==id)return;
+      if(line&&detail?.line&&detail.line!==line){
+        line=detail.line;
+        if(typeof resetOfficeDraftOnOrgSwitch==='function')resetOfficeDraftOnOrgSwitch();
+      }
     }else if(sessionTaskDetail?.id===id){
       editingTask=sessionTaskDetail;
     }
@@ -3771,6 +3794,8 @@ document.addEventListener('scroll',e=>{
 },true);
 let activePeerId=(()=>{try{return String(sessionStorage.getItem('veeco.activePeerId')||'').trim();}catch{return '';}})();
 let localPeersRoster=[];
+let loadedStatePeer=null,peerSwitchEpoch=0,artifactPreviewSequence=0;
+const nativeNotificationKeys=new Set();
 let localHostTerminal=null;
 let peersOverviewState={loaded:false,loading:false,lastAt:0,self:null,peers:[],attention_items:[],total_attention:0,online_count:0};
 let browserAuthPolicyState={loaded:false,loading:false,global_default_mode:'ask_on_auth_wall',rules:[],probe:{},ext_bridge:{}};
@@ -3802,6 +3827,16 @@ function peerAssetUrl(rawUrl,overridePeerId){
   }
   return u;
 }
+function peerReachability(p){
+  const stale=Date.now()-(peersOverviewState.lastAt||0)>30000;
+  const status=String(p?.status||'unknown');
+  const checked=Number(p?.checked_at||0);
+  const oldStamp=checked&&Date.now()/1000-checked>30;
+  const state=status==='online'&&(stale||oldStamp||peersOverviewState.failed)?'stale':status;
+  const labels={online:'在线',stale:'状态待刷新',unauthorized:'授权需检查',timeout:'同步超时',unavailable:'服务暂不可用',unreachable:'连接不可达',offline:'离线（旧版探测）',unknown:'尚未确认'};
+  return {status:state,label:labels[state]||labels.unknown,dot:state==='online'?'is-ok':state==='offline'?'is-off':'is-warn',
+    lastSuccess:p?.last_success_at?' · 上次确认 '+new Date(p.last_success_at*1000).toLocaleTimeString():'',online:state==='online'};
+}
 function getActivePeerRecord(){
   if(!activePeerId)return null;
   return (peersOverviewState.peers||[]).find(p=>p&&p.id===activePeerId)
@@ -3814,9 +3849,10 @@ async function refreshPeersOverviewInBg(force=false){
   if(!force&&peersOverviewState.loaded&&(nowMs-peersOverviewState.lastAt)<4000)return peersOverviewState;
   peersOverviewState.loading=true;
   try{
-    const ov=await api(force?'/api/peers/overview?force=1':'/api/peers/overview',undefined,{localHost:true,timeoutMs:8000});
+    const ov=await api(force?'/api/peers/overview?force=1':'/api/peers/overview',undefined,{localHost:true,timeoutMs:16000});
     if(ov&&typeof ov==='object'){
       peersOverviewState={
+        failed:false,
         loaded:true,
         loading:false,
         lastAt:Date.now(),
@@ -3833,6 +3869,9 @@ async function refreshPeersOverviewInBg(force=false){
     }
   }catch{
     peersOverviewState.loading=false;
+    peersOverviewState.failed=true;
+    if(typeof renderAppTitlebar==='function'&&data&&!$('#appTitlebar')?.hidden)renderAppTitlebar();
+    if(settingsOpen&&settingsSection==='set-sec-devices'&&typeof renderSettingsModal==='function')renderSettingsModal();
   }
   return peersOverviewState;
 }
@@ -3871,17 +3910,38 @@ async function loadDevicesSecurityState(force=false,opts={}){
 async function switchActivePeer(nextPeerId){
   const cleanNext=String(nextPeerId||'').trim();
   closeHostSwitcherPopover();
-  if(cleanNext===activePeerId)return;
+  if(cleanNext===activePeerId){
+    if(loadedStatePeer!==cleanNext)await refresh(true,{forceRender:true});
+    return loadedStatePeer===cleanNext;
+  }
   if(typeof closeTaskEventStream==='function')closeTaskEventStream();
   if(typeof _botGraphEs!=='undefined'&&_botGraphEs){try{_botGraphEs.close();}catch{}_botGraphEs=null;_botGraphEsMatter='';}
   if(typeof _botNodeEs!=='undefined'&&_botNodeEs){try{_botNodeEs.close();}catch{}_botNodeEs=null;_botNodeEsTask='';}
   liveTaskStreams.clear();
+  flushActiveNewChatDraft();
+  for(const id of ['agentInput','officeComposerInput','sessionFollowupInput','officeBriefingReplyInput']){
+    const box=document.getElementById(id);
+    if(!box)continue;
+    const tid=box.form?.dataset?.taskId||box.form?.dataset?.originTask;
+    if(tid)saveTaskComposerDraft(tid,box.value);
+    else if(box.dataset.draftScope)saveAgentScopeDraft(box.dataset.draftScope,box.value);
+    box.dataset.departedPeer='1';
+  }
+  fetchSessionTaskDetail.flights?.clear();
+  fetchSessionTaskDetail.failed='';
+  sessionTaskLoading='';
   activePeerId=cleanNext;
+  peerSwitchEpoch++;
+  loadedStatePeer=null;
+  artifactPreviewSequence++;
+  ctxFilePreview=null;
+  ++_artFetchSeq;artLibScope=null;artLibItems=[];artLibRootDir='';artLibLoading=false;
+  if(modal.open)close();
   try{
     if(cleanNext)sessionStorage.setItem('veeco.activePeerId',cleanNext);
     else sessionStorage.removeItem('veeco.activePeerId');
   }catch{}
-  _stateEtag='';
+  _stateEtag='';_stateStaticCache={};
   if(typeof _botWsEtag!=='undefined'){_botWsEtag='';_botWsEtagKey='';}
   line='';
   sessionTarget=null;
@@ -3902,7 +3962,12 @@ async function switchActivePeer(nextPeerId){
     botState.activeBotId='master';
     botState.rightMode='chat';
   }
+  const switchEpoch=peerSwitchEpoch;
   await refresh(true,{forceRender:true});
+  // An earlier refresh may still be unwinding. Wait only for this source, not another computer.
+  for(let i=0;activePeerId===cleanNext&&peerSwitchEpoch===switchEpoch&&isLoading&&i<100;i++)
+    await new Promise(resolve=>setTimeout(resolve,50));
+  if(activePeerId!==cleanNext||loadedStatePeer!==cleanNext||switchEpoch!==peerSwitchEpoch||isLoading)return false;
   if(data?.access_scope==='lines'){
     const firstAllowed=(Array.isArray(data.allowed_lines)&&data.allowed_lines[0])||(data.lines?.[0]?.id)||'';
     if(firstAllowed&&!line)line=firstAllowed;
@@ -3918,9 +3983,75 @@ async function switchActivePeer(nextPeerId){
   }
   const peerRec=getActivePeerRecord();
   toast(cleanNext?`已切换至远端电脑「${peerRec?.name||cleanNext}」`:'已切回本机工作台');
+  return true;
 }
 
+// One logical operation survives a transient disconnect. Never replay a write
+// against a different peer, or when an older server cannot confirm receipt.
+const pendingWrites=new Map();
 async function api(path,payload,opts={}){
+  const tracked=payload&&(['/api/agent/chat','/api/task/followup','/api/task/queue/add',
+    '/api/task/queue/steer','/api/task/acceptance'].includes(path) ||
+    (path==='/api/task/action'&&['material','resume'].includes(payload.action)) ||
+    (['/api/candidate','/api/candidate/run'].includes(path)&&payload.request_id));
+  if(!tracked)return apiTransport(path,payload,opts);
+  const peerId=opts.peerId??activePeerId;
+  const {request_id,revision,...intent}=payload;
+  const key=JSON.stringify(opts.operation?[peerId,path,intent,opts.operation]:[peerId,path,intent]);
+  if(pendingWrites.has(key))return pendingWrites.get(key);
+  const operation=(async()=>{
+    const index='veeco.pending.v1';
+    const read=()=>{try{return JSON.parse(sessionStorage.getItem(index)||'{}');}catch{return {};}};
+    const save=rec=>{const all=read();if(rec)all[key]=rec;else delete all[key];
+      try{sessionStorage.setItem(index,JSON.stringify(all));}catch{}};
+    const old=read()[key];
+    const record=old||{request_id:request_id||crypto.randomUUID(),revision};
+    const body={...payload,...record};
+    const query=async()=>{
+      for(const delay of [0,1000,2000]){
+        if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+        const receipt=await apiTransport('/api/send/receipt',{request_id:record.request_id},{peerId,timeoutMs:5000});
+        if(receipt?.status!=='pending')return receipt;
+      }
+      return {status:'pending'};
+    };
+    const recover=receipt=>{
+      if(receipt?.status!=='accepted')throw new Error('送达状态待核对，请稍后重试，未重复提交');
+      return {...receipt.result,replayed:true};
+    };
+    if(old){
+      const receipt=await query().catch(()=>null);
+      if(receipt?.status!=='missing'){
+        const result=recover(receipt);
+        save(null);
+        return result;
+      }
+    }
+    save(record);
+    try{
+      const res=await apiTransport(path,body,{...opts,peerId});
+      save(null);
+      return res;
+    }catch(err){
+      if(err.data?.accepted_receipt){save(null);return {...err.data.accepted_receipt,replayed:true};}
+      if(err.status>=400&&err.status<500&&!err.data?.pending_receipt&&err.status!==408&&path!=='/api/agent/chat'){
+        save(null);throw err;
+      }
+      toast('正在核对是否送达');
+      const receipt=await query().catch(()=>null);
+      if(receipt?.status==='missing'&&err.status>=400&&err.status<500&&err.status!==408){
+        save(null);
+        throw err;
+      }
+      const result=recover(receipt);
+      save(null);
+      return result;
+    }
+  })();
+  pendingWrites.set(key,operation);
+  try{return await operation;}finally{pendingWrites.delete(key);}
+}
+async function apiTransport(path,payload,opts={}){
   const effPath=(opts&&opts.localHost)?path:peerApiPath(path,opts?.peerId);
   const explicitMethod=opts&&opts.method?String(opts.method).toUpperCase():'';
   const config=payload===undefined
@@ -3967,7 +4098,8 @@ async function api(path,payload,opts={}){
   return result;
 }
 async function fetchAppState({lite=false,useEtag=false}={}){
-  const peerKey=activePeerId||'__local__';
+  const requestedPeer=activePeerId,requestEpoch=peerSwitchEpoch;
+  const peerKey=requestedPeer||'__local__';
   const canLite=Boolean(!activePeerId&&lite&&_stateStaticCache.office_skins&&_stateStaticCache.my_workflow_registry&&_stateStaticCache.my_workflow_templates);
   const url=peerApiPath(canLite?'/api/state?lite=1':'/api/state');
   const headers={};
@@ -3976,6 +4108,7 @@ async function fetchAppState({lite=false,useEtag=false}={}){
   const config={headers};
   if(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function')config.signal=AbortSignal.timeout(25000);
   const res=await fetch(url,config);
+  if(requestEpoch!==peerSwitchEpoch||requestedPeer!==activePeerId)return null;
   if(res.status===304){
     _lastStateFetchAt=Date.now();
     if(localPeersRoster.length>0||activePeerId)refreshPeersOverviewInBg(false);
@@ -3990,6 +4123,7 @@ async function fetchAppState({lite=false,useEtag=false}={}){
     }
   }
   if(!res.ok){const e=new Error(result.error||`状态加载失败 (HTTP ${res.status})`);e.status=res.status;throw e;}
+  if(requestEpoch!==peerSwitchEpoch||requestedPeer!==activePeerId)return null;
   const etag=res.headers.get('ETag');
   if(etag){_stateEtag=etag;_stateEtagByPeer.set(peerKey,etag);}
   _lastStateFetchAt=Date.now();
@@ -4124,7 +4258,7 @@ function isExecAgentSelectable(agentId){
 }
 function readNewChatDraft(targetLine=''){
   const all=_loadJsonStorage(NEW_CHAT_DRAFTS_KEY,{});
-  const rec=all[_draftLineKey(targetLine)];
+  const rec=all[taskDraftKey(_draftLineKey(targetLine))];
   if(!rec||typeof rec!=='object')return {text:'',execAgent:'',execParams:null,execMode:'',execEnv:'',updatedAt:0};
   return {
     text:String(rec.text||''),
@@ -4136,7 +4270,7 @@ function readNewChatDraft(targetLine=''){
   };
 }
 function saveNewChatDraft(targetLine='',patch={}){
-  const k=_draftLineKey(targetLine);
+  const k=taskDraftKey(_draftLineKey(targetLine));
   const all=_loadJsonStorage(NEW_CHAT_DRAFTS_KEY,{});
   const prev=(all[k]&&typeof all[k]==='object')?all[k]:{};
   const next={...prev,...patch,updatedAt:Date.now()};
@@ -4752,9 +4886,70 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
   }
 }
 
+const agentDraftEdits=new Map();
+const composerFlights=new Map();
+const followupFlights=new Set();
+function composerFlightKey(opts={}){
+  const bot=Boolean(opts.isBot||page==='bot'||page==='today');
+  const member=bot?(botState.activeBotId||'master'):'';
+  const matter=bot&&botState.rightMode!=='chat'?botState.activeDetail?.matter?.id:'';
+  const thread=bot?(matter?botState.activeDetail?.thread:botState.memberThreads?.[member]||botState.thread):activeThread;
+  return JSON.stringify([activePeerId,member,matter||'',thread?.id||'',bot?botState.followupTaskId||'':thread?.line||(typeof line==='undefined'?'':line)]);
+}
+function currentComposerFlight(){return composerFlights.get(composerFlightKey());}
+function composerSendingSnapshot(){
+  const flight=currentComposerFlight();
+  return Boolean(flight&&flight.edit===agentDraftEdits.get(flight.editKey));
+}
+async function runComposerSend(send,text,opts){
+  const key=composerFlightKey(opts);
+  const existing=composerFlights.get(key);
+  const scope=opts.scopeKey||document.getElementById('agentInput')?.dataset?.draftScope||'';
+  const editKey=taskDraftKey(scope);
+  const edit=agentDraftEdits.get(editKey);
+  const attachments=JSON.stringify((opts.attachments||[]).map(item=>item.id));
+  if(existing&&existing.send===send&&existing.text===text&&existing.edit===edit&&
+      existing.editKey===editKey&&existing.attachments===attachments)return existing.promise;
+  const flight={key,send,text,editKey,edit,attachments,
+    operation:existing&&existing.text===text?crypto.randomUUID():undefined,
+    controller:typeof AbortController==='undefined'?null:new AbortController()};
+  composerFlights.set(key,flight);
+  try{
+    flight.promise=send(text,opts,flight);
+    return await flight.promise;
+  }finally{
+    const latest=composerFlights.get(flight.key)===flight;
+    if(latest)composerFlights.delete(flight.key);
+    if(latest&&flight.key===composerFlightKey()){
+      if(typeof clearBotThinkingState==='function')clearBotThinkingState();
+      render();
+    }
+  }
+}
+function agentAttachmentReceipt(scopeKey,atts,refs){
+  const att=typeof getComposerAttBucket==='function'?getComposerAttBucket('agent',scopeKey):null;
+  const ctx=typeof getComposerCtxBucket==='function'?getComposerCtxBucket('agent',scopeKey):null;
+  const sent=new Set([...atts,...refs]);
+  return ()=>{
+    for(const bucket of [att,ctx]){
+      if(bucket?.items)bucket.items=bucket.items.filter(item=>!sent.has(item));
+    }
+    if(typeof persistComposerAttBuckets==='function')persistComposerAttBuckets();
+    if(typeof persistComposerCtxBuckets==='function')persistComposerCtxBuckets();
+  };
+}
 async function sendAgentMessage(text,opts={}){
+  return runComposerSend(sendAgentMessageOnce,text,opts);
+}
+async function sendAgentMessageOnce(text,opts,flight){
+  const agentChatAbort=flight.controller;
+  const sendPeer=activePeerId;
   const isBotMode=Boolean(opts?.isBot||page==='bot'||page==='today');
   const agentScopeKey=String(opts?.scopeKey||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope({isBot:isBotMode}):'')).trim();
+  const inputAtSend=document.getElementById('agentInput');
+  const snapshot=String(inputAtSend?.value??text??'');
+  const draftKey=taskDraftKey(agentScopeKey);
+  const editAtSend=agentDraftEdits.get(draftKey);
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
   // A quick action is independent of the draft and its pending references.
   const workspaceAction=isBotMode&&!atts.length?opts.workspaceAction:'';
@@ -4762,7 +4957,7 @@ async function sendAgentMessage(text,opts={}){
   const prevCtxItems=!fromButton&&typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent',agentScopeKey)]:[];
   const rawMsg=String(text||'').trim();
   const mergedMsg=!fromButton&&typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent',agentScopeKey):rawMsg;
-  if((!mergedMsg&&!atts.length)||isChatSending)return;
+  if((!mergedMsg&&!atts.length))return;
   const pinnedId=isBotMode&&!fromButton&&botState.rightMode==='chat'?botState.followupTaskId:'';
   const pinnedTask=pinnedId?_botResolveFollowupTargetTask(pinnedId):null;
   const sendingBotId=isBotMode?(String(botState?.activeBotId||'master').trim()||'master'):'';
@@ -4804,6 +4999,15 @@ async function sendAgentMessage(text,opts={}){
       let memberTh=botState.memberThreads?.[sendingBotId]||((botState.thread?._botMemberId||'master')===sendingBotId?botState.thread:null);
       if(!memberTh?.id&&typeof ensureBotThread==='function'){
         memberTh=await ensureBotThread(false,sendingBotId);
+        if(sendPeer!==activePeerId||!_isStillOnSendingBotView())return;
+        if(!memberTh?.id){toast('会话加载失败，输入已保留，请重试');return;}
+        const resolvedKey=composerFlightKey(opts);
+        if(resolvedKey!==flight.key&&composerFlights.get(flight.key)===flight){
+          composerFlights.delete(flight.key);
+          if(composerFlights.has(resolvedKey)){toast('会话已更新，输入已保留');return;}
+          flight.key=resolvedKey;
+          composerFlights.set(resolvedKey,flight);
+        }
         if(pinnedTask&&(!memberTh?.id||(String(botState.activeBotId||'master').trim()||'master')!==sendingBotId||botState.followupTaskId!==pinnedId))return;
       }
       sendTargetThread=memberTh||null;
@@ -4852,7 +5056,7 @@ async function sendAgentMessage(text,opts={}){
   const optimistic={id:'pending-'+Date.now(),role:'user',content:msg,attachments:atts,runtime:'',model:'',tools:[],cards:[],created:Math.floor(Date.now()/1000)};
   let optimisticThread={
     ...sendTargetThread,
-    ...(sendTargetThread.isDraft?{draftText:''}:{}),
+    ...(sendTargetThread.isDraft?{draftText:snapshot}:{}),
     title:(creatingNew&&snippet)?snippet:sendTargetThread.title,
     messages:[...(sendTargetThread.messages||[]),optimistic],
   };
@@ -4871,27 +5075,31 @@ async function sendAgentMessage(text,opts={}){
         activeThread=optimisticThread;
       }
     }
-    if(!fromButton&&_isStillOnSendingBotView())botState.draftInput='';
+
     if(botState.viewMode!=='chat')botState.chatSheetOpen=true;
   }else{
     activeThread=optimisticThread;
   }
   const focusedCtx=pinnedTask?_botTaskFocus(pinnedTask,botExec,prevThread):sendingMatterFocusedCtx;
-  const prevAgentAtts=[...atts];
-  if(!fromButton){
-    if(!isBotMode||_isStillOnSendingBotView()){
-      const input=document.getElementById('agentInput');
-      if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
+  const acknowledgeDraft=()=>{
+    if(fromButton||editAtSend!==agentDraftEdits.get(draftKey)||snapshot.trim()!==rawMsg)return;
+    if(sendPeer!==activePeerId){
+      const saved=_loadJsonStorage(_AGENT_SCOPE_DRAFTS_LS_KEY,{})[draftKey];
+      if(saved?.text===snapshot)_saveBoundedDraftMap(_AGENT_SCOPE_DRAFTS_LS_KEY,draftKey,'');
+      return;
     }
-    if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent',agentScopeKey);
-    if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent',agentScopeKey);
-    if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:')))clearAgentScopeDraft(agentScopeKey);
-    else if(creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
-  }
-  isChatSending=true;
+    const here=isBotMode?_isStillOnSendingBotView():activeThread?.id===optimisticThread?.id;
+    const input=here?document.getElementById('agentInput'):null;
+    if(input&&(input.value!==snapshot||input.dataset?.draftScope&&input.dataset.draftScope!==agentScopeKey))return;
+    if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
+    if(here&&isBotMode&&botState.draftInput===snapshot)botState.draftInput='';
+    if(agentScopeKey&&loadAgentScopeDraft(agentScopeKey)===snapshot)clearAgentScopeDraft(agentScopeKey);
+    if(here&&creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
+  };
+  const commitAttachments=agentAttachmentReceipt(agentScopeKey,atts,prevCtxItems);
   let _botThinkDelayTimer=null;
   const _startBotChatThinking=()=>{
-    if(!isChatSending||!isBotMode||typeof setBotThinkingPhase!=='function')return;
+    if(currentComposerFlight()!==flight||!isBotMode||typeof setBotThinkingPhase!=='function')return;
     setBotThinkingPhase('chat',{
       hasImages:atts.length>0,
       targetBotId:sendingBotId||'master',
@@ -4910,7 +5118,7 @@ async function sendAgentMessage(text,opts={}){
   render();
   scrollChatBottom();
   let failed=false;
-  agentChatAbort=typeof AbortController!=='undefined'?new AbortController():null;
+  let accepted=false;
   try{
     const compactP=typeof compactClientModelParams==='function'?compactClientModelParams(curExecParams):{};
     const sendParams=Object.keys(compactP).length>0||Boolean(prevThread?.execParams);
@@ -4926,12 +5134,26 @@ async function sendAgentMessage(text,opts={}){
       ...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{}),
       ...(refTaskIds.length?{referenced_task_ids:refTaskIds}:{}),
     };
-    const res=await api('/api/agent/chat',payload,agentChatAbort?{signal:agentChatAbort.signal}:{});
+    if(sendPeer!==activePeerId)throw new Error('设备已切换，未发送');
+    const res=await api('/api/agent/chat',payload,{peerId:sendPeer,operation:flight.operation,signal:agentChatAbort?.signal});
     if(pinnedTask){
       const follow=res.followup;
       if(follow?.task_id!==pinnedId||!['queued','followup','chat','steered','material'].includes(follow.mode)){
         throw new Error(res.assistant_message?.content||'追问未送达，已保留输入');
       }
+    }
+    accepted=true;
+    if(!fromButton)commitAttachments();
+    acknowledgeDraft();
+    if(currentComposerFlight()!==flight)return;
+    if(sendPeer!==activePeerId||(!isBotMode&&activeThread?.id!==optimisticThread?.id))return;
+    if(res.replayed){
+      toast('消息已送达，正在刷新会话');
+      refresh(true,{forceRender:true}).catch(()=>toast('已发送，详情刷新失败'));
+      return;
+    }
+    if(pinnedTask){
+      const follow=res.followup;
       if(botState.activeBotId!==sendingBotId||botState.thread?.id!==threadId)return;
       if(botState.followupTaskId===pinnedId){
         botState.followupTaskId='';
@@ -4987,14 +5209,25 @@ async function sendAgentMessage(text,opts={}){
     if(isBotMode&&typeof loadBotWorkspace==='function')loadBotWorkspace(true,{fresh:true,keepSelection:true,quiet:true});
     else if(isBotMode&&typeof loadBotOverview==='function')loadBotOverview(true);
   }catch(err){
+    if(sendPeer!==activePeerId||currentComposerFlight()!==flight)return;
+    if(accepted){toast("已发送，会话刷新失败，请刷新重试");return;}
     if(pinnedTask&&((String(botState.activeBotId||'master').trim()||'master')!==sendingBotId||botState.thread?.id!==threadId)){
       if(err?.name!=='AbortError')toast(err.message);
       return;
     }
     failed=true;
-    const stillOnOriginView=!isBotMode||_isStillOnSendingBotView();
+    if(!fromButton&&editAtSend===agentDraftEdits.get(draftKey)&&prevCtxItems.length&&typeof getComposerCtxBucket==='function'){
+      const bucket=getComposerCtxBucket('agent',agentScopeKey);
+      if(bucket&&!bucket.items?.length)bucket.items=[...prevCtxItems];
+    }
+    const stillOnOriginView=isBotMode?_isStillOnSendingBotView():activeThread?.id===optimisticThread?.id;
+    if(!stillOnOriginView){
+      if(!fromButton&&agentScopeKey&&!loadAgentScopeDraft(agentScopeKey))saveAgentScopeDraft(agentScopeKey,rawMsg);
+      toast(err.message);
+      return;
+    }
     const liveInp=document.getElementById('agentInput');
-    const hasNewLiveDraft=stillOnOriginView&&Boolean(String(liveInp?.value||'').trim());
+    const hasNewLiveDraft=stillOnOriginView&&(agentDraftEdits.get(draftKey)!==editAtSend||Boolean(liveInp?.value&&liveInp.value!==snapshot));
     if(!isBotMode){
       activeThread=hasNewLiveDraft&&prevThread?.isDraft?{...prevThread,draftText:String(liveInp.value||'')}:prevThread;
     }else if(typeof botState!=='undefined'){
@@ -5016,34 +5249,26 @@ async function sendAgentMessage(text,opts={}){
     if(!fromButton&&!hasNewLiveDraft){
       if(stillOnOriginView&&liveInp&&rawMsg){liveInp.value=rawMsg;syncComposerTextareaHeight(liveInp,{keepScrollPinned:false});}
       if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:'))&&rawMsg)saveAgentScopeDraft(agentScopeKey,rawMsg);
-      if(prevAgentAtts.length&&typeof getComposerAttBucket==='function'){
-        const b=getComposerAttBucket('agent',agentScopeKey);
-        b.items=prevAgentAtts;
-        b.updatedAt=Date.now();
-        if(typeof persistComposerAttBuckets==='function')persistComposerAttBuckets();
-      }
-      if(prevCtxItems.length&&typeof getComposerCtxBucket==='function'){
-        const cb=getComposerCtxBucket('agent',agentScopeKey);
-        cb.items=prevCtxItems;
-        cb.updatedAt=Date.now();
-        if(typeof persistComposerCtxBuckets==='function')persistComposerCtxBuckets();
-      }
     }
     if(err?.name!=='AbortError')toast(err.message);
   }finally{
     if(_botThinkDelayTimer){clearTimeout(_botThinkDelayTimer);_botThinkDelayTimer=null;}
-    agentChatAbort=null;
-    isChatSending=false;
-    if(typeof clearBotThinkingState==='function')clearBotThinkingState();
-    render();
-    if(failed&&!fromButton&&(!isBotMode||_isStillOnSendingBotView())){
+    if(currentComposerFlight()===flight)render();
+    if(failed&&!fromButton&&editAtSend===agentDraftEdits.get(draftKey)&&sendPeer===activePeerId&&(isBotMode?_isStillOnSendingBotView():activeThread?.id===prevThread?.id)){
       const restoreEl=document.getElementById('agentInput');
       if(restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;syncComposerTextareaHeight(restoreEl,{keepScrollPinned:false});}
     }
-    if((!isBotMode||_isStillOnSendingBotView())&&!_chatUserScrolledUp)scrollChatBottom();
+    if(currentComposerFlight()===flight&&(!isBotMode||_isStillOnSendingBotView())&&!_chatUserScrolledUp)scrollChatBottom();
   }
 }
 async function dispatchNewSessionTask(rawText,opts={}){
+  return runComposerSend(dispatchNewSessionTaskOnce,rawText,opts);
+}
+async function dispatchNewSessionTaskOnce(rawText,opts,flight){
+  const sendPeer=activePeerId;
+  const agentChatAbort=flight.controller;
+  const isCurrent=()=>sendPeer===activePeerId&&currentComposerFlight()===flight;
+  let submittedOk=false;
   const isBotMode=Boolean(opts?.isBot||page==='bot'||page==='today');
   const agentScopeKey=String(opts?.scopeKey||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope({isBot:isBotMode}):'')).trim();
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
@@ -5055,7 +5280,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
   const mergedMsg=Array.isArray(opts?._ctxItems)
     ?(()=>{const blk=typeof formatComposerCtxBlock==='function'?formatComposerCtxBlock(prevCtxItems):'';return blk?(rawMsg?`${rawMsg}\n\n${blk}`:blk):rawMsg;})()
     :(typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent',agentScopeKey):rawMsg);
-  if((!mergedMsg&&!atts.length)||isChatSending)return;
+  if((!mergedMsg&&!atts.length))return;
   const displayUserMsg=prevCtxItems.length?mergedMsg:rawMsg;
   const msg=mergedMsg||(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(atts,'analyze'):'分析所附文件与图片内容并给出结论');
   const isBotMatterChat=isBotMode&&typeof botState!=='undefined'&&botState.rightMode!=='chat'&&botState.rightMode!=='rules'&&botState.rightMode!=='overview'&&Boolean(botState.activeDetail?.thread?.id);
@@ -5148,9 +5373,9 @@ async function dispatchNewSessionTask(rawText,opts={}){
     ?(isBotMatterChat?botState.activeDetail.thread:(botState.memberThreads?.[curBotId]||botState.thread))
     :null);
   const prevDraftText=activeThread?.isDraft?String(activeThread.draftText||''):'';
-  if(!opts?._skipOptimisticAppend&&activeThread?.isDraft)activeThread={...activeThread,draftText:''};
+
   if(isBotMode&&typeof botState!=='undefined'){
-    if(!opts?._skipOptimisticAppend)botState.draftInput='';
+
     if(botState.viewMode!=='chat')botState.chatSheetOpen=true;
     const baseThread=prevBotThread||{id:'',isBotThread:true,_botMemberId:curBotId,isDraft:false,line:'',title:'Veeco Bot',messages:[]};
     const curLiveThread=isBotMatterChat?botState.activeDetail?.thread:(botState.memberThreads?.[curBotId]||botState.thread);
@@ -5173,16 +5398,27 @@ async function dispatchNewSessionTask(rawText,opts={}){
     }
   }
   const prevAgentAtts=[...atts];
-  if(!opts?._skipOptimisticAppend){
+  const editKey=taskDraftKey(agentScopeKey);
+  const editVersion=agentDraftEdits.get(editKey);
+  const commitAttachments=agentAttachmentReceipt(agentScopeKey,atts,prevCtxItems);
+  const commitDispatch=()=>{
+    commitAttachments();
+    if(agentDraftEdits.get(editKey)!==editVersion)return;
+    if(sendPeer!==activePeerId){
+      const saved=_loadJsonStorage(_AGENT_SCOPE_DRAFTS_LS_KEY,{})[editKey];
+      if(saved?.text?.trim()===rawMsg)_saveBoundedDraftMap(_AGENT_SCOPE_DRAFTS_LS_KEY,editKey,'');
+      return;
+    }
+    if(agentScopeKey&&loadAgentScopeDraft(agentScopeKey).trim()===rawMsg)clearAgentScopeDraft(agentScopeKey);
+    if(!isCurrent())return;
     const input=document.getElementById('agentInput');
-    if(input){input.value='';syncComposerTextareaHeight(input,{keepScrollPinned:false});}
-    if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent',agentScopeKey);
-    if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent',agentScopeKey);
-    if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:')))clearAgentScopeDraft(agentScopeKey);
-    else if(!isBotMode&&isDraft&&typeof saveNewChatDraft==='function')saveNewChatDraft(explicitLine,{text:''});
-  }
-  isChatSending=true;
-  agentChatAbort=typeof AbortController!=='undefined'?new AbortController():null;
+    if(input&&input.value.trim()===rawMsg){
+      input.value='';
+      syncComposerTextareaHeight(input,{keepScrollPinned:false});
+      if(isBotMode)botState.draftInput='';
+      else if(isDraft){activeThread.draftText='';saveNewChatDraft(explicitLine,{text:''});}
+    }
+  };
   const botThinkingScope={
     hasImages:atts.length>0,
     targetBotId:curBotId,
@@ -5224,10 +5460,9 @@ async function dispatchNewSessionTask(rawText,opts={}){
           agent:chosenAgent,
           model_params:routeModelParams,
         },agentChatAbort?{signal:agentChatAbort.signal,timeoutMs:26000}:{timeoutMs:26000});
+        if(!isCurrent())return;
         if(preview&&preview.line){
           if(preview.needs_confirmation&&typeof openBotRouteChoice==='function'){
-            agentChatAbort=null;
-            isChatSending=false;
             if(typeof clearBotThinkingState==='function')clearBotThinkingState();
             const stillOnCurBot=(page==='bot'||page==='today')&&(isBotMatterChat
               ?(botState.activeDetail?.thread?.id===prevBotThread?.id)
@@ -5278,6 +5513,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
         routingDecision=null;
       }
     }
+    if(!isCurrent())return;
     if(agentChatAbort?.signal?.aborted){
       const abortErr=new Error('已停止回复');
       abortErr.name='AbortError';
@@ -5286,6 +5522,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
     const scopedAttIds=[];
     let announcedUpload=false;
     for(const a of atts){
+      if(!isCurrent())return;
       if(!a||!a.id)continue;
       if(a.line&&targetLine&&a.line!==targetLine&&a.url&&typeof uploadOfficeBinaryFile==='function'){
         if(isBotMode&&!announcedUpload&&typeof setBotThinkingPhase==='function'){
@@ -5295,6 +5532,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
         const fetched=await fetch(peerAssetUrl(a.url));
         if(!fetched.ok)throw new Error(`附件同步至目标工作线失败 (HTTP ${fetched.status})`);
         const blob=await fetched.blob();
+        if(!isCurrent())return;
         const clonedFile=new File([blob],a.filename||'attachment',{type:a.mime||blob.type||'application/octet-stream'});
         const reup=await uploadOfficeBinaryFile(clonedFile,targetLine,a.kind||'image');
         if(reup?.id)scopedAttIds.push(reup.id);
@@ -5302,6 +5540,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
         scopedAttIds.push(a.id);
       }
     }
+    if(!isCurrent())return;
     const attIds=scopedAttIds.filter(Boolean);
     if(isBotMode&&typeof setBotThinkingPhase==='function'){
       setBotThinkingPhase('dispatch',{hasImages:atts.length>0});
@@ -5330,13 +5569,16 @@ async function dispatchNewSessionTask(rawText,opts={}){
         ...(routingDecision?{routing_decision:routingDecision}:{}),
       }:{}),
       target:'',request_id:crypto.randomUUID(),
-    });
+    },{peerId:sendPeer,operation:flight.operation});
+    submittedOk=true;
+    commitDispatch();
+    if(!isCurrent())return;
     const finalLine=String(submitted?.line||targetLine);
     const finalRouting=submitted?.line_routing||routingDecision;
     if(!botExec)recordLastExecSelection(explicitLine||finalLine,chosenAgent,chosenParams);
     if(!isBotMode){
       const liveAfterDispatch=String(document.getElementById('agentInput')?.value||'');
-      clearNewChatDraftAfterSend(explicitLine);
+      if(!liveAfterDispatch.trim())clearNewChatDraftAfterSend(explicitLine);
       if(activeThread?.isDraft&&!liveAfterDispatch.trim())activeThread.draftText='';
       if(liveAfterDispatch.trim()&&run&&submitted?.id&&typeof saveTaskComposerDraft==='function'){
         saveTaskComposerDraft(submitted.id,liveAfterDispatch);
@@ -5389,6 +5631,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
         ...(parallelInfo?{parallel_info:parallelInfo}:{}),
         ...(finalRouting?{routing_info:finalRouting}:{}),
       });
+      if(!isCurrent())return;
       if(rec?.thread){
         const recordedThread={
           ...rec.thread,
@@ -5418,12 +5661,12 @@ async function dispatchNewSessionTask(rawText,opts={}){
       if(rec?.state){
         data=rec.state;
       }else{
-        data=await fetchAppState({lite:true});
+        const updatedState=await fetchAppState({lite:true});
+        if(!isCurrent())return;
+        data=updatedState;
       }
       if(rec?.bot_group&&typeof _applyBotGroupUpdate==='function')_applyBotGroupUpdate(rec.bot_group);
       _lastRenderedStateEtag=_stateEtag;
-      agentChatAbort=null;
-      isChatSending=false;
       if(typeof clearBotThinkingState==='function')clearBotThinkingState();
       const stayedInBot=page==='bot'||page==='today';
       if(stayedInBot)page='bot';
@@ -5449,10 +5692,10 @@ async function dispatchNewSessionTask(rawText,opts={}){
       scheduleNextRefresh();
       return;
     }
-    data=await fetchAppState({lite:true});
+    const updatedState=await fetchAppState({lite:true});
+    if(!isCurrent())return;
+    data=updatedState;
     _lastRenderedStateEtag=_stateEtag;
-    agentChatAbort=null;
-    isChatSending=false;
     if(typeof clearBotThinkingState==='function')clearBotThinkingState();
     if(page==='bot'||page==='today'){
       render();
@@ -5470,14 +5713,14 @@ async function dispatchNewSessionTask(rawText,opts={}){
     }
     scheduleNextRefresh();
   }catch(err){
-    agentChatAbort=null;
-    isChatSending=false;
+    if(!isCurrent())return;
+    if(submittedOk){toast('任务已提交，会话刷新失败，请刷新查看，勿重复发送');return;}
     if(typeof clearBotThinkingState==='function')clearBotThinkingState();
     const stillOnDispatchView=!isBotMode||((page==='bot'||page==='today')&&(isBotMatterChat
       ?(botState.activeDetail?.thread?.id===prevBotThread?.id)
       :((String(botState.activeBotId||'master').trim()||'master')===curBotId&&botState.rightMode==='chat'&&!botState.activeDetail?.thread?.id)));
     const liveInp=document.getElementById('agentInput');
-    const hasNewLiveDraft=stillOnDispatchView&&Boolean(String(liveInp?.value||'').trim());
+    const hasNewLiveDraft=agentDraftEdits.get(editKey)!==editVersion||Boolean(liveInp?.value&&liveInp.value.trim()!==rawMsg);
     if(!isBotMode&&activeThread?.isDraft)activeThread={...activeThread,draftText:hasNewLiveDraft?String(liveInp.value||''):(prevDraftText||rawMsg)};
     if(isBotMode&&typeof botState!=='undefined'){
       if(isBotMatterChat&&botState.activeDetail&&prevBotThread){
@@ -5495,18 +5738,6 @@ async function dispatchNewSessionTask(rawText,opts={}){
     if(!hasNewLiveDraft){
       if(stillOnDispatchView&&liveInp&&rawMsg){liveInp.value=rawMsg;syncComposerTextareaHeight(liveInp,{keepScrollPinned:false});}
       if(agentScopeKey&&(agentScopeKey.startsWith('thread:')||agentScopeKey.startsWith('bot:'))&&rawMsg)saveAgentScopeDraft(agentScopeKey,rawMsg);
-      if(prevAgentAtts.length&&typeof getComposerAttBucket==='function'){
-        const b=getComposerAttBucket('agent',agentScopeKey);
-        b.items=prevAgentAtts;
-        b.updatedAt=Date.now();
-        if(typeof persistComposerAttBuckets==='function')persistComposerAttBuckets();
-      }
-      if(prevCtxItems.length&&typeof getComposerCtxBucket==='function'){
-        const cb=getComposerCtxBucket('agent',agentScopeKey);
-        cb.items=prevCtxItems;
-        cb.updatedAt=Date.now();
-        if(typeof persistComposerCtxBuckets==='function')persistComposerCtxBuckets();
-      }
     }
     render();
     const restoreEl=document.getElementById('agentInput');
@@ -5630,25 +5861,24 @@ function trackInAppIslandTransitions(prevState,nextState,opts={}){
     });
   }
 }
-function notifyNativeTaskTransitions(prevState,nextState){
+function notifyNativeTaskTransitions(prevState,nextState,sourcePeer=activePeerId){
   if(typeof window==='undefined'||!window.apliotNative?.isNative)return;
-  if(prevState&&nextState&&_buildAttentionDigest(prevState)!==_buildAttentionDigest(nextState)){
-    notifyNativeNotchRefresh();
-  }
-  if(!document.hidden)return;
-  const oldMap=new Map((prevState?.tasks||[]).map(t=>[t.id,`${t.status}:${t.reason||''}`]));
+  if(prevState&&nextState&&_buildAttentionDigest(prevState)!==_buildAttentionDigest(nextState))notifyNativeNotchRefresh();
+  if(!document.hidden||!prevState)return;
+  const oldMap=new Map((prevState.tasks||[]).map(t=>[t.id,`${t.status}:${t.reason||''}`]));
   for(const t of nextState?.tasks||[]){
     const curKey=`${t.status}:${t.reason||''}`;
     const was=oldMap.get(t.id);
     if(!was||was===curKey)continue;
-    if(t.status==='done'){
-      window.apliotNative.notify('任务已完成',t.current_title||t.title,t.id).catch(()=>{});
-      break;
-    }
-    if(t.status==='blocked'||(t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'))){
-      window.apliotNative.notify('任务需要你拍板',t.current_title||t.title,t.id).catch(()=>{});
-      break;
-    }
+    const title=t.status==='done'?'任务已完成':
+      (t.status==='blocked'||(t.status==='waiting'&&['plan_confirm','agent_question'].includes(t.reason)))?'任务需要你拍板':'';
+    if(!title)continue;
+    const revision=String(t.revision??t.updated??'');
+    const k=JSON.stringify([sourcePeer,'task',t.id,revision,curKey]);
+    if(nativeNotificationKeys.has(k))continue;
+    nativeNotificationKeys.add(k);
+    while(nativeNotificationKeys.size>512)nativeNotificationKeys.delete(nativeNotificationKeys.values().next().value);
+    window.apliotNative.notify(title,t.current_title||t.title,t.id,{peerId:sourcePeer,kind:'task',revision}).catch(()=>nativeNotificationKeys.delete(k));
   }
 }
 if(typeof window!=='undefined'){
@@ -5661,6 +5891,12 @@ if(typeof window!=='undefined'){
     data.notch_pet={...prev,enabled:nextEnabled,auto_expand:nextAuto};
     render();
   };
+}
+function bindArtifactPreviewSource(res,sourcePeer){
+  const meta={...(res.meta||{})};
+  for(const k of ['url','raw_url','download_url'])if(meta[k])meta[k]=peerAssetUrl(meta[k],sourcePeer);
+  if(sourcePeer)delete meta.abs_path;
+  return {...res,meta,sourcePeer,url:res.url?peerAssetUrl(res.url,sourcePeer):res.url};
 }
 function buildArtifactPreviewBodyHtml(res,opts={}){
   const m=res.meta||{};
@@ -5708,8 +5944,15 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
     return `<div class="md-code-card art-code-box"><div class="md-code-head"><span class="md-code-head-left">${langIco}<span class="md-code-lang">${esc(langLabel)}</span>${focusBadge}</span><button type="button" class="icon-btn-xs" data-copy-code="1" title="复制代码" aria-label="复制代码">${ICONS.copy}</button></div><pre class="md-code-pre art-code-pre"><code>${codeHtml}</code></pre></div>`
       +truncHint;
   }
+  if(res.kind==='audio'){
+    const audioUrl=peerAssetUrl(res.url||m.raw_url,res.sourcePeer);
+    if(!audioUrl)return '<p class="hint">音频未注册或已缺失，请重新核对原任务产物。</p>';
+    return `<div class="art-audio-card"><strong>${esc(m.name||'音频预览')}</strong>
+      <audio class="art-audio-player" controls preload="metadata" src="${esc(audioUrl)}" aria-label="${esc(m.name||'音频预览')}"></audio>
+      <p class="hint">如浏览器不支持此音频编码，请下载后使用本机播放器。</p></div>`;
+  }
   if(res.kind==='image'){
-    const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(res.url):res.url;
+    const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(res.url,res.sourcePeer):res.url;
     if(opts?.inModal)return renderZoomableImageStageHtml(imgUrl,m.name||'图片预览');
     return `<div class="art-img-wrap"><button type="button" class="md-img-trigger art-img-trigger" data-cmd="imgpreview" data-key="${esc(imgUrl)}" data-caption="${esc(m.name||'图片预览')}" title="点击放大缩放预览"><img class="art-preview-img" src="${esc(imgUrl)}" alt="${esc(m.name||'')}"></button></div>`;
   }
@@ -5730,7 +5973,8 @@ function renderInlineFilePreviewPane(res,keyId,opts={}){
   if(!curPane||!res)return;
   const m=res.meta||{};
   const isWs=Boolean(m.is_workspace_file);
-  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
+  const sourcePeer=res.sourcePeer??activePeerId;
+  const isNative=Boolean(!sourcePeer&&typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
   const isMd=res.kind==='markdown';
   const focusStart=Math.max(0,Number(opts?.lineStart||res.focus_start||0));
   const focusEnd=focusStart?Math.max(focusStart,Number(opts?.lineEnd||res.focus_end||focusStart)):0;
@@ -5768,11 +6012,11 @@ function renderInlineFilePreviewPane(res,keyId,opts={}){
         ${canCopy?`<button type="button" class="icon-btn" data-copy-code="1" data-tip="复制代码" data-tip-pos="bottom" aria-label="复制代码">${ICONS.copy}</button>`:''}
         ${isWs?`<button type="button" class="icon-btn" data-cmd="ctxfilerefresh" data-tip="重新读取文件" data-tip-pos="bottom" aria-label="重新读取文件">${ICONS.refresh}</button>`:''}
         ${isCodeView?`<button type="button" class="icon-btn ${wrapOn?'is-active':''}" data-cmd="ctxfilewrap" data-tip="${wrapOn?'关闭自动换行':'开启自动换行'}" data-tip-pos="bottom" aria-label="切换自动换行" aria-pressed="${wrapOn?'true':'false'}">${ICONS.wrapLines}</button>`:''}
-        ${!isWs?`<button type="button" class="icon-btn" data-cmd="previewartifact" data-key="${esc(m.id||keyId)}" data-tip="大窗预览" data-tip-pos="bottom" aria-label="大窗预览">${ICONS.expand}</button>`:''}
-        ${m.download_url?`<a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'file')}" data-tip="${appUiText('下载')}" data-tip-pos="bottom" aria-label="${appUiText('下载')}">${ICONS.download}</a>`:''}
+        ${!isWs?`<button type="button" class="icon-btn" data-cmd="previewartifact" data-peer-id="${esc(sourcePeer)}" data-key="${esc(m.id||keyId)}" data-tip="大窗预览" data-tip-pos="bottom" aria-label="大窗预览">${ICONS.expand}</button>`:''}
+        ${m.download_url?`<a class="icon-btn" href="${esc(peerAssetUrl(m.download_url,sourcePeer))}" download="${esc(m.name||'file')}" data-tip="${appUiText('下载')}" data-tip-pos="bottom" aria-label="${appUiText('下载')}">${ICONS.download}</a>`:''}
         ${isNative&&res.kind==='binary'?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" data-tip="系统快速查看" data-tip-pos="bottom" aria-label="系统快速查看">${ICONS.eye}</button>`:''}
         ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" data-tip="在 Finder 中显示" data-tip-pos="bottom" aria-label="在 Finder 中显示">${ICONS.external}</button>`:''}
-        ${!isWs?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" data-tip="${appUiText('删除')}" data-tip-pos="bottom" aria-label="${appUiText('删除')}">${ICONS.trash}</button>`:''}
+        ${!isWs&&!sourcePeer?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" data-tip="${appUiText('删除')}" data-tip-pos="bottom" aria-label="${appUiText('删除')}">${ICONS.trash}</button>`:''}
       </div>
     </div>
     <div class="ctx-file-body${isCodeView?' is-code-viewer':''}">${viewerHtml}</div>`;
@@ -5831,6 +6075,7 @@ function ensureWorkspaceFileSearch(lineId,q){
   },140);
 }
 async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
+  const sourcePeer=activePeerId,req=++artifactPreviewSequence;
   const lid=String(lineId||'').trim();
   const cleanRel=String(relPath||'').replace(/^\/+/,'');
   if(!lid||!cleanRel)return;
@@ -5839,9 +6084,10 @@ async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
   const q=new URLSearchParams({line:lid,path:cleanRel});
   if(ls)q.set('line_start',String(ls));
   if(le)q.set('line_end',String(le));
-  const res=await api(`/api/line/file-preview?${q.toString()}`);
+  const res=bindArtifactPreviewSource(await api(`/api/line/file-preview?${q.toString()}`,undefined,{peerId:sourcePeer}),sourcePeer);
+  if(activePeerId!==sourcePeer||req!==artifactPreviewSequence)return;
   const m=res.meta||{};
-  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
+  const isNative=Boolean(!sourcePeer&&typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
   const viewerHtml=(res.kind==='markdown'&&ls>0)
     ?buildArtifactPreviewBodyHtml({...res,kind:'code',ext:'md'},{inModal:true,lineStart:ls,lineEnd:le})
     :buildArtifactPreviewBodyHtml(res,{inModal:true,lineStart:ls,lineEnd:le});
@@ -5856,6 +6102,7 @@ async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
   scrollPreviewFocusLine(modal);
 }
 async function openWorkspaceFilePreviewInline(lineId,relPath,opts={}){
+  const sourcePeer=activePeerId,req=++artifactPreviewSequence;
   const lid=String(lineId||'').trim();
   const cleanRel=String(relPath||'').replace(/^\/+/,'');
   if(!lid||!cleanRel)return;
@@ -5867,7 +6114,7 @@ async function openWorkspaceFilePreviewInline(lineId,relPath,opts={}){
   const wsId=`ws:${lid}:${cleanRel}`;
   const baseName=cleanRel.split('/').pop()||cleanRel;
   ctxFileViewMode=(ls>0&&/\.(?:md|markdown)$/i.test(baseName))?'raw':'preview';
-  ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,loading:true};
+  ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,loading:true,sourcePeer,req};
   if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
   if(page==='office'&&typeof officeState!=='undefined'){
     officeState.drawerCollapsed=true;officeState.floatDrawerOpen=false;
@@ -5880,14 +6127,14 @@ async function openWorkspaceFilePreviewInline(lineId,relPath,opts={}){
     const q=new URLSearchParams({line:lid,path:cleanRel});
     if(ls)q.set('line_start',String(ls));
     if(le)q.set('line_end',String(le));
-    const res=await api(`/api/line/file-preview?${q.toString()}`);
-    if(!ctxFilePreview||ctxFilePreview.id!==wsId)return;
+    const res=bindArtifactPreviewSource(await api(`/api/line/file-preview?${q.toString()}`,undefined,{peerId:sourcePeer}),sourcePeer);
+    if(activePeerId!==sourcePeer||!ctxFilePreview||ctxFilePreview.id!==wsId||ctxFilePreview.req!==req)return;
     const m=res.meta||{};
-    ctxFilePreview={id:wsId,name:m.name||baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,meta:m,res,loading:false};
+    ctxFilePreview={id:wsId,name:m.name||baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,meta:m,res,loading:false,sourcePeer,req};
     if(typeof refreshContextSideHead==='function')refreshContextSideHead();
     renderInlineFilePreviewPane(res,wsId,{lineStart:ls,lineEnd:le});
   }catch(err){
-    if(ctxFilePreview?.id===wsId){
+    if(activePeerId===sourcePeer&&ctxFilePreview?.id===wsId&&ctxFilePreview.req===req){
       ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,loading:false,error:err?.message||'无法读取文件'};
       if(typeof refreshContextSideHead==='function')refreshContextSideHead();
       const curPane=document.getElementById('ctxPaneFile');
@@ -5916,7 +6163,7 @@ async function openSourceFilePreview(rawPath,lineStart=0,lineEnd=0,preferredLine
   const wantNativeOpen=Boolean(opts?.nativeOpen||(typeof isNativeOpenPath==='function'&&isNativeOpenPath(norm)));
   if(isAbs){
     resolvedAbsPath=norm;
-    if(!wantNativeOpen){
+    if(!wantNativeOpen||activePeerId){
       const artPools=[
         ...(Array.isArray(sessionTaskDetail?.artifacts)?sessionTaskDetail.artifacts:[]),
         ...(typeof officeState!=='undefined'&&Array.isArray(officeState?.taskDetail?.artifacts)?officeState.taskDetail.artifacts:[]),
@@ -5957,6 +6204,10 @@ async function openSourceFilePreview(rawPath,lineStart=0,lineEnd=0,preferredLine
     const activeObj=linesList.find(x=>x.id===activeLine);
     const root=String(activeObj?.context?.root_path||'').replace(/\\/g,'/').replace(/\/+$/,'');
     if(root&&relPath)resolvedAbsPath=`${root}/${relPath}`;
+  }
+  if(activePeerId&&(wantNativeOpen||hadTrailingSlash||(!targetLine&&isAbs))){
+    toast('远端本机路径不能在此电脑直接打开。请让原任务交付该文件为任务产物，然后预览或下载副本。');
+    return;
   }
   if(wantNativeOpen||hadTrailingSlash){
     const baseName=norm.split('/').filter(Boolean).pop()||norm;
@@ -6188,13 +6439,15 @@ async function openLineGitDiffReview(lineId,opts={}){
     }
   }
 }
-async function openArtifactPreviewInline(aid){
-  if(typeof isMobileViewport==='function'&&isMobileViewport())return openArtifactPreviewModal(aid);
+async function openArtifactPreviewInline(aid,sourcePeer=activePeerId){
+  if(sourcePeer!==activePeerId)return;
+  const req=++artifactPreviewSequence;
+  if(typeof isMobileViewport==='function'&&isMobileViewport())return openArtifactPreviewModal(aid,null,sourcePeer);
   const existing=(Array.isArray(sessionTaskDetail?.artifacts)?sessionTaskDetail.artifacts.find(x=>x.id===aid):null)
     ||(typeof officeState!=='undefined'&&Array.isArray(officeState?.taskDetail?.artifacts)?officeState.taskDetail.artifacts.find(x=>x.id===aid):null)
     ||((typeof artLibItems!=='undefined'&&Array.isArray(artLibItems))?artLibItems.find(x=>x.id===aid):null);
   ctxFileViewMode='preview';
-  ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:true};
+  ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:true,sourcePeer,req};
   if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
   if(page==='office'&&typeof officeState!=='undefined'){
     officeState.drawerCollapsed=true;officeState.floatDrawerOpen=false;
@@ -6204,15 +6457,16 @@ async function openArtifactPreviewInline(aid){
   const pane=document.getElementById('ctxPaneFile');
   if(pane)pane.innerHTML='<div class="ctx-file-loading hint"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载文件预览…</span></div>';
   try{
-    const res=await api('/api/artifact/'+encodeURIComponent(aid)+'/preview');
-    if(!ctxFilePreview||ctxFilePreview.id!==aid)return;
+    const raw=await api('/api/artifact/'+encodeURIComponent(aid)+'/preview',undefined,{peerId:sourcePeer});
+    if(activePeerId!==sourcePeer||ctxFilePreview?.req!==req||ctxFilePreview?.id!==aid)return;
+    const res=bindArtifactPreviewSource(raw,sourcePeer);
     const m=res.meta||{};
-    ctxFilePreview={id:aid,name:m.name||existing?.name||'文件预览',meta:m,res,loading:false};
+    ctxFilePreview={id:aid,name:m.name||existing?.name||'文件预览',meta:m,res,loading:false,sourcePeer,req};
     if(typeof refreshContextSideHead==='function')refreshContextSideHead();
     renderInlineFilePreviewPane(res,aid);
   }catch(err){
-    if(ctxFilePreview?.id===aid){
-      ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:false,error:err?.message||'无法读取文件'};
+    if(activePeerId===sourcePeer&&ctxFilePreview?.id===aid&&ctxFilePreview?.req===req){
+      ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:false,error:err?.message||'无法读取文件',sourcePeer,req};
       if(typeof refreshContextSideHead==='function')refreshContextSideHead();
       const curPane=document.getElementById('ctxPaneFile');
       if(curPane)curPane.innerHTML=`<div class="ctx-file-loading error">${esc(ctxFilePreview.error)}</div>`;
@@ -6274,10 +6528,10 @@ function taskProgressSnapshot(res,activity){
 }
 // The workspace poll pauses while a dialog is open. Refresh only this artifact,
 // and discard in-flight responses once the dialog closes or its body changes.
-function watchTaskProgress(path,activity,res){
+function watchTaskProgress(path,activity,res,sourcePeer=activePeerId){
   const panel=modal.querySelector('.task-progress');
   const warning=panel.querySelector('.progress-warning');
-  const current=()=>modal.open&&panel.isConnected;
+  const current=()=>modal.open&&panel.isConnected&&activePeerId===sourcePeer;
   function replaceBlock(selector,scrollSelector,html){
     const block=panel.querySelector(selector);
     const before=block.querySelector(scrollSelector);
@@ -6289,7 +6543,7 @@ function watchTaskProgress(path,activity,res){
     if(!current())return;
     if(!document.hidden){
       try{
-        const next=await api(path);
+        const next=bindArtifactPreviewSource(await api(path,undefined,{peerId:sourcePeer}),sourcePeer);
         if(!current())return;
         const snapshot=taskProgressSnapshot(next,activity);
         if(!snapshot)throw new Error('进度文件暂不可读');
@@ -6310,11 +6564,16 @@ function watchTaskProgress(path,activity,res){
   }
   setTimeout(check,10000);
 }
-async function openArtifactPreviewModal(aid,activity=null){
+async function openArtifactPreviewModal(aid,activity=null,sourcePeer=activePeerId){
+  if(sourcePeer!==activePeerId)return;
+  const req=++artifactPreviewSequence;
   const path='/api/artifact/'+encodeURIComponent(aid)+'/preview';
-  const res=await api(path);
+  let res;
+  try{res=bindArtifactPreviewSource(await api(path,undefined,{peerId:sourcePeer}),sourcePeer);}
+  catch(e){if(req===artifactPreviewSequence&&sourcePeer===activePeerId)toast(e.message||'无法读取文件');return;}
+  if(req!==artifactPreviewSequence||sourcePeer!==activePeerId)return;
   const m=res.meta||{};
-  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
+  const isNative=Boolean(!sourcePeer&&typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
   const viewerHtml=buildArtifactPreviewBodyHtml(res,{inModal:true});
   const zoomBar=res.kind==='image'?renderImageZoomBarHtml():'';
   const acts=`<div class="art-preview-acts">${zoomBar}<div class="art-preview-acts-right">
@@ -6322,7 +6581,7 @@ async function openArtifactPreviewModal(aid,activity=null){
     ${isNative&&res.kind==='binary'?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">系统快速查看</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">Finder ${appUiText('显示')}</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativeopen" data-key="${esc(m.abs_path)}">系统打开</button>`:''}
-    <button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">${appUiText('删除')}</button>
+    ${!sourcePeer?`<button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">${appUiText('删除')}</button>`:''}
   </div></div>`;
   if(activity){
     const snapshot=taskProgressSnapshot(res,activity);
@@ -6336,7 +6595,7 @@ async function openArtifactPreviewModal(aid,activity=null){
       </details>
       ${acts}
     </div>`);
-    if(snapshot?.live)watchTaskProgress(path,activity,res);
+    if(snapshot?.live)watchTaskProgress(path,activity,res,sourcePeer);
   }else{
     show(m.name||'文件产物预览',`<div class="art-modal-sub">${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}<span>${esc(m.rel_path||'')}</span> · <span>${esc(formatBytes(m.size))}</span></div>${viewerHtml}${acts}`);
   }
@@ -7312,14 +7571,16 @@ async function refresh(quiet=false,opts={}){
     return;
   }
   isLoading=true;
+  const refreshPeer=activePeerId,refreshEpoch=peerSwitchEpoch;
   try{
     const prevUpdated=activeThread?.updated,prevCount=activeThread?.messages?.length||0;
     const prevSesTask=(page==='session'&&sessionTarget?.kind==='task')?data?.tasks?.find(x=>x.id===sessionTarget.id):null;
     const reqDeleteSeq=customAgentDeleteSeq;
-    const rawNext=preloadedState||(await fetchAppState({lite:Boolean(quiet&&data),useEtag:Boolean(quiet&&data&&!forceRender)}));
+    const rawNext=preloadedState||(await fetchAppState({lite:Boolean(quiet&&data),useEtag:Boolean(quiet&&data&&!forceRender&&loadedStatePeer===refreshPeer)}));
+    if(refreshPeer!==activePeerId||refreshEpoch!==peerSwitchEpoch)return;
     if(rawNext===null){
       setConnectionState('ok', '服务在线', '本机 Veeco 后台服务心跳正常，任务调度与状态实时同步中');
-      if(page==='session'&&sessionTarget?.kind==='task'&&data&&!modal.open&&!isChatSending&&!sessionFollowupBusy){
+      if(page==='session'&&sessionTarget?.kind==='task'&&data&&!modal.open&&!currentComposerFlight()&&!followupFlights.size){
         const cur304=data.tasks?.find(x=>x.id===sessionTarget.id);
         const sc304=document.getElementById('sessionScroll');
         if(cur304&&sc304&&String(sc304.dataset.taskId||'')===String(cur304.id||'')){
@@ -7342,7 +7603,7 @@ async function refresh(quiet=false,opts={}){
     applyOptimisticAcks(next);
     const stateChanged=!data||Boolean(preloadedState)||Boolean(forceRender)||!_stateEtag||_stateEtag!==_lastRenderedStateEtag;
     const prevData=data;
-    trackMaterials(prevData,next);notifyNativeTaskTransitions(prevData,next);data=next;if(typeof bumpTaskIslandSnapshotCache==='function')bumpTaskIslandSnapshotCache();trackInAppIslandTransitions(prevData,data,{deferRender:true});_lastRenderedStateEtag=preloadedState?'':_stateEtag;syncAgentNamesFromState(data);syncInitialNativeNotchState(data);if(document.getElementById('apTaskIslandPopover'))refreshTaskIslandPopoverInPlace();
+    if(loadedStatePeer===refreshPeer){trackMaterials(prevData,next);notifyNativeTaskTransitions(prevData,next,refreshPeer);}data=next;loadedStatePeer=refreshPeer;if(typeof bumpTaskIslandSnapshotCache==='function')bumpTaskIslandSnapshotCache();trackInAppIslandTransitions(prevData,data,{deferRender:true});_lastRenderedStateEtag=preloadedState?'':_stateEtag;syncAgentNamesFromState(data);syncInitialNativeNotchState(data);if(document.getElementById('apTaskIslandPopover'))refreshTaskIslandPopoverInPlace();
     await restorePersistedNavState();
     if((page==='bot'||page==='today')&&stateChanged&&typeof loadBotOverview==='function')loadBotOverview(true,{quiet:Boolean(quiet&&!forceRender)});
     if(page==='agent'||(activeThread&&!activeThread.isBotThread))await ensureActiveThread(false,false);
@@ -7553,7 +7814,7 @@ async function refresh(quiet=false,opts={}){
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if((sseHandledQuietly||sessionStableQuietly)&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
       if(typeof shell==='function')shell({syncSidebarOnly:Boolean(sseHandledQuietly&&!autoAckedNow&&!stateChanged)});
-    }else if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
+    }else if(!modal.open&&(!quiet||changed)&&!currentComposerFlight()&&!followupFlights.size&&!closingAnim){
       if(sesStatusChanged&&nextSesTask?.line&&typeof invalidateLineGitStatus==='function'){
         invalidateLineGitStatus(nextSesTask.line);
       }
@@ -7609,19 +7870,21 @@ async function refresh(quiet=false,opts={}){
     setConnectionState('ok', '服务在线', '本机 Veeco 后台服务心跳正常，任务调度与状态实时同步中');
   }
   catch(e){
-    if(e.status===401){
+    if(refreshPeer!==activePeerId||refreshEpoch!==peerSwitchEpoch)return;
+    if(e.status===401||e.status===403){
       if(activePeerId){
-        toast('远端电脑授权已失效或断开，已自动切回本机工作台');
-        activePeerId='';
-        try{sessionStorage.removeItem('veeco.activePeerId');}catch{}
-        refresh(true,{forceRender:true});
+        loadedStatePeer=null;
+        setConnectionState('err','远端授权需检查','无法读取原电脑，请核对授权或主动切回本机');
+        if(!quiet)toast('远端电脑授权需检查；未自动切换设备');
+
       }else{
         if(modal.open)close();
         login();
       }
     }else{
+      if(activePeerId)refreshPeersOverviewInBg(true);
       const peerRec=getActivePeerRecord();
-      setConnectionState('err', activePeerId?'远端离线':'服务断开', activePeerId?`无法连接远端电脑「${peerRec?.name||activePeerId}」，可点击顶栏切回本机`:'无法连接本机 Veeco 后台服务，请检查服务进程是否运行');
+      setConnectionState('err', activePeerId?'远端同步失败':'服务断开', activePeerId?`无法连接远端电脑「${peerRec?.name||activePeerId}」，可点击顶栏切回本机`:'无法连接本机 Veeco 后台服务，请检查服务进程是否运行');
       if(!quiet)toast(e.message);
     }
   }
@@ -8028,13 +8291,12 @@ function toggleHostSwitcherPopover(triggerEl){
     </button>
     ${(peersList||[]).map(p=>{
       const isAct=activePeerId===p.id;
-      const isOnline=p.status==='online';
-      const dotCls=isOnline?'is-ok':(p.status==='unauthorized'?'is-warn':'is-off');
-      const chTxt=p.active_channel==='lan'?appUiText('局域网'):(p.active_channel==='relay'?appUiText('云中继'):(p.active_channel==='remote'?'Tailscale':appUiText('离线')));
+      const reach=peerReachability(p),isOnline=reach.online,dotCls=reach.dot;
+      const chTxt=isOnline?(p.active_channel==='lan'?appUiText('局域网'):(p.active_channel==='relay'?appUiText('云中继'):(p.active_channel==='remote'?'Tailscale':reach.label))):reach.label+reach.lastSuccess;
       const scopeTxt=p.access_scope==='lines'?`协作线 (${(p.allowed_lines||[]).join(', ')||'受限'})`:appUiText('全部工作线');
       const latTxt=isOnline&&p.last_latency_ms?` · ${p.last_latency_ms}ms`:'';
-      const runBadge=Number(p.running_count||0)>0?`<span class="host-pop-stat">${p.running_count} ${appUiText('运行')}</span>`:'';
-      const attnBadge=Number(p.attention_count||0)>0?`<span class="host-pop-stat is-warn">${p.attention_count} ${appUiText('待拍板')}</span>`:'';
+      const runBadge=isOnline&&Number(p.running_count||0)>0?`<span class="host-pop-stat">${p.running_count} ${appUiText('运行')}</span>`:'';
+      const attnBadge=isOnline&&Number(p.attention_count||0)>0?`<span class="host-pop-stat is-warn">${p.attention_count} ${appUiText('待拍板')}</span>`:'';
       return `<button type="button" class="host-pop-row ${isAct?'is-active':''}" data-cmd="switchpeer" data-key="${esc(p.id)}">
         <span class="host-pop-dot ${dotCls}" aria-hidden="true"></span>
         <span class="host-pop-main">
@@ -9476,9 +9738,19 @@ function openScheduleModal(opts={}){
 }
 let detailRequest=0;
 async function showTask(id){
+  const peer=activePeerId;
+  const key=JSON.stringify([peer,id]);
+  if(showTask.pending===key)return;
   const seq=++detailRequest;
-  const t=await api('/api/task/'+id);
-  if(seq!==detailRequest)return;
+  showTask.pending=key;
+  toast('正在加载任务详情…');
+  let t;
+  try{t=await api('/api/task/'+encodeURIComponent(id));}
+  catch{
+    if(seq===detailRequest&&peer===activePeerId)toast('详情加载失败，请重新点击任务重试');
+    return;
+  }finally{if(showTask.pending===key)showTask.pending='';}
+  if(seq!==detailRequest||peer!==activePeerId)return;
   if(modal.open)modal.close();
   if(typeof officeState!=='undefined')officeState.theaterOpen=false;
   if(!detailId)detailReturn=page==='agent'?'agent':(page==='today'?tab:page);
@@ -9492,7 +9764,7 @@ async function openCanvas(id){
   canvasTask=t;editingTask=t;page='agent';render();
 }
 function leaveDetail(){
-  detailRequest++;detailId='';if(!canvasTask)editingTask=null;
+  detailRequest++;showTask.pending='';detailId='';if(!canvasTask)editingTask=null;
 }
 async function accepted(items){
   const needAgent=items.some(it=>{
@@ -9591,10 +9863,61 @@ function _saveBoundedDraftMap(storageKey,entryKey,text){
     else localStorage.removeItem(storageKey);
   }catch{}
 }
+const draftEdits=new Map();
+function composerPeer(){return typeof activePeerId==='undefined'?'':activePeerId;}
+function taskDraftKey(tid){
+  return !tid?'':composerPeer()?JSON.stringify([composerPeer(),tid]):String(tid);
+}
+function captureSubmission(tid,scope='supplement',scopeKey=tid){
+  const peer=composerPeer(),key=taskDraftKey(tid);
+  const id={supplement:'officeComposerInput',briefing:'officeBriefingReplyInput',
+    followup:'sessionFollowupInput',agent:'agentInput'}[scope];
+  const box=document.getElementById(id),value=box?.value;
+  const generation=draftEdits.get(key);
+  const agentKey=scope==='agent'?taskDraftKey(scopeKey):null;
+  const edited=agentKey?agentDraftEdits.get(agentKey):null;
+  const att=typeof getComposerAttBucket==='function'?getComposerAttBucket(scope,scopeKey):null;
+  const ctx=typeof getComposerCtxBucket==='function'?getComposerCtxBucket(scope,scopeKey):null;
+  const items=new Set([...(att?.items||[]),...(ctx?.items||[])]);
+  const same=()=>{
+    const current=document.getElementById(id);
+    const owner=current?.form?.dataset;
+    return peer===composerPeer() && (!agentKey||edited===agentDraftEdits.get(agentKey)) && draftEdits.get(key)===generation &&
+      (current===box||owner?.taskId===tid||owner?.originTask===tid) &&
+      (!owner?.taskId||owner.taskId===tid)&&(!owner?.originTask||owner.originTask===tid)&&
+      current?.value===value;
+  };
+  return {peer,same,commit(){
+    for(const bucket of [att,ctx]){
+      if(bucket?.items)bucket.items=bucket.items.filter(item=>!items.has(item));
+    }
+    if(typeof persistComposerAttBuckets==='function')persistComposerAttBuckets();
+    if(typeof persistComposerCtxBuckets==='function')persistComposerCtxBuckets();
+    if(peer!==composerPeer()){
+      if(scope!=='agent'&&draftEdits.get(key)===generation){
+        _saveBoundedDraftMap(_TASK_DRAFTS_LS_KEY,key,'');
+        try{sessionStorage.removeItem(_TASK_DRAFT_STORAGE_PREFIX+key);}catch{}
+      }
+      return false;
+    }
+    if(draftEdits.get(key)!==generation)return false;
+    const current=document.getElementById(id);
+    const unchanged=same();
+    if(unchanged&&current){
+      current.value='';
+      syncComposerTextareaHeight(current,{keepScrollPinned:false});
+      if(scope==='briefing'&&typeof officeState!=='undefined')officeState.briefingReplyDraft='';
+    }
+    if(scope!=='agent'&&String(loadTaskComposerDraft(tid)).trim()===String(value||'').trim())clearTaskComposerDraft(tid);
+    if(scope==='agent'&&unchanged&&scopeKey)clearAgentScopeDraft(scopeKey);
+    return unchanged;
+  }};
+}
 function saveTaskComposerDraft(tid,text){
-  const id=String(tid||'').trim();
+  const id=taskDraftKey(tid);
   if(!id)return;
   const val=String(text||'');
+  if(loadTaskComposerDraft(tid)!==val)draftEdits.set(id,(draftEdits.get(id)||0)+1);
   _saveBoundedDraftMap(_TASK_DRAFTS_LS_KEY,id,val);
   try{
     if(val.trim())sessionStorage.setItem(_TASK_DRAFT_STORAGE_PREFIX+id,val);
@@ -9602,7 +9925,7 @@ function saveTaskComposerDraft(tid,text){
   }catch{}
 }
 function loadTaskComposerDraft(tid){
-  const id=String(tid||'').trim();
+  const id=taskDraftKey(tid);
   if(!id)return '';
   try{
     const all=_loadJsonStorage(_TASK_DRAFTS_LS_KEY,{});
@@ -9612,18 +9935,18 @@ function loadTaskComposerDraft(tid){
   try{return String(sessionStorage.getItem(_TASK_DRAFT_STORAGE_PREFIX+id)||'');}catch{return '';}
 }
 function clearTaskComposerDraft(tid){
-  const id=String(tid||'').trim();
+  const id=taskDraftKey(tid);
   if(!id)return;
   _saveBoundedDraftMap(_TASK_DRAFTS_LS_KEY,id,'');
   try{sessionStorage.removeItem(_TASK_DRAFT_STORAGE_PREFIX+id);}catch{}
 }
 function saveAgentScopeDraft(scopeKey,text){
-  const sk=String(scopeKey||'').trim();
+  const sk=taskDraftKey(String(scopeKey||'').trim());
   if(!sk)return;
   _saveBoundedDraftMap(_AGENT_SCOPE_DRAFTS_LS_KEY,sk,text);
 }
 function loadAgentScopeDraft(scopeKey){
-  const sk=String(scopeKey||'').trim();
+  const sk=taskDraftKey(String(scopeKey||'').trim());
   if(!sk)return '';
   try{
     const all=_loadJsonStorage(_AGENT_SCOPE_DRAFTS_LS_KEY,{});
@@ -9633,7 +9956,7 @@ function loadAgentScopeDraft(scopeKey){
   return '';
 }
 function clearAgentScopeDraft(scopeKey){
-  const sk=String(scopeKey||'').trim();
+  const sk=taskDraftKey(String(scopeKey||'').trim());
   if(!sk)return;
   _saveBoundedDraftMap(_AGENT_SCOPE_DRAFTS_LS_KEY,sk,'');
 }
@@ -9651,7 +9974,9 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
   const mergedTrim=opts?.skipCtxAppend?rawTrim:(typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawTrim,ctxScope,ctxScopeKey):rawTrim);
   if(!tid)return {ok:false};
   if(!mergedTrim&&!atts.length){
+    const peer=composerPeer();
     const t=await api('/api/task/'+tid);
+    if(peer!==composerPeer())return {ok:false};
     if(t.status==='waiting'&&t.reason==='plan_confirm'){
       toast('请先在上方方案确认卡中点击「批准并执行」，或输入修订意见');
       return {ok:false};
@@ -9667,13 +9992,15 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
     const verifyReceipt=t.release?.state==='checking';
     await api('/api/task/action',{id:tid,revision:t.revision,action:'resume'});
     if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
-    data=await api('/api/state');
-    const fresh=await api('/api/task/'+tid);
+    if(peer!==composerPeer())return {ok:true};
+    const refreshed=await Promise.all([api('/api/state'),api('/api/task/'+tid)]).catch(()=>null);
+    if(peer!==composerPeer())return {ok:true};
+    if(!refreshed){toast('已恢复执行，详情刷新失败');return {ok:true};}
+    const [state,fresh]=refreshed;
+    data=state;
     if(typeof officeState!=='undefined')officeState.taskDetail=fresh;
     if(sessionTarget?.id===tid||sessionTaskDetail?.id===tid||((page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===tid))sessionTaskDetail=fresh;
     if(editingTask?.id===tid)editingTask=fresh;
-    const box=document.getElementById('officeComposerInput');
-    if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
     if(page==='session'){
       sessionTab='process';
       render();
@@ -9693,40 +10020,35 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
     return {ok:true,mode:'resume'};
   }
   const text=mergedTrim||(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(atts,'supplement'):'结合附带文件与图片补充处理');
-  let resumed=false;
-  let interrupted=false;
-  let finalized=false;
+  const snapshot=captureSubmission(tid,ctxScope,ctxScopeKey);
   const t=await api('/api/task/'+tid);
+  if(snapshot.peer!==composerPeer())throw new Error('设备已切换，未发送');
   const attIds=atts.map(a=>a.id).filter(Boolean);
   const actRes=await api('/api/task/action',{id:tid,revision:t.revision,action:'material',body:text,...(attIds.length?{attachment_ids:attIds}:{}),...(supRefTaskIds.length?{referenced_task_ids:supRefTaskIds}:{})});
-  if(actRes?.finalized){
-    finalized=true;
-    if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
-  }else{
-    if(actRes?.interrupted){
-      interrupted=true;
-      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
-    }
-    if(['blocked','paused','waiting'].includes(t.status)){
+  const finalized=Boolean(actRes?.finalized),interrupted=Boolean(actRes?.interrupted);
+  snapshot.commit();
+  let resumed=false;
+  if(snapshot.peer!==composerPeer())return {ok:true};
+  if(!finalized&&['blocked','paused','waiting'].includes(t.status)){
+    try{
       const t2=await api('/api/task/'+tid);
-      await api('/api/task/action',{id:tid,revision:t2.revision,action:'resume'});
-      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
-      resumed=true;
-    }
+      if(snapshot.peer!==composerPeer())return {ok:true};
+      if(['blocked','paused','waiting'].includes(t2.status)){
+        await api('/api/task/action',{id:tid,revision:t2.revision,action:'resume'});
+        resumed=true;
+      }
+    }catch{toast('补充已收到，恢复执行失败，请单独重试恢复');return {ok:true};}
   }
-  if(typeof clearComposerAttachments==='function'){
-    clearComposerAttachments(ctxScope,ctxScopeKey);
-    if(ctxScope!=='supplement'||ctxScopeKey!==tid)clearComposerAttachments('supplement',tid);
-  }
-  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems(ctxScope,ctxScopeKey);
-  clearTaskComposerDraft(tid);
-  data=await api('/api/state');
-  const fresh=await api('/api/task/'+tid);
-  if(typeof officeState!=='undefined')officeState.taskDetail=fresh;
-  if(sessionTarget?.id===tid||sessionTaskDetail?.id===tid||((page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===tid))sessionTaskDetail=fresh;
-  if(editingTask?.id===tid)editingTask=fresh;
-  const box=document.getElementById('officeComposerInput');
-  if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
+  if(snapshot.peer!==composerPeer())return {ok:true};
+  if((resumed||interrupted||finalized)&&typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
+  try{
+    const [state,fresh]=await Promise.all([api('/api/state'),api('/api/task/'+tid)]);
+    if(snapshot.peer!==composerPeer())return {ok:true};
+    data=state;
+    if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)officeState.taskDetail=fresh;
+    if(page==='session'?sessionTarget?.id===tid:typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===tid)sessionTaskDetail=fresh;
+    if(editingTask?.id===tid)editingTask=fresh;
+  }catch{toast('已发送，详情刷新失败，请刷新重试');return {ok:true};}
   if(page==='session'){
     sessionTab='process';
     render();
@@ -11380,10 +11702,54 @@ async function command(cmd,key,triggerEl=null){
       await accepted([{id:key,version:ver}]);
       break;
     }
+    case 'reporthistory':
+    case 'amendacceptance':{
+      const peer=activePeerId;
+      const t=sessionTaskDetail?.id===key?sessionTaskDetail:await api('/api/task/'+encodeURIComponent(key));
+      if(activePeerId!==peer)return;
+      if(cmd==='reporthistory'){
+        const turns=(t.turns||[]).filter(turn=>turn.role==='assistant'&&turn.text);
+        const reports=turns.map(turn=>`<details open><summary>第 ${Number(turn.round)} 轮 · ${esc(turn.agent||'')}</summary>
+          <pre class="task-report-text">${esc(turn.text)}</pre></details>`).join('');
+        const files=(t.artifacts||[]).map(file=>`<button type="button" class="chip" data-cmd="ctxpreviewartifact" data-peer-id="${esc(peer)}" data-key="${esc(file.id)}">第 ${Number(file.round)} 轮 · ${esc(file.name)}</button>`).join('');
+        show('完整交付与文件',files+reports+(t.delivery?.body&&!turns.some(x=>x.text===t.delivery.body)?
+          `<pre class="task-report-text">${esc(t.delivery.body)}</pre>`:''));
+        break;
+      }
+      const version=t.acceptance?.version||0;
+      const choices=(t.phases||[]).map((name,i)=>['独立验收','验收','测试与验收','核对原文'].includes(name)||t.stage_specs?.[i]?.role==='review'?'':
+        `<label><input type="radio" name="affectedStage" value="${i}"> ${esc(name)}</label>`).join('');
+      show('增补验收 · v'+version+' → v'+(version+1),`
+        <details><summary>原目标与现有验收条件</summary><pre class="task-report-text">${esc(t.acceptance?.original?.body||t.turns?.[0]?.text||t.body)}
+${esc(t.criteria||'')}</pre></details>
+        <fieldset><legend>受影响阶段</legend>${choices}</fieldset>
+        <label>新增条件与证据要求<textarea id="extraCriterion" maxlength="1200" rows="4"></textarea></label>
+        <p>确认后更新正式条件。已完成且可独立复验的任务只重验受影响阶段，其他任务等待后续验收，不打断当前执行。</p>
+        <button type="button" class="primary" id="confirmCriterion">确认增补</button>`);
+      const buttonEl=modal.querySelector('#confirmCriterion');
+      buttonEl.onclick=async()=>{
+        const stage=modal.querySelector('[name=affectedStage]:checked');
+        const condition=modal.querySelector('#extraCriterion').value.trim();
+        if(!stage||!condition){toast('请选择阶段并填写条件');return;}
+        if(peer!==activePeerId){close();return;}
+        buttonEl.disabled=true;
+        try{
+          const result=await api('/api/task/acceptance',{id:key,confirmed:true,condition,
+            stage:Number(stage.value),base_version:version,revision:t.revision});
+          if(peer!==activePeerId||!buttonEl.isConnected)return;
+          close();
+          toast(result.queued?'已更新验收条件，独立复验已排队':'已更新验收条件，等待后续独立验收');
+          await fetchSessionTaskDetail(key,true);
+        }catch(e){buttonEl.disabled=false;toast(e.message);}
+      };
+      break;
+    }
+    case 'retrytaskdetail':await fetchSessionTaskDetail(key,true);break;
     case 'task':await showTask(key);break;
     case 'pause':case 'resume':await taskAction(cmd);break;
     case 'stoptask':await stopTaskById(key||editingTask?.id||sessionTarget?.id);break;
     case 'stopchat':
+      currentComposerFlight()?.controller?.abort();
       if(agentChatAbort){agentChatAbort.abort();agentChatAbort=null;}
       isChatSending=false;
       if(typeof clearBotThinkingState==='function')clearBotThinkingState();
@@ -11463,12 +11829,15 @@ async function command(cmd,key,triggerEl=null){
       const qAttIds=(qAttBucket?.items||[]).map(a=>a?.id).filter(Boolean);
       if(!qText&&!qAttIds.length){toast('请先在输入框填写要排队追加的指令');box?.focus();break;}
       const finalQText=qText||(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(qAttBucket?.items||[],'followup'):'结合附带文件与图片继续处理');
+      const snapshot=captureSubmission(qTid,qScope);
       await api('/api/task/queue/add',{id:qTid,text:finalQText,...(qAttIds.length?{attachment_ids:qAttIds}:{})});
-      if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-      if(typeof clearComposerCtxItems==='function')clearComposerCtxItems(qScope,qTid);
-      if(typeof clearComposerAttachments==='function')clearComposerAttachments(qScope,qTid);
-      data=await api('/api/state');
-      const fresh=await api('/api/task/'+qTid);
+      snapshot.commit();
+      if(snapshot.peer!==composerPeer())break;
+      const refreshed=await Promise.all([api('/api/state'),api('/api/task/'+qTid)]).catch(()=>null);
+      if(snapshot.peer!==composerPeer())break;
+      if(!refreshed){toast('已加入排队，详情刷新失败，请刷新查看');break;}
+      const [state,fresh]=refreshed;
+      data=state;
       if(sessionTarget?.id===qTid||sessionTaskDetail?.id===qTid||((page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===qTid))sessionTaskDetail=fresh;
       if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===qTid)officeState.taskDetail=fresh;
       if(editingTask?.id===qTid)editingTask=fresh;
@@ -11487,22 +11856,27 @@ async function command(cmd,key,triggerEl=null){
       const item=(tObj?.queued_messages||[]).find(x=>x.id===qMsgId);
       if(!qTid||!item)break;
       if(!window._apQueueSteerBusy)window._apQueueSteerBusy=new Set();
-      const lockKey=`${qTid}:${qMsgId}`;
+      const peer=composerPeer();
+      const lockKey=JSON.stringify([peer,qTid,qMsgId]);
       if(window._apQueueSteerBusy.has(lockKey))break;
       window._apQueueSteerBusy.add(lockKey);
+      let committed=false;
       try{
         const steerRes=await api('/api/task/queue/steer',{
           id:qTid,
           msg_id:qMsgId,
           ...(Number.isInteger(tObj?.revision)?{revision:tObj.revision}:{}),
         });
+        committed=true;
+        if(composerPeer()!==peer)break;
         if(steerRes?.interrupted||steerRes?.finalized){
           if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(qTid);
           if(_taskStreamTid===qTid&&typeof closeTaskEventStream==='function')closeTaskEventStream();
           clearWorkStreamOpen(qTid);
         }
-        data=await api('/api/state');
-        const fresh=await api('/api/task/'+qTid).catch(()=>null);
+        const [state,fresh]=await Promise.all([api('/api/state'),api('/api/task/'+qTid)]);
+        if(composerPeer()!==peer)break;
+        data=state;
         if(fresh){
           if(sessionTarget?.id===qTid||sessionTaskDetail?.id===qTid||((page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===qTid))sessionTaskDetail=fresh;
           if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===qTid)officeState.taskDetail=fresh;
@@ -11513,14 +11887,7 @@ async function command(cmd,key,triggerEl=null){
         toast(steerRes?.interrupted?'已立即插队注入并重新执行':(steerRes?.appended?'已直接追加至待执行任务':'已提交插队指令'));
         scheduleNextRefresh();
       }catch(err){
-        data=await api('/api/state').catch(()=>data);
-        const fresh=await api('/api/task/'+qTid).catch(()=>null);
-        if(fresh){
-          if(sessionTarget?.id===qTid||sessionTaskDetail?.id===qTid||((page==='bot'||page==='today')&&typeof getBotEmbeddedTaskId==='function'&&getBotEmbeddedTaskId()===qTid))sessionTaskDetail=fresh;
-          if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===qTid)officeState.taskDetail=fresh;
-        }
-        render();
-        toast(err?.message||'立即插话失败，队列指令已保留');
+        if(composerPeer()===peer)toast(committed?'已提交插话，详情刷新失败，请刷新查看':err?.message||'立即插话失败，队列指令已保留');
       }finally{
         window._apQueueSteerBusy.delete(lockKey);
       }
@@ -13724,8 +14091,8 @@ async function command(cmd,key,triggerEl=null){
       }
       break;}
     case 'taskbackground':await openTaskBackground(key);break;
-    case 'previewartifact':await openArtifactPreviewModal(key);break;
-    case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;
+    case 'previewartifact':await openArtifactPreviewModal(key,null,triggerEl?.dataset?.peerId??activePeerId);break;
+    case 'ctxpreviewartifact':await openArtifactPreviewInline(key,triggerEl?.dataset?.peerId??activePeerId);break;
     case 'ctxpreviewwsfile':await openWorkspaceFilePreviewInline(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
     case 'ctxpreviewsrc':await openSourceFilePreview(triggerEl?.dataset?.srcPath||key||'',Number(triggerEl?.dataset?.lineStart||0),Number(triggerEl?.dataset?.lineEnd||0),triggerEl?.dataset?.line||'',{nativeOpen:triggerEl?.dataset?.nativeOpen==='1'});break;
     case 'togglewstree':await toggleWorkspaceTreeDir(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
@@ -13853,6 +14220,7 @@ async function command(cmd,key,triggerEl=null){
     case 'imgpreview':openImageLightbox(key,triggerEl?.dataset?.caption||'图片预览',triggerEl);break;
     case 'vidpreview':openVideoLightbox(key,triggerEl?.dataset?.caption||'视频预览',triggerEl?.dataset?.poster||'');break;
     case 'deleteartifact':{
+      if(activePeerId){toast('请在原设备管理产物，远端预览为只读');break;}
       const res=await api('/api/artifact/delete',{id:key});
       const tid=res.task||modal.dataset.artifactTask||'';
       artLibScope=null;
@@ -13878,6 +14246,7 @@ async function command(cmd,key,triggerEl=null){
       break;
     }
     case 'revealworkspace':{
+      if(activePeerId){toast('远端任务文件请预览或下载副本');break;}
       const tid=key;
       let wsDir=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid&&officeState.taskDetail.workspace_dir)
         ||(sessionTaskDetail?.id===tid&&sessionTaskDetail.workspace_dir)||'';
@@ -13885,9 +14254,9 @@ async function command(cmd,key,triggerEl=null){
       if(wsDir&&window.apliotNative?.isNative)await window.apliotNative.revealInFolder(wsDir);
       break;
     }
-    case 'nativereveal':if(key&&window.apliotNative?.isNative)await window.apliotNative.revealInFolder(key);break;
-    case 'nativeopen':if(key&&window.apliotNative?.isNative)await window.apliotNative.openPath(key);break;
-    case 'nativequicklook':if(key&&window.apliotNative?.isNative)await window.apliotNative.quickLook(key);break;
+    case 'nativereveal':if(key&&!activePeerId&&window.apliotNative?.isNative)await window.apliotNative.revealInFolder(key);break;
+    case 'nativeopen':if(key&&!activePeerId&&window.apliotNative?.isNative)await window.apliotNative.openPath(key);break;
+    case 'nativequicklook':if(key&&!activePeerId&&window.apliotNative?.isNative)await window.apliotNative.quickLook(key);break;
     case 'jumpcollabtask':{
       if(modal.open)close();
       if(page==='office'&&typeof selectOfficeItem==='function')selectOfficeItem('task',key);
@@ -14961,9 +15330,14 @@ document.addEventListener('submit',async e=>{
           if(f.dataset.slashBusy)return;
           f.dataset.slashBusy='1';
           try{
+            const peerBeforeUpload=composerPeer();
+            const inputVersion=agentDraftEdits.get(taskDraftKey(agentScopeKey));
             const resolvedAttIds=agentAtts.length&&typeof _botTaskAttachmentIds==='function'
               ?await _botTaskAttachmentIds(agentAtts,explicitTask.line)
               :agentAtts.map(a=>a?.id).filter(Boolean);
+            if(peerBeforeUpload!==composerPeer()||inputVersion!==agentDraftEdits.get(taskDraftKey(agentScopeKey))){
+              toast('设备或输入已变化，指令未发送');return;
+            }
             const resolvedAtts=resolvedAttIds.map(id=>({id}));
             const sendingBotId=String(botState?.activeBotId||'master').trim()||'master';
             await dispatchSlashCommand(rawMsg,{
@@ -15024,7 +15398,8 @@ document.addEventListener('submit',async e=>{
   if(f.id==='sessionFollowupForm'){
     const originId=f.dataset.originTask||'';
     const followBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',originId):{items:[],uploading:false};
-    if(sessionFollowupBusy){toast('正在发送中，请稍候');return;}
+    const followKey=taskDraftKey(originId);
+    if(followupFlights.has(followKey)){toast('正在发送中，请稍候');return;}
     if(followBucket.uploading){toast('附件上传中，请稍候再发送');return;}
     const followAtts=[...(followBucket.items||[])];
     const splitCtx=typeof splitComposerQuoteItems==='function'?splitComposerQuoteItems('followup',originId):{quotes:[],others:[]};
@@ -15032,6 +15407,9 @@ document.addEventListener('submit',async e=>{
     const followRefTaskIds=(splitCtx.others||[]).filter(x=>x&&x.kind==='task_ref'&&x.taskId).map(x=>String(x.taskId));
     const rawText=String(f.elements.body?.value||'').trim();
     if(rawText&&originId)saveTaskComposerDraft(originId,rawText);
+    const snapshot=captureSubmission(originId,'followup');
+    const sameOrigin=()=>snapshot.peer===composerPeer()&&
+      (page==='session'?sessionTarget?.id===originId:getBotEmbeddedTaskId()===originId);
     const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'followup',originId,{excludeQuotes:true}):rawText;
     if(!mergedText&&!followAtts.length&&!followQuotes.length){toast('请输入追问、后续任务要求或添加上下文');document.getElementById('sessionFollowupInput')?.focus();return;}
     const raw=mergedText||(followQuotes.length?`继续围绕第 ${followQuotes[0].round} 轮内容展开`:(typeof defaultAttachmentPrompt==='function'?defaultAttachmentPrompt(followAtts,'followup'):'结合附带文件与图片继续处理'));
@@ -15054,7 +15432,7 @@ document.addEventListener('submit',async e=>{
         taskId:originId,followupTaskId:(originTask&&originTask.flow!=='archive')?originId:'',
         agent:chosenAgent,revision:revNow,sessionTitle:originTask?.title||'',
         attachments:followAtts,scopeKey:originId,
-        onSuccess:()=>{clearTaskComposerDraft(originId);},
+
       }))return;
     }
     const isPlan=mode==='plan';
@@ -15069,7 +15447,8 @@ document.addEventListener('submit',async e=>{
     if(originTask?.status==='done'&&!originTask.acked_at&&!(run&&originTask.flow!=='archive')){
       autoAckDeliveredTask(originId);
     }
-    sessionFollowupBusy=true;
+    if(snapshot.peer!==composerPeer()||followupFlights.has(followKey))return;
+    followupFlights.add(followKey);
     const submitBtn=f.querySelector('button[type="submit"]');
     if(submitBtn)submitBtn.disabled=true;
     f.classList.add('is-sending');
@@ -15085,20 +15464,18 @@ document.addEventListener('submit',async e=>{
           revision:rev,
         });
         followSucceeded=true;
-        clearTaskComposerDraft(originId);
+        snapshot.commit();
+        if(snapshot.peer!==composerPeer())return;
         if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(originId);
         if(_taskStreamTid===originId&&typeof closeTaskEventStream==='function')closeTaskEventStream();
         autoAckRecent.delete(originId);
         if(typeof _stateEtag!=='undefined')_stateEtag='';
         notifyNativeNotchRefresh();
-        if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
-        if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('followup',originId);
         clearWorkStreamOpen(originId);
-        data=await fetchAppState({lite:true});
+        const nextState=await fetchAppState({lite:true});
+        if(!sameOrigin())return;
+        data=nextState;
         sessionTab='process';
-        const box=document.getElementById('sessionFollowupInput');
-        if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-        sessionFollowupBusy=false;
         if(page==='bot'||page==='today'){
           const [fresh]=await Promise.all([
             api('/api/task/'+originId).catch(()=>null),
@@ -15106,6 +15483,7 @@ document.addEventListener('submit',async e=>{
               ?refreshBotMatterDetailIfActive(originId,{quiet:false,silent:true,refreshWorkspace:true})
               :Promise.resolve(null),
           ]);
+          if(snapshot.peer!==composerPeer()||getBotEmbeddedTaskId()!==originId)return;
           if(fresh){
             sessionTaskDetail=fresh;
             editingTask=fresh;
@@ -15141,13 +15519,11 @@ document.addEventListener('submit',async e=>{
           target:'',request_id:crypto.randomUUID(),
         });
         followSucceeded=true;
-        clearTaskComposerDraft(originId);
-        if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
-        if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('followup',originId);
-        data=await fetchAppState({lite:true});
-        const box=document.getElementById('sessionFollowupInput');
-        if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-        sessionFollowupBusy=false;
+        snapshot.commit();
+        if(snapshot.peer!==composerPeer())return;
+        const nextState=await fetchAppState({lite:true});
+        if(!sameOrigin())return;
+        data=nextState;
         if((page==='bot'||page==='today')&&typeof handleBotCommand==='function'){
           await handleBotCommand('botopentaskdetail',submitted.id,{dataset:{kind:run?'task':'candidate'}});
         }else{
@@ -15156,12 +15532,13 @@ document.addEventListener('submit',async e=>{
         toast(isPlan?'已进入 Plan 只读调研':(run?'已下发后续任务':'已加入待确认'));
         scheduleNextRefresh();
       }
-    }catch(err){toast(err.message||'提交追问失败');}
+    }catch(err){toast(followSucceeded?'已发送，详情刷新失败':err.message||'提交追问失败');}
     finally{
-      sessionFollowupBusy=false;
+      followupFlights.delete(followKey);
       f.classList.remove('is-sending');
       if(submitBtn&&submitBtn.isConnected)submitBtn.disabled=false;
-      if(!followSucceeded){
+      if(followSucceeded&&sameOrigin())render();
+      if(!followSucceeded&&snapshot.same()){
         if(rawText&&originId)saveTaskComposerDraft(originId,rawText);
         render();
         if(rawText){
@@ -15183,6 +15560,7 @@ document.addEventListener('submit',async e=>{
     const supAtts=[...(supBucket.items||[])];
     const rawSup=String(f.elements.body?.value||'').trim();
     if(rawSup&&curTid)saveTaskComposerDraft(curTid,rawSup);
+    const original=captureSubmission(curTid);
     const curTask=data?.tasks?.find(x=>x.id===curTid);
     const isQueueOrSteer=/^\/(?:queue|steer)(?:\s|$)/i.test(rawSup);
     if(rawSup&&(!supAtts.length||isQueueOrSteer)&&typeof dispatchSlashCommand==='function'){
@@ -15190,7 +15568,7 @@ document.addEventListener('submit',async e=>{
         source:'sessionSupplement',inputId:'officeComposerInput',
         line:curTask?.line||line||defaultFallbackLine(),taskId:curTid,sessionTitle:curTask?.title||'',
         attachments:supAtts,
-      })){clearTaskComposerDraft(curTid);return;}
+      }))return;
     }
     const btns=f.querySelectorAll('button:not([disabled])');
     f.dataset.busy='1';btns.forEach(b=>b.disabled=true);
@@ -15201,7 +15579,7 @@ document.addEventListener('submit',async e=>{
     }catch(err){toast(err.message||'提交失败');}
     finally{
       delete f.dataset.busy;btns.forEach(b=>b.disabled=false);
-      if(!supOk&&rawSup){
+      if(!supOk&&rawSup&&original.same()){
         if(curTid)saveTaskComposerDraft(curTid,rawSup);
         const box=document.getElementById('officeComposerInput')||document.getElementById('sessionFollowupInput');
         if(box&&!box.value){
@@ -15218,6 +15596,9 @@ document.addEventListener('submit',async e=>{
     const bAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('briefing',tid):null;
     const bAtts=bAttBucket?.items?.length?[...bAttBucket.items]:(typeof officeState!=='undefined'?(officeState.briefingAttachments||[]):[]);
     const rawText=String(f.elements.body?.value??(typeof officeState!=='undefined'?officeState.briefingReplyDraft:'')??'').trim();
+    if(rawText&&tid)saveTaskComposerDraft(tid,rawText);
+    const snapshot=captureSubmission(tid,'briefing');
+    let sent=false;
     const bRefTaskIds=typeof getComposerTaskRefIds==='function'?getComposerTaskRefIds('briefing',tid):[];
     const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'briefing',tid):rawText;
     const originTask=data.tasks.find(x=>x.id===tid);
@@ -15268,21 +15649,14 @@ document.addEventListener('submit',async e=>{
             ...(bRefTaskIds.length?{referenced_task_ids:bRefTaskIds}:{}),
             revision:rev,
           });
+          sent=true;
+          snapshot.commit();
+          if(snapshot.peer!==composerPeer())return;
           clearWorkStreamOpen(tid);
-          data=await api('/api/state');
-          const fresh=await api('/api/task/'+tid);
-          const box=document.getElementById('officeBriefingReplyInput');
-          if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-          clearTaskComposerDraft(tid);
-          if(typeof clearComposerAttachments==='function')clearComposerAttachments('briefing',tid);
-          if(typeof officeState!=='undefined'){
-            officeState.briefingTaskId=tid;
-            officeState.briefingReplyDraft='';
-            officeState.briefingAttachments=[];
-            if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
-            officeState.taskDetail=fresh;
-            officeState.selected={kind:'task',id:tid};
-          }
+          const [state,fresh]=await Promise.all([api('/api/state'),api('/api/task/'+tid)]);
+          if(snapshot.peer!==composerPeer())return;
+          data=state;
+          if(officeState.briefingTaskId===tid)officeState.taskDetail=fresh;
           if(page!=='office'||typeof patchOfficeInPlace!=='function'||!patchOfficeInPlace())render();
           toast(isPlan?`第 ${res.round} 轮已进入 Plan 只读调研`:(execMode==='computer_use'?`已在当前任务继续第 ${res.round} 轮（授权操作电脑）`:`已在当前任务继续第 ${res.round} 轮追问`));
           scheduleNextRefresh();
@@ -15299,53 +15673,29 @@ document.addEventListener('submit',async e=>{
           const title=(firstLine.length>36?firstLine.slice(0,35)+'…':firstLine)||'后续跟进';
           const criteria=typeof defaultOfficeCriteria==='function'?defaultOfficeCriteria(flow):'核心结论直观清晰，注明依据与待验证事项';
           const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
-            line:originLine,title,body:fullBody,flow,criteria,agent:agentParam,reviewer:agentParam,
+            line:originLine,title,body:fullBody,flow,criteria,agent:agentParam,reviewer:'auto',
             exec_mode:execMode,plan_mode:isPlan,model_params:followParams,attachments:bAtts.map(a=>a.id),
             ...(bRefTaskIds.length?{referenced_task_ids:bRefTaskIds}:{}),
             target:'',request_id:crypto.randomUUID(),
           });
-          data=await api('/api/state');
-          clearTaskComposerDraft(tid);
-          if(typeof clearComposerAttachments==='function')clearComposerAttachments('briefing',tid);
-          if(typeof officeState!=='undefined'){
-            officeState.briefingTaskId='';
-            officeState.briefingReplyDraft='';
-            officeState.briefingAttachments=[];
-            if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
-            officeState.selected={kind:run?'task':'candidate',id:submitted.id};
-          }
+          sent=true;
+          snapshot.commit();
+          if(snapshot.peer!==composerPeer())return;
+          const updated=await api('/api/state');
+          if(snapshot.peer!==composerPeer())return;
+          data=updated;
+          if(officeState.briefingTaskId===tid)officeState.selected={kind:run?'task':'candidate',id:submitted.id};
           render();toast(isPlan?'已进入 Plan 只读调研':(replyMode==='review'?'已加入待确认，可在 Veeco Bot 拍板':replyMode==='sandbox'?'已以离线沙盒下发给员工继续处理':'已下发给员工继续处理'));
           scheduleNextRefresh();
         }
       }else{
         if(rawText&&tid)saveTaskComposerDraft(tid,rawText);
         const supRes=await submitOfficeSupplement(tid,raw,{attachments:bAtts,ctxScope:'briefing',skipCtxAppend:true,emptyToast:'请输入回复、后续指令或添加上下文'});
-        if(!supRes?.ok){
-          const box=document.getElementById('officeBriefingReplyInput');
-          if(box&&!box.value&&rawText){box.value=rawText;syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-          if(typeof officeState!=='undefined'&&rawText)officeState.briefingReplyDraft=rawText;
-          return;
-        }
-        clearTaskComposerDraft(tid);
-        if(typeof clearComposerAttachments==='function')clearComposerAttachments('briefing',tid);
-        const box=document.getElementById('officeBriefingReplyInput');
-        if(box){box.value='';syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-        if(typeof officeState!=='undefined'){
-          officeState.briefingTaskId=tid;
-          officeState.briefingReplyDraft='';
-          officeState.briefingAttachments=[];
-          if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
-          officeState.selected={kind:'task',id:tid};
-        }
-        if(page!=='office'||typeof patchOfficeInPlace!=='function'||!patchOfficeInPlace())render();
+        if(!supRes?.ok)return;
         scheduleNextRefresh();
       }
     }catch(err){
-      if(rawText&&tid)saveTaskComposerDraft(tid,rawText);
-      const box=document.getElementById('officeBriefingReplyInput');
-      if(box&&!box.value&&rawText){box.value=rawText;syncComposerTextareaHeight(box,{keepScrollPinned:false});}
-      if(typeof officeState!=='undefined'&&rawText)officeState.briefingReplyDraft=rawText;
-      toast(err.message||'发送失败');
+      toast(sent?'已发送，详情刷新失败':err.message||'发送失败');
     }
     finally{delete f.dataset.busy;btns.forEach(b=>b.disabled=false);}
     return;
@@ -15445,7 +15795,7 @@ document.addEventListener('submit',async e=>{
       const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
         line:targetLine,title,body:rawBody,flow,criteria,
         agent:flow==='archive'?'auto':(d.agent||'auto'),
-        reviewer:flow==='archive'?'auto':(d.reviewer||d.agent||'auto'),
+        reviewer:flow==='archive'?'auto':(d.reviewer||'auto'),
         target:'',request_id:reqId,
       });
       if(typeof officeState!=='undefined')officeState.ceoDraftKey=crypto.randomUUID();
@@ -16173,6 +16523,20 @@ document.addEventListener('input',e=>{
   if(e.target?.id==='agentInput'){
     const txt=String(e.target.value||'');
     const ds=String(e.target.dataset?.draftScope||'').trim();
+    const wasSending=composerSendingSnapshot();
+    agentDraftEdits.set(taskDraftKey(ds),Symbol());
+    if(wasSending){
+      const stop=document.getElementById('agentStop');
+      if(stop&&stop.form===e.target.form){
+        stop.type='submit';
+        stop.removeAttribute('data-cmd');
+        stop.id='agentSend';
+        stop.className='composer-send-btn';
+        stop.textContent='发送';
+        stop.title='发送新输入';
+        stop.setAttribute('aria-label','发送新输入');
+      }
+    }
     if(ds.startsWith('bot:')){
       saveAgentScopeDraft(ds,txt);
       if(ds==='bot:global'&&typeof botState!=='undefined')botState.draftInput=txt;
@@ -16392,7 +16756,7 @@ async function maybeAutoSyncCliLogins(onlyPending=false){
 window.onVeecoWindowVisible=()=>{
   updateLiveClocks();
   scheduleNextRefresh();
-  if(data&&!isChatSending&&(Date.now()-_lastStateFetchAt)>2000){
+  if(data&&!currentComposerFlight()&&(Date.now()-_lastStateFetchAt)>2000){
     refresh(true);
   }
 };
@@ -16405,7 +16769,7 @@ document.addEventListener('visibilitychange',()=>{
     if(data){
       autoAckActiveViewTask();
       maybeAutoSyncCliLogins(false);
-      if(!isChatSending&&(Date.now()-_lastStateFetchAt)>2000){
+      if(!currentComposerFlight()&&(Date.now()-_lastStateFetchAt)>2000){
         refresh(true);
       }
     }
@@ -16418,7 +16782,7 @@ window.addEventListener('focus',()=>{
   if(data){
     autoAckActiveViewTask();
     maybeAutoSyncCliLogins(false);
-    if(!isChatSending&&(Date.now()-_lastStateFetchAt)>2000){
+    if(!currentComposerFlight()&&(Date.now()-_lastStateFetchAt)>2000){
       refresh(true);
     }
   }
@@ -16453,7 +16817,7 @@ function scheduleNextRefresh(){
   pollTimer=setTimeout(async()=>{
     try{
       const bgNow=document.hidden||document.documentElement.classList.contains('is-win-bg');
-      if(!bgNow&&(!modal.open||modal.dataset.material)&&data&&!selected.size&&!isChatSending)await refresh(true);
+      if(!bgNow&&(!modal.open||modal.dataset.material)&&data&&!selected.size&&!currentComposerFlight())await refresh(true);
     }finally{scheduleNextRefresh();}
   },delayMs);
 }

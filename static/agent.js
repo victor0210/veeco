@@ -904,6 +904,7 @@ function agentHeroMarkSvg(){
 }
 
 function renderStandardAgentComposerHtml(opts = {}){
+  const sendingHere=typeof composerSendingSnapshot==="function"?composerSendingSnapshot():isChatSending;
   const isBot=Boolean(opts.isBot);
   const g=opts.groupsObj||groups();
   const ac=data.agent_core||{};
@@ -1002,12 +1003,12 @@ function renderStandardAgentComposerHtml(opts = {}){
       isTempOverride:botExecKey?Boolean(resolvedExec.turn):isTempOverride,
       agentId:curExecAgent,modelParams:curExecParams,
       threadId:botExecKey||(isDraftNew?'':(thread.id||'')),
-      disabled:isChatSending,
+      disabled:sendingHere,
       includeChat:false,includeLocal:!botExecKey&&isDraftNew,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
-    :richPicker({id:'agentExecAgent',name:'agent',title:'执行 Agent',ariaLabel:'选择执行 Agent',layout:'compact',extraClass:'select-pill-inline select-pill-ghost',btnClass:'composer-picker-btn composer-ghost-picker',disabled:isChatSending,options:execAgentOpts});
+    :richPicker({id:'agentExecAgent',name:'agent',title:'执行 Agent',ariaLabel:'选择执行 Agent',layout:'compact',extraClass:'select-pill-inline select-pill-ghost',btnClass:'composer-picker-btn composer-ghost-picker',disabled:sendingHere,options:execAgentOpts});
   const agentBranchInlineHtml=typeof renderChatBranchTrigger==='function'
     ?renderChatBranchTrigger({lineId:curLine,inline:true})
     :'';
@@ -1048,8 +1049,8 @@ function renderStandardAgentComposerHtml(opts = {}){
               ${botExecKey?execSelectorHtml:''}
             </div>
             <div class="composer-actions">
-              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,botApprovalMode)}):''}
-              ${(!goalAttrs&&isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
+              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:sendingHere,options:officeModeOptions(cu.enabled,true,botApprovalMode)}):''}
+              ${(!goalAttrs&&sendingHere&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
                 ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
                 :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading||opts.sending?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${opts.goalStart?ICONS.arrowRight:ICONS.send}</button>`}
             </div>
@@ -1064,15 +1065,15 @@ function renderStandardAgentComposerHtml(opts = {}){
       <div class="composer-ctx-left">
         ${focusedChipHtml}
         ${(showApprovalAndEnv&&curExecAgent!=='local')
-          ?richPicker({id:'agentEnv',name:'env',title:agentUiText('运行环境'),ariaLabel:agentUiText('切换运行环境'),layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
+          ?richPicker({id:'agentEnv',name:'env',title:agentUiText('运行环境'),ariaLabel:agentUiText('切换运行环境'),layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:sendingHere,options:envPickerOpts})
           :`<span class="composer-ctx-item is-host">${ICONS.laptop}<span>${esc(localHostLabel)}</span></span>`}
         ${richPicker({
           id:'agentLine',name:'line',title:agentUiText('关联项目'),ariaLabel:agentUiText('切换项目上下文'),layout:'compact',
-          extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,
+          extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:sendingHere,
           options:linePickerOpts
         })}
         ${gitPickerOpts.length
-          ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:gitPickerOpts})
+          ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:sendingHere,options:gitPickerOpts})
           :''}
         ${agentBranchInlineHtml}
         ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||''),inline:true})}
@@ -1097,12 +1098,12 @@ function renderStandardAgentComposerHtml(opts = {}){
         </div>
         <div class="composer-actions">
           ${isDirectModel
-            ?richPicker({id:'agentModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isModelCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isModelCoreOn?' mode-turbo':''}`,disabled:isChatSending,options:modelRuntimeModeOptions(isModelCoreOn)})
+            ?richPicker({id:'agentModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isModelCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isModelCoreOn?' mode-turbo':''}`,disabled:sendingHere,options:modelRuntimeModeOptions(isModelCoreOn)})
             :''}
           ${showApprovalAndEnv
-            ?richPicker({id:'agentExecMode',name:'exec_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
+            ?richPicker({id:'agentExecMode',name:'exec_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:sendingHere,options:officeModeOptions(cu.enabled,true,draftMode)})
             :''}
-          ${isChatSending
+          ${sendingHere
             ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
             :`<button type="submit" id="agentSend" class="composer-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${willDispatchTask?agentUiText('派发执行任务'):'发送对话'}" data-tip="${willDispatchTask?agentUiText('派发任务 (Enter)'):'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
         </div>
@@ -1112,6 +1113,7 @@ function renderStandardAgentComposerHtml(opts = {}){
 }
 
 function agentView(opts = {}){
+  const sendingHere=typeof composerSendingSnapshot==="function"?composerSendingSnapshot():isChatSending;
   const isBot=Boolean(opts.isBot);
   const g=groups();
   const ac=data.agent_core||{};
@@ -1119,7 +1121,7 @@ function agentView(opts = {}){
   const thread=baseThread||{title:(isBot?'Veeco Bot':(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):agentUiText('新会话'))),line:isBot?'':line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
   const msgs=thread.messages||[];
   const isDraftNew=!isBot&&Boolean(thread.isDraft||!thread.id);
-  const isBlank=!isChatSending&&msgs.length===0;
+  const isBlank=!sendingHere&&msgs.length===0;
   const curLine=(opts.targetLine!==undefined&&opts.targetLine!==null)
     ?String(opts.targetLine)
     :((thread.line!==undefined&&thread.line!==null)?String(thread.line):String(line||''));
@@ -1188,7 +1190,7 @@ function agentView(opts = {}){
               :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx,msgs)).join('')}
                 ${(!isDraftNew&&!isBot&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
-                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum">${typeof A2UI_LIVE_CODE_GLYPH==='string'?A2UI_LIVE_CODE_GLYPH:'<span class="sb-st sb-st-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>'}<span class="a2ui-tool-text is-shimmer">${isBot?'Veeco Bot 正在结合全局上下文与策略组织回复…':'正在核对工作台上下文并组织回复…'}</span></span></div></div>`:''}`}
+                ${sendingHere?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum">${typeof A2UI_LIVE_CODE_GLYPH==='string'?A2UI_LIVE_CODE_GLYPH:'<span class="sb-st sb-st-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>'}<span class="a2ui-tool-text is-shimmer">${isBot?'Veeco Bot 正在结合全局上下文与策略组织回复…':'正在核对工作台上下文并组织回复…'}</span></span></div></div>`:''}`}
           </div>
         </div>
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
@@ -1279,7 +1281,38 @@ function renderSessionTraceModalHtml(t,detail){
   return `<div class="session-trace-modal">${auditHtml}${procHtml}</div>`;
 }
 
+function renderDeliveryHistory(task,detail){
+  if(!detail)return '';
+  const turns=(detail.turns||[]).filter(t=>t.role==='assistant'&&t.text);
+  const status=task.status==='waiting'?
+    (task.reason==='plan_confirm'?'需要你确认方案':task.reason==='agent_question'?'需要你回答问题':
+      task.wake||String(task.reason||'').startsWith('peer_inquiry:')?'等待回复或定时恢复，无需操作':'等待中，请查看当前任务说明'):
+    task.status==='blocked'?'需要处理：'+(task.reason||'请查看执行记录'):'';
+  const stages=detail.steps||[];
+  const actors=stages.map(s=>`${detail.phases?.[s.stage]||'阶段 '+(s.stage+1)} · ${s.agent}`).join(' / ');
+  const acceptance=detail.acceptance||{};
+  const results=(acceptance.items||[]).map(item=>{
+    const check=[...(acceptance.checks||[])].reverse().find(c=>c.id===item.id);
+    const verdict=({pass:'通过',fail:'失败'})[check?.status]||'未测';
+    return `<li>v${item.version} · ${esc(item.phase)} · ${esc(item.condition)} · ${verdict}
+      ${check?esc([check.executor,check.reviewer,check.evidence].join(' / ')):''}</li>`;
+  }).join('');
+  const reportCount=turns.length;
+  // Preserve the last readable delivered evidence even while a later round is waiting.
+  const latestReport=detail.delivery?.body||turns.at(-1)?.text||'';
+  const excerpt=String(latestReport).trim().slice(0,1200);
+  return `<section class="task-receipts">
+    ${status?`<p role="status">${esc(status)}</p>`:''}
+    ${status&&excerpt?`<div class="task-receipt-excerpt"><strong>上次交付摘要（非本轮验收）</strong><div class="task-receipt-excerpt-body">${esc(excerpt)}${latestReport.length>1200?'…':''}</div></div>`:''}
+    ${actors?`<small>${esc(actors)}</small>`:''}
+    ${reportCount||detail.artifacts?.length?`<button type="button" class="chip" data-cmd="reporthistory" data-key="${esc(task.id)}">完整交付与文件 · ${reportCount} 轮</button>`:''}
+    ${detail.flow!=='archive'&&data?.access_scope!=='lines'?`<button type="button" class="chip" data-cmd="amendacceptance" data-key="${esc(task.id)}">增补验收 · v${acceptance.version||0}</button>`:''}
+    ${results?`<details><summary>逐项验收与证据</summary><ol>${results}</ol></details>`:''}
+  </section>`;
+}
+
 function renderTaskCoreConversation(live, detail, opts = {}){
+  const followBusy=typeof followupFlights!=="undefined"?followupFlights.has(taskDraftKey(live.id)):sessionFollowupBusy;
   const t=typeof mergeTaskWithDetail==='function'?mergeTaskWithDetail(detail,live):(detail?{...detail,...live}:live);
   const embeddedInBot=Boolean(opts.embeddedInBot);
   const leadBannerHtml=String(opts.leadBannerHtml||'');
@@ -1633,7 +1666,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
       id:'sessionFollowupAgent',scope:'followup',taskId:t.id,lineId:t.line||'',scene,
       isTempOverride:followTempOverride,
       agentId:curFollowAgent,modelParams:curFollowParams,
-      disabled:sessionFollowupBusy,useLogos:true,
+      disabled:followBusy,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
@@ -1682,9 +1715,10 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     ?renderChatBranchFootbar({lineId:t.line||'',task:t,detail,variant:'session'})
     :'';
   const embeddedAttr=embeddedInBot?' data-embedded-bot="1"':'';
+  const receiptHtml=renderDeliveryHistory(t,detail);
   const composerAboveBlock=composerAboveHtml?`<div class="bot-core-composer-above">${composerAboveHtml}</div>`:'';
   const composerHtml=t.status==='done'
-    ?`${composerAboveBlock}${boundTaskKbHtml}${sessionFootbarHtml}<form id="sessionFollowupForm" class="session-composer-box${embeddedInBot?' is-bot-embedded':''}" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}"${embeddedAttr}>
+    ?`${receiptHtml}${composerAboveBlock}${boundTaskKbHtml}${sessionFootbarHtml}<form id="sessionFollowupForm" data-peer="${esc(typeof activePeerId==='undefined'?'':activePeerId)}" class="session-composer-box${embeddedInBot?' is-bot-embedded':''}" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
@@ -1698,13 +1732,13 @@ function renderTaskCoreConversation(live, detail, opts = {}){
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
-            ${isFollowDirectModel?richPicker({id:'sessionFollowupModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isFollowCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isFollowCoreOn?' mode-turbo':''}`,disabled:sessionFollowupBusy,options:modelRuntimeModeOptions(isFollowCoreOn)}):''}
-            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
-            <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
+            ${isFollowDirectModel?richPicker({id:'sessionFollowupModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isFollowCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isFollowCoreOn?' mode-turbo':''}`,disabled:followBusy,options:modelRuntimeModeOptions(isFollowCoreOn)}):''}
+            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:followBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
+            <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${followBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
       </form>`
-    :`${composerAboveBlock}${boundTaskKbHtml}${queueBarHtml}${sessionFootbarHtml}<form id="officeComposerForm" class="session-composer-box${embeddedInBot?' is-bot-embedded':''} ${canStop?'is-running-task':''} ${hasSupAtts?'has-draft':''}" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}"${embeddedAttr}>
+    :`${receiptHtml}${composerAboveBlock}${boundTaskKbHtml}${queueBarHtml}${sessionFootbarHtml}<form id="officeComposerForm" data-peer="${esc(typeof activePeerId==='undefined'?'':activePeerId)}" class="session-composer-box${embeddedInBot?' is-bot-embedded':''} ${canStop?'is-running-task':''} ${hasSupAtts?'has-draft':''}" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('supplement',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
@@ -2135,7 +2169,7 @@ function sessionView(){
       const nextVal=(val.slice(0,activeToken.start)+val.slice(activeToken.end)).replace(/^\s+/,'');
       const nextPos=Math.min(activeToken.start,nextVal.length);
       el.value=nextVal;
-      const scope=el.id==='sessionFollowupInput'?'followup':(el.id==='officeComposerInput'?'supplement':(el.id==='briefingFollowupInput'?'briefing':'followup'));
+      const scope=el.id==='sessionFollowupInput'?'followup':(el.id==='officeComposerInput'?'supplement':(el.id==='officeBriefingReplyInput'?'briefing':'followup'));
       if(typeof addComposerCtxItem==='function'){
         addComposerCtxItem(scope,{
           kind:'quote',

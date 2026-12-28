@@ -55,6 +55,10 @@ def enforce_scoped_endpoint_access(
     verb = str(method or "GET").upper()
     payload = data if isinstance(data, dict) else {}
 
+    if path == "/api/send/receipt" and verb == "POST":
+        # Receipt keys include authenticated session, allowed lines and execution grant.
+        return
+
     def _assert_scoped_owner_bot(raw_bid: Any) -> None:
         bid = str(raw_bid or "").strip()
         if not bid:

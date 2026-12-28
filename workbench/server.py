@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
+from . import acceptance, send_receipts
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_auth, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, device_identity, ext_bridge,
                feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, p2p_tunnel, peers, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, session_scope, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
@@ -1931,6 +1932,20 @@ def devices(db, session, sinfo=None):
 
 
 def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
+    if path == "/api/send/receipt":
+        return send_receipts.lookup(db, data, sinfo)
+    key = None
+    if send_receipts.tracked(path, data):
+        key, cached = send_receipts.reserve(db, path, data, sinfo)
+        if cached is not None:
+            return {**cached, "replayed": True}
+    result = _mutate(db, path, data, store_root, sinfo, answer_approval=answer_approval)
+    if key:
+        send_receipts.complete(db, key, result or {})
+    return result
+
+
+def _mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
     line = data.get("line")
     if path == "/api/im/weekly":
         return weekly.bind(db,data)
@@ -2581,6 +2596,8 @@ def mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
         task_data = {k: v for k, v in data.items() if k != "_available_runners"}
         res = task_action(db,data["id"],data["action"],task_data)
         return res if isinstance(res, dict) else {}
+    if path == "/api/task/acceptance":
+        return acceptance.amend(db, data)
     if path == "/api/task/followup":
         tid = field(data, "id", 120)
         return continue_task(db, tid, data)
@@ -3163,9 +3180,9 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             self.reply(200, raw, mime, static_hdrs)
 
-        def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False) -> None:
+        def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False, artifact_audio: bool = False, verified_payload=None) -> None:
             st_info = file_path.stat()
-            total = int(st_info.st_size)
+            total = len(verified_payload) if verified_payload is not None else int(st_info.st_size)
             etag = f'"{int(st_info.st_mtime_ns):x}-{total:x}"'
             out_headers: dict[str, str] = {
                 "Accept-Ranges": "bytes",
@@ -3173,7 +3190,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 "Referrer-Policy": "no-referrer",
                 "ETag": etag,
             }
-            if not is_poster and not uploads.is_inline_safe_upload(meta):
+            if not is_poster and not uploads.is_inline_safe_upload(meta) and not (artifact_audio and artifacts.is_inline_audio_mime(mime)):
                 fname_safe = quote(str(meta.get("filename") or "file"))
                 out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
                 out_headers["Content-Security-Policy"] = "sandbox"
@@ -3238,6 +3255,8 @@ def handler(store, secure=False, *, local_desktop=False):
             if getattr(self, "wfile", None) is None or (not head_only and status == 200 and total <= 2 * 1024 * 1024):
                 if head_only or length <= 0:
                     chunk_bytes = b""
+                elif verified_payload is not None:
+                    chunk_bytes = verified_payload[start:start+length]
                 else:
                     with file_path.open("rb") as fp:
                         if start > 0:
@@ -3254,6 +3273,9 @@ def handler(store, secure=False, *, local_desktop=False):
             if head_only or length <= 0:
                 return
             try:
+                if verified_payload is not None:
+                    self.wfile.write(verified_payload[start:start+length])
+                    return
                 with file_path.open("rb") as fp:
                     if start > 0:
                         fp.seek(start)
@@ -6293,6 +6315,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 with store.tx() as db:
                     session = self.session(db)
                     sinfo_chat = self.session_info(db)
+                    # Check completed replays before creating a new conversation.
+                    if send_receipts.tracked(path, data) and send_receipts.read(db, send_receipts.key(data, sinfo_chat)):
+                        _, cached = send_receipts.reserve(db, path, data, sinfo_chat)
+                        raise Problem("该消息已处理", 409, {"accepted_receipt": cached})
                     if not clean_msg and not raw_att_ids:
                         raise Problem("请输入消息内容")
                     effective_msg = clean_msg or "请分析附带内容"
@@ -6381,7 +6407,12 @@ def handler(store, secure=False, *, local_desktop=False):
                     remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                     allowed_lines=chat_allowed_lines,
+                    send_context=(path, data, sinfo_chat) if send_receipts.tracked(path,data) else None,
                 )
+                if send_receipts.tracked(path,data):
+                    receipt_key = send_receipts.key(data,sinfo_chat)
+                    with store.tx() as db:
+                        send_receipts.complete(db, receipt_key, result)
                 if legacy_dispatch:
                     with store.read() as db:
                         response = bot_hub.legacy_dispatch_result(db, store.root, result, dispatch_mode)
@@ -7068,9 +7099,14 @@ def handler(store, secure=False, *, local_desktop=False):
                 req_w = uploads.normalize_thumb_width((qs.get("w") or [""])[0])
                 with store.read() as db:
                     self.session(db)
-                    file_path, mime, fname, force_att = artifacts.load_artifact_file_info(db, store.root, aid)
+                    file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
                 dl = force_att or str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
-                if not dl and req_w > 0 and mime.startswith("image/"):
+                if not dl and artifacts.is_inline_audio_mime(mime):
+                    payload = artifacts.read_artifact_response(file_path, integrity) if integrity is not None else None
+                    self._serve_upload_range(file_path, mime, {"filename": fname, "mime": mime, "kind": "audio"},
+                                             artifact_audio=True, verified_payload=payload)
+                    return
+                if integrity is None and not dl and req_w > 0 and mime.startswith("image/"):
                     file_path, mime = uploads.get_or_create_image_thumbnail(
                         file_path,
                         mime,
@@ -7090,7 +7126,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 if not dl and inm and (inm == etag or inm == f"W/{etag}" or inm == "*"):
                     self.reply(304, b"", mime, headers=raw_hdrs)
                     return
-                self.reply(200, file_path.read_bytes(), mime, headers=raw_hdrs)
+                self.reply(200, artifacts.read_artifact_response(file_path, integrity), mime, headers=raw_hdrs)
                 return
             if post and path == "/api/pair":
                 code = field(data, "code", 128)
@@ -7902,6 +7938,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         tid = path.split("/")[-1]
                         result = one(db,"SELECT t.*,c.title,c.body,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",(tid,))
                         from .learning import compare
+                        result["acceptance"] = acceptance.read(db,tid)
                         result["comparison"] = compare(db,tid)
                         result["feedback"] = next(iter(rows(db,"SELECT * FROM feedback WHERE task=?",(tid,))),None)
                         result["steps"] = rows(db,"SELECT * FROM steps WHERE task=? ORDER BY stage",(tid,))
@@ -8174,7 +8211,7 @@ def handler(store, secure=False, *, local_desktop=False):
             if post and (
                 path in (
                     "/api/candidate/run", "/api/confirm", "/api/task/followup",
-                    "/api/task/action", "/api/task/queue/steer", "/api/task/plan/confirm", "/api/task/question/answer", "/api/task/browser-grant",
+                    "/api/task/acceptance", "/api/task/action", "/api/task/queue/steer", "/api/task/plan/confirm", "/api/task/question/answer", "/api/task/browser-grant",
                     "/api/goal/launch", "/api/goal/action", "/api/goal/approval", "/api/goal/criterion", "/api/goal/node/create", "/api/goal/node/update", "/api/goal/node/delete", "/api/my-workflows/run",
                     "/api/my-workflows/run/decide", "/api/collab/synthesize", "/api/tracks/item/split", "/api/tracks/review",
                 )
@@ -8240,6 +8277,18 @@ def handler(store, secure=False, *, local_desktop=False):
                         sub_with_q += "?" + parsed_url.query
                     peers.proxy_peer_request(store, self, peer_id, sub_with_q, method="HEAD")
                     return
+                if path.startswith("/api/artifact/") and path.endswith("/raw"):
+                    aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
+                    with store.read() as db:
+                        self.session(db)
+                        file_path, mime, fname, _, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
+                    qs = parse_qs(parsed_url.query)
+                    download = str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                    if artifacts.is_inline_audio_mime(mime) and not download:
+                        payload = artifacts.read_artifact_response(file_path, integrity) if integrity is not None else None
+                        self._serve_upload_range(file_path, mime, {"filename": fname, "mime": mime, "kind": "audio"},
+                                                 head_only=True, artifact_audio=True, verified_payload=payload)
+                        return
                 if path.startswith("/api/office/upload/"):
                     aid = path.removeprefix("/api/office/upload/")
                     qs = parse_qs(parsed_url.query)

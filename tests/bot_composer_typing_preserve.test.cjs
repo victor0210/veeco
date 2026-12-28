@@ -79,11 +79,8 @@ test('dispatchNewSessionTask and render() never wipe live #agentInput typing dur
     !afterCandidateSubmit.includes("curInp.value=''") && !afterCandidateSubmit.includes('curInp.value = ""'),
     'dispatchNewSessionTask must not clear #agentInput after /api/candidate/run completes',
   );
-  assert.match(
-    dispatchBody,
-    /if\(!opts\?\._skipOptimisticAppend\)\{\s*const input=document\.getElementById\('agentInput'\);/,
-    'initial #agentInput clear must be skipped on route-choice continuation (_skipOptimisticAppend)',
-  );
+  assert.ok(dispatchBody.indexOf('commitDispatch();') > dispatchBody.indexOf('const submitted=await api('));
+  assert.match(dispatchBody,/agentDraftEdits.get\(editKey\)!==editVersion/);
 
   // 2. views.js render() must save & restore #agentInput drafts even while isChatSending is true
   assert.ok(

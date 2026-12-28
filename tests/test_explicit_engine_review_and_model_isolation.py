@@ -30,7 +30,7 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.store = Store(self.root / "data")
 
-    def test_explicit_engine_normalizes_auto_reviewer_and_keeps_review_on_same_engine(self) -> None:
+    def test_explicit_executor_keeps_auto_review_independent(self) -> None:
         avail = {"antigravity", "codex", "claude"}
         with self.store.tx() as db:
             cid = create_candidate(db, {
@@ -43,7 +43,7 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
             })
             save_task_params(db, cid, {"model": "gemini-pro-orchestrator"}, strict=False)
             cand = one(db, "SELECT agent, reviewer FROM candidates WHERE id=?", (cid,))
-            self.assertEqual((cand["agent"], cand["reviewer"]), ("antigravity", "antigravity"))
+            self.assertEqual((cand["agent"], cand["reviewer"]), ("antigravity", "auto"))
 
             confirm(db, [{"id": cid, "version": 1}])
             self.assertEqual(task_phases(db, cid, "build"), ["研发与实现", "独立验收"])
@@ -56,11 +56,11 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
 
             j1 = claim(db, avail)
             self.assertIsNotNone(j1)
-            self.assertEqual((j1["phase"], j1["runner"]), ("独立验收", "antigravity"))
-            self.assertEqual(j1["model_params"], {"model": "gemini-pro-orchestrator"})
+            self.assertEqual((j1["phase"], j1["runner"]), ("独立验收", "codex"))
+            self.assertEqual(j1["model_params"], {})
             finish(db, j1, {"pass": True, "output": "独立验收通过"})
 
-    def test_legacy_task_with_concrete_agent_and_auto_reviewer_stays_on_primary_engine(self) -> None:
+    def test_legacy_task_with_concrete_agent_and_auto_reviewer_uses_another_engine(self) -> None:
         avail = {"antigravity", "codex", "claude"}
         with self.store.tx() as db:
             cid = create_candidate(db, {
@@ -83,10 +83,10 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
 
             j1 = claim(db, avail)
             self.assertIsNotNone(j1)
-            self.assertEqual((j1["phase"], j1["runner"]), ("独立验收", "antigravity"))
-            self.assertEqual(j1["model_params"], {"model": "gemini-pro-orchestrator"})
+            self.assertEqual((j1["phase"], j1["runner"]), ("独立验收", "codex"))
+            self.assertEqual(j1["model_params"], {})
 
-            # Also verify legacy computer_use row with reviewer='auto' does not switch to codex
+            # Also verify legacy computer_use row with reviewer='auto' switches to codex
             with patch("workbench.agents._resolve_binary", side_effect=lambda b: f"/usr/local/bin/{b}"), \
                  patch("workbench.providers.is_cli_agent_enabled", return_value=True):
                 cid_cu = create_candidate(db, {
@@ -108,10 +108,10 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
                 self.assertEqual((cu0["id"], cu0["runner"]), (cid_cu, "antigravity"))
                 finish(db, cu0, {"output": "操作完成"})
                 cu1 = claim(db, avail)
-                self.assertEqual((cu1["id"], cu1["phase"], cu1["runner"]), (cid_cu, "独立验收", "antigravity"))
-                self.assertEqual(cu1["model_params"], {"model": "gemini-pro-orchestrator"})
+                self.assertEqual((cu1["id"], cu1["phase"], cu1["runner"]), (cid_cu, "独立验收", "codex"))
+                self.assertEqual(cu1["model_params"], {})
 
-    def test_continue_task_and_fork_task_normalize_legacy_auto_reviewer_without_breaking_explicit(self) -> None:
+    def test_continue_task_and_fork_task_preserve_legacy_auto_reviewer_without_breaking_explicit(self) -> None:
         with self.store.tx() as db:
             cid = create_candidate(db, {
                 "line": "personal",
@@ -126,7 +126,7 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
             j0 = claim(db, {"antigravity", "codex"})
             finish(db, j0, {"output": "已处理"})
 
-            # Round 2 followup keeping antigravity normalizes legacy reviewer='auto' -> 'antigravity'
+            # Round 2 followup keeping antigravity preserves reviewer='auto'
             continue_task(db, cid, {
                 "prompt": "发布吧",
                 "agent": "antigravity",
@@ -134,15 +134,15 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
                 "exec_mode": "full",
             })
             c_r2 = one(db, "SELECT agent, reviewer FROM candidates WHERE id=?", (cid,))
-            self.assertEqual((c_r2["agent"], c_r2["reviewer"]), ("antigravity", "antigravity"))
+            self.assertEqual((c_r2["agent"], c_r2["reviewer"]), ("antigravity", "auto"))
 
-            # Forking a legacy row normalizes reviewer='auto' -> 'antigravity'
+            # Forking a legacy row preserves reviewer='auto'
             db.execute("UPDATE candidates SET reviewer='auto' WHERE id=?", (cid,))
             forked = fork_task(db, cid, 1)
             fk_row = one(db, "SELECT agent, reviewer FROM candidates WHERE id=?", (forked["id"],))
-            self.assertEqual((fk_row["agent"], fk_row["reviewer"]), ("antigravity", "antigravity"))
+            self.assertEqual((fk_row["agent"], fk_row["reviewer"]), ("antigravity", "auto"))
 
-            # Explicit distinct reviewer stays distinct; switching back to auto sets reviewer='auto'
+            # Explicit distinct reviewer stays distinct; changing the executor does not reset the reviewer
             db.execute("UPDATE candidates SET reviewer='claude' WHERE id=?", (cid,))
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
             continue_task(db, cid, {"prompt": "再改一处并让 claude 审", "agent": "antigravity"})
@@ -151,7 +151,7 @@ class ExplicitEngineReviewAndModelIsolationTests(unittest.TestCase):
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
             continue_task(db, cid, {"prompt": "切回自动调度", "agent": "auto"})
             c_auto = one(db, "SELECT agent, reviewer FROM candidates WHERE id=?", (cid,))
-            self.assertEqual((c_auto["agent"], c_auto["reviewer"]), ("auto", "auto"))
+            self.assertEqual((c_auto["agent"], c_auto["reviewer"]), ("auto", "claude"))
 
     def test_auto_agent_still_runs_heterogeneous_cross_review(self) -> None:
         avail = {"antigravity", "codex", "claude"}

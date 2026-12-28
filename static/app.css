@@ -52584,3 +52584,14 @@ html[data-theme="dark"] .bot-tree-child-stop:focus-visible,
 .ap-ls-btn.is-danger:hover {
   background: rgba(220, 38, 38, 0.10);
 }
+
+.task-receipts { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-block:10px; }
+.task-receipts :is(p,small,details) { flex-basis:100%; overflow-wrap:anywhere; }
+.task-report-text { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
+
+.task-load-warning{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;background:color-mix(in srgb,#e89821 12%,transparent)}
+
+.task-receipt-excerpt-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.art-audio-card { display: grid; gap: 8px; padding: 12px; }
+.art-audio-player { display: block; width: 100%; min-width: 0; }

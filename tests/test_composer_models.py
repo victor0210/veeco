@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from workbench import composer_models as rules
-from workbench.store import Store, claim, confirm, create_candidate, task_action
+from workbench.store import Store, claim, confirm, create_candidate, finish, task_action
 
 
 class ComposerModelTests(unittest.TestCase):
@@ -34,6 +34,8 @@ class ComposerModelTests(unittest.TestCase):
                 job = claim(db, {"codex", "claude"})
                 self.assertEqual(job["runner"], config["agent"])
                 self.assertEqual(job["model_params"], config["params"])
+                if stage == 0:
+                    finish(db, job, {"output":"实现报告"})  # Persist the real author for independent review.
             rev = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
             task_action(db, tid, "config", {"revision": rev, "agent": "codex", "remember_selection": False,
                                             "preserve_phases": True, "model_params": {"effort": "low"}})
