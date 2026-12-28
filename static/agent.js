@@ -1030,7 +1030,7 @@ function renderStandardAgentComposerHtml(opts = {}){
     const inlineChipHtml=opts.inlineFocusChipHtml||'';
     const attStripHtml=typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:false}):'';
     const hasExecOverride=Boolean(botExecKey?(resolvedExec.turn||resolvedExec.saved):isTempOverride);
-    const showBotApprovalPicker=Boolean(isBot&&data?.access_scope!=='lines'&&typeof officeModeOptions==='function');
+    const showBotApprovalPicker=Boolean(isBot&&data?.access_scope!=='lines'&&(typeof botModeOptions==='function'||typeof officeModeOptions==='function'));
     const botApprovalMode=showBotApprovalPicker?(typeof getBotApprovalMode==='function'?getBotApprovalMode():'turbo'):'turbo';
     return `<div class="composer-shell is-pill-variant">
       ${aboveChipHtml?`<div class="bot-pill-above-row">${aboveChipHtml}</div>`:''}
@@ -1049,7 +1049,7 @@ function renderStandardAgentComposerHtml(opts = {}){
               ${botExecKey?execSelectorHtml:''}
             </div>
             <div class="composer-actions">
-              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:sendingHere,options:officeModeOptions(cu.enabled,true,botApprovalMode)}):''}
+              ${showBotApprovalPicker?richPicker({id:'botApprovalMode',name:'approval_mode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(botApprovalMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(botApprovalMode)}`,disabled:sendingHere,options:(typeof botModeOptions==='function'?botModeOptions(cu.enabled,true,botApprovalMode):officeModeOptions(cu.enabled,true,botApprovalMode))}):''}
               ${(!goalAttrs&&sendingHere&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
                 ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
                 :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading||opts.sending?'disabled':''} aria-label="${agentUiText('发送消息')}" data-tip="${agentUiText('发送')} (Enter)" data-tip-pos="top">${opts.goalStart?ICONS.arrowRight:ICONS.send}</button>`}
@@ -1717,6 +1717,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
   const embeddedAttr=embeddedInBot?' data-embedded-bot="1"':'';
   const receiptHtml=renderDeliveryHistory(t,detail);
   const composerAboveBlock=composerAboveHtml?`<div class="bot-core-composer-above">${composerAboveHtml}</div>`:'';
+  const isDirectFlow=String(t.flow||'').trim().toLowerCase()==='direct';
   const composerHtml=t.status==='done'
     ?`${receiptHtml}${composerAboveBlock}${boundTaskKbHtml}${sessionFootbarHtml}<form id="sessionFollowupForm" data-peer="${esc(typeof activePeerId==='undefined'?'':activePeerId)}" class="session-composer-box${embeddedInBot?' is-bot-embedded':''}" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
@@ -1733,7 +1734,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
           </div>
           <div class="composer-actions">
             ${isFollowDirectModel?richPicker({id:'sessionFollowupModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isFollowCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isFollowCoreOn?' mode-turbo':''}`,disabled:followBusy,options:modelRuntimeModeOptions(isFollowCoreOn)}):''}
-            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:followBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
+            ${(!isDirectFlow&&(!isFollowDirectModel||isFollowCoreOn))?richPicker({id:'sessionFollowupMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:followBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
             <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${followBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
@@ -1753,7 +1754,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
           </div>
           <div class="composer-actions">
             ${isActiveDirectModel?richPicker({id:'sessionActiveModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isActiveCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isActiveCoreOn?' mode-turbo':''}`,disabled:t.status==='publishing',options:modelRuntimeModeOptions(isActiveCoreOn)}):''}
-            ${(!isActiveDirectModel||isActiveCoreOn)?richPicker({id:'sessionActiveMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
+            ${(!isDirectFlow&&(!isActiveDirectModel||isActiveCoreOn))?richPicker({id:'sessionActiveMode',title:agentUiText('审批模式'),ariaLabel:agentUiText('审批模式'),layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="${agentUiText('停止当前任务')}" data-tip-pos="top" aria-label="${agentUiText('停止当前任务')}">${ICONS.stop}</button>`:''}
             <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} data-tip="${canResume?'留空直接恢复执行，或补充并恢复 (Enter)':'追加材料给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume?'恢复执行或补充材料':'追加材料'}">${ICONS.send}</button>
           </div>

@@ -1436,7 +1436,7 @@ function _botSyncDataSummary() {
   };
 }
 
-const _BOT_APPROVAL_MODES = ['turbo', 'sandbox', 'review'];
+const _BOT_APPROVAL_MODES = ['direct', 'turbo', 'sandbox', 'review'];
 let _botApprovalSaveSeq = 0;
 let _botApprovalPending = 0;
 let _botApprovalUserTouched = false;
@@ -1471,12 +1471,12 @@ function _syncBotApprovalPickersDom(mode) {
     if (sel.value !== eff) sel.value = eff;
     const wrap = sel.closest('.select-pill');
     if (wrap && wrap.classList.contains('select-pill-mode')) {
-      wrap.classList.remove('mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
+      wrap.classList.remove('mode-direct', 'mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
       wrap.classList.add('mode-' + eff);
     }
     const btn = wrap?.querySelector('.ap-picker-btn');
     if (btn && (wrap?.classList.contains('select-pill-mode') || btn.classList.contains('composer-ghost-picker'))) {
-      btn.classList.remove('mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
+      btn.classList.remove('mode-direct', 'mode-turbo', 'mode-sandbox', 'mode-review', 'mode-plan', 'mode-computer_use');
       btn.classList.add('mode-' + eff);
     }
     if (typeof syncApPickerButton === 'function') syncApPickerButton(sel);
@@ -7677,14 +7677,25 @@ function _renderBotEmbeddedCoreShellHtml({
   const projShort = String(mat?.line_short_path || '').trim();
   const projLabel = [lineLabel, projShort].filter(Boolean).join(' · ');
 
-  const upgradeBtnHtml = (mat && tl.can_upgrade_verify)
+  const isDirectFlow = String(live.flow || '').trim().toLowerCase() === 'direct';
+  const itemLineObj = allLines.find(x => x && String(x.id) === itemLine) || null;
+  const itemLineCtx = (itemLineObj && typeof itemLineObj.context === 'object') ? itemLineObj.context : null;
+  const itemRootPath = String(itemLineCtx?.root_path || mat?.line_root_path || '').trim();
+  const itemGitBranch = String(itemLineCtx?.git_branch || '').trim();
+  const directDirLabel = itemRootPath
+    ? [lineLabel || itemRootPath.split('/').filter(Boolean).pop() || itemLine, itemGitBranch].filter(Boolean).join(' · ')
+    : botUiText('本机项目自发现');
+  const upgradeBtnHtml = (!isDirectFlow && mat && tl.can_upgrade_verify)
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="upgrade_l2_verify" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}" title="在当前执行完成后自动追加一步异构独立验收">+ 独立验收</button>`
+    : '';
+  const newDirectBtnHtml = isDirectFlow
+    ? `<button type="button" class="bot-btn-ghost bot-core-new-direct-btn" data-cmd="botbacktochat" title="返回 Bot 发起新直连会话">${botUiText('新直连会话')}</button>`
     : '';
   const isManualAcpBlock = isBlk && /^(ACP 需人工恢复：|antigravity \(ACP\) (未返回文本输出|执行超时|连续))/.test(String(live.reason || ''));
   const retryBtnHtml = (mat && isBlk && !isManualAcpBlock)
     ? `<button type="button" class="bot-btn-primary" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="retry_task" data-rev="${mat.revision}" data-task="${_botEsc(taskId)}">${botUiText('重试执行')}</button>`
     : '';
-  const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}`;
+  const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}${newDirectBtnHtml}`;
 
   const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat, taskId);
   const rawLiveTitle = String(live.current_title || live.title || mat?.title || taskId);
@@ -7699,9 +7710,13 @@ function _renderBotEmbeddedCoreShellHtml({
   const diffHtml = diff.files > 0
     ? `<span class="bot-diff-inline"><span class="bot-diff-sep" aria-hidden="true">·</span><span class="bot-diff-files">已改 ${diff.files} ${botUiText('文件')}</span><span class="bot-diff-nums"><span class="bot-diff-add">+${diff.additions}</span><span class="bot-diff-del">-${diff.deletions}</span></span></span>`
     : '';
-  const lineSwitchHtml = (lineLabel && allLines.length > 1)
-    ? `<button type="button" class="bot-core-proj-chip" data-cmd="botreassignlinepicker" data-key="${_botEsc(taskId)}" data-line="${_botEsc(itemLine)}" title="所属项目：${_botEsc(projLabel || lineLabel)} · 点击切换项目" aria-haspopup="listbox" aria-expanded="false">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineLabel)}</span>${_botChevronDownSvg('bot-core-proj-caret')}</button>`
-    : (lineLabel ? `<span class="bot-single-proj-tag" title="${_botEsc(mat?.line_root_path || projLabel)}">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineLabel)}</span></span>` : '');
+  const lineSwitchText = isDirectFlow ? directDirLabel : lineLabel;
+  const lineSwitchTip = isDirectFlow
+    ? `当前工作目录：${itemRootPath || '未绑定（CLI 自动发现本机项目）'}${itemGitBranch ? ` · 分支 ${itemGitBranch}` : ''} · 点击切换项目并重置会话目录`
+    : `所属项目：${projLabel || lineLabel} · 点击切换项目`;
+  const lineSwitchHtml = (lineSwitchText && allLines.length > 1)
+    ? `<button type="button" class="bot-core-proj-chip" data-cmd="botreassignlinepicker" data-key="${_botEsc(taskId)}" data-line="${_botEsc(itemLine)}" title="${_botEsc(lineSwitchTip)}" aria-haspopup="listbox" aria-expanded="false">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineSwitchText)}</span>${_botChevronDownSvg('bot-core-proj-caret')}</button>`
+    : (lineSwitchText ? `<span class="bot-single-proj-tag" title="${_botEsc(itemRootPath || projLabel)}">${_botFolderIcoSvg('bot-single-proj-ico')}<span>${_botEsc(lineSwitchText)}</span></span>` : '');
 
   const turnsCnt = Math.max(Number(live.turns_count || 1), Array.isArray(rawDetail?.turns) ? rawDetail.turns.filter(x => x.role === 'user').length : 1);
   let liveForRender = live;
@@ -7719,6 +7734,7 @@ function _renderBotEmbeddedCoreShellHtml({
   const leadBannerHtml = `<div class="bot-core-sched-strip" data-bot-key="core-sched:${_botEsc(taskId)}">
     <div class="bot-core-sched-left">
       <span class="bot-node-status-pill is-${_botEsc(isBlk ? 'blocked' : (isDone ? 'done' : (isRunning ? 'running' : 'waiting')))}">${glyph}<span>${_botEsc(statusLbl)}</span></span>
+      ${isDirectFlow ? `<span class="bot-core-direct-pill">${botUiText('直连')}</span>` : ''}
       ${turnsCnt > 1 ? `<span class="bot-core-round-pill">第 ${turnsCnt} 轮</span>` : ''}
       ${todoPillHtml}
       ${diffHtml}
@@ -8701,13 +8717,16 @@ function _renderRulesRightHtml() {
     extraClass: `bot-rules-picker select-pill-mode mode-${_botEsc(curApprovalMode)}`,
     btnClass: `bot-btn-ghost mode-${_botEsc(curApprovalMode)}`,
     disabled: isLineScopedCfg,
-    options: typeof officeModeOptions === 'function'
-      ? officeModeOptions(cuCapsCfg.enabled, true, curApprovalMode)
-      : [
-        { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
-        { value: 'review', label: '每次审批', selected: curApprovalMode === 'review' },
-        { value: 'sandbox', label: '离线沙盒', selected: curApprovalMode === 'sandbox' },
-      ],
+    options: typeof botModeOptions === 'function'
+      ? botModeOptions(cuCapsCfg.enabled, true, curApprovalMode)
+      : (typeof officeModeOptions === 'function'
+        ? officeModeOptions(cuCapsCfg.enabled, true, curApprovalMode)
+        : [
+          { value: 'direct', label: '直连代理', selected: curApprovalMode === 'direct' },
+          { value: 'turbo', label: '自动推进', selected: curApprovalMode === 'turbo' },
+          { value: 'review', label: '每次审批', selected: curApprovalMode === 'review' },
+          { value: 'sandbox', label: '离线沙盒', selected: curApprovalMode === 'sandbox' },
+        ]),
   }) : '';
   const speedPicker = policyPicker('botTextPolicyPicker', '对话与意图识别使用的模型', [
     {value:'light', label:botUiText('优先用同一 CLI 的轻量模型（默认）'), shortLabel:botUiText('轻量优先'), selected: cfg.fast_text !== false},

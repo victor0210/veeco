@@ -2395,11 +2395,13 @@ html[data-theme="dark"] .msg-body code,.skin-codex .msg-body code{background:rgb
 .select-pill-ghost>.ap-picker-btn.composer-ghost-picker .ap-opt-dot{width:6px;height:6px}
 .select-pill-ghost>.ap-picker-btn.composer-ghost-picker .select-pill-caret .icon{width:11px;height:11px}
 .select-pill-ctx>.ap-picker-btn.composer-ctx-picker:hover,.select-pill-ctx.is-open>.ap-picker-btn.composer-ctx-picker,.select-pill-ghost>.ap-picker-btn.composer-ghost-picker:hover,.select-pill-ghost.is-open>.ap-picker-btn.composer-ghost-picker,.select-pill-inline.select-pill-ghost>.ap-picker-btn.composer-ghost-picker:hover,.select-pill-inline.select-pill-ghost.is-open>.ap-picker-btn.composer-ghost-picker,.select-pill-briefing.select-pill-ghost>.ap-picker-btn.composer-ghost-picker:hover,.select-pill-briefing.select-pill-ghost.is-open>.ap-picker-btn.composer-ghost-picker,.select-pill-ghost.select-pill-mode>.ap-picker-btn.composer-ghost-picker:hover,.select-pill-ghost.select-pill-mode.is-open>.ap-picker-btn.composer-ghost-picker{background:var(--bg-hover);border:0;color:var(--ink)}
+.select-pill-ghost.select-pill-mode.mode-direct>.ap-picker-btn.composer-ghost-picker{color:var(--ink)}
 .select-pill-ghost.select-pill-mode.mode-review>.ap-picker-btn.composer-ghost-picker{color:var(--warn)}
 .select-pill-ghost.select-pill-mode.mode-sandbox>.ap-picker-btn.composer-ghost-picker{color:var(--ok-ink)}
 html[data-theme="dark"] .select-pill-ghost>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost>.ap-picker-btn.composer-ghost-picker,html[data-theme="dark"] .select-pill-ghost.select-pill-mode>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode>.ap-picker-btn.composer-ghost-picker{background:transparent;border:0;color:var(--ink-2)}
 html[data-theme="dark"] .select-pill-ghost>.ap-picker-btn.composer-ghost-picker:hover,html[data-theme="dark"] .select-pill-ghost.is-open>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost>.ap-picker-btn.composer-ghost-picker:hover,.skin-codex .select-pill-ghost.is-open>.ap-picker-btn.composer-ghost-picker,html[data-theme="dark"] .select-pill-ghost.select-pill-mode>.ap-picker-btn.composer-ghost-picker:hover,html[data-theme="dark"] .select-pill-ghost.select-pill-mode.is-open>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode>.ap-picker-btn.composer-ghost-picker:hover,.skin-codex .select-pill-ghost.select-pill-mode.is-open>.ap-picker-btn.composer-ghost-picker{background:var(--bg-hover);border:0;color:var(--ink)}
 html[data-theme="dark"] .select-pill-ghost.select-pill-mode.mode-plan>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode.mode-plan>.ap-picker-btn.composer-ghost-picker{color:var(--accent-soft-ink)}
+html[data-theme="dark"] .select-pill-ghost.select-pill-mode.mode-direct>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode.mode-direct>.ap-picker-btn.composer-ghost-picker{color:var(--ink)}
 html[data-theme="dark"] .select-pill-ghost.select-pill-mode.mode-review>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode.mode-review>.ap-picker-btn.composer-ghost-picker{color:var(--warn)}
 html[data-theme="dark"] .select-pill-ghost.select-pill-mode.mode-sandbox>.ap-picker-btn.composer-ghost-picker,.skin-codex .select-pill-ghost.select-pill-mode.mode-sandbox>.ap-picker-btn.composer-ghost-picker{color:var(--ok-ink)}
 .composer-box{max-width:var(--ap-convo-max-w,960px);width:100%;margin:0 auto;background:var(--bg-card);border:1px solid var(--border);border-radius:16px;padding:12px 14px 10px;box-shadow:var(--shadow-card);display:grid;grid-template-columns:minmax(0,1fr);gap:8px;transition:border-color .15s ease,box-shadow .15s ease}
@@ -2771,8 +2773,8 @@ html[data-theme="dark"] .zoom-hud-btn:hover,html[data-theme="dark"] .zoom-hud-pc
 .select-pill-composer>select,.select-pill-inline>select,.select-pill-composer>.ap-picker-btn,.select-pill-inline>.ap-picker-btn{width:auto;min-height:28px;height:28px;padding:0 10px 0 10px;border-radius:99px;font-size:12px;font-weight:550;background:var(--bg-inset);color:var(--ink-2);border:1px solid var(--border);cursor:pointer}
 .select-pill-composer>select:hover,.select-pill-inline>select:hover,.select-pill-composer>.ap-picker-btn:hover,.select-pill-inline>.ap-picker-btn:hover{border-color:var(--border-strong);color:var(--ink);background:var(--bg-hover)}
 .select-pill-composer.is-open>.ap-picker-btn,.select-pill-inline.is-open>.ap-picker-btn{border-color:var(--border-strong);color:var(--ink);background:var(--bg-hover)}
-.select-pill-composer.mode-turbo>.ap-picker-btn{background:rgba(15,23,42,0.06);border-color:rgba(15,23,42,0.16);color:var(--ink)}
-html[data-theme="dark"] .select-pill-composer.mode-turbo>.ap-picker-btn,.skin-codex .select-pill-composer.mode-turbo>.ap-picker-btn{background:rgba(255,255,255,0.09);border-color:rgba(255,255,255,0.18);color:#F4F4F5}
+.select-pill-composer.mode-direct>.ap-picker-btn,.select-pill-composer.mode-turbo>.ap-picker-btn{background:rgba(15,23,42,0.06);border-color:rgba(15,23,42,0.16);color:var(--ink)}
+html[data-theme="dark"] .select-pill-composer.mode-direct>.ap-picker-btn,.skin-codex .select-pill-composer.mode-direct>.ap-picker-btn,html[data-theme="dark"] .select-pill-composer.mode-turbo>.ap-picker-btn,.skin-codex .select-pill-composer.mode-turbo>.ap-picker-btn{background:rgba(255,255,255,0.09);border-color:rgba(255,255,255,0.18);color:#F4F4F5}
 .select-pill-composer.mode-computer_use>.ap-picker-btn{background:rgba(14,165,233,0.12);border-color:rgba(14,165,233,0.36);color:#0369A1}
 .select-pill-composer.mode-review>.ap-picker-btn{background:rgba(245,158,11,0.11);border-color:rgba(245,158,11,0.32);color:var(--warn)}
 .select-pill-composer.mode-sandbox>.ap-picker-btn{background:rgba(16,185,129,0.11);border-color:rgba(16,185,129,0.30);color:var(--ok)}
@@ -42723,6 +42725,23 @@ html[data-theme="dark"] .bot-v4-main .doc-table td,
   gap: 6px;
   flex-wrap: wrap;
   min-width: 0;
+}
+.bot-core-direct-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+}
+.bot-core-new-direct-btn {
+  white-space: nowrap;
+  font-size: 12px;
 }
 .bot-core-round-pill {
   display: inline-flex;

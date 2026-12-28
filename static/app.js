@@ -5210,6 +5210,16 @@ async function sendAgentMessageOnce(text,opts,flight){
     }
     trackMaterials(data,res.state);
     data=res.state;
+    const dtid=isBotMode&&res?.direct_task_id?String(res.direct_task_id).trim():'';
+    if(dtid&&_isStillOnSendingBotView()&&typeof botState!=='undefined'){
+      botState.rightMode='task';
+      botState.selectedTaskId=dtid;
+      botState.selectedTaskKind='task';
+      botState.selectedMatterId='';
+      botState.selectedNodeId='';
+      botState.activeDetail=null;
+      if(typeof fetchSessionTaskDetail==='function')fetchSessionTaskDetail(dtid);
+    }
     if(isBotMode&&typeof loadBotWorkspace==='function')loadBotWorkspace(true,{fresh:true,keepSelection:true,quiet:true});
     else if(isBotMode&&typeof loadBotOverview==='function')loadBotOverview(true);
   }catch(err){

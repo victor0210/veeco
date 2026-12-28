@@ -713,8 +713,8 @@ function selectPill(selectHtml,extraClass=''){return `<span class="select-pill $
 function modelRuntimeModeOptions(agentCoreOn=false){
   const sel=agentCoreOn?'core':'direct';
   return [
-    {value:'direct',label:'模型直连',badge:viewUiText('默认'),icon:'chat',desc:'纯模型直连输入输出，适合轻量问答与日常对话',selected:sel==='direct'},
-    {value:'core',label:'Agent Core',icon:'spark',desc:'开启本地读写、MCP 工具与多步复杂任务调度',selected:sel==='core'},
+    {value:'direct',label:viewUiText('纯对话'),badge:viewUiText('默认'),icon:'chat',desc:viewUiText('纯模型流式对话，不调用本地文件或命令工具'),selected:sel==='direct'},
+    {value:'core',label:viewUiText('带本地工具'),icon:'spark',desc:viewUiText('允许读取项目文件、执行命令与调用 MCP 工具'),selected:sel==='core'},
   ];
 }
 const _AP_APPROVAL_PICKER_IDS=new Set(['botApprovalMode','botStartPolicyPicker','agentExecMode','sessionFollowupMode','sessionActiveMode','officeOmniMode','briefingReplyMode']);
@@ -726,6 +726,14 @@ function officeModeOptions(cuEnabled,allowCu=true,selected='turbo'){
     {value:'review',label:viewUiText('每次审批'),icon:'hand',desc:viewUiText('先入待审清单，拍板后再执行'),selected:normSel==='review'},
     {value:'sandbox',label:viewUiText('离线沙盒'),icon:'shield',desc:viewUiText('仅基于已有输入分析；不能主动读取本机或 Gateway 实时数据'),selected:normSel==='sandbox'},
     {value:'read_only',label:viewUiText('受控只读工具（未启用）'),icon:'eye',desc:viewUiText('需经过验证的限定工具与路径权限；当前 CLI / Gateway 不支持，不会扩大权限'),disabled:true,baseDisabled:true},
+  ];
+}
+function botModeOptions(cuEnabled,allowCu=true,selected='turbo'){
+  const normSel=String(selected||'turbo').trim().toLowerCase()||'turbo';
+  const base=officeModeOptions(cuEnabled,allowCu,normSel==='direct'?'__none__':normSel);
+  return [
+    {value:'direct',label:viewUiText('直连代理'),icon:'bolt',desc:viewUiText('跳过秘书与验收，直达所选 CLI/模型并原生自找项目上下文'),selected:normSel==='direct'},
+    ...base.map(o=>normSel==='direct'?{...o,selected:false}:o),
   ];
 }
 function officeFlowOptions(curFlow='brief',isCu=false){
