@@ -465,6 +465,8 @@ def classify_done_task_verification(
     req_text = f"{title}\n{body}\n{criteria}"
     if explicit_pinned or has_explicit_verify_request(req_text):
         return ("strict_verify", "explicit", "要求验收")
+    if str(flow or "").strip().lower() == "direct":
+        return ("direct_qa", "direct_proxy", "直连回复")
     if mode == "all":
         return ("strict_verify", "policy_all", "待验收")
     if _has_pending_manual_verify(delivery):

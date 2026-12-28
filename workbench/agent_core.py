@@ -1483,6 +1483,89 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
     return "\n\n".join(summary_parts), traces, toolbox.emitted_cards
 
 
+_DIRECT_PROXY_CLI_ORDER = ("antigravity", "codex", "claude", "gemini")
+
+
+def _direct_engine_label(spec: str, db=None, active_prov: dict | None = None) -> str:
+    clean = str(spec or "").strip()
+    low = clean.lower()
+    if low.startswith("model:"):
+        pid = clean.split(":", 1)[1]
+        if active_prov and str(active_prov.get("id") or "").lower() == pid.lower():
+            return str(active_prov.get("label") or pid)
+        if db is not None:
+            p = providers.resolve_active_provider(db, None, pid)
+            if p:
+                return str(p.get("label") or pid)
+        return providers._ROUTING_LABELS.get(low, pid)
+    return providers._ROUTING_LABELS.get(low, clean)
+
+
+def _resolve_direct_proxy_engine(
+    store: Store,
+    *,
+    explicit_pid: bool = False,
+    clean_pid: str = "",
+    cli_agent: str = "",
+    active_prov: dict | None = None,
+    norm_params: dict | None = None,
+    effective_model_arg: str = "",
+) -> tuple[str, dict, str]:
+    """Deterministically pick one concrete ready engine for Direct Proxy without any LLM router."""
+    from . import agents as _agents_mod
+    from .store import is_valid_agent_spec
+
+    params = dict(norm_params or {})
+    raw_cli = str(cli_agent or "").strip()
+    if explicit_pid and clean_pid and clean_pid != "chat":
+        spec = f"model:{clean_pid}"
+        if not params.get("model"):
+            m_val = str(effective_model_arg or (active_prov or {}).get("model") or "").strip()
+            if m_val:
+                params["model"] = m_val
+        return spec, providers.compact_model_params(params), _direct_engine_label(spec, active_prov=active_prov)
+
+    if raw_cli and raw_cli.lower() not in ("auto", "local", "chat") and is_valid_agent_spec(raw_cli):
+        if raw_cli.lower().startswith("model:") and not params.get("model"):
+            pid = raw_cli.split(":", 1)[1]
+            with store.read() as rdb:
+                p_obj = providers.resolve_active_provider(rdb, store.root, pid)
+                label = _direct_engine_label(raw_cli, rdb, p_obj)
+            if p_obj and p_obj.get("model"):
+                params["model"] = str(p_obj["model"]).strip()
+            return raw_cli, providers.compact_model_params(params), label
+        return raw_cli, providers.compact_model_params(params), _direct_engine_label(raw_cli, active_prov=active_prov)
+
+    # Deterministic fallback when user leaves selector on `auto` (zero smart_routing / zero LLM).
+    avail_list = _agents_mod.available()
+    avail_set = {str(a).strip().lower() for a in avail_list if a and str(a).strip().lower() != "local"}
+    with store.read() as rdb:
+        def_eng = str(providers.resolve_default_engine(rdb, store.root) or "").strip()
+        if def_eng and def_eng.lower() not in ("auto", "local", "chat"):
+            if def_eng.lower() in avail_set or def_eng.lower().startswith(("model:", "cli:")):
+                p_obj = (
+                    providers.resolve_active_provider(rdb, store.root, def_eng.split(":", 1)[1])
+                    if def_eng.lower().startswith("model:")
+                    else None
+                )
+                if not def_eng.lower().startswith("model:") or p_obj:
+                    eff_p = dict(params)
+                    if p_obj and not eff_p.get("model") and p_obj.get("model"):
+                        eff_p["model"] = str(p_obj["model"]).strip()
+                    return def_eng, providers.compact_model_params(eff_p), _direct_engine_label(def_eng, rdb, p_obj)
+        for cand in _DIRECT_PROXY_CLI_ORDER:
+            if cand in avail_set:
+                return cand, providers.compact_model_params(params), _direct_engine_label(cand)
+        prov = active_prov or providers.resolve_active_provider(rdb, store.root)
+        if prov and prov.get("id"):
+            spec = f"model:{prov['id']}"
+            eff_p = dict(params)
+            if not eff_p.get("model") and prov.get("model"):
+                eff_p["model"] = str(prov["model"]).strip()
+            return spec, providers.compact_model_params(eff_p), _direct_engine_label(spec, rdb, prov)
+    raise Problem("直连代理需要先在设置中就绪至少一个 CLI 客户端（Antigravity/Codex/Claude/Gemini）或模型 API", 409)
+
+
 def chat_turn(
     store: Store,
     thread_id: str,
@@ -1809,6 +1892,171 @@ def chat_turn(
     is_ephemeral_pulse = False
     inspection = project_inspection.Inspection(thread_id, user_msg_id, scope=scope)
     intent_trace = {"restricted": True} if allowed_lines is not None else {}
+    is_direct_mode = bool(
+        is_bot_th
+        and effective_approval_mode == "direct"
+        and not workspace_action
+        and allowed_lines is None
+    )
+    if is_direct_mode:
+        direct_cancel_targets: list[dict] = []
+        direct_task_id = ""
+        direct_followup = None
+        direct_auto_started = False
+        direct_agent_spec = ""
+        direct_params: dict = {}
+        direct_engine_label = ""
+        if not (task_target or node_target):
+            direct_agent_spec, direct_params, direct_engine_label = _resolve_direct_proxy_engine(
+                store,
+                explicit_pid=bool(explicit_pid),
+                clean_pid=clean_pid,
+                cli_agent=str(cli_agent or ""),
+                active_prov=active_prov,
+                norm_params=norm_params,
+                effective_model_arg=effective_model_arg or "",
+            )
+        with store.tx() as db:
+            if scope and not scope.is_latest(db):
+                current = get_thread(db, thread_id)
+                out = {
+                    "thread": current,
+                    "superseded": True,
+                    "user_message": next(m for m in current["messages"] if m["id"] == user_msg_id),
+                    "assistant_message": {
+                        "id": "", "thread": thread_id, "role": "assistant",
+                        "content": "已收到新消息，上一轮未写入任务。", "cards": [],
+                        "created": now(), "runtime": "direct", "model": "",
+                    },
+                }
+                if include_state:
+                    from .server import snapshot
+                    out["state"] = snapshot(db, store.root)
+                return out
+            asst_id = uid()
+            done_stamp = now()
+            if task_target or node_target:
+                current = (
+                    _locked_task(db, thread_id, clean_focused, target_line)
+                    if task_target
+                    else _focused_task(db, clean_focused, target_line)
+                )
+                if not current or current != (task_target or node_target) or (not raw_clean and not attachment_ids):
+                    reply_txt = "任务或会话已变更，未写入指令。请重新选择任务。"
+                    cards_out: list[dict] = []
+                    direct_runtime = "direct"
+                elif task_target:
+                    reply_txt, cards_out, direct_followup, ct = _continue_locked_task(
+                        db, current, clean_focused or {}, clean_text, attachment_ids, referenced_task_ids,
+                        delivery_mode=eff_delivery_mode,
+                    )
+                    direct_cancel_targets.extend(ct)
+                    direct_task_id = str(current["id"])
+                    direct_runtime = f"direct:{current.get('agent') or ''}"
+                else:
+                    reply_txt, ct, pending_graph_event = _interject_node(
+                        db, current, clean_text, attachment_ids=attachment_ids,
+                        referenced_task_ids=referenced_task_ids, delivery_mode=eff_delivery_mode,
+                    )
+                    direct_cancel_targets.extend(ct)
+                    direct_task_id = str(current["id"])
+                    cards_out = [{"kind": "bot_task", "id": direct_task_id, "line": current["line"], "direct": True}]
+                    direct_runtime = f"direct:{current.get('agent') or ''}"
+                    if pending_graph_event is not None:
+                        from . import secretary_graph as _sg_ni
+                        from .store import after_commit as _ac_ni
+                        _m_ni, _p_ni = pending_graph_event
+                        _ac_ni(lambda m=_m_ni, p=_p_ni: _sg_ni.publish_graph_event(m, p))
+                asst_model = ""
+            else:
+                from . import bot_group, secretary_prep, uploads
+                from .store import confirm as _confirm_tasks, create_candidate, save_task_params
+                direct_line = (
+                    target_line
+                    if (target_line and db.execute("SELECT 1 FROM lines WHERE id=?", (target_line,)).fetchone())
+                    else "personal"
+                )
+                first_line = next((ln.strip() for ln in clean_text.splitlines() if ln.strip()), "")
+                title = first_line[:80] or "直连会话"
+                cid = create_candidate(
+                    db,
+                    {
+                        "line": direct_line,
+                        "title": title,
+                        "body": clean_text,
+                        "criteria": "",
+                        "flow": "direct",
+                        "agent": direct_agent_spec,
+                        "reviewer": direct_agent_spec,
+                    },
+                    source="直连代理",
+                    external="direct-" + user_msg_id,
+                )
+                bot_group.stamp_task_owner_from_thread(db, cid, thread_id)
+                if attachment_ids:
+                    pub_ids = [str(a.get("id") or "") for a in public_atts if a.get("id")]
+                    if pub_ids:
+                        uploads.bind_attachments(db, cid, direct_line, pub_ids)
+                if direct_params:
+                    save_task_params(db, cid, direct_params)
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?, '1')", ("task_direct_proxy:" + cid,))
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?, 'full')", ("task_mode:" + cid,))
+                db.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES(?, ?)",
+                    ("task_phases:" + cid, json.dumps(["直接回复"], ensure_ascii=False)),
+                )
+                db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + cid,))
+                _confirm_tasks(db, [{"id": cid, "version": 1}])
+                try:
+                    secretary_prep.sync_matters_from_sources(db, store_root=store.root)
+                except Exception:
+                    pass
+                direct_task_id = cid
+                direct_auto_started = True
+                direct_runtime = f"direct:{direct_agent_spec}"
+                asst_model = str(direct_params.get("model") or "")
+                reply_txt = f"已直连 {direct_engine_label} 开始执行。"
+                cards_out = [{"kind": "task", "id": cid, "direct": True}]
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                (asst_id, thread_id, "assistant", reply_txt, direct_runtime, asst_model, "[]", json.dumps(cards_out, ensure_ascii=False), done_stamp),
+            )
+            db.execute(
+                "UPDATE agent_threads SET runtime=?,updated=? WHERE id=?",
+                (direct_runtime, done_stamp, thread_id),
+            )
+            updated_thread = get_thread(db, thread_id)
+            state = None
+            if include_state:
+                from .server import snapshot
+                state = snapshot(db, store.root)
+        if direct_cancel_targets:
+            try:
+                from . import agents as _agents_cancel
+                _agents_cancel.cancel_and_reset_interrupted(direct_cancel_targets)
+            except Exception:
+                pass
+        if direct_auto_started or direct_task_id or direct_cancel_targets:
+            try:
+                from . import agents as _agents_wake
+                _agents_wake.wake_workers()
+            except Exception:
+                pass
+        out = {
+            "thread": updated_thread,
+            "user_message": next(m for m in updated_thread["messages"] if m["id"] == user_msg_id),
+            "assistant_message": next(m for m in updated_thread["messages"] if m["id"] == asst_id),
+            "auto_started": direct_auto_started,
+        }
+        if direct_task_id:
+            out["direct_task_id"] = direct_task_id
+        if direct_cancel_targets:
+            out["interrupted"] = True
+        if direct_followup:
+            out["followup"] = direct_followup
+        if include_state:
+            out["state"] = state
+        return out
     if is_bot_th:
         engine = str(cli_agent or "auto").strip() or "auto"
         executor = "model:" + clean_pid if explicit_pid and clean_pid != "chat" else engine

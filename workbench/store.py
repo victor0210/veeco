@@ -147,7 +147,7 @@ CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created);
 CREATE INDEX IF NOT EXISTS idx_usage_task_created ON usage_records(task,created DESC);
 CREATE INDEX IF NOT EXISTS idx_candidates_status_created ON candidates(status,created DESC);
 """
-FLOWS = {"quick": ["直接回复"], "brief": ["交付草稿", "验收"], "research": ["调研", "撰写报告", "验收"],
+FLOWS = {"quick": ["直接回复"], "direct": ["直接回复"], "brief": ["交付草稿", "验收"], "research": ["调研", "撰写报告", "验收"],
          "build": ["调研", "设计", "研发", "测试与验收"], "archive": ["整理原文", "核对原文"]}
 PLAN_CONFIRM_PHASE = "制定方案"
 BRIEF_PLANNED_PHASES = ["思考规划", "交付草稿", "验收"]
@@ -371,6 +371,28 @@ def _sync_task_phases_for_confirm(
     dispatch_text: str | None = None,
 ) -> None:
     if db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone():
+        return
+    if flow == "direct":
+        from . import smart_routing
+        db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
+        db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
+        smart_routing.save_task_dispatch(
+            db,
+            tid,
+            {
+                "tier": "L0",
+                "label": "直连代理",
+                "short_label": "直连",
+                "domain": "quick",
+                "domain_label": "直连代理",
+                "phases": ["直接回复"],
+                "shadow_steps": False,
+                "cross_review": False,
+                "agent": agent,
+                "reason": "直连代理 · 零中间层",
+                "signals": [],
+            },
+        )
         return
     c = db.execute("SELECT title,body,criteria,target,agent,reviewer,line FROM candidates WHERE id=?", (tid,)).fetchone()
     from . import line_context, providers, smart_routing, uploads
@@ -1330,7 +1352,7 @@ def maybe_escalate_task_to_build(db, tid: str, prompt: str, *, source: str = "in
     if not t or not c:
         return None
     old_flow = str(c["flow"] or "brief").strip().lower()
-    if old_flow in ("build", "archive") or str(c["agent"] or "").strip().lower() == "local":
+    if old_flow in ("build", "archive", "direct") or str(c["agent"] or "").strip().lower() == "local":
         return None
     t_status = str(t["status"] or "").strip().lower()
     if t_status == "done" or (t_status == "blocked" and requires_manual_acp_recovery(t["reason"])):
@@ -1692,12 +1714,12 @@ def create_candidate(db, data, source="手动", external=None):
     default_criteria = (
         "逐字保留原文并校验内容摘要"
         if flow == "archive"
-        else ("" if flow == "quick" else ("附真实构建验证与改动说明" if flow == "build" else "完整回应交办内容，注明依据和待验证事项"))
+        else ("" if flow in ("quick", "direct") else ("附真实构建验证与改动说明" if flow == "build" else "完整回应交办内容，注明依据和待验证事项"))
     )
     raw_criteria = data.get("criteria")
     if flow == "archive":
         criteria = "逐字保留原文并校验内容摘要"
-    elif flow == "quick" and not (isinstance(raw_criteria, str) and raw_criteria.strip()):
+    elif flow in ("quick", "direct") and not (isinstance(raw_criteria, str) and raw_criteria.strip()):
         criteria = ""
     else:
         criteria = field(data, "criteria", 3000) if isinstance(raw_criteria, str) and raw_criteria.strip() else default_criteria
@@ -2117,7 +2139,7 @@ def confirm(db, ids):
         work_tracks.on_candidate_confirmed(db, c["id"])
         intent_feedback.on_candidate_confirmed(db, c["id"])
         _sync_task_phases_for_confirm(db, c["id"], c["flow"], c["agent"])
-        if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
+        if c["flow"] not in ("archive", "quick", "direct") and c["agent"] != "local" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
             from . import providers as _prov_cf, task_todolist, uploads
             has_atts = bool(uploads.attachments_map(db).get(c["id"]))
             saved_p = task_params_map(db).get(c["id"], {}) if str(c["agent"] or "").startswith("model:") else {}
@@ -3125,8 +3147,12 @@ def continue_task(db, tid, data, *, preserve_flow=False):
             target=str(c["target"] or ""),
         )
     )
+    is_direct_locked = (c["flow"] == "direct")
     explicit_req_flow = str(data.get("flow") or "").strip().lower()
-    if is_direct_followup or is_quick_followup:
+    if is_direct_locked:
+        next_flow = "direct"
+        next_criteria = ""
+    elif is_direct_followup or is_quick_followup:
         next_flow = "quick"
         if next_criteria in _DEFAULT_NON_BUILD_CRITERIA:
             next_criteria = ""
@@ -3270,7 +3296,7 @@ def continue_task(db, tid, data, *, preserve_flow=False):
     except Exception:
         pass
     delete_meta_prefix(db, f"stage_blocks:{tid}:")
-    if data.get("plan_mode"):
+    if data.get("plan_mode") and next_flow != "direct":
         if next_flow in ("quick", "archive"):
             next_flow = "brief"
             if not str(next_criteria or "").strip():
@@ -3284,7 +3310,7 @@ def continue_task(db, tid, data, *, preserve_flow=False):
     from . import providers as _prov_ct, task_todolist
     saved_ct_params = task_params_map(db).get(tid, {}) if str(agent or "").startswith("model:") else {}
     is_dir_ct = bool(str(agent or "").startswith("model:") and _prov_ct.is_direct_model_agent(db, agent, saved_ct_params))
-    if next_flow not in ("archive", "quick") and agent != "local" and not is_dir_ct and not data.get("plan_mode"):
+    if next_flow not in ("archive", "quick", "direct") and agent != "local" and not is_dir_ct and not data.get("plan_mode"):
         task_todolist.seed_heuristic_todolist(
             db,
             tid,
@@ -3298,7 +3324,7 @@ def continue_task(db, tid, data, *, preserve_flow=False):
             task_mode=mode,
             is_direct_model=is_dir_ct,
         )
-    elif is_dir_ct or agent == "local" or next_flow in ("archive", "quick"):
+    elif is_dir_ct or agent == "local" or next_flow in ("archive", "quick", "direct"):
         task_todolist.delete_todolist(db, tid)
     db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
                   revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
@@ -3724,17 +3750,20 @@ def claim(db, available, line=None, *, remote=False):
                 agent = fo_cand
         if remote and c["flow"] != "archive" and agent != "grokbot":
             continue
+        is_direct_proxy = (c["flow"] == "direct") or bool(
+            db.execute("SELECT 1 FROM meta WHERE key=?", ("task_direct_proxy:" + c["id"],)).fetchone()
+        )
         from . import collab
-        peer_contexts = collab.build_peer_contexts(db, c["id"]) if c["flow"] not in ("archive", "quick") else []
+        peer_contexts = collab.build_peer_contexts(db, c["id"]) if (c["flow"] not in ("archive", "quick") and not is_direct_proxy) else []
         stage_key = (stage_spec.get("id") if stage_spec else "") or ("plan" if is_plan else ("review" if is_review else "execute"))
         live_stage = {}
         dispatch_eval: dict = {}
-        if c["flow"] != "archive" and not remote:
+        if c["flow"] != "archive" and not is_direct_proxy and not remote:
             from . import workflow_hub
             live_stage = workflow_hub.get_stage_runtime(db, stage_key) or {}
         runtime_stage = live_stage if (isinstance(live_stage, dict) and live_stage.get("id")) else (stage_spec or {})
         guard_cfg = runtime_stage.get("guardrails") if isinstance(runtime_stage, dict) and isinstance(runtime_stage.get("guardrails"), dict) else {}
-        if c["flow"] != "archive" and not remote and isinstance(runtime_stage, dict):
+        if c["flow"] != "archive" and not is_direct_proxy and not remote and isinstance(runtime_stage, dict):
             if (
                 runtime_stage.get("dispatch_rules")
                 or guard_cfg.get("pre_block_rules")
@@ -4006,8 +4035,9 @@ def claim(db, available, line=None, *, remote=False):
         from . import providers as _prov_mod
         raw_task_params = _prov_mod.sanitize_cli_model_params(agent, raw_task_params)
         is_direct_model_claim = _prov_mod.is_direct_model_agent(db, agent, raw_task_params)
-        if c["flow"] == "quick" or is_direct_model_claim:
-            notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
+        _kb_trace = None
+        if c["flow"] == "quick" or is_direct_model_claim or is_direct_proxy:
+            notes = [] if is_direct_proxy else rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
                             (SELECT 1 FROM refs r WHERE r.task=? AND r.note=n.id) ORDER BY created DESC LIMIT 5""",
                          (c["id"],))
             documents = []
@@ -4085,7 +4115,7 @@ def claim(db, available, line=None, *, remote=False):
         _auto_sync_track(db, "task", c["id"])
         cur_todo = None
         has_task_plan = bool(db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone())
-        if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not is_direct_model_claim:
+        if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not is_direct_model_claim and not is_direct_proxy:
             try:
                 from . import task_todolist
                 cur_todo = task_todolist.on_stage_claimed(
@@ -4113,14 +4143,46 @@ def claim(db, available, line=None, *, remote=False):
         if peer_contexts:
             event(db,c["id"],"collab","已注入协作上下文：" + "、".join(p["title"][:24] for p in peer_contexts))
         from . import line_context
-        proj_ctx = line_context.build_prompt_context(db, c["line"], include_excerpts=not is_direct_model_claim)
+        proj_ctx = line_context.build_prompt_context(
+            db, c["line"], include_excerpts=(not is_direct_model_claim and not is_direct_proxy),
+        )
+        direct_projects_index: list[dict] = []
+        if is_direct_proxy:
+            if isinstance(proj_ctx, dict):
+                proj_ctx = {
+                    k: v
+                    for k, v in proj_ctx.items()
+                    if k in ("name", "root_path", "root_name", "path_exists", "git_branch", "git_mode")
+                }
+            has_bound_dir = bool(isinstance(proj_ctx, dict) and proj_ctx.get("root_path") and proj_ctx.get("path_exists"))
+            if not has_bound_dir:
+                for prow in rows(
+                    db,
+                    "SELECT l.id, l.name, lc.root_path FROM lines l JOIN line_contexts lc ON lc.line=l.id WHERE COALESCE(lc.root_path,'')!='' ORDER BY l.name LIMIT 30",
+                ):
+                    rp = str(prow.get("root_path") or "").strip()
+                    if not rp:
+                        continue
+                    try:
+                        rp_path = Path(rp).expanduser()
+                        if not rp_path.is_dir():
+                            continue
+                        branch = line_context.detect_git_branch(rp_path)
+                    except OSError:
+                        continue
+                    direct_projects_index.append({
+                        "id": str(prow["id"]),
+                        "name": str(prow["name"] or prow["id"]),
+                        "root_path": str(rp_path),
+                        "git_branch": branch,
+                    })
         raw_turns = task_turns(db, c["id"], candidate_row=c)
         prior_qa = _current_round_qa_context(db, c["id"]) if c["flow"] != "archive" else None
         if prior_qa and authorization and authorization.get("decisions"):
             prior_qa["user_answers"] = [x["answer"] for x in authorization["decisions"]]
             prior_qa["earlier_checks"] = authorization.pop("earlier_checks", [])
         handoff_ctx = None
-        if c["flow"] not in ("archive", "quick") and not is_direct_model_claim:
+        if c["flow"] not in ("archive", "quick") and not is_direct_model_claim and not is_direct_proxy:
             try:
                 from . import handoff
                 handoff_ctx = handoff.build_handoff_context(
@@ -4132,7 +4194,7 @@ def claim(db, available, line=None, *, remote=False):
                 )
             except Exception:
                 handoff_ctx = None
-        if not is_direct_model_claim:
+        if not is_direct_model_claim and not is_direct_proxy:
             try:
                 from . import skills as skill_hub, workflow_hub
                 skill_prompt_parts = [str(c["body"] or "")]
@@ -4357,7 +4419,7 @@ def claim(db, available, line=None, *, remote=False):
         except Exception:
             pass
         team_dir_hint = ""
-        if c["flow"] != "archive" and not remote:
+        if c["flow"] != "archive" and not is_direct_proxy and not remote:
             try:
                 from . import team
                 team_dir_hint = team.build_prompt_directory_hint(db, c["line"])
@@ -4420,6 +4482,8 @@ def claim(db, available, line=None, *, remote=False):
                 "turn_authorization": authorization, "protected_turn": protected,
                 "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"prev_runner":prev_runner,"indep_guard":indep_guard,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
+                "direct_proxy":bool(is_direct_proxy),"direct_projects_index":direct_projects_index,
+                **({"_mcp_isolate":False} if is_direct_proxy else {}),
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
     return None
@@ -4703,7 +4767,7 @@ def finish(db, job, result=None, error=None):
                     config.setdefault("cli_health", {}).setdefault(old_runner, {}).update(
                         health_status="auth_required", last_error="subscription expired", last_checked_at=now())
                     review_config._save_config(db, config)
-        if not is_review and is_failover_eligible_error(error) and old_runner:
+        if not is_review and c["flow"] != "direct" and is_failover_eligible_error(error) and old_runner:
             from . import agent_quota, handoff, providers, smart_routing, task_sessions
             is_hard_exhaust = bool(re.search(
                 r"insufficient_quota|billing_hard_limit|credit balance|out of credits|overloaded|额度已用尽|配额已耗尽|余额不足",
@@ -5264,13 +5328,13 @@ def finish(db, job, result=None, error=None):
             raw_body = output
             draft_agent = job["runner"]
             verdict = ""
-            clean_body = raw_body if c["flow"] == "archive" else (turn_distill.strip_protocol_blocks(raw_body) or raw_body)
+            clean_body = raw_body if c["flow"] in ("archive", "direct") else (turn_distill.strip_protocol_blocks(raw_body) or raw_body)
             round_blocks = _collect_round_blocks(db, tid, clean_body, draft_stage=stage)
 
         # Unfinished/recommended follow-up Self-Review Gate:
         # Before halting to ask or passively listing open items, self-review whether low-risk
         # reversible high-value items can be executed directly without interrupting the user.
-        if not c["target"] and c["flow"] != "archive":
+        if not c["target"] and c["flow"] not in ("archive", "direct"):
             try:
                 from . import task_queue as tq_check, work_tracks
                 if not tq_check.list_queue(db, tid):
@@ -5621,7 +5685,7 @@ def archive(db,tid,body,verdict,target_name, *, draft_agent="", blocks: list[dic
     if digest(one(db,"SELECT body FROM deliveries WHERE task=?", (tid,))["body"]) != checksum:
         raise Problem("交付回读失败",500)
     _record_assistant_turn(db, tid, body, verdict, draft_agent or c["agent"], stamp, blocks=blocks, distill_meta=distill_meta)
-    if not (c["flow"] == "quick" and not verdict):
+    if not (c["flow"] in ("quick", "direct") and not verdict):
         phases=rows(db,"SELECT stage,agent FROM steps WHERE task=? ORDER BY stage",(tid,))
         issues=rows(db,"SELECT body FROM events WHERE task=? AND kind IN ('error','rejected','verify') ORDER BY id DESC LIMIT 3",(tid,))
         trail="阶段执行者："+"、".join(str(p["stage"]+1)+" "+p["agent"] for p in phases)

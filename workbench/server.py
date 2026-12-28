@@ -6453,8 +6453,11 @@ def handler(store, secure=False, *, local_desktop=False):
                 req_approval_mode = None
                 if raw_approval_mode is not None and str(raw_approval_mode).strip() != "":
                     req_approval_mode = bot_hub.normalize_approval_mode(raw_approval_mode, strict=True)
-                if not sinfo_chat.get("allow_host_exec") and req_approval_mode != "review":
-                    req_approval_mode = "sandbox"
+                if not sinfo_chat.get("allow_host_exec"):
+                    if req_approval_mode == "direct":
+                        raise Problem("当前受限会话不支持宿主机直连代理，请切换至离线沙盒或每次审批", 403)
+                    if req_approval_mode != "review":
+                        req_approval_mode = "sandbox"
                 result = agent_core.chat_turn(
                     store,
                     tid,
@@ -6491,6 +6494,8 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 fc_payload = data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None
                 if ((fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node")
+                        or result.get("direct_task_id")
+                        or result.get("auto_started")
                         or (result.get("followup") or {}).get("mode") in ("queued", "followup", "steered", "material")):
                     wake_workers()
                 state_scope = str(data.get("state_scope") or "").strip().lower()

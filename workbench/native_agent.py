@@ -53,6 +53,31 @@ def _safe_resolve(root: Path, rel_or_abs: str) -> Path:
     return target
 
 
+def _safe_resolve_read(root: Path, rel_or_abs: str, extra_roots: list[Path] | None = None) -> tuple[Path, Path]:
+    """Resolve a read-only path inside workspace root or any authorized extra read root."""
+    raw = str(rel_or_abs or "").strip()
+    if not raw:
+        raise ValueError("路径不能为空")
+    root_resolved = root.resolve()
+    cand = Path(raw).expanduser()
+    target = (cand if cand.is_absolute() else (root_resolved / cand)).resolve()
+    allowed: list[Path] = [root_resolved]
+    for er in (extra_roots or ()):
+        try:
+            er_res = Path(er).expanduser().resolve()
+        except OSError:
+            continue
+        if er_res.is_dir() and er_res not in allowed:
+            allowed.append(er_res)
+    for base in allowed:
+        try:
+            target.relative_to(base)
+            return target, base
+        except ValueError:
+            continue
+    raise ValueError(f"路径越界（仅允许只读访问当前工作区 {root_resolved.name} 或已登记项目目录）")
+
+
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_TOOL_RESULT_CHARS = 12_000
@@ -156,6 +181,7 @@ class LocalWorkspaceTools:
                         "type": "object",
                         "properties": {
                             "pattern": {"type": "string", "description": "Glob pattern (default '*')"},
+                            "dir": {"type": "string", "description": "Optional workspace or registered project directory path"},
                             "limit": {"type": "integer", "description": "Max results (default 80)"},
                         },
                         "required": ["pattern"],
@@ -171,6 +197,7 @@ class LocalWorkspaceTools:
                         "type": "object",
                         "properties": {
                             "pattern": {"type": "string", "description": "Search text or regex"},
+                            "dir": {"type": "string", "description": "Optional workspace or registered project directory path"},
                             "glob": {"type": "string", "description": "Optional filename glob filter (e.g. '*.py')"},
                             "limit": {"type": "integer", "description": "Max matching lines (default 60)"},
                         },
@@ -300,7 +327,7 @@ class LocalWorkspaceTools:
     def execute(self, name: str, args: dict) -> tuple[bool, str]:
         try:
             if name == "read_file":
-                target = _safe_resolve(self.root, str(args.get("path") or ""))
+                target, matched_root = _safe_resolve_read(self.root, str(args.get("path") or ""), self.extra_read_roots)
                 if not target.is_file():
                     return False, f"文件不存在: {target.name}"
                 start = max(1, int(args.get("start_line") or 1))
@@ -309,16 +336,21 @@ class LocalWorkspaceTools:
                 lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
                 sliced = lines[start - 1 : end]
                 numbered = "\n".join(f"{start + i}: {ln}" for i, ln in enumerate(sliced))
-                header = f"{target.relative_to(self.root)} (lines {start}-{min(end, len(lines))} / {len(lines)})"
+                disp_path = str(target.relative_to(self.root)) if matched_root == self.root else str(target)
+                header = f"{disp_path} (lines {start}-{min(end, len(lines))} / {len(lines)})"
                 return True, _truncate_text(f"{header}\n{numbered}")
 
             if name == "glob_files":
                 pat = str(args.get("pattern") or "*").strip() or "*"
+                raw_dir = str(args.get("dir") or args.get("root") or "").strip()
+                search_root = _safe_resolve_read(self.root, raw_dir, self.extra_read_roots)[0] if raw_dir else self.root
+                if not search_root.is_dir():
+                    return False, f"目录不存在: {search_root.name}"
                 limit = max(1, min(200, int(args.get("limit") or 80)))
                 matches: list[str] = []
-                for dirpath, dirnames, filenames in os.walk(self.root):
+                for dirpath, dirnames, filenames in os.walk(search_root):
                     dirnames[:] = [d for d in sorted(dirnames) if d not in _SKIP_DIRS]
-                    rel_dir = Path(dirpath).relative_to(self.root)
+                    rel_dir = Path(dirpath).relative_to(search_root)
                     for fn in sorted(filenames):
                         rel = str(rel_dir / fn) if str(rel_dir) != "." else fn
                         if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(fn, pat):
@@ -333,6 +365,10 @@ class LocalWorkspaceTools:
                 pat_raw = str(args.get("pattern") or "").strip()
                 if not pat_raw:
                     return False, "pattern 不能为空"
+                raw_dir = str(args.get("dir") or args.get("root") or "").strip()
+                search_root = _safe_resolve_read(self.root, raw_dir, self.extra_read_roots)[0] if raw_dir else self.root
+                if not search_root.is_dir():
+                    return False, f"目录不存在: {search_root.name}"
                 glob_pat = str(args.get("glob") or "").strip()
                 limit = max(1, min(120, int(args.get("limit") or 60)))
                 try:
@@ -340,9 +376,9 @@ class LocalWorkspaceTools:
                 except re.error:
                     rx = re.compile(re.escape(pat_raw), re.I)
                 hits: list[str] = []
-                for dirpath, dirnames, filenames in os.walk(self.root):
+                for dirpath, dirnames, filenames in os.walk(search_root):
                     dirnames[:] = [d for d in sorted(dirnames) if d not in _SKIP_DIRS]
-                    rel_dir = Path(dirpath).relative_to(self.root)
+                    rel_dir = Path(dirpath).relative_to(search_root)
                     for fn in sorted(filenames):
                         rel = str(rel_dir / fn) if str(rel_dir) != "." else fn
                         if glob_pat and not (fnmatch.fnmatch(rel, glob_pat) or fnmatch.fnmatch(fn, glob_pat)):
@@ -980,6 +1016,16 @@ def run_native_agent_stage(
                 _att_roots.append(_ap.parent if _ap.is_file() else _ap)
             except OSError:
                 pass
+    is_direct_proxy = bool(job.get("direct_proxy")) or flow == "direct"
+    if is_direct_proxy:
+        for _proj in (job.get("direct_projects_index") or []):
+            if isinstance(_proj, dict) and _proj.get("root_path"):
+                try:
+                    _pr = Path(str(_proj["root_path"])).expanduser().resolve()
+                    if _pr.is_dir() and _pr not in _att_roots:
+                        _att_roots.append(_pr)
+                except OSError:
+                    pass
     local_tools = (
         LocalWorkspaceTools(
             ws_path,
@@ -1023,6 +1069,8 @@ def run_native_agent_stage(
     )
     if last:
         system_prompt = "你是 Veeco 验收复核员，严格按要求输出 JSON 验收结论。"
+    elif is_direct_proxy:
+        system_prompt = "直接、准确地回应用户要求；需要项目或文件上下文时自行使用工具按需查阅。"
     elif flow == "quick":
         system_prompt = "你是 Veeco 内置高速助手，直接、自然、简洁地回答用户问题。"
 

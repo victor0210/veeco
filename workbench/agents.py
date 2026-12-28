@@ -653,7 +653,107 @@ _BACKGROUND_NOTE = (
 )
 
 
+_HOST_INTERNAL_HARNESS_ENV_KEYS = frozenset({
+    "APLIOT_HARNESS_SECRETARY",
+    "APLIOT_HARNESS_CLI",
+    "APLIOT_HARNESS_ENGINE",
+    "APLIOT_HARNESS_DSH",
+    "APLIOT_HARNESS_SPILL",
+})
+
+
+def _is_direct_proxy_job(job: dict | None) -> bool:
+    if not isinstance(job, dict):
+        return False
+    return bool(job.get("direct_proxy")) or str(job.get("flow") or "").strip().lower() == "direct"
+
+
+def _format_direct_attachments_block(prompt_atts: list[dict] | None) -> str:
+    atts = [a for a in (prompt_atts or []) if isinstance(a, dict) and (a.get("path") or a.get("url"))]
+    if not atts:
+        return ""
+    lines: list[str] = []
+    for a in atts:
+        name = a.get("filename") or "attachment"
+        mime = a.get("mime") or "application/octet-stream"
+        p = a.get("path") or a.get("url") or ""
+        kfs = [str(k) for k in (a.get("keyframes") or []) if k]
+        kf_note = f", keyframes: {', '.join(kfs)}" if kfs else ""
+        lines.append(f"- {name} ({mime}, {p}{kf_note})")
+    return "[附带文件]\n" + "\n".join(lines)
+
+
+def _format_direct_projects_index(projects: list[dict] | None) -> str:
+    rows_out: list[str] = []
+    for p in (projects or []):
+        if not isinstance(p, dict):
+            continue
+        rp = str(p.get("root_path") or "").strip()
+        if not rp:
+            continue
+        nm = str(p.get("name") or p.get("id") or Path(rp).name).strip()
+        br = str(p.get("git_branch") or "").strip()
+        br_tag = f" ({br})" if br else ""
+        rows_out.append(f"- {nm}: {rp}{br_tag}")
+    if not rows_out:
+        return ""
+    return "[本机项目目录索引（按需自行读取）]\n" + "\n".join(rows_out)
+
+
+def _build_direct_proxy_prompt(job: dict, prompt_atts: list[dict] | None, *, include_history: bool = False) -> str:
+    """Zero-middleware passthrough prompt for Direct Proxy mode (no JSON envelope, no criteria/memory)."""
+    parts: list[str] = []
+    body = str(job.get("body") or job.get("title") or "").strip()
+    conv = job.get("conversation") if isinstance(job.get("conversation"), list) else []
+    if include_history and len(conv) > 1:
+        hist_lines: list[str] = []
+        for turn in conv[-20:-1]:
+            if not isinstance(turn, dict):
+                continue
+            txt = str(turn.get("text") or "").strip()
+            if not txt:
+                continue
+            role = "助手" if str(turn.get("role") or "").strip().lower() == "assistant" else "用户"
+            hist_lines.append(f"{role}: {txt}")
+        if hist_lines:
+            parts.append("\n\n".join(hist_lines))
+        latest_txt = str((conv[-1] or {}).get("text") or "").strip() if isinstance(conv[-1], dict) else ""
+        if latest_txt:
+            body = latest_txt
+    if body:
+        parts.append(body)
+    proj_idx_block = _format_direct_projects_index(job.get("direct_projects_index"))
+    if proj_idx_block:
+        parts.append(proj_idx_block)
+    if job.get("quoted_turns"):
+        q_lines: list[str] = []
+        for q in (job.get("quoted_turns") or [])[:4]:
+            if not isinstance(q, dict):
+                continue
+            ex = str(q.get("excerpt") or q.get("assistant_reply") or q.get("user_prompt") or "").strip()
+            if ex:
+                q_lines.append(f"[引用第 {int(q.get('round') or 1)} 轮]\n{ex[:1600]}")
+        if q_lines:
+            parts.append("\n\n".join(q_lines))
+    if job.get("referenced_tasks"):
+        from . import collab
+        ref_block = collab.format_referenced_tasks_prompt_block(job["referenced_tasks"]).strip()
+        if ref_block:
+            parts.append(ref_block)
+    att_block = _format_direct_attachments_block(prompt_atts)
+    if att_block:
+        parts.append(att_block)
+    return "\n\n".join(p for p in parts if p).strip() or "你好"
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
+    if _is_direct_proxy_job(job) and not last:
+        runner_id = str(job.get("runner") or "").strip().lower()
+        needs_plain_history = (
+            runner_id not in ("antigravity", "codex", "claude")
+            and not runner_id.startswith("model:")
+        )
+        return _build_direct_proxy_prompt(job, prompt_atts, include_history=needs_plain_history)
     proj_ctx = job.get("project_context")
     raw_criteria = str(job.get("criteria") or "").strip()
     user_mats = _extract_user_materials(job)
@@ -1218,6 +1318,36 @@ def _build_continuation_prompt(
     session_plan: dict,
 ) -> str:
     """Build a compact delta prompt when resuming an active task session (engine-agnostic)."""
+    if _is_direct_proxy_job(job) and not last:
+        parts: list[str] = []
+        delta_mats_dp = [
+            str(m.get("body") if isinstance(m, dict) else m or "").strip()
+            for m in (session_plan.get("delta_materials") or [])
+            if str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        ]
+        if delta_mats_dp:
+            parts.append("\n\n".join(delta_mats_dp))
+        elif str(job.get("body") or "").strip():
+            parts.append(str(job.get("body") or "").strip())
+        if job.get("quoted_turns"):
+            q_lines: list[str] = []
+            for q in (job.get("quoted_turns") or [])[:4]:
+                if not isinstance(q, dict):
+                    continue
+                ex = str(q.get("excerpt") or q.get("assistant_reply") or q.get("user_prompt") or "").strip()
+                if ex:
+                    q_lines.append(f"[引用第 {int(q.get('round') or 1)} 轮]\n{ex[:1600]}")
+            if q_lines:
+                parts.append("\n\n".join(q_lines))
+        if job.get("referenced_tasks"):
+            from . import collab
+            ref_block = collab.format_referenced_tasks_prompt_block(job["referenced_tasks"]).strip()
+            if ref_block:
+                parts.append(ref_block)
+        att_block = _format_direct_attachments_block(delta_atts)
+        if att_block:
+            parts.append(att_block)
+        return "\n\n".join(p for p in parts if p).strip() or "继续"
     reason = str(session_plan.get("resume_reason") or "resume")
     phase_name = str(job.get("phase") or "").strip()
     plan_readonly = bool(job.get("plan_readonly")) or (phase_name == "制定方案")
@@ -2458,7 +2588,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 prompt_atts = _enrich_video_attachments(prompt_atts, scratch_dir=scratch_dir, full_local=False)
             prompt = _build_prompt(job, full_local, last, prompt_atts, computer_use=runner_cu)
             if full_local:
-                env = {k:v for k,v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k != "DEEPSEEK_API_KEY" and k not in _HOST_INTERNAL_HARNESS_ENV_KEYS
+                }
                 bin_dirs = []
                 if stage_store_root:
                     rt_bin = str((Path(stage_store_root) / "bin").resolve())
@@ -2511,8 +2645,14 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             executor = runner
             eff_cli_params = _resolve_runner_params(executor, job)
             bridge_ctx = nullcontext()
+            is_direct_job = _is_direct_proxy_job(job)
             passthrough_env = (os.getenv("APLIOT_MCP_PASSTHROUGH_CLI") or "").strip().lower() in ("1", "true", "on")
-            isolate_cli_mcp = (job.get("_mcp_isolate") is not False) and not passthrough_env
+            isolate_cli_mcp = (not is_direct_job) and (job.get("_mcp_isolate") is not False) and not passthrough_env
+            direct_fallback_prompt = (
+                _build_direct_proxy_prompt(job, prompt_atts, include_history=True)
+                if is_direct_job
+                else prompt
+            )
             job_store_root = str(job.get("_store_root") or "").strip()
             if executor == "codex":
                 codex_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
@@ -2567,8 +2707,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         and effective_mode != "computer_use"
                         and _QUICK_PING_RE.match(b_trim or t_trim)
                     )
-                    is_quick_turn = (job.get("flow") == "quick") and not has_sub_mats_cdx
-                    if not is_quick_turn and not has_sub_mats_cdx and not last and not job.get("previous") and not job.get("artifacts"):
+                    is_quick_turn = (not is_direct_job) and (job.get("flow") == "quick") and not has_sub_mats_cdx
+                    if not is_direct_job and not is_quick_turn and not has_sub_mats_cdx and not last and not job.get("previous") and not job.get("artifacts"):
                         is_quick_turn = is_quick_request(
                             "",
                             b_trim,
@@ -2690,8 +2830,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 fallback_image_paths=img_paths if cdx_resume_tid else None,
                                 prefer_quick=is_pure_ping or is_quick_turn,
                                 resume_thread_id=cdx_resume_tid,
-                                fallback_prompt=prompt if cdx_resume_tid else "",
-                                persist_thread=not is_pure_ping,
+                                fallback_prompt=direct_fallback_prompt if cdx_resume_tid else "",
+                                persist_thread=(not is_pure_ping) or is_direct_job,
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),
                                 max_wall=_stage_max_wall_sec(),
@@ -2882,7 +3022,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             external_provider_cfg=ext_prov_cfg,
                             resume_session=bool(cl_resume_sid),
                             resume_session_id=cl_resume_sid,
-                            fallback_prompt=prompt if cl_resume_sid else "",
+                            fallback_prompt=direct_fallback_prompt if cl_resume_sid else "",
                             still_owned=still_owned,
                             idle_timeout=_stage_idle_timeout_sec(),
                             max_wall=_stage_max_wall_sec(),
@@ -2945,8 +3085,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
                 if acp_client.is_agy_acp_enabled() and subprocess.Popen is _REAL_POPEN:
                     has_sub_mats_acp = _has_substantive_user_materials(job)
-                    is_quick_turn = (job.get("flow") == "quick") and not has_sub_mats_acp
-                    if not is_quick_turn and not has_sub_mats_acp and not last and not job.get("previous") and not job.get("artifacts"):
+                    is_quick_turn = (not is_direct_job) and (job.get("flow") == "quick") and not has_sub_mats_acp
+                    if not is_direct_job and not is_quick_turn and not has_sub_mats_acp and not last and not job.get("previous") and not job.get("artifacts"):
                         from .store import is_quick_request
                         is_quick_turn = is_quick_request(
                             "",
@@ -3006,8 +3146,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 prefer_fast_model=prefer_fast,
                                 plan_readonly=plan_readonly,
                                 resume_session_id=acp_resume_sid,
-                                fallback_prompt=prompt if acp_resume_sid else "",
-                                keep_session_open=(not is_quick_turn) or bool(acp_resume_sid),
+                                fallback_prompt=direct_fallback_prompt if acp_resume_sid else "",
+                                keep_session_open=(not is_quick_turn) or bool(acp_resume_sid) or is_direct_job,
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),
                                 max_wall=_stage_max_wall_sec(),
@@ -3484,11 +3624,13 @@ def _execute_claimed_job(store, job):
         from . import task_todolist
         is_routing_auto = (
             (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:"))
-            and (job.get("flow") not in ("archive", "quick"))
+            and (job.get("flow") not in ("archive", "quick", "direct"))
+            and not _is_direct_proxy_job(job)
         )
         enable_shadow_steps = (
             not is_direct_model_job
-            and (job.get("flow") not in ("archive", "quick"))
+            and not _is_direct_proxy_job(job)
+            and (job.get("flow") not in ("archive", "quick", "direct"))
             and str(job.get("agent") or "").strip().lower() != "local"
         )
         if is_routing_auto:

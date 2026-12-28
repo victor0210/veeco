@@ -395,7 +395,7 @@ def is_valid_agent_spec(aid: str, *, allow_auto: bool = True, allow_none: bool =
         return allow_none
     if norm.startswith("route:"):
         return allow_auto and bool(re.match(r"^route:[a-z0-9][a-z0-9_-]{1,31}$", norm))
-    if norm in ("antigravity", "codex", "claude", "grokbot", "deepseek", "local"):
+    if norm in ("antigravity", "codex", "claude", "gemini", "grokbot", "deepseek", "local"):
         return True
     if norm.startswith("cli:"):
         return bool(re.match(r"^cli:[a-z0-9][a-z0-9_-]{1,28}$", norm))
@@ -582,6 +582,7 @@ _ROUTING_LABELS = {
     "antigravity": "Antigravity",
     "codex": "Codex",
     "claude": "Claude Code",
+    "gemini": "Gemini",
     "grokbot": "Grok Bot",
     "model:openai": "OpenAI 模型",
     "model:anthropic": "Anthropic 模型",

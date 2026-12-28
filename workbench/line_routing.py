@@ -3790,6 +3790,12 @@ def reassign_task_line(
     """, (new_line, clean_id))
     if task_row:
         db.execute("UPDATE tasks SET line=?, updated=? WHERE id=?", (new_line, stamp, clean_id))
+        # Reset bound native CLI session so the next turn starts cleanly in the new cwd.
+        try:
+            from . import task_sessions
+            task_sessions.clear_task_sessions(db, clean_id)
+        except Exception:
+            db.execute("DELETE FROM meta WHERE key=?", (f"task_session:{clean_id}",))
 
     # Refresh inherited defaults only before any work has completed. Never switch
     # providers or change an active lease as a side effect of moving a task.

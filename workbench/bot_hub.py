@@ -115,12 +115,12 @@ DEFAULT_VERIFY_POLICY: dict[str, Any] = {
     "max_recent_items": RECENT_DONE_MAX_ITEMS,
 }
 
-APPROVAL_MODES = ("turbo", "sandbox", "review")
+APPROVAL_MODES = ("direct", "turbo", "sandbox", "review")
 DEFAULT_APPROVAL_MODE = "turbo"
 
 
 def normalize_approval_mode(raw: Any, *, default: str = DEFAULT_APPROVAL_MODE, strict: bool = False) -> str:
-    """Normalize Bot approval mode (`turbo` | `sandbox` | `review`)."""
+    """Normalize Bot approval mode (`direct` | `turbo` | `sandbox` | `review`)."""
     val = str(raw or "").strip().lower()
     if val == "read_only":
         from .store import validate_task_exec_mode
