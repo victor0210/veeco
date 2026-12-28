@@ -472,6 +472,7 @@ def _sync_task_phases_for_confirm(
                     "label": "单体追踪",
                     "short_label": "L1 单体",
                     "phases": ["直接回复"],
+                    "shadow_steps": False,
                     "cross_review": False,
                     "agent": agent,
                 },
@@ -2140,23 +2141,25 @@ def confirm(db, ids):
         intent_feedback.on_candidate_confirmed(db, c["id"])
         _sync_task_phases_for_confirm(db, c["id"], c["flow"], c["agent"])
         if c["flow"] not in ("archive", "quick", "direct") and c["agent"] != "local" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
-            from . import providers as _prov_cf, task_todolist, uploads
-            has_atts = bool(uploads.attachments_map(db).get(c["id"]))
-            saved_p = task_params_map(db).get(c["id"], {}) if str(c["agent"] or "").startswith("model:") else {}
-            is_dir_m = bool(str(c["agent"] or "").startswith("model:") and _prov_cf.is_direct_model_agent(db, c["agent"], saved_p))
-            task_todolist.seed_heuristic_todolist(
-                db,
-                c["id"],
-                title=c["title"],
-                body=c["body"],
-                flow=c["flow"],
-                agent=c["agent"],
-                round_no=1,
-                line=line,
-                has_attachments=has_atts,
-                task_mode=mode,
-                is_direct_model=is_dir_m,
-            )
+            from . import providers as _prov_cf, smart_routing as _sr_cf, task_todolist, uploads
+            disp_cf = _sr_cf.get_task_dispatch(db, c["id"])
+            if not (isinstance(disp_cf, dict) and disp_cf.get("shadow_steps") is False):
+                has_atts = bool(uploads.attachments_map(db).get(c["id"]))
+                saved_p = task_params_map(db).get(c["id"], {}) if str(c["agent"] or "").startswith("model:") else {}
+                is_dir_m = bool(str(c["agent"] or "").startswith("model:") and _prov_cf.is_direct_model_agent(db, c["agent"], saved_p))
+                task_todolist.seed_heuristic_todolist(
+                    db,
+                    c["id"],
+                    title=c["title"],
+                    body=c["body"],
+                    flow=c["flow"],
+                    agent=c["agent"],
+                    round_no=1,
+                    line=line,
+                    has_attachments=has_atts,
+                    task_mode=mode,
+                    is_direct_model=is_dir_m,
+                )
         prediction = item.get("prediction")
         if prediction in ("一次通过","需要返工"):
             db.execute("INSERT INTO forecasts VALUES(?,?,?)",(c["id"],prediction,str(item.get("signal",""))[:400]))
@@ -4115,7 +4118,16 @@ def claim(db, available, line=None, *, remote=False):
         _auto_sync_track(db, "task", c["id"])
         cur_todo = None
         has_task_plan = bool(db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone())
-        if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not is_direct_model_claim and not is_direct_proxy:
+        try:
+            from . import smart_routing as _sr_cl
+            disp_cl = _sr_cl.get_task_dispatch(db, c["id"])
+        except Exception:
+            disp_cl = None
+        disable_shadow = bool(
+            is_direct_proxy
+            or (isinstance(disp_cl, dict) and disp_cl.get("shadow_steps") is False)
+        )
+        if c["flow"] not in ("archive", "quick") and c["agent"] != "local" and not is_direct_model_claim and not disable_shadow:
             try:
                 from . import task_todolist
                 cur_todo = task_todolist.on_stage_claimed(
@@ -4134,7 +4146,7 @@ def claim(db, available, line=None, *, remote=False):
                 )
             except Exception:
                 cur_todo = None
-        elif (is_direct_model_claim or c["flow"] in ("archive", "quick") or c["agent"] == "local") and not has_task_plan:
+        elif (is_direct_model_claim or disable_shadow or c["flow"] in ("archive", "quick") or c["agent"] == "local") and not has_task_plan:
             try:
                 from . import task_todolist
                 task_todolist.delete_todolist(db, c["id"])
@@ -4482,7 +4494,7 @@ def claim(db, available, line=None, *, remote=False):
                 "turn_authorization": authorization, "protected_turn": protected,
                 "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"prev_runner":prev_runner,"indep_guard":indep_guard,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
-                "direct_proxy":bool(is_direct_proxy),"direct_projects_index":direct_projects_index,
+                "direct_proxy":bool(is_direct_proxy),"direct_projects_index":direct_projects_index,"shadow_steps":(not disable_shadow),
                 **({"_mcp_isolate":False} if is_direct_proxy else {}),
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}

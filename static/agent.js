@@ -1715,9 +1715,9 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     ?renderChatBranchFootbar({lineId:t.line||'',task:t,detail,variant:'session'})
     :'';
   const embeddedAttr=embeddedInBot?' data-embedded-bot="1"':'';
-  const receiptHtml=renderDeliveryHistory(t,detail);
-  const composerAboveBlock=composerAboveHtml?`<div class="bot-core-composer-above">${composerAboveHtml}</div>`:'';
   const isDirectFlow=String(t.flow||'').trim().toLowerCase()==='direct';
+  const receiptHtml=isDirectFlow?'':renderDeliveryHistory(t,detail);
+  const composerAboveBlock=composerAboveHtml?`<div class="bot-core-composer-above">${composerAboveHtml}</div>`:'';
   const composerHtml=t.status==='done'
     ?`${receiptHtml}${composerAboveBlock}${boundTaskKbHtml}${sessionFootbarHtml}<form id="sessionFollowupForm" data-peer="${esc(typeof activePeerId==='undefined'?'':activePeerId)}" class="session-composer-box${embeddedInBot?' is-bot-embedded':''}" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}

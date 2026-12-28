@@ -3630,6 +3630,7 @@ def _execute_claimed_job(store, job):
         enable_shadow_steps = (
             not is_direct_model_job
             and not _is_direct_proxy_job(job)
+            and job.get("shadow_steps") is not False
             and (job.get("flow") not in ("archive", "quick", "direct"))
             and str(job.get("agent") or "").strip().lower() != "local"
         )

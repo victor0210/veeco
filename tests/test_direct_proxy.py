@@ -390,6 +390,32 @@ class DirectProxyTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_light_ask_brief_disables_shadow_steps_and_todolist(self) -> None:
+        with self.store.tx() as db:
+            cid = create_candidate(
+                db,
+                {
+                    "line": "alpha",
+                    "title": "查询今日订单数",
+                    "body": "帮我查一下今天的订单多少",
+                    "flow": "ask",
+                    "agent": "codex",
+                    "reviewer": "codex",
+                },
+                source="Agent 起草",
+            )
+            confirm(db, [{"id": cid, "version": 1}])
+            disp_raw = db.execute("SELECT value FROM meta WHERE key=?", (f"task_dispatch:{cid}",)).fetchone()
+            self.assertIsNotNone(disp_raw)
+            disp = json.loads(disp_raw[0])
+            self.assertEqual(disp["tier"], "L1")
+            self.assertIs(disp["shadow_steps"], False)
+            self.assertIsNone(db.execute("SELECT value FROM meta WHERE key=?", (f"task_todolist:{cid}",)).fetchone())
+            job = claim(db, {"codex", "local"})
+            self.assertIsNotNone(job)
+            self.assertIs(job["shadow_steps"], False)
+            self.assertIsNone(job["todolist"])
+
 
 if __name__ == "__main__":
     unittest.main()
