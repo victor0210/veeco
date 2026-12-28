@@ -1,17 +1,17 @@
 # Cross-device delivery and notification continuation (local candidate)
- 
+
 The source candidate continues the earlier delivery-integrity worktree. It does not add an API for arbitrary host paths: a task must explicitly write or copy an authorized ordinary deliverable into its existing artifact workspace, or a user explicitly uploads selected bytes. The artifact index retains relative path, task, round and SHA-256. Remote consumers bind API URLs to the originating paired peer; stale responses for the same artifact ID are discarded. An unregistered host path cannot be opened on the client machine. Remote file preview does not offer Finder, native open or delete actions. The existing server authorization remains the authority; private lines are denied even when an artifact ID is guessed. HTML is source preview / download, not active untrusted HTML.
- 
+
 Peer probes report timeout, authorization, service unavailable, unreachable and last confirmed successful time rather than interpreting any failed response as a powered-off device. Cached green status becomes stale; the client discards state responses after switching peers. A notification carries the source peer, task kind, ID and revision, and click navigation verifies the source task instead of guessing the currently selected machine. The previous verified report remains readable when a subsequent round is waiting; agents are instructed to provide evidence and gaps directly in the reply rather than an absolute-path-only report.
- 
+
 ## Synthetic regression evidence
 - New Python cross-device tests: 3 passed. Real loopback TLS and actual proxy endpoints: explicitly uploaded ~50 KB Markdown and HTML; preview and download content/hash verified; private artifact preview/raw/upload forbidden; unregistered external file not scanned; missing bytes 404; symlink refused; mocked timeout/permission/refused→recovery. First run caught upstream CSP stripped in proxy; fixed by applying a fixed sandbox header to the artifact raw route, then passed. Existing peer mesh: 4 passed.
 - New JS tests: 7 passed. Fixed source URLs, cross-device and same-ID same-device response order, explicit failed preview, timeout/stale/authorization badges, per-source notification dedupe, old notification routing to original machine and failure without wrong-source navigation.
 - All .test.cjs: 145 passed (includes new 7); existing delivery matrix 66/66; Python artifact/collab + delivery integrity + new cross-device 31 passed. Later scoped rerun after final guards: JS 14/14 and Python 12/12; git diff --check passed.
- 
+
 ## Not established
 - Physical two-Mac Air→Mini Wi-Fi, native notification interaction and end-to-end DOM first paint (C084), or independent second-engine acceptance are not established by loopback and JS tests.
-- No existing user task was modified, copied, re-run, or automatically accepted; no personal data/artifacts were used. No install, deployment or push. Existing historical absolute-path-only outputs require explicit owner-authorized delivery into the existing task artifact workspace, not automatic external-file scanning. 
+- No existing user task was modified, copied, re-run, or automatically accepted; no personal data/artifacts were used. No install, deployment or push. Existing historical absolute-path-only outputs require explicit owner-authorized delivery into the existing task artifact workspace, not automatic external-file scanning.
 
 ## Subsequent independent QA and audio/Markdown acceptance
 
