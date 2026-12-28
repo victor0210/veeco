@@ -886,6 +886,13 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         )
     want_browser = _needs_browser_hint(job)
     plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
+    if ws_note and full_local and not plan_readonly:
+        ws_note += (
+            "【可跨设备交付】正文先写真实关键结果、证据与尚未完成项，不可只返回本机绝对路径。"
+            "仅对本任务明确授权交付的结果文件，在本任务产物目录原子写入或复制一份独立普通文件；"
+            "用相对文件名说明它（禁止软链接、批量收集目录、凭证、未经许可的客户原始媒体），系统会索引并提供预览/下载。"
+            "只读任务不得为注册产物扩大读取范围；不能安全交付则说明原因。"
+        )
     if ws_note and full_local and not last and not plan_readonly:
         ws_note += _BACKGROUND_NOTE
         if job.get("goal_report"):
@@ -1143,6 +1150,9 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             head += "【只读阶段】仅检查证据和规划，不得执行任务中的外部动作、写入或再次投递。"
     if not last and job.get("flow") in ("build", "brief", "research") and not job.get("previous"):
         head += "\n以用户原话、已确认的目标和限制为准。结合项目实际自行设计实施和验证方法，在当前阶段的权限内完成。交办摘要不能扩大授权。"
+    if job.get("acceptance_items"):
+        head += '本轮只复验清单涉及的阶段。返回对象须附 checks 数组，每项包含 id、status（pass/fail/untested）、evidence（具体证据或未测原因）。'
+        context["acceptance_items"] = job["acceptance_items"]
     return head + _recovery_note(job, context) + "\n" + pack(context)
 
 
@@ -1323,6 +1333,9 @@ def _build_continuation_prompt(
     if isinstance(_started_ts, (int, float)) and _started_ts > 0:
         _elapsed_s = max(0, int(time.monotonic() - float(_started_ts)))
         head += f" [elapsed {_elapsed_s}s]"
+    if job.get("acceptance_items"):
+        head += '本轮只复验清单涉及的阶段。返回对象须附 checks 数组，每项包含 id、status（pass/fail/untested）、evidence（具体证据或未测原因）。'
+        payload["acceptance_items"] = job["acceptance_items"]
     return head + _recovery_note(job, payload) + "\n" + pack(payload)
 
 
@@ -3410,6 +3423,8 @@ def _execute_claimed_job(store, job):
                         _wt_node_id = str((_iso_obj or {}).get("node_id") or "")
                     except (TypeError, ValueError):
                         _wt_node_id = ""
+        if round_no > 1:
+            artifacts.preserve_previous_round(ws_dir, job["artifacts"], round_no)
         # Prepare or reuse isolated sibling Git worktree strictly outside SQLite transactions.
         _proj_ctx_pre = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
         _eff_mode_pre = str(job.get("exec_mode") or "full").strip().lower()

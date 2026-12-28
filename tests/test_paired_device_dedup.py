@@ -83,6 +83,42 @@ class PairedDeviceDedupTests(unittest.TestCase):
             )
         return code
 
+    def test_receipt_owner_and_amendment_scope(self):
+        post = lambda path, body, cookie=self.desktop_cookie: self._req(
+            "POST", path, body, cookie=cookie, headers={"Origin":self.base})
+        with self.store.tx() as db:
+            db.execute("INSERT INTO lines(id,name) VALUES(?,?)", ("fixture","测试项目"))
+        original = dict(line="fixture", title="隔离测试", body="测试验收条件",
+                        flow="build", agent="codex", request_id="only-owner")
+        status, result, _ = post("/api/candidate/run", original)
+        self.assertEqual(status, 200, result.get("error"))
+        tid = result["id"]
+        request = {"request_id":"only-owner"}
+        receipt = "/api/send/receipt"
+        self.assertEqual(post(receipt, request)[1]["result"]["id"], tid)
+        self.assertEqual(post(receipt, request, "")[0], 401)
+        for scope in ("full", "lines"):
+            code = self._issue_code("other-"+scope, access_scope=scope,
+                                    allowed_lines=["fixture"] if scope=="lines" else None)
+            status, _, headers = post("/api/pair", {"code":code}, "")
+            self.assertEqual(status, 200)
+            cookie = headers["Set-Cookie"].split(";",1)[0]
+            status, missing, _ = post(receipt, request, cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(missing["status"], "missing")
+            self.assertFalse(missing.get("result"))
+        with self.store.tx() as db:
+            revision = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        proposal = dict(id=tid, stage=0, confirmed=True, base_version=0, revision=revision,
+                        condition="必须提供日志", request_id="scope-test")
+        path = "/api/task/acceptance"
+        self.assertEqual(post(path, proposal, cookie)[0], 403)
+        for stage in (-1, 99, True, 3):
+            self.assertEqual(post(path, dict(proposal, stage=stage))[0], 400)
+        with self.store.tx() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM meta WHERE key=?",("acceptance:"+tid,)).fetchone())
+        self.assertEqual(post(receipt, {"request_id":"scope-test"})[1]["status"], "missing")
+
     def test_l1_cookie_replaces_old_session_not_desktop(self) -> None:
         c1 = self._issue_code("l1-code-1")
         st1, body1, hdr1 = self._req("POST", "/api/pair", {"code": c1}, headers={"User-Agent": "UA-A"})

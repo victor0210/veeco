@@ -275,7 +275,7 @@ class SmartRoutingTests(unittest.TestCase):
                     "model_params": {"model": "gpt-5.4", "effort": "high"},
                 })
                 c_codex = one(db, "SELECT * FROM candidates WHERE id=?", (cid,))
-                self.assertEqual((c_codex["agent"], c_codex["reviewer"]), ("codex", "codex"))
+                self.assertEqual((c_codex["agent"], c_codex["reviewer"]), ("codex", "auto"))
                 self.assertEqual(task_params_map(db).get(cid), {"model": "gpt-5.4", "effort": "high"})
 
                 # Switch back to auto clears model_params and restores role routing

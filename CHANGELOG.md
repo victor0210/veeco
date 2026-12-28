@@ -4,6 +4,22 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.7.2] - 2026-12-28
+
+### Highlights (English)
+
+- **Reliable rework and review:** Completed tasks rejected for further work now wait for an actual instruction and start a genuine new round with preserved history and acceptance criteria. Recover eligible legacy terminal-stage queues without replaying old delivery; never silently switch to an unavailable or non-independent review engine.
+- **Cross-device artifact delivery:** Markdown previews and audio playback now resolve the original device, including seekable WAV playback and downloads. Preserve the last good result on transient errors, reject inaccessible or altered historical artifacts, and show distinct stale, timeout and permission states.
+- **Reliable task interactions:** Isolate send receipts by source and task; avoid duplicate dispatch and preserve unsent text. Version acceptance changes and exclude superseded records from misleading progress. Notifications retain their source device, task and revision.
+
+### 更新摘要（简体中文）
+
+- **返工与验收可靠性**：已交付任务打回后等待实际返工要求，再开启真实新回合，保留历史、原验收要求与产物。安全接续具有有效已交付回执和排队要求的旧版卡死任务；验收引擎不可用时不静默改派。
+- **双端产物交付**：Markdown 可直接预览，支持 WAV 等音频播放和进度跳转，下载固定在原设备；历史产物不匹配校验时明确拒绝，区分超时、权限和缓存过期，刷新失败保留最近有效结果。
+- **交互与通知**：按来源及任务隔离发送回执，防止重复提交并保留未发送文字；验收条件版本化，已被替代记录不再误导进度；通知定位到原设备、任务及版本。
+
+---
+
 ## [v0.7.1] - 2026-12-26
 
 ### Highlights (English)

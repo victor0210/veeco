@@ -1498,6 +1498,12 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                  "style": "primary", "task_id": tid},
                 {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
             ]
+        elif st == "waiting" and db.execute("SELECT 1 FROM meta WHERE key=?", ("task_rework_intent:"+tid,)).fetchone():
+            from . import task_queue
+            has_rework = bool(task_queue.list_queue(db, tid))
+            bucket, sub, meta, pri = ("tracking", "running", "返工待调度", 75) if has_rework else ("todo", "decision", "等待返工要求", 84)
+            digest_md = "已保留原交付。本轮已有返工指令，等待调度。" if has_rework else "已保留原交付。请补充具体返工要求，收到后开始新一轮。"
+            actions = [{"id": "open_task", "label": "查看任务" if has_rework else "补充返工要求", "style":"primary", "task_id":tid}]
         elif st == "waiting" and reason in ("plan_confirm", "agent_question"):
             bucket, sub, meta, pri = "todo", "decision", "待拍板", 84
             digest_md = "Agent 正在等待你确认执行方案或回答关键问题。"
@@ -3673,22 +3679,36 @@ def execute_matter_action(
         return {"ok": True, "action": op, "matter": updated}
 
     if op == "reject_rework":
-        note = str(payload.get("note") or "需要继续修改后再提交验收").strip()
+        # One explicitly rejected task, not every task associated with a matter.
+        if exp_rev is not None and exp_rev != int(mat["revision"]):
+            raise Problem("事项状态已更新，请刷新后重试", 409)
+        if mat.get("sub_bucket") not in ("verify", "recent_done"):
+            raise Problem("当前事项不是待验收交付，请刷新后重试", 409)
+        linked = {str(lk["source_id"]) for lk in links if lk["source_kind"] in ("task", "research_task")}
+        fp = str(mat.get("source_fingerprint") or "")
+        if fp.startswith("task:"):
+            linked.add(fp[5:])
+        tid = str(payload.get("task_id") or "").strip() or (fp[5:] if fp.startswith("task:") else "")
+        if not tid and len(linked) == 1:
+            tid = next(iter(linked))
+        if not tid or tid not in linked:
+            raise Problem("请明确需要返工的任务，避免误启动其它事项", 409)
+        from . import rework
+        note = str(payload.get("note") or "").strip()
+        state = rework.request(db, tid, line=mat["line"], note=note, revision=payload.get("task_revision"))
         db.execute("DELETE FROM meta WHERE key=?", (f"verify:matter:{mat['id']}",))
-        for lk in links:
-            if lk["source_kind"] == "task":
-                db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"ack:done:{lk['source_id']}", f"verify:source:{lk['source_id']}"))
-                db.execute("UPDATE tasks SET status='queued', reason=?, updated=? WHERE id=?", (note[:200], stamp, lk["source_id"]))
+        db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"ack:done:{tid}", f"verify:source:{tid}"))
+        awaiting = state["waiting_for_instruction"]
         updated = ss.bump_matter_state(
-            db,
-            mat["id"],
-            expected_revision=exp_rev,
-            bucket="tracking",
-            sub_bucket="running",
-            one_line_meta="修改中",
-            digest_md=f"已打回修改：{note}",
+            db, mat["id"], expected_revision=exp_rev,
+            bucket="todo" if awaiting else "tracking",
+            sub_bucket="decision" if awaiting else "running",
+            one_line_meta="等待返工要求" if awaiting else "返工待调度",
+            digest_md=("已打回，原交付保留。请补充具体修改要求，确认后继续。"
+                       if awaiting else f"已打回修改，待调度：{note}"),
+            actions=[{"id":"open_task","label":"补充返工要求" if awaiting else "查看任务","style":"primary","task_id":tid}],
         )
-        return {"ok": True, "action": op, "matter": updated}
+        return {"ok": True, "action": op, "matter": updated, **state}
 
     if op == "confirm_task":
         cand_id = str(payload.get("candidate_id") or "").strip()

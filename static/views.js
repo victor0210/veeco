@@ -8439,15 +8439,15 @@ function settingsView(opts={}){
         const peerRowsHtml=peersList.length
           ?peersList.map(p=>{
             const isAct=typeof activePeerId!=='undefined'&&activePeerId===p.id;
-            const isOn=p.status==='online';
-            const chLbl=p.active_channel==='lan'?viewUiText('局域网直连'):(p.active_channel==='relay'?viewUiText('云中继'):(p.active_channel==='remote'?'Tailscale':viewUiText('离线')));
+            const reach=peerReachability(p),isOn=reach.online;
+            const chLbl=isOn?(p.active_channel==='lan'?viewUiText('局域网直连'):(p.active_channel==='relay'?viewUiText('云中继'):(p.active_channel==='remote'?'Tailscale':reach.label))):reach.label+reach.lastSuccess;
             const scopeLbl=p.access_scope==='lines'?`同事协作线 (${(p.allowed_lines||[]).join(', ')||'受限'})`:'本人设备 · 全部工作线';
             const latLbl=isOn&&p.last_latency_ms?` · ${p.last_latency_ms}ms`:'';
-            const statLbl=isOn?`运行 ${Number(p.running_count||0)} · 待拍板 ${Number(p.attention_count||0)}`:(p.status==='unauthorized'?'凭证已失效，需重新配对':'当前不可达');
+            const statLbl=isOn?`运行 ${Number(p.running_count||0)} · 待拍板 ${Number(p.attention_count||0)}`:reach.label;
             return `<div class="set-mesh-peer-row ${isAct?'is-active':''}">
               <div class="set-mesh-peer-main">
                 <div class="set-mesh-peer-head">
-                  <span class="host-pop-dot ${isOn?'is-ok':(p.status==='unauthorized'?'is-warn':'is-off')}" aria-hidden="true"></span>
+                  <span class="host-pop-dot ${reach.dot}" aria-hidden="true"></span>
                   <strong>${esc(p.name)}</strong>
                   <span class="set-mesh-chip">${esc(chLbl)}${esc(latLbl)}</span>
                   <span class="set-mesh-chip is-muted">${esc(scopeLbl)}</span>
@@ -8822,7 +8822,7 @@ function isScratchLogArtifact(a){
   return /\.(?:log|tmp|temp|bak|swp|swo|lock|pid|pyc|pyo)$/i.test(n)||/(?:^|\/)(?:tmp|temp|logs|__pycache__|\.cache)\//i.test(rel);
 }
 function artifactKindTag(kind){
-  return {table:'CSV/表格',markdown:'Markdown',code:'代码',image:viewUiText('图片'),text:'文本',file:viewUiText('文件')}[kind]||viewUiText('文件');
+  return {table:'CSV/表格',markdown:'Markdown',code:'代码',image:viewUiText('图片'),text:'文本',audio:'音频',file:viewUiText('文件')}[kind]||viewUiText('文件');
 }
 function isChatVisibleArtifact(a){
   if(!a)return false;
@@ -8864,6 +8864,7 @@ function renderArtifactStrip(task,detail,opts={}){
     ?rawItems.filter(a=>resolveArtifactRound(a,opts.userTurns)===opts.round)
     :rawItems;
   const items=scopedItems.filter(isChatVisibleArtifact);
+  const sourcePeer=typeof activePeerId==='undefined'?'':activePeerId;
   if(!items.length)return '';
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
   const hasWs=Boolean(detail?.workspace_dir);
@@ -8882,7 +8883,7 @@ function renderArtifactStrip(task,detail,opts={}){
 
   const protoLeadHtml=protoItem
     ?`<div class="cf-art-proto-row">
-        <button type="button" class="a2ui-proto-link" data-cmd="ctxpreviewartifact" data-key="${esc(protoItem.id)}" ${protoItem.abs_path?`data-abs-path="${esc(protoItem.abs_path)}"`:''}>
+        <button type="button" class="a2ui-proto-link" data-cmd="ctxpreviewartifact" data-key="${esc(protoItem.id)}" data-peer-id="${esc(sourcePeer)}" ${protoItem.abs_path?`data-abs-path="${esc(protoItem.abs_path)}"`:''}>
           <svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
           <span class="a2ui-proto-link-title">打开可点击原型</span>
         </button>
@@ -8894,7 +8895,7 @@ function renderArtifactStrip(task,detail,opts={}){
   const thumbsHtml=previewImages.length
     ?`<div class="cf-art-thumbs">${previewImages.map(img=>{
       const rawImgUrl=img.raw_url||img.download_url||'';
-      const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawImgUrl):rawImgUrl;
+      const imgUrl=typeof peerAssetUrl==='function'?peerAssetUrl(rawImgUrl,sourcePeer):rawImgUrl;
       const imgName=String(img.name||'').trim();
       const caption=imgName||viewUiText('图片预览');
       const tip=imgName?`${imgName} · ${viewUiText('点击查看大图')}`:viewUiText('点击查看大图');
@@ -8905,7 +8906,7 @@ function renderArtifactStrip(task,detail,opts={}){
     :'';
 
   const isMob=Boolean(typeof isMobileViewport==='function'&&isMobileViewport());
-  const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="ctxpreviewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
+  const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="ctxpreviewartifact" data-key="${esc(a.id)}" data-peer-id="${esc(sourcePeer)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
     `<span class="mc-art-row-main">${fileTypeIconHtml(a.name,a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
   `</button>`).join('');
@@ -8921,7 +8922,7 @@ function renderArtifactStrip(task,detail,opts={}){
     }else if(restItems.length===1&&!thumbsHtml){
       const single=restItems[0];
       listWrapHtml=`<div class="cf-art-compact-row">
-        <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="ctxpreviewartifact" data-key="${esc(single.id)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
+        <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="ctxpreviewartifact" data-key="${esc(single.id)}" data-peer-id="${esc(sourcePeer)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
           <span class="mc-art-row-main">${fileTypeIconHtml(single.name,single.kind)}<span class="cf-art-name">${esc(single.name)}</span></span>
           <span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(single.kind))}</span><small class="cf-art-size">${esc(formatBytes(single.size))}</small></span>
         </button>
@@ -10355,15 +10356,17 @@ function resolveComposerBucketKey(scope,scopeKey=''){
           ||document.getElementById('officeBriefingReplyForm')?.dataset?.taskId
           ||'')
         :'');
-    return tid?`task:${tid}`:`${cleanScope}:__default__`;
+    return tid?`task:${typeof taskDraftKey==='function'?taskDraftKey(tid):tid}`:`${cleanScope}:__default__`;
   }
   if(cleanScope==='agent'){
-    if(rawKey&&/^(?:bot|draft|thread):/.test(rawKey))return rawKey;
+    if(rawKey.startsWith('peer:'))return rawKey;
+    const scoped=k=>typeof activePeerId!=='undefined'&&activePeerId?'peer:'+JSON.stringify([activePeerId,k]):k;
+    if(rawKey&&/^(?:bot|draft|thread):/.test(rawKey))return scoped(rawKey);
     const domScope=typeof document!=='undefined'
       ?String(document.getElementById('agentInput')?.dataset?.draftScope||'').trim()
       :'';
-    if(domScope&&/^(?:bot|draft|thread):/.test(domScope))return domScope;
-    return resolveActiveAgentDraftScope();
+    if(domScope&&/^(?:bot|draft|thread):/.test(domScope))return scoped(domScope);
+    return scoped(resolveActiveAgentDraftScope());
   }
   if(cleanScope==='omni'){
     return rawKey?`omni:${rawKey}`:'omni:__default__';
@@ -10584,8 +10587,8 @@ function syncComposerAttStripDom(scope,scopeKey=''){
 
 function moveComposerDraftScope(prevScopeKey,nextScopeKey,nextLine=''){
   _hydrateComposerStoresOnce();
-  const fromKey=String(prevScopeKey||'').trim();
-  const toKey=String(nextScopeKey||'').trim();
+  const fromKey=prevScopeKey&&resolveComposerBucketKey('agent',prevScopeKey);
+  const toKey=nextScopeKey&&resolveComposerBucketKey('agent',nextScopeKey);
   if(!fromKey||!toKey||fromKey===toKey)return false;
   let moved=false;
   const fromAtt=_composerAttBuckets.get(fromKey);
@@ -11597,6 +11600,7 @@ function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
   if(!nextShell||!nextWs||!nextSc||!nextFooter)return null;
   if(String(curSc.dataset.taskId||'')!==String(nextSc.dataset.taskId||''))return null;
 
+  if(curFooter.querySelector('[data-departed-peer]'))return null;
   if(curShell.className!==nextShell.className)curShell.className=nextShell.className;
   const curTopbar=curShell.querySelector('header.session-topbar');
   const nextTopbar=nextShell.querySelector('header.session-topbar');
@@ -11651,6 +11655,10 @@ function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
     }
   }else if(opts?.quietPoll&&footerHasFocus&&curFormId&&curFormId===nextFormId&&curQaKey===nextQaKey&&curHasStop===nextHasStop){
     composerPreserved=true;
+    const oldReceipt=curFooter.querySelector('.task-receipts');
+    const newReceipt=nextFooter.querySelector('.task-receipts');
+    if(oldReceipt&&newReceipt&&oldReceipt.innerHTML!==newReceipt.innerHTML)oldReceipt.replaceWith(newReceipt);
+    else if(!oldReceipt&&newReceipt)curFooter.prepend(newReceipt);
     const curFolTa=curFooter.querySelector('#sessionFollowupInput');
     const nextFolTa=nextFooter.querySelector('#sessionFollowupInput');
     if(curFolTa&&nextFolTa){
@@ -11775,7 +11783,7 @@ function render(opts={}){
   _deferredInteractionRender=false;
   if(typeof ApliotI18n!=='undefined'&&data?.ui_prefs?.locale)ApliotI18n.syncFromServer(data.ui_prefs.locale);
   const disclosures=new Map(Array.from(root.querySelectorAll('details[data-disclosure]'),x=>[x.dataset.disclosure,Boolean(x.open)]));
-  const oldAgentInput=document.getElementById('agentInput');
+  const oldAgentInput=document.getElementById('agentInput')?.dataset?.departedPeer?null:document.getElementById('agentInput');
   const draftText=oldAgentInput?.value;
   const draftScope=oldAgentInput?.dataset?.draftScope||'';
   if(oldAgentInput&&draftScope){
@@ -11791,9 +11799,9 @@ function render(opts={}){
       }
     }
   }
-  const oldCompEl=document.getElementById('officeComposerInput');
-  const oldFolEl=document.getElementById('sessionFollowupInput');
-  const oldBrEl=document.getElementById('officeBriefingReplyInput');
+  const oldCompEl=document.getElementById('officeComposerInput')?.dataset?.departedPeer?null:document.getElementById('officeComposerInput');
+  const oldFolEl=document.getElementById('sessionFollowupInput')?.dataset?.departedPeer?null:document.getElementById('sessionFollowupInput');
+  const oldBrEl=document.getElementById('officeBriefingReplyInput')?.dataset?.departedPeer?null:document.getElementById('officeBriefingReplyInput');
   const officeCompDraft=oldCompEl?.value;
   const officeCompTaskId=oldCompEl?.closest?.('form')?.dataset?.taskId||'';
   const followupDraft=oldFolEl?.value;

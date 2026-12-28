@@ -794,14 +794,16 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
               ? String(document.getElementById('agentInput')?.dataset?.draftScope || '')
               : qTid);
           const qText = typeof appendComposerCtxToText === 'function' ? appendComposerCtxToText(arg, qScope, qScopeKey) : arg;
+          const snapshot=captureSubmission(qTid,qScope,qScopeKey);
           await api('/api/task/queue/add', { id: qTid, text: qText, ...(qAttIds.length ? { attachment_ids: qAttIds } : {}) });
           _apQueueCollapsedTasks.delete(qTid);
-          _clearComposerInput(ctx);
-          if (typeof clearComposerCtxItems === 'function') clearComposerCtxItems(qScope, qScopeKey);
-          if (qAttIds.length && typeof clearComposerAttachments === 'function') clearComposerAttachments(qScope, qScopeKey);
-          if (typeof ctx.onSuccess === 'function') ctx.onSuccess();
-          data = await api('/api/state');
-          const fresh = await api('/api/task/' + qTid);
+          if(snapshot.commit()&&typeof ctx.onSuccess==='function')ctx.onSuccess();
+          if(snapshot.peer!==composerPeer())return true;
+          const refreshed=await Promise.all([api('/api/state'),api('/api/task/'+qTid)]).catch(()=>null);
+          if(snapshot.peer!==composerPeer())return true;
+          if(!refreshed){toast('已加入排队，详情刷新失败，请刷新查看');return true;}
+          const [state,fresh]=refreshed;
+          data=state;
           if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === qTid || sessionTaskDetail?.id === qTid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === qTid))) sessionTaskDetail = fresh;
           if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === qTid) officeState.taskDetail = fresh;
           if (typeof editingTask !== 'undefined' && editingTask?.id === qTid) editingTask = fresh;
@@ -849,10 +851,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
             ctxScope: sScope,
             ctxScopeKey: sScopeKey,
           });
-          if (r?.ok) {
-            _clearComposerInput(ctx);
-            if (typeof ctx.onSuccess === 'function') ctx.onSuccess();
-          }
+          if (!r?.ok) return true;
         } catch (err) {
           toast(err?.message || '立即插话失败');
         }
@@ -891,6 +890,7 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
         if (typeof ensureAgentReadyForAction === 'function') {
           if (!ensureAgentReadyForAction('开启方案规划前，请先开启至少 1 个本机 Agent')) return true;
         }
+        const snapshot=captureSubmission(ctx.followupTaskId,ctx.source==='officeBriefing'?'briefing':'followup');
         const res = await api('/api/task/followup', {
           id: ctx.followupTaskId,
           prompt: arg,
@@ -899,15 +899,19 @@ function planUiText(source) { return globalThis.ApliotI18n?.label?.(source) ?? s
           ...(ctx.agent ? { agent: ctx.agent } : {}),
           revision: ctx.revision,
         });
+        snapshot.commit();
+        if(snapshot.peer!==composerPeer())return true;
         if (typeof clearWorkStreamOpen === 'function') clearWorkStreamOpen(ctx.followupTaskId);
-        _clearComposerInput(ctx);
-        data = await api('/api/state');
-        const [fresh] = await Promise.all([
-          api('/api/task/' + ctx.followupTaskId),
+        const refreshed=await Promise.all([
+          api('/api/state'), api('/api/task/' + ctx.followupTaskId),
           typeof refreshBotMatterDetailIfActive === 'function'
             ? refreshBotMatterDetailIfActive(ctx.followupTaskId, { quiet: false, silent: true, refreshWorkspace: true })
             : Promise.resolve(null),
-        ]);
+        ]).catch(()=>null);
+        if(snapshot.peer!==composerPeer())return true;
+        if(!refreshed){toast('已发送方案规划，详情刷新失败，请刷新查看');return true;}
+        const [state,fresh]=refreshed;
+        data=state;
         if (typeof officeState !== 'undefined' && (ctx.source === 'officeBriefing' || officeState.briefingTaskId === ctx.followupTaskId)) {
           officeState.taskDetail = fresh;
           officeState.briefingTaskId = ctx.followupTaskId;

@@ -450,12 +450,13 @@ function _bgtDirectoryMeta(g, lineFilter) {
   const add = (kind, text) => parts.push(`<span class="bgt-dc-meta is-${kind}">${_bgtEsc(text)}</span>`);
   if (g.status === 'done') add('scope', goalUiText(g.scope === 'org' ? '团队' : '个人'));
   if (!lineFilter && g.line && g.line !== 'personal') add('project', _bgtResolveLineLabel(g.line));
+  if(g.repeat)add('scope',g.repeat.root && g.repeat.root!==g.id ? lang('周期执行','Run') : lang('周期模板','Template'));
   if (g.weekly) {
     const week = g.weekly.last_day < g.weekly.today ? lang('截止当周', 'Final week') : lang('本周', 'This week');
     add('count', `${week} ${g.weekly.count}/${g.weekly.target}`);
   } else {
-    const total = g.nodes?.length || Number(g.total_count || 0);
-    const done = g.nodes?.length ? g.nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+    const total = Number(g.total_count ?? g.nodes?.length ?? 0);
+    const done = Number(g.done_count ?? g.nodes?.filter(n => n.status === 'done').length ?? 0);
     if (total) add('count', g.status === 'planning'
       ? lang(`${total} 项任务`, `${total} tasks`)
       : lang(`已完成 ${done}/${total}`, `${done}/${total} done`));
@@ -780,8 +781,8 @@ function renderTaskGoalLinkBarHtml(task) {
   const g = task.goal ? _bgtGetGoal(task.goal) : findGoalForTaskId(task.id);
   if (!g) return '';
   const nodes = Array.isArray(g.nodes) ? g.nodes : [];
-  const total = nodes.length || Number(g.total_count || 0);
-  const done = nodes.length ? nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+  const total = Number(g.total_count ?? nodes?.length ?? 0);
+  const done = Number(g.done_count ?? nodes.filter(n => n.status === 'done').length ?? 0);
   const pct = Math.max(0, Math.min(100, Number(g.pct || 0)));
   const tone = _bgtGoalTone(g);
   const curNode = nodes.find(n => n.task_id === task.id) || null;

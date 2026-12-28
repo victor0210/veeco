@@ -150,7 +150,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
             let title = (params["title"] as? String) ?? "Veeco"
             let body = (params["body"] as? String) ?? ""
             let taskId = (params["taskId"] as? String) ?? ""
-            postNotification(title: title, body: body, taskId: taskId)
+            postNotification(title: title, body: body, taskId: taskId, peerId: (params["peerId"] as? String) ?? "", kind: (params["kind"] as? String) ?? "task", revision: (params["revision"] as? String) ?? "")
             reply(reqId, ok: true, payload: ["ok": true])
 
         case "openExternal":
@@ -304,7 +304,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
         return def
     }
 
-    private func postNotification(title: String, body: String, taskId: String) {
+    private func postNotification(title: String, body: String, taskId: String, peerId: String, kind: String, revision: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
         let content = UNMutableNotificationContent()
@@ -312,7 +312,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
         content.body = body
         content.sound = .default
         if !taskId.isEmpty {
-            content.userInfo = ["taskId": taskId]
+            content.userInfo = ["taskId": taskId, "peerId": peerId, "kind": kind, "revision": revision]
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         center.add(req, withCompletionHandler: nil)

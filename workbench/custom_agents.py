@@ -2648,6 +2648,9 @@ def commit_test_custom_agent_result(db, plan: dict, res: dict) -> dict:
         entry = dict(h_map.get(aid) or {})
         _apply_probe_result_to_raw(entry, res, now())
         h_map[aid] = entry
+        if res.get("ok"):
+            from . import agent_quota
+            agent_quota.clear_engine_cooldown(db,aid)
         cfg["cli_health"] = h_map
         providers._save_config(db, cfg)
     else:
@@ -2717,6 +2720,9 @@ def commit_check_all_custom_agents_results(db, plan: dict, results_by_id: dict[s
             ent = dict(h_map.get(aid) or {})
             _apply_probe_result_to_raw(ent, results_by_id[aid], ts)
             h_map[aid] = ent
+            if results_by_id[aid].get("ok"):
+                from . import agent_quota
+                agent_quota.clear_engine_cooldown(db,aid)
             changed = True
     for m in custom_targets:
         aid = m["id"]

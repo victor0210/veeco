@@ -303,7 +303,7 @@ function _getBotThinkingCopy(botName) {
 }
 
 function _isBotThinkingMatch({ botId = '', matterId = '' } = {}) {
-  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending);
+  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending||(typeof currentComposerFlight==='function'&&currentComposerFlight()));
   if (!sending) return false;
   const th = botState.thinking;
   if (!th || !th.active) return false;
@@ -318,7 +318,7 @@ function _isBotThinkingMatch({ botId = '', matterId = '' } = {}) {
 }
 
 function isBotThinkingForCurrentView(opts = {}) {
-  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending);
+  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending||(typeof currentComposerFlight==='function'&&currentComposerFlight()));
   if (!sending) return false;
   const matterId = String(opts?.matterId || '').trim();
   if (matterId) return _isBotThinkingMatch({ matterId });
@@ -353,7 +353,7 @@ function _renderBotThinkingRowHtml({ key, botName, avHtml }) {
 
 function _syncBotThinkingDom() {
   if (typeof document === 'undefined') return;
-  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending);
+  const sending = typeof isChatSending !== 'undefined' && Boolean(isChatSending||(typeof currentComposerFlight==='function'&&currentComposerFlight()));
   if (!sending || !botState.thinking?.active) {
     if (_botThinkingTimer) {
       clearInterval(_botThinkingTimer);
@@ -1075,7 +1075,7 @@ function _resolveBotWorkMotionState(bot) {
 
   // 1. Active direct chat thinking takes highest priority (strictly per target Bot)
   const thinkingActive = _isBotThinkingMatch({ botId })
-    || (isMaster && !botState.thinking?.targetBotId && typeof isChatSending !== 'undefined' && Boolean(isChatSending) && Boolean(botState.thinking?.active));
+    || (isMaster && !botState.thinking?.targetBotId && typeof isChatSending !== 'undefined' && Boolean(isChatSending||(typeof currentComposerFlight==='function'&&currentComposerFlight())) && Boolean(botState.thinking?.active));
   if (thinkingActive) {
     const ph = String(botState.thinking?.phase || '').trim().toLowerCase();
     let mode = 'think';
@@ -2128,6 +2128,9 @@ async function _loadBotHistoryPage(botId, { initial = false, fromButton = false 
 }
 
 function _resetBotPeerState() {
+  ++_botDetailSeq;
+  botState.openingTask='';
+  botState.pendingMatter='';
   for (const k of Object.keys(_botThreadPromises)) delete _botThreadPromises[k];
   _botWsEtag = '';
   _botWsEtagKey = '';
@@ -2151,6 +2154,8 @@ function _resetBotPeerState() {
 }
 
 async function ensureBotThread(force = false, targetBotId = '') {
+  const peer=typeof activePeerId==='undefined'?'':activePeerId;
+  const samePeer=()=>typeof activePeerId==='undefined'||activePeerId===peer;
   let bid = String(targetBotId || botState.activeBotId || 'master').trim() || 'master';
   const isLineScopedPeer = typeof data !== 'undefined' && data?.access_scope === 'lines';
   if (isLineScopedPeer && bid === 'master') {
@@ -2165,6 +2170,7 @@ async function ensureBotThread(force = false, targetBotId = '') {
       botState.threadLoading = true;
       try {
         const res = await api('/api/agent/thread', { ensure: true, line: fallbackLine });
+        if (!samePeer()) return null;
         if (res?.thread) {
           const th = { ...res.thread, _botMemberId: `line:${fallbackLine}` };
           botState.thread = th;
@@ -2176,13 +2182,15 @@ async function ensureBotThread(force = false, targetBotId = '') {
         }
       } catch (_) {
       } finally {
-        botState.threadLoading = false;
+        if (samePeer()) botState.threadLoading = false;
       }
       return null;
     }
   }
-  if (_botThreadPromises[bid] && !force) {
-    await _botThreadPromises[bid];
+  const requestKey=JSON.stringify([peer,bid]);
+  if (_botThreadPromises[requestKey] && !force) {
+    await _botThreadPromises[requestKey];
+    if (!samePeer()) return null;
     if (botState.memberThreads[bid]?.id) return botState.memberThreads[bid];
   }
   if (!force && botState.memberThreads[bid]?.id) {
@@ -2211,6 +2219,7 @@ async function ensureBotThread(force = false, targetBotId = '') {
     : `/api/bot/group/members/${encodeURIComponent(bid)}/thread`;
   const reqPromise = api(endpoint)
     .then(res => {
+      if (!samePeer()||_botThreadPromises[requestKey]!==reqPromise) return null;
       if (res?.thread) {
         let nextMsgs = Array.isArray(res.thread.messages) ? [...res.thread.messages] : [];
         const existingTh = botState.memberThreads[bid] || ((botState.thread?._botMemberId || 'master') === bid ? botState.thread : null);
@@ -2247,13 +2256,14 @@ async function ensureBotThread(force = false, targetBotId = '') {
     .catch(() => null)
     .finally(() => {
       if ((botState.activeBotId || 'master') === bid) {
-        botState.threadLoading = false;
+        if (samePeer()) botState.threadLoading = false;
       }
-      if (_botThreadPromises[bid] === reqPromise) {
-        delete _botThreadPromises[bid];
+      const requestKey=JSON.stringify([peer,bid]);
+  if (_botThreadPromises[requestKey] === reqPromise) {
+        delete _botThreadPromises[requestKey];
       }
     });
-  _botThreadPromises[bid] = reqPromise;
+  _botThreadPromises[requestKey] = reqPromise;
   return reqPromise;
 }
 
@@ -7628,6 +7638,9 @@ function _renderBotEmbeddedCoreShellHtml({
       todolist: taskLive.todolist || undefined,
     };
   }
+  const failed = typeof fetchSessionTaskDetail==='function' && fetchSessionTaskDetail.failed===JSON.stringify([activePeerId,taskId]);
+  const warning = failed ? `<div role="alert" class="task-load-warning">${rawDetail?'刷新失败，保留上次加载的内容':'详情加载失败'} <button type="button" data-cmd="retrytaskdetail" data-key="${_botEsc(taskId)}">重试</button></div>` : '';
+  if (!live && failed) return `<div class="bot-v4-main is-embedded-core">${warning}</div>`;
   if (!live) {
     if (typeof fetchSessionTaskDetail === 'function') fetchSessionTaskDetail(taskId);
     const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">${_botEsc(matter?.title || botUiText('任务详情'))}</h2>`;
@@ -7638,7 +7651,7 @@ function _renderBotEmbeddedCoreShellHtml({
     </div>`;
   }
 
-  if (typeof isTaskDetailStale === 'function' ? isTaskDetailStale(rawDetail, live) : (!rawDetail || rawDetail.revision !== live.revision)) {
+  if (!failed && (typeof isTaskDetailStale === 'function' ? isTaskDetailStale(rawDetail, live) : (!rawDetail || rawDetail.revision !== live.revision))) {
     if (typeof fetchSessionTaskDetail === 'function') fetchSessionTaskDetail(live.id);
   }
   if (typeof renderTaskCoreConversation !== 'function') {
@@ -7744,6 +7757,7 @@ function _renderBotEmbeddedCoreShellHtml({
 
   return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
     ${mobileTopbarHtml}
+    ${warning}
     ${goalLinkBarHtml}
     <div class="session-workspace is-bot-embedded">
       <div class="session-scroll" id="sessionScroll" data-task-id="${_botEsc(rendered.t.id)}" data-task-status="${_botEsc(rendered.t.status)}" data-task-reason="${_botEsc(rendered.t.reason || '')}" data-tab="${rendered.hasDelivery ? 'result' : 'process'}">${rendered.streamBody}</div>
@@ -9543,11 +9557,12 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
     const nextForm = nextEl.querySelector('#sessionFollowupForm, #officeComposerForm');
     const curTid = curForm?.dataset?.originTask || curForm?.dataset?.taskId || '';
     const nextTid = nextForm?.dataset?.originTask || nextForm?.dataset?.taskId || '';
-    const sameTask = Boolean(curTid && nextTid && curTid === nextTid);
+    const sameTask = Boolean(curTid && nextTid && curTid === nextTid &&
+      curForm?.dataset?.peer===nextForm?.dataset?.peer);
     const sameForm = Boolean(curForm && nextForm && curForm.id === nextForm.id && sameTask);
     const curHasQa = Boolean(curEl.querySelector('.ap-qa-card'));
     const nextHasQa = Boolean(nextEl.querySelector('.ap-qa-card'));
-    if (curEl._botDockTemplateHtml === nextHtml && curHasQa === nextHasQa) {
+    if (sameForm && curEl._botDockTemplateHtml === nextHtml && curHasQa === nextHasQa) {
       ctx.composerPreserved = true;
       return curEl;
     }
@@ -9849,7 +9864,9 @@ function botView() {
     ? '<div class="bot-mob-backdrop mobile-only" data-cmd="botmobrailclose" aria-hidden="true"></div>'
     : '';
   let centerHtml = '';
-  if (isGoalMode) {
+  if (botState.pendingMatter) {
+    centerHtml='<div class="bot-v4-main" role="status">正在加载任务详情…</div>';
+  } else if (isGoalMode) {
     centerHtml = renderBotGoalCenterHtml();
   } else if (botState.rightMode === 'rules') {
     centerHtml = _renderRulesRightHtml();
@@ -11914,6 +11931,10 @@ async function handleBotCommand(cmd, key, el) {
     const rawKind = String(el?.dataset?.kind || 'task').trim();
     const isCand = rawKind === 'candidate' && !(data?.tasks || []).some(x => x && x.id === itemId);
     const hintMatterId = String(el?.dataset?.matter || '').trim();
+    const peer = typeof activePeerId==='undefined' ? '' : activePeerId;
+    const target = JSON.stringify([peer,itemId]);
+    if (!isCand && botState.openingTask===target && botState.selectedTaskId===itemId &&
+        botState.openSeq+1>=_botDetailSeq && getBotEmbeddedTaskId()===itemId) return;
     const seq = ++_botDetailSeq;
     botState.mobileRailOpen = false;
     botState.dagComposerTarget = 'node';
@@ -11938,9 +11959,19 @@ async function handleBotCommand(cmd, key, el) {
     // Immediate embedded Agent Core view while resolving linked matter / detail in parallel
     botState.selectedTaskId = itemId;
     botState.selectedTaskKind = 'task';
-    if (typeof fetchSessionTaskDetail === 'function') {
-      fetchSessionTaskDetail(itemId);
-    }
+    botState.pendingMatter='';
+    botState.openingTask=target;
+    botState.openSeq=seq;
+    botState.rightMode='task';
+    botState.selectedMatterId='';
+    botState.selectedNodeId='';
+    botState.activeDetail=null;
+    _botCloseStreams();
+    const pending=fetchSessionTaskDetail(itemId,fetchSessionTaskDetail.failed===target);
+    render();
+    const current=()=>botState.openingTask===target && botState.selectedTaskId===itemId &&
+      (typeof activePeerId==='undefined'||activePeerId===peer) && botState.rightMode==='task' &&
+      (page==='bot'||page==='today');
 
     const findLinked = ws => {
       const lists = [ws?.matters || [], ws?.archived_matters || []];
@@ -11961,40 +11992,25 @@ async function handleBotCommand(cmd, key, el) {
       return null;
     };
 
-    let found = hintMatterId ? { matter: { id: hintMatterId }, nodeId: '' } : findLinked(botState.workspace);
-    if (found?.matter?.id) {
-      const det = await loadBotMatterDetail(found.matter.id, found.nodeId || '', false);
-      if (det && seq + 1 === _botDetailSeq) {
-        return;
+    try {
+      let found=findLinked(botState.workspace);
+      if(!found && hintMatterId)found={matter:{id:hintMatterId}};
+      if(!found){
+        const qs=new URLSearchParams({tab:'all',sync:'0'});
+        if(botState.line)qs.set('line',botState.line);
+        found=findLinked(await api('/api/bot/v4/workspace?'+qs).catch(()=>null));
       }
+      if(seq!==_botDetailSeq||!current())return;
+      if(found?.matter?.id){
+        await loadBotMatterDetail(found.matter.id,found.nodeId||'',false,{
+          acceptDetail:det=>current() &&
+            String(det?.focused_node_live?.linked_task_id||det?.task_live?.task_id||itemId)===itemId
+        });
+      }
+    } finally {
+      await pending;
+      if(botState.openSeq===seq)botState.openingTask='';
     }
-
-    // Open direct embedded Agent Core task view immediately so user never waits or gets blocked
-    botState.rightMode = 'task';
-    botState.selectedMatterId = '';
-    botState.selectedNodeId = '';
-    botState.activeDetail = null;
-    _botCloseStreams();
-    try {
-      const freshDet = await api('/api/task/' + encodeURIComponent(itemId));
-      if (seq === _botDetailSeq && freshDet) {
-        if (typeof sessionTaskDetail !== 'undefined') sessionTaskDetail = freshDet;
-        if (typeof editingTask !== 'undefined') editingTask = freshDet;
-      }
-    } catch {}
-    if (seq !== _botDetailSeq) return;
-    if (typeof render === 'function') render();
-
-    // Background-check if a linked matter exists in the workspace (e.g., multi-task DAG) and attach silently if multi-task
-    try {
-      const qs = new URLSearchParams({ tab: 'all', sync: '1' });
-      if (botState.line) qs.set('line', botState.line);
-      found = findLinked(await api('/api/bot/v4/workspace?' + qs.toString()));
-      if (seq !== _botDetailSeq) return;
-      if (found?.matter?.id && seq === _botDetailSeq) {
-        await loadBotMatterDetail(found.matter.id, found.nodeId || '', false, { quiet: true });
-      }
-    } catch {}
     return;
   }
   if (cmd === 'botmobswitcher') {
@@ -13125,7 +13141,17 @@ async function handleBotCommand(cmd, key, el) {
     if (hasTree) {
       botState.expandedMatterTrees[mid] = true;
     }
-    await loadBotMatterDetail(mid, '', false);
+    if(!hasTree && mat?.source_fingerprint?.startsWith('task:')){
+      return handleBotCommand('botopentaskdetail',mat.source_fingerprint.slice(5),
+        {dataset:{kind:'task',matter:mid}});
+    }
+    if(botState.pendingMatter===mid)return;
+    botState.pendingMatter=mid;
+    const loading=loadBotMatterDetail(mid,'',false);
+    render();
+    try{await loading;}finally{
+      if(botState.pendingMatter===mid){botState.pendingMatter='';render();}
+    }
     return;
   }
   if (cmd === 'bottogglepin') {

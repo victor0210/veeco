@@ -1597,9 +1597,7 @@ def create_candidate(db, data, source="手动", external=None):
     agent = providers.normalize_agent_spec(data.get("agent", "auto"))
     raw_reviewer = str(data.get("reviewer") or "").strip()
     explicit_reviewer = bool(raw_reviewer and providers.normalize_agent_spec(raw_reviewer) != "auto")
-    reviewer = providers.normalize_agent_spec(agent if not raw_reviewer else raw_reviewer)
-    if not _is_routing_agent(agent) and agent != "local" and reviewer == "auto":
-        reviewer = agent
+    reviewer = providers.normalize_agent_spec(raw_reviewer or (agent if agent.startswith("route:") else "auto"))
     if not is_valid_agent_spec(agent) or not is_valid_agent_spec(reviewer):
         raise Problem("未知流程或执行者")
     title = field(data,"title",180)
@@ -2145,7 +2143,7 @@ def task_action(db, tid, action, data):
         preserve_stage_plan = t["status"] == "blocked" or int(t["stage"] or 0) > 0 or existing_plan or (
             len(existing_phases) > 1 and data.get("preserve_phases") is True
         )
-        next_reviewer = c["reviewer"] if preserve_stage_plan else next_agent
+        next_reviewer = c["reviewer"] or "auto"
         db.execute("UPDATE candidates SET agent=?,reviewer=?,version=version+1 WHERE id=?", (next_agent, next_reviewer, tid))
         saved_params = {}
         if _is_routing_agent(next_agent):
@@ -2185,6 +2183,19 @@ def task_action(db, tid, action, data):
         db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
         event(db,tid,"reference","已授权本任务引用笔记 "+note)
     elif action == "material":
+        from . import rework
+        if t["status"] == "waiting" and rework.has_intent(db, tid):
+            from . import task_queue, uploads, collab
+            atts = data.get("attachment_ids") or []
+            if atts:
+                uploads.resolve_chat_attachments(db, t["line"], atts)
+            text = str(data.get("body") or "").strip()
+            refs = collab.extract_task_ref_items(text, data.get("referenced_task_ids"), exclude_task_id=tid)
+            if refs:
+                collab.bind_task_references(db, tid, t["line"], refs)
+            task_queue.enqueue_message(db, tid, text, attachment_ids=atts, source="interject")
+            _auto_sync_track(db, "task", tid)
+            return {"appended":True,"revision":one(db,"SELECT revision FROM tasks WHERE id=?",(tid,))["revision"],"stage":t["stage"]}
         req_interrupt = bool(data.get("interrupt", True))
         if t["status"] == "publishing" and req_interrupt:
             raise Problem("外部交付正在进行中，无法立即插队，请使用 /queue 排入下一轮或等待发布完成", 409)
@@ -2361,7 +2372,7 @@ def task_action(db, tid, action, data):
             and (
                 live_guard.get("independent_reviewer")
                 or spec_guard.get("independent_reviewer")
-                or phase_name == "独立验收"
+                or phase_name in ("独立验收", "测试与验收")
             )
         )
         prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone() if stage > 0 else None
@@ -2380,6 +2391,11 @@ def task_action(db, tid, action, data):
                 raise Problem("仅支持切换至本机已就绪的本地引擎（如 Codex / Antigravity），不会自动切换到额外付费服务", 400)
             avail_override = data.get("_available_runners")
             avail_set = {str(x).strip().lower() for x in (avail_override if avail_override is not None else _ag_rr.available())}
+            if is_review:
+                from . import acceptance
+                authors = acceptance.affected_authors(db, tid, phases)
+                indep_guard = indep_guard or bool(authors)
+                avail_set = eligible_reviewers(db, avail_set) - authors
             if norm_runner not in avail_set:
                 raise Problem(f"本机未检测到已配置的 {norm_runner} 引擎，请先手动配置并确认登录后再试", 400)
             if task_mode == "sandbox" and norm_runner == "gemini":
@@ -2525,6 +2541,11 @@ def steer_task(
         raise Problem("外部交付正在进行中，无法立即插队，请使用 /queue 排入下一轮或等待发布完成", 409)
     if t["status"] not in ("running", "remote", "queued"):
         raise Problem("当前任务未在运行或排队中，无法插队", 409)
+    if t["status"] == "queued":
+        c = one(db, "SELECT flow FROM candidates WHERE id=?", (tid,))
+        stage = one(db, "SELECT stage FROM tasks WHERE id=?", (tid,))["stage"]
+        if stage >= len(task_phases(db, tid, c["flow"])):
+            raise Problem("旧回合已交付，排队要求将作为新回合接续；请勿立即插话",409)
     eff_rev = int(t["revision"] or 0) if revision is None else revision
     payload = {
         "revision": eff_rev,
@@ -2974,7 +2995,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
     return turns
 
 
-def continue_task(db, tid, data):
+def continue_task(db, tid, data, *, preserve_flow=False):
     """Continue a follow-up turn inside the SAME task & workstation, preserving full history."""
     t = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
     c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
@@ -2989,6 +3010,9 @@ def continue_task(db, tid, data):
     if not str(raw_prompt or "").strip() and data.get("attachment_ids"):
         raw_prompt = "结合附带文件与图片继续处理"
     prompt = field({"prompt": raw_prompt}, "prompt", 40000)
+    if not preserve_flow:
+        from . import rework
+        preserve_flow = rework.prepare_direct_followup(db, tid)
     from . import knowledge
     knowledge.record_mentions_from_text(db, prompt, line=c["line"], task_id=tid, share_to_line=False)
     mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
@@ -3015,13 +3039,15 @@ def continue_task(db, tid, data):
     else:
         eff_follow_params = {}
     is_direct_followup = (
-        not data.get("plan_mode")
+        not preserve_flow
+        and not data.get("plan_mode")
         and next_flow != "archive"
         and not c["target"]
         and providers.is_direct_model_agent(db, agent, eff_follow_params)
     )
     is_quick_followup = (
-        not data.get("plan_mode")
+        not preserve_flow
+        and not data.get("plan_mode")
         and next_flow != "archive"
         and is_quick_request(
             "",
@@ -3034,10 +3060,11 @@ def continue_task(db, tid, data):
     explicit_req_flow = str(data.get("flow") or "").strip().lower()
     if is_direct_followup or is_quick_followup:
         next_flow = "quick"
-        next_criteria = ""
+        if next_criteria in _DEFAULT_NON_BUILD_CRITERIA:
+            next_criteria = ""
         if is_direct_followup:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + tid, "1"))
-    elif not explicit_req_flow and next_flow in ("quick", "brief", "research"):
+    elif not preserve_flow and not explicit_req_flow and next_flow in ("quick", "brief", "research"):
         from . import line_context
         lctx = line_context.get_line_context(db, c["line"])
         clean_follow = _strip_node_prompt_prefix(prompt)
@@ -3105,17 +3132,8 @@ def continue_task(db, tid, data):
     if att_ids:
         from . import uploads
         new_atts = uploads.append_attachments(db, tid, c["line"], att_ids)
-    next_reviewer = c["reviewer"]
-    if _is_routing_agent(agent):
-        next_reviewer = agent
-    elif mode == "computer_use":
-        from .agents import computer_use_capabilities
-        cu_supported = computer_use_capabilities()["supported"]
-        if _is_routing_agent(next_reviewer) or next_reviewer not in cu_supported:
-            next_reviewer = agent if agent in cu_supported else "auto"
-    elif agent != "local" and _is_routing_agent(next_reviewer):
-        next_reviewer = agent
-    elif agent != c["agent"] and next_reviewer == c["agent"]:
+    next_reviewer = c["reviewer"] or "auto"
+    if _is_routing_agent(next_reviewer) and agent.startswith("route:"):
         next_reviewer = agent
     stamp = now()
     next_title = str(c["title"] or "").strip() or "未命名任务"
@@ -3156,6 +3174,10 @@ def continue_task(db, tid, data):
         **({"referenced_task_ids": fu_ref_ids} if fu_ref_ids else {}),
         "at": stamp,
     }))
+    from . import acceptance
+    amendments = acceptance.read(db, tid)
+    if amendments.pop("review_only", None):
+        acceptance.save(db, tid, amendments)
     db.execute("DELETE FROM steps WHERE task=?", (tid,))
     db.execute("DELETE FROM deliveries WHERE task=?", (tid,))
     db.execute("DELETE FROM releases WHERE task=?", (tid,))
@@ -3212,6 +3234,7 @@ def continue_task(db, tid, data):
         task_todolist.delete_todolist(db, tid)
     db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
                   revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
+    db.execute("DELETE FROM meta WHERE key=?", ("task_rework_intent:" + tid,))
     event(db, tid, "followup", f"第 {next_round} 轮继续追问（{mode} · {agent}）")
     try:
         from . import bot_hub
@@ -3280,8 +3303,6 @@ def fork_task(db, tid: str, up_to_round: int, *, title: str = "") -> dict:
     new_tid = uid()
     fork_agent = c["agent"] or "auto"
     fork_reviewer = c["reviewer"] or "auto"
-    if not _is_routing_agent(fork_agent) and fork_agent != "local" and fork_reviewer == "auto":
-        fork_reviewer = fork_agent
     db.execute(
         """INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,status,version,created)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -3501,6 +3522,30 @@ def recover_orphaned_leases(db) -> int:
     return len(interrupted)
 
 
+def eligible_reviewers(db, available, exclude=""):
+    """Filter the claiming worker's pool using only this device's persisted signals."""
+    from . import agent_quota, providers
+    cfg = providers._load_config(db)
+    enabled = (cfg.get("cli_overrides") or {}).get("enabled_agents") or {}
+    health = cfg.get("cli_health") or {}
+    quotas = (agent_quota._load_persisted_snapshot(db) or {}).get("by_agent", {})
+    cooldowns = agent_quota.get_active_cooldowns(db)
+    pool = set(available) - {"local", "grokbot", exclude, ""} - set(cooldowns)
+    for engine in tuple(pool):
+        info = health.get(engine) or (cfg.get("custom_agents") or {}).get(engine) or {}
+        if engine.startswith("model:"):
+            info = (cfg.get("providers") or {}).get(engine.split(":",1)[1]) or {}
+        status = str(info.get("health_status") or "").lower()
+        quota = quotas.get(engine) or {}
+        if (enabled.get(engine) is False or info.get("enabled") is False
+                or status not in ("", "healthy", "untested")
+                or (info.get("last_error") and status != "healthy")
+                or quota.get("status") in ("exhausted", "auth_required", "expired")
+                or (quota.get("min_remaining_pct") == 0 and quota.get("status") != "ok")):
+            pool.remove(engine)
+    return pool
+
+
 def claim(db, available, line=None, *, remote=False):
     stamp = now()
     # Handle expired peer inquiries before generic wake-to-queued transition
@@ -3531,12 +3576,17 @@ def claim(db, available, line=None, *, remote=False):
         _recover_execution(db, expired, "expired")
     for wid in sync_wake_ids:
         _auto_sync_track(db, "task", wid)
-    jobs = rows(db,"""SELECT c.*,t.stage,t.tries,r.task IS NOT NULL AS recovering
+    jobs = rows(db,"""SELECT c.*,t.stage,t.tries,t.status AS task_state,r.task IS NOT NULL AS recovering
                     FROM tasks t JOIN candidates c ON c.id=t.id
                     LEFT JOIN task_recovery r ON r.task=t.id
-                    WHERE t.status='queued' AND t.wake<=? AND (? IS NULL OR t.line=?)
+                    WHERE (t.status='queued' OR (t.status='waiting'
+                      AND EXISTS (SELECT 1 FROM meta WHERE key='task_rework_intent:' || t.id)
+                      AND EXISTS (SELECT 1 FROM meta WHERE key='task_queue:' || t.id)))
+                      AND t.wake<=? AND (? IS NULL OR t.line=?)
                     ORDER BY t.priority DESC,t.created""",(stamp,line,line))
+    worker_pool = set(available)
     for c in jobs:
+        available = worker_pool
         if c.get("goal"):
             canvas = db.execute("SELECT status,canvas_holds_json,milestones_json FROM goal_specs WHERE goal=? AND canvas=1", (c["goal"],)).fetchone()
             if canvas:
@@ -3566,6 +3616,11 @@ def claim(db, available, line=None, *, remote=False):
         phases = task_phases(db, c["id"], c["flow"])
         stage = c["stage"]
         if stage >= len(phases):
+            if not remote:
+                from . import rework
+                rework.promote(db, c["id"])
+            continue
+        if c.get("task_state") != "queued":
             continue
         phase_name = phases[stage]
         specs = task_stage_specs(db, c["id"])
@@ -3585,6 +3640,9 @@ def claim(db, available, line=None, *, remote=False):
         agent = "local" if c["flow"] == "archive" else (c["reviewer"] if is_review else c["agent"])
         from . import composer_models
         scene_config = composer_models.task_rules(db, c["id"]).get("review" if is_review else "execute")
+        if is_review and not _is_routing_agent(agent):
+            scene_config = None
+        fo_ov = None
         if scene_config and c["flow"] != "archive":
             agent = scene_config["agent"]
         if c["flow"] != "archive":
@@ -3664,33 +3722,53 @@ def claim(db, available, line=None, *, remote=False):
                 _auto_sync_track(db, "task", c["id"])
                 emit_stream_signal(c["id"], "done", {"tid": c["id"], "stage": stage, "status": "waiting", "reason": "agent_question"})
                 continue
-        indep_guard = bool(is_review and stage > 0 and guard_cfg.get("independent_reviewer"))
+        from . import acceptance, task_todolist
+        version = acceptance.read(db,c["id"]) if is_review else {}
+        additions = acceptance.checklist(version, phases) if version.get("items") else []
+        indep_guard = bool(is_review and stage > 0 and (additions or
+            phase_name in ("独立验收","测试与验收") or guard_cfg.get("independent_reviewer")
+            or ((stage_spec or {}).get("guardrails") or {}).get("independent_reviewer")))
         prev_runner = ""
         if is_review and stage > 0:
             prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (c["id"], stage - 1)).fetchone()
             if prev_row and prev_row["agent"]:
                 prev_runner = str(prev_row["agent"])
-        conflicting_rule = bool(scene_config and indep_guard and prev_runner == agent)
-        if conflicting_rule:
-            # Keep the independent-review requirement when a saved preference conflicts.
-            scene_config = None
-            agent = "auto"
         route_agent = str(dispatch_eval.get("selected_agent") or "").strip()
         route_meta: dict = {}
-        spec_agent = str((stage_spec or {}).get("agent") or "").strip().lower()
-        has_explicit_stage_agent = bool(spec_agent and not _is_routing_agent(spec_agent))
-        if (
-            is_review
-            and agent == "auto"
-            and not scene_config
-            and not indep_guard
-            and not route_agent
-            and not has_explicit_stage_agent
-            and c["agent"]
-            and not _is_routing_agent(c["agent"])
-            and c["agent"] != "local"
-        ):
-            agent = c["agent"]
+        if is_review and c["flow"] != "archive":
+            if remote:
+                continue
+            available = eligible_reviewers(db, worker_pool, prev_runner if indep_guard else "")
+            if additions:
+                # Exclude the actual author of every affected stage, even for multi-stage plans.
+                authors = {r["stage"]: r["agent"] for r in rows(db,
+                    "SELECT stage,agent FROM steps WHERE task=?", (c["id"],))}
+                affected = {authors.get(i["stage"]) for i in additions}
+                available = available - affected if all(affected) else set()
+            if task_mode == "computer_use":
+                available &= set(computer_use_capabilities()["supported"])
+            if task_mode == "sandbox":
+                available.discard("gemini")
+            stage_agent = str((stage_spec or {}).get("agent") or "").strip()
+            if not fo_ov and _is_routing_agent(agent) and stage_agent and not _is_routing_agent(stage_agent):
+                agent = stage_agent
+            if agent == "auto" and route_agent not in available:
+                from . import providers as review_providers
+                policy = review_providers.get_routing_policy(db)
+                configured = policy.get("reviewer") if policy.get("mode") == "role" else None
+                if configured in available and configured != prev_runner:
+                    agent = configured
+                else:
+                    preferred = available - {prev_runner}
+                    agent = next((a for a in ("codex", "antigravity") if a in preferred), agent)
+            if (not available or (indep_guard and not prev_runner)
+                    or (not _is_routing_agent(agent) and agent not in available)):
+                reason = f"等待同设备可用验收引擎（指定：{agent}，执行：{prev_runner or '未知'}）；未自动改派"
+                db.execute("UPDATE tasks SET status='blocked',reason=?,updated=? WHERE id=?", (reason,stamp,c["id"]))
+                event(db,c["id"],"error",reason)
+                task_todolist.on_stage_finished(db,c["id"],stage=stage,phases=phases,status="blocked",runner="guardrail",error=reason)
+                _auto_sync_track(db,"task",c["id"])
+                continue
         if task_mode == "computer_use":
             from .agents import computer_use_capabilities
             cu_supported = computer_use_capabilities()["supported"]
@@ -3723,7 +3801,7 @@ def claim(db, available, line=None, *, remote=False):
                     is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
                     exclude_runner=prev_runner, route_meta_out=route_meta,
                 )
-        if conflicting_rule and agent == prev_runner:
+        if indep_guard and agent == prev_runner:
             db.execute("UPDATE tasks SET reason=? WHERE id=?", ("等待独立验收执行者", c["id"]))
             continue
         if agent not in available:
@@ -4270,7 +4348,8 @@ def claim(db, available, line=None, *, remote=False):
             session_plan = None
             if authorization:
                 event(db, c["id"], "authorization_used", "本轮明确授权已用于当前执行阶段")
-        return {**c, "turn_authorization": authorization, "protected_turn": protected,
+        return {**c, "acceptance_items": additions, "acceptance_version":version.get("version",0),
+                "turn_authorization": authorization, "protected_turn": protected,
                 "phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"troubleshooting_policy":troubleshooting_policy,"authorized_local_browser":authorized_local_browser,"runner":agent,"available_runners":sorted(available),"prev_runner":prev_runner,"indep_guard":indep_guard,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
@@ -4444,7 +4523,7 @@ def get_stage_recovery_info(db, tid: str, *, task_row=None, available_runners=No
         and (
             live_guard.get("independent_reviewer")
             or spec_guard.get("independent_reviewer")
-            or phase_name == "独立验收"
+            or phase_name in ("独立验收", "测试与验收")
         )
     )
     prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone() if stage > 0 else None
@@ -4468,6 +4547,10 @@ def get_stage_recovery_info(db, tid: str, *, task_row=None, available_runners=No
         str(x).strip().lower()
         for x in (available_runners if available_runners is not None else _ag_rr.available())
     }
+    if is_review:
+        from . import acceptance
+        authors = acceptance.affected_authors(db, tid, phases)
+        avail_set = eligible_reviewers(db, avail_set, prev_runner if indep_guard or authors else "") - authors
     mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
     try:
         task_mode = validate_task_exec_mode(mode_row[0] if mode_row else "full")
@@ -4540,7 +4623,19 @@ def finish(db, job, result=None, error=None):
         observe(db,job,False,error)
         # Runtime quota/rate-limit cooldown & automatic transparent failover before blocking/retrying same dead runner.
         old_runner = str(job.get("runner") or "").strip()
-        if is_failover_eligible_error(error) and old_runner:
+        if is_review and old_runner:
+            from . import agents as review_agents, agent_quota
+            info = review_agents.classify_provider_error(str(error),runner=old_runner,is_review=True,is_error=True)
+            if info or is_failover_eligible_error(error):
+                agent_quota.record_engine_cooldown(db,old_runner,seconds=300,
+                    reason=(info or {}).get("kind","quota"))
+                if (info or {}).get("kind") == "provider_subscription_expired":
+                    from . import providers as review_config
+                    config = review_config._load_config(db)
+                    config.setdefault("cli_health", {}).setdefault(old_runner, {}).update(
+                        health_status="auth_required", last_error="subscription expired", last_checked_at=now())
+                    review_config._save_config(db, config)
+        if not is_review and is_failover_eligible_error(error) and old_runner:
             from . import agent_quota, handoff, providers, smart_routing, task_sessions
             is_hard_exhaust = bool(re.search(
                 r"insufficient_quota|billing_hard_limit|credit balance|out of credits|overloaded|额度已用尽|配额已耗尽|余额不足",
@@ -4634,7 +4729,7 @@ def finish(db, job, result=None, error=None):
                     pass
                 except Exception:
                     pass
-        blocked = (not retryable) or (t["tries"] >= 3)
+        blocked = is_review or (not retryable) or (t["tries"] >= 3)
         backoff_sec = 0 if blocked else _retry_backoff_seconds(t["tries"], error)
         db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",
                    ("blocked" if blocked else "queued",error[:2000],0 if blocked else now()+backoff_sec,now(),tid))
@@ -4901,6 +4996,15 @@ def finish(db, job, result=None, error=None):
                 goals_plans.on_goal_task_blocked(db, tid, "浏览器触发验证/登录，等待人工接管")
             _auto_sync_track(db, "task", tid)
             emit_stream_signal(tid, "done", {"tid": tid, "stage": stage, "status": "blocked", "reason": "takeover"})
+            return
+    if is_review and "acceptance_version" in job:
+        from . import acceptance
+        if acceptance.record(db,job,result):
+            updated = one(db,"SELECT status FROM tasks WHERE id=?",(tid,))["status"]
+            event(db,tid,"verify",output)
+            task_todolist.on_stage_finished(db,tid,stage=stage,phases=phases,status=updated,runner=job["runner"])
+            _auto_sync_track(db,"task",tid)
+            emit_stream_signal(tid,"done",{"tid":tid,"stage":stage,"status":updated})
             return
     if is_review and result.get("pass") is not True:
         # Preserve draft & rejection verdict when halting for user input, instead of retrying blindly.

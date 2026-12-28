@@ -2918,6 +2918,12 @@ def _enrich_goal_row(
     run_summaries: dict[str, dict] | None = None,
 ) -> dict:
     gid = goal_row["id"]
+    history = {t["id"] for t in tasks_for_goal if t.get("archived")
+               or str(t.get("source") or "").startswith("schedule:")}
+    stale_block = any(t["id"] in history and t["status"] == "blocked" for t in tasks_for_goal)
+    inactive_nodes = {t.get("run_node") for t in tasks_for_goal if t["id"] in history and t.get("run_node")}
+    tasks_for_goal = [t for t in tasks_for_goal if t["id"] not in history]
+    inactive_nodes -= {t.get("run_node") for t in tasks_for_goal if t["status"] == "blocked"}
     resolved_line_name = line_name or goal_row.get("line") or "个人工作"
     if spec_row:
         spec_d = dict(spec_row)
@@ -2972,6 +2978,9 @@ def _enrich_goal_row(
 
     task_by_id = {t["id"]: t for t in tasks_for_goal}
     for m in milestones:
+        if (m.get("task_id") in history or m.get("id") in inactive_nodes) and m.get("status") == "blocked":
+            m["status"] = "waiting"
+            m["reason"] = ""
         tid = m.get("task_id") or ""
         if tid and tid in task_by_id:
             st = task_by_id[tid]["status"]
@@ -2987,8 +2996,10 @@ def _enrich_goal_row(
         done_ms = sum(1 for m in enabled_ms if m.get("status") == "done")
         total_ms = len(enabled_ms)
     else:
-        done_ms = sum(1 for t in tasks_for_goal if t["status"] == "done")
-        total_ms = len(tasks_for_goal)
+        standalone = [t for t in tasks_for_goal if t["id"] not in (excluded_tids or ())
+                      and t.get("external") != f"goal:{gid}:final_review"]
+        done_ms = sum(1 for t in standalone if t["status"] == "done")
+        total_ms = len(standalone)
 
     active_task = next((t for t in tasks_for_goal if t["status"] in ("running", "queued", "waiting", "publishing")), None)
     blocked_task = next((t for t in tasks_for_goal if t["status"] == "blocked"), None)
@@ -2997,6 +3008,10 @@ def _enrich_goal_row(
         None,
     )
     pending_cands = [c for c in cands_for_goal if c["status"] == "pending"]
+    if (status == "blocked" and stale_block and not blocked_task and not pending_approvals and not pending_cands
+            and not any(m.get("status") == "blocked" for m in enabled_ms)):
+        status = "active"
+        summary = ""
     if status == "active" and blocked_task and not active_task:
         status = "blocked"
 
@@ -3118,7 +3133,9 @@ def list_enriched_goals(db) -> list[dict]:
     specs = {r["goal"]: r for r in rows(db, "SELECT * FROM goal_specs")}
     t_rows = rows(
         db,
-        """SELECT t.id,t.status,t.reason,t.updated,t.stage,t.revision,c.agent,c.goal,c.title,c.external
+        """SELECT t.id,t.status,t.reason,t.updated,t.stage,t.revision,c.agent,c.goal,c.title,c.external,c.source,
+           (SELECT node FROM goal_node_runs WHERE task_id=t.id) AS run_node,
+           EXISTS(SELECT 1 FROM meta WHERE key='archive:task:'||t.id) AS archived
            FROM tasks t JOIN candidates c ON c.id=t.id WHERE c.goal IS NOT NULL AND c.goal!=''""",
     )
     c_rows = rows(
@@ -3140,6 +3157,8 @@ def list_enriched_goals(db) -> list[dict]:
     raw_g_owners = g_ownership.get("raw_goal_owners") or {}
     eff_g_owners = g_ownership.get("effective_goal_owners") or {}
     m_names = g_ownership.get("member_names") or {}
+    repeats = {r["root"]: dict(r) for r in rows(db, "SELECT root,status,next_at FROM goal_repeats")}
+    children = {r["child"]: dict(r) for r in rows(db, "SELECT root,child,slot FROM goal_runs WHERE child<>root")}
     out_goals: list[dict] = []
     for g in g_rows:
         eg = _enrich_goal_row(
@@ -3157,6 +3176,7 @@ def list_enriched_goals(db) -> list[dict]:
         eg["owner_bot_id"] = raw_g_owners.get(gid_str, "")
         eg["effective_owner_bot_id"] = eff_bid
         eg["owner_bot_name"] = m_names.get(eff_bid, "")
+        eg["repeat"] = repeats.get(gid_str) or children.get(gid_str)
         out_goals.append(eg)
     return out_goals
 
@@ -3169,7 +3189,9 @@ def get_goal_detail(db, gid: str, *, store_root=None) -> dict:
     spec_dict = dict(spec) if spec else None
     t_rows = rows(
         db,
-        """SELECT t.id,t.status,t.stage,t.reason,t.updated,c.goal,c.title,c.external,
+        """SELECT t.id,t.status,t.stage,t.reason,t.updated,c.goal,c.title,c.external,c.source,
+           (SELECT node FROM goal_node_runs WHERE task_id=t.id) AS run_node,
+           EXISTS(SELECT 1 FROM meta WHERE key='archive:task:'||t.id) AS archived,
            (SELECT substr(d.body,1,500) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt
            FROM tasks t JOIN candidates c ON c.id=t.id WHERE c.goal=? ORDER BY t.created ASC""",
         (gid,),

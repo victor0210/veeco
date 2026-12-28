@@ -2890,7 +2890,10 @@ function readClipboardPathsMain() {
             n.on('click', () => {
               showMainWindow();
               if (mainWin && !mainWin.isDestroyed()) {
-                mainWin.webContents.send('veeco:navigate-task', { taskId: String(params.taskId) });
+                mainWin.webContents.send('veeco:navigate-task', {
+                  taskId: String(params.taskId), peerId: String(params.peerId || ''),
+                  kind: String(params.kind || 'task'), revision: String(params.revision || ''),
+                });
               }
             });
           }

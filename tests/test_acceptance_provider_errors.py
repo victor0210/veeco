@@ -387,6 +387,12 @@ class AcceptanceProviderErrorTests(unittest.TestCase):
                 self.assertEqual(t_blk["status"], "blocked")
                 self.assertEqual(t_blk["stage"], 1)
 
+                # Simulate a fresh, successful device probe after renewal.
+                from workbench import agent_quota
+                self.assertIn("claude", agent_quota.get_active_cooldowns(db))
+                from workbench import custom_agents
+                custom_agents.commit_test_custom_agent_result(db, {"kind":"builtin","id":"claude","name":"Claude"},
+                    {"ok":True, "health_status":"healthy", "latency_ms":10})
                 # Retry acceptance without changing runner (user renewed subscription manually)
                 res_same = task_action(db, cid, "retry_review", {"revision": t_blk["revision"]})
                 self.assertTrue(res_same["ok"])

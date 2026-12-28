@@ -28,6 +28,7 @@ _CA_CTX_CACHE: dict[tuple[str, str], tuple[float, ssl.SSLContext]] = {}
 _OVERVIEW_LOCK = threading.Lock()
 _OVERVIEW_CACHE: tuple[float, dict[str, Any]] = (0.0, {})
 _PEER_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
+_PEER_LAST_SUCCESS: dict[str, int] = {}
 
 _HOP_BY_HOP = frozenset({
     "connection",
@@ -659,6 +660,7 @@ def remove_peer_host(store: Store, peer_id: str, *, revoke_inbound_sessions: boo
                 db.execute("DELETE FROM session_meta WHERE token=?", (th,))
     delete_peer_token(store.root, pid)
     _PEER_ETAG_CACHE.pop(pid, None)
+    _PEER_LAST_SUCCESS.pop(pid, None)
     invalidate_overview_cache()
     return {"ok": True, "removed": bool(row), "id": pid, "revoked_inbound_sessions": revoked_sessions}
 
@@ -983,55 +985,53 @@ def _poll_one_peer_summary(store: Store, peer: dict[str, Any]) -> dict[str, Any]
     cached_etag, cached_snap = _PEER_ETAG_CACHE.get(pid, ("", {}))
     extra = {"If-None-Match": cached_etag} if cached_etag and cached_snap else {}
 
-    saw_401 = False
+    errors = set()
     for ch, base_u in channels:
         t0 = time.monotonic()
         try:
             status, body, resp_hdrs, _ = _peer_json_request(
-                base_u,
-                channel=ch,
-                method="GET",
-                subpath="/api/state?scope=mobile&lite=1",
-                cert_sha256=peer["cert_sha256"],
-                token=tok,
-                extra_headers=extra,
+                base_u, channel=ch, method="GET", subpath="/api/state?scope=mobile&lite=1",
+                cert_sha256=peer["cert_sha256"], token=tok, extra_headers=extra,
                 timeout=2.5 if ch == "lan" else 4.5,
             )
             lat = int((time.monotonic() - t0) * 1000)
             if status == 304 and cached_snap:
                 snap = cached_snap
-            elif status == 200:
+            elif status == 200 and isinstance(body.get("tasks"), list):
                 snap = body
                 new_etag = str(resp_hdrs.get("etag") or "").strip()
-                if new_etag:
-                    _PEER_ETAG_CACHE[pid] = (new_etag, snap)
+                _PEER_ETAG_CACHE[pid] = (new_etag, snap)
             elif status in (401, 403):
-                # Multi-channel failover (`P2-2`): Tailscale Funnel/ACL might 401/403 while Relay works!
-                if status == 401 and "配对码" in str(body.get("error") or ""):
-                    saw_401 = True
+                errors.add("unauthorized")
                 continue
             else:
+                # HTTP failures or a malformed/partial response aren't an offline device.
+                errors.add("timeout" if status in (408, 504) else "unavailable")
                 continue
-
+            stamp = now()
+            _PEER_LAST_SUCCESS[pid] = stamp
             summary = _extract_peer_attention_items(peer, snap)
             return {
-                **peer,
-                "status": "online",
-                "active_channel": ch,
-                "last_latency_ms": lat,
+                **peer, "status": "online", "active_channel": ch,
+                "last_latency_ms": lat, "last_success_at": stamp, "checked_at": stamp,
                 **summary,
             }
+        except (TimeoutError, socket.timeout):
+            errors.add("timeout")
+        except (ssl.SSLError, Problem):
+            errors.add("unavailable")
+        except OSError:
+            errors.add("unreachable")
         except Exception:
-            continue
+            errors.add("unavailable")
 
+    # Only report what the probe knows. A timeout, a failed authentication,
+    # and an unreachable service do not prove that the remote computer is off.
+    state = next((e for e in ("unauthorized", "timeout", "unavailable", "unreachable") if e in errors), "unknown")
     return {
-        **peer,
-        "status": "unauthorized" if saw_401 else "offline",
-        "active_channel": "",
-        "running_count": 0,
-        "review_count": 0,
-        "attention_count": 0,
-        "attention_items": [],
+        **peer, "status": state, "active_channel": "",
+        "last_success_at": _PEER_LAST_SUCCESS.get(pid, 0), "checked_at": now(),
+        "running_count": 0, "review_count": 0, "attention_count": 0, "attention_items": [],
     }
 
 
@@ -1241,6 +1241,10 @@ def proxy_peer_request(
                 handler_obj.send_header(rk, rv)
             if not has_cache_ctl:
                 handler_obj.send_header("Cache-Control", "no-cache" if is_sse else "no-store")
+            # The proxy deliberately drops upstream CSP for JSON/UI responses.
+            # A raw artifact, however, must retain a sandbox at this origin.
+            if clean_path.startswith("/api/artifact/") and clean_path.endswith("/raw"):
+                handler_obj.send_header("Content-Security-Policy", "sandbox")
             handler_obj.send_header("X-Content-Type-Options", "nosniff")
             handler_obj.send_header("Referrer-Policy", "no-referrer")
             handler_obj.send_header("X-Veeco-Proxied-Peer", pid)

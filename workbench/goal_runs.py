@@ -186,13 +186,17 @@ def batch_summaries_for_goals(db, gids: list[str]) -> dict[str, dict[str, dict]]
     latest_by_goal_key: dict[tuple[str, str, str], dict] = {}
     for r in rows(
         db,
-        f"""SELECT goal,node,run_key,attempt,status,amount FROM goal_node_runs
+        f"""SELECT goal,node,run_key,attempt,status,amount,
+                   EXISTS(SELECT 1 FROM meta WHERE key='archive:task:'||task_id) AS archived
+            FROM goal_node_runs
             WHERE goal IN ({marks}) ORDER BY created ASC, attempt ASC""",
         tuple(clean_ids),
     ):
         latest_by_goal_key[(r["goal"], r["node"], r["run_key"])] = r
     out: dict[str, dict[str, dict]] = {}
     for (gid, nid, _rk), r in latest_by_goal_key.items():
+        if r["archived"]:
+            continue
         node_sum = out.setdefault(gid, {}).setdefault(
             nid, {"total": 0, "done": 0, "running": 0, "pending": 0, "blocked": 0, "stale": 0, "amount": 0}
         )

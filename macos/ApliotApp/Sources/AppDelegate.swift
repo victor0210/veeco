@@ -322,11 +322,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let taskId = (response.notification.request.content.userInfo["taskId"] as? String) ?? ""
+        let userInfo = response.notification.request.content.userInfo
+        let taskId = (userInfo["taskId"] as? String) ?? ""
+        let peerId = (userInfo["peerId"] as? String) ?? ""
+        let kind = (userInfo["kind"] as? String) ?? "task"
+        let revision = (userInfo["revision"] as? String) ?? ""
         Task { @MainActor in
             self.showMainWindow()
             if !taskId.isEmpty,
-               let data = try? JSONSerialization.data(withJSONObject: [taskId], options: []),
+               let data = try? JSONSerialization.data(withJSONObject: [taskId, kind, peerId, revision], options: []),
                let arr = String(data: data, encoding: .utf8) {
                 let arg = String(arr.dropFirst().dropLast())
                 _ = try? await self.webView.evaluateJavaScript("window.__apliotNativeNavigateTask && window.__apliotNativeNavigateTask(\(arg));")
