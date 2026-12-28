@@ -64,7 +64,7 @@ _SOFT_CONTEXT_SIGNAL_KINDS = frozenset({"thread_continuity", "recent_active", "f
 _HARD_SIGNAL_KINDS = frozenset({"explicit_name", "alias_segment", "path_match", "file_match", "habit_match"})
 _IMAGE_HARD_SIGNAL_KINDS = frozenset({"explicit_name", "alias_segment", "path_match", "file_match"})
 _OCR_HARD_SIGNAL_KINDS = frozenset({"ocr_name", "ocr_alias", "ocr_file", "ocr_habit"})
-_VALID_SUGGESTED_FLOWS = frozenset({"quick", "brief", "build", "research"})
+_VALID_SUGGESTED_FLOWS = frozenset({"quick", "brief", "build", "research", "ask"})
 _FLOW_SYNONYMS = {
     "debug": "build",
     "fix": "build",
@@ -74,6 +74,7 @@ _FLOW_SYNONYMS = {
     "chat": "quick",
     "qa": "quick",
     "simple": "quick",
+    "ask": "ask",
     "plan": "brief",
     "design": "brief",
     "doc": "brief",
@@ -2002,12 +2003,12 @@ def _build_routing_prompts(
         "你是 Veeco 轻量多模态智能调度器。严禁调用任何工具、命令或读写文件，仅根据下方给定上下文与图文直接判别。\n"
         "请综合【已录入的项目上下文】与【用户输入（文字+截图）】判断（附带截图时，请直接观察界面布局、控件位置、高亮或红框等视觉标注，而非仅依赖 OCR 文字）：\n"
         "1) line：最匹配的项目 id；日常问答/通用事务选 \"personal\"；若图文信息仍无法明确归属，必须返回 \"uncertain\" 且 confidence<=0.45，禁止臆测。\n"
-        "2) flow：\"quick\"(无图简短问答/寒暄/只读查进展/查状态/轻量信息查问)、\"build\"(改代码/修Bug/调样式/写脚本/构建排查)、\"research\"(多源调研/竞品对比/分析报告)、\"brief\"(一般方案讨论/撰写文稿/带图提问)。\n"
+        "2) flow：\"quick\"(无图简短问答/寒暄/只读查进展/查状态/轻量信息查问)、\"ask\"(简单模型查询、业务数据/指标/接口只读核查、小型单轮试听或同输入模型对比)、\"build\"(改代码/修Bug/调样式/写脚本/构建排查)、\"research\"(多源调研/竞品对比/分析报告)、\"brief\"(一般方案讨论/撰写文稿/带图提问)。\n"
         "3) tier：\"L0\"(极速直出，含只读查进展/状态与简短问答)、\"L1\"(单体快跑)、\"L2\"(执行+独立验收)、\"L3\"(复杂多阶段编排)。\n"
         "4) domain：\"code\"(代码/调试/构建)、\"browser\"(浏览器/桌面GUI操作)、\"vision\"(纯视觉/截图识别)、\"analysis\"(方案/调研/长文)、\"quick\"(轻问答/查状态)。\n"
         f"5) title：仅依据当前用户输入，{task_titles.TITLE_INSTRUCTION}。\n"
         "只返回严格单行 JSON，禁止任何额外文字或 Markdown：\n"
-        "{\"line\":\"<项目id|personal|uncertain>\",\"confidence\":0.0到1.0,\"reason\":\"不超过18字中文依据\",\"flow\":\"quick|brief|build|research\",\"tier\":\"L0|L1|L2|L3\",\"domain\":\"code|browser|vision|analysis|quick\",\"flow_reason\":\"不超过14字中文依据\",\"title\":\"任务短标题\"}"
+        "{\"line\":\"<项目id|personal|uncertain>\",\"confidence\":0.0到1.0,\"reason\":\"不超过18字中文依据\",\"flow\":\"quick|ask|brief|build|research\",\"tier\":\"L0|L1|L2|L3\",\"domain\":\"code|browser|vision|analysis|quick\",\"flow_reason\":\"不超过14字中文依据\",\"title\":\"任务短标题\"}"
     )
 
     prompt_parts = [f"【已录入项目上下文】\n{cat_lines}"]
@@ -2566,13 +2567,15 @@ def _run_llm_line_routing(
     suggested_flow = norm_flow if norm_flow in _VALID_SUGGESTED_FLOWS else ""
     raw_tier = str(parsed.get("tier") or "").strip().upper()
     suggested_tier = raw_tier if raw_tier in _VALID_SUGGESTED_TIERS else ""
+    if suggested_flow == "ask" and not suggested_tier:
+        suggested_tier = "L1"
     raw_dom = str(parsed.get("domain") or "").strip().lower()
     norm_dom = _DOMAIN_SYNONYMS.get(raw_dom, raw_dom)
     if norm_dom in _VALID_SUGGESTED_DOMAINS:
         suggested_domain = norm_dom
     elif suggested_flow == "build":
         suggested_domain = "code"
-    elif suggested_flow == "quick":
+    elif suggested_flow in ("quick", "ask"):
         suggested_domain = "quick"
     elif suggested_flow == "research":
         suggested_domain = "analysis"

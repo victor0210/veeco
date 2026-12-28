@@ -385,6 +385,77 @@ def _sync_task_phases_for_confirm(
     lctx = line_context.get_line_context(db, str(c["line"] or "")) if c else {}
     has_repo_ctx = bool(lctx and lctx.get("root_path") and lctx.get("path_exists"))
 
+    rt_dec = None
+    rt_semantic_used = False
+    rt_sug_flow = ""
+    rt_sug_tier = ""
+    rt_sug_reason = ""
+    rt_sug_domain = ""
+    if is_auto_flow and flow not in ("archive", "quick") and dispatch_text is None:
+        from . import line_routing as _lr_disp
+        rt_dec = _lr_disp.get_task_routing_decision(db, tid)
+        if isinstance(rt_dec, dict) and (rt_dec.get("vision_used") or rt_dec.get("semantic_used")):
+            rt_semantic_used = True
+            rt_sug_flow = str(rt_dec.get("suggested_flow") or "").strip().lower()
+            rt_sug_tier = str(rt_dec.get("suggested_tier") or "").strip().upper()
+            rt_sug_reason = str(rt_dec.get("flow_reason") or "").strip()
+            rt_sug_domain = str(rt_dec.get("suggested_domain") or "").strip().lower()
+            if rt_sug_flow == "ask" and not rt_sug_tier:
+                rt_sug_tier = "L1"
+
+    ask_meta = db.execute("SELECT value FROM meta WHERE key=?", ("auto_ask_intent:" + str(tid or ""),)).fetchone()
+    is_direct_ask_intent = bool(ask_meta and ask_meta["value"] == "1")
+    explicit_task_reviewer = bool(
+        c and str(c["reviewer"] or "").strip() not in ("", "auto", str(c["agent"] or "").strip())
+    )
+    is_light_ask_brief = bool(
+        is_auto_flow
+        and flow == "brief"
+        and not has_target
+        and not explicit_task_reviewer
+        and (
+            (rt_sug_flow == "ask" and rt_sug_tier in ("", "L0", "L1"))
+            or (is_direct_ask_intent and rt_sug_flow in ("", "ask") and rt_sug_tier in ("", "L0", "L1"))
+        )
+    )
+    if is_light_ask_brief and c:
+        from . import harness as _hr_ask
+        ask_requires_review = _hr_ask._requires_explicit_review(
+            {"title": c["title"], "body": text, "criteria": c["criteria"]},
+            feedback=False,
+            verified_read=(task_mode == "sandbox"),
+        )
+        if not ask_requires_review:
+            disp_l1 = smart_routing.classify_dispatch_tier(
+                text,
+                flow="brief",
+                has_attachments=bool(cur_atts),
+                task_mode=task_mode,
+                has_target=False,
+                is_direct_model=False,
+                has_repo_context=has_repo_ctx,
+                explicit_flow=False,
+                suggested_tier="L1",
+                suggested_reason=rt_sug_reason or "轻量问答与单轮验证直跑",
+                suggested_domain=rt_sug_domain,
+            )
+            db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
+            smart_routing.save_task_dispatch(
+                db,
+                tid,
+                {
+                    **disp_l1,
+                    "tier": "L1",
+                    "label": "单体追踪",
+                    "short_label": "L1 单体",
+                    "phases": ["直接回复"],
+                    "cross_review": False,
+                    "agent": agent,
+                },
+            )
+            return
+
     routing: dict = {}
     if flow not in ("archive", "quick") and _is_routing_agent(agent):
         routing = providers.resolve_effective_routing_policy(
@@ -445,15 +516,6 @@ def _sync_task_phases_for_confirm(
     )
 
     if is_auto_flow and flow not in ("archive", "quick"):
-        from . import line_routing as _lr_disp
-        rt_dec = _lr_disp.get_task_routing_decision(db, tid)
-        rt_sug_tier = ""
-        rt_sug_reason = ""
-        rt_sug_domain = ""
-        if dispatch_text is None and isinstance(rt_dec, dict) and (rt_dec.get("vision_used") or rt_dec.get("semantic_used")):
-            rt_sug_tier = str(rt_dec.get("suggested_tier") or "").strip().upper()
-            rt_sug_reason = str(rt_dec.get("flow_reason") or "").strip()
-            rt_sug_domain = str(rt_dec.get("suggested_domain") or "").strip().lower()
         disp = smart_routing.classify_dispatch_tier(
             text,
             flow=flow,
@@ -1252,6 +1314,8 @@ def infer_flow(
         return "research"
     default_flow = str((line_ctx or {}).get("default_flow") or "").strip().lower()
     if default_flow in FLOWS:
+        if readonly_query and default_flow == "build":
+            return "brief"
         return default_flow
     return "brief"
 
@@ -1603,8 +1667,10 @@ def create_candidate(db, data, source="手动", external=None):
     title = field(data,"title",180)
     body = field(data,"body",40000,default=title)
     raw_flow = str(data.get("flow") or "").strip().lower()
-    is_auto_flow = raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred"))
-    if raw_flow in ("", "auto"):
+    is_auto_flow = raw_flow in ("", "auto", "ask") or bool(data.get("_auto_flow_inferred"))
+    if raw_flow == "ask":
+        flow = "brief"
+    elif raw_flow in ("", "auto"):
         from . import line_context
         lctx = line_context.get_line_context(db, line)
         flow = infer_flow(
@@ -1648,8 +1714,10 @@ def create_candidate(db, data, source="手动", external=None):
         inherit_review = (not explicit_reviewer) and (data.get("inherit_project_exec") is not False)
         composer_models.inherit(db, cid, line, execution=agent == "auto",
                                 review=inherit_review)
-    if raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred")):
+    if raw_flow in ("", "auto", "ask") or bool(data.get("_auto_flow_inferred")):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + cid, "1"))
+    if raw_flow == "ask":
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_ask_intent:" + cid, "1"))
     raw_owner_bot = str(data.get("owner_bot_id") or "").strip()
     if raw_owner_bot or goal:
         from . import bot_group as _bg_owner

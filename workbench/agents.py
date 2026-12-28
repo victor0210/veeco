@@ -730,6 +730,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         return (
             "请直接、自然、简洁地回答用户问题。若涉及天气、时间、汇率或本机配置/工具等实时信息，可直接用轻量命令或工具快速查实后用几句话直给结论（简要注明地点、时间或来源即可）；"
             "无需套用长报告分段、不要拆解多步计划或列举无关能力说明，也不要修改文件或执行外部发送。"
+            "项目级 `instructions` 或巡检/周报模板仅在匹配本任务真实目标时适用；若本任务为临时问答、试听或同输入模型对比，以本任务目标为准。"
             + quote_hint + _recovery_note(job, quick_ctx) + "\n"
             + pack(quick_ctx)
         )
@@ -831,15 +832,20 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             f"【项目上下文与工作目录】当前工作目录（cwd）已指向项目目录 `{proj_ctx['root_path']}`"
             f"（模式：{proj_ctx.get('git_mode', 'direct')}{branch_tag}），可直接阅读和修改项目文件；"
             "请遵守 context.project 中的项目规范（doc_excerpts / instructions），需要交付给用户的报告、表格或图片文件请写入 `$APLIOT_TASK_WORKSPACE`（context.workspace_dir）。"
+            "项目级 `instructions` 或巡检/周报模板仅在匹配本任务真实目标时适用；若本任务为临时问答、试听或同输入模型对比，以本任务目标与 `criteria` 为准，勿机械套用无关巡检/周报/构建模板。"
         )
     elif isinstance(proj_ctx, dict) and proj_ctx.get("root_path"):
         proj_note = (
             f"【只读项目参考】关联项目目录为 `{proj_ctx['root_path']}`"
             f"（当前为 {'沙盒隔离' if not full_local else '只读参考'} 模式，禁止修改该目录文件），"
             "请参考 context.project 中的规范与说明完成本阶段输出。"
+            "项目级 `instructions` 或巡检/周报模板仅在匹配本任务真实目标时适用；若本任务为临时问答、试听或同输入模型对比，以本任务目标与 `criteria` 为准，勿机械套用无关巡检/周报/构建模板。"
         )
     elif isinstance(proj_ctx, dict) and proj_ctx:
-        proj_note = "【项目上下文】请遵循 context.project 中的项目说明与默认要求。"
+        proj_note = (
+            "【项目上下文】请遵循 context.project 中的项目说明与默认要求。"
+            "项目级 `instructions` 或巡检/周报模板仅在匹配本任务真实目标时适用；若本任务为临时问答、试听或同输入模型对比，以本任务目标与 `criteria` 为准，勿机械套用无关巡检/周报/构建模板。"
+        )
     else:
         proj_note = ""
     if isinstance(proj_ctx, dict) and (
@@ -1089,6 +1095,17 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         if (not last and not plan_readonly)
         else ""
     )
+    if last and not plan_readonly:
+        plan_note += (
+            "\n【任务语义与实证验收门禁】验收须严格对齐当前任务真实目标与 `criteria`，不得把无关的项目巡检/周报/构建模板强加给临时对比或问答任务；"
+            "对要求实测、试听、同输入模型对比、数据核查或可打开产物的任务（非纯规划/咨询类任务），若交付仅含调研清单、计划方案、mock 占位或接口调用统计，"
+            "缺乏同输入实测对比、可打开的真实样本/产物或基于实测结果的判断，必须判 pass=false 并指出缺失证据。"
+        )
+    elif not last and not plan_readonly:
+        plan_note += (
+            "\n【跨端产物引用规范】交付对比报告、音视频样本、截图或 HTML 对照页时，请将文件写入 `$APLIOT_TASK_WORKSPACE` 并在 Markdown 报告中使用相对路径链接（如 `[试听](samples/out.wav)`、`[对照页](comparison.html)`），"
+            "避免仅写宿主机本机绝对路径，确保其他配对设备可直接预览与播放。"
+        )
     if full_local:
         tail_instr = (
             '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
@@ -1269,6 +1286,8 @@ def _build_continuation_prompt(
         )
     if last:
         head += (
+            ' 【任务语义与实证验收门禁】验收须对齐当前任务真实目标与 `criteria`，不强加无关项目巡检/周报/构建模板；'
+            '对实测/试听/同输入模型对比任务，仅给清单、计划、mock 或调用统计而缺少真实对比产物与判断时判 pass=false。'
             ' 请独立核验最新改动并仅返回 JSON 对象 '
             '{"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项",'
             '"questions":[{"question":"可选问句","options":[{"label":"推荐处理方式","recommended":true}]}]}。'

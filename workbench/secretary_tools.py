@@ -128,6 +128,14 @@ SECRETARY_TOOL_SPECS: list[brain_harness.ToolSpec] = [
                 "title": {"type": "string", "description": "Concise task title for this single project."},
                 "summary": {"type": "string", "description": "Concise task objective and essential context for this single project (1-2 short sentences; never copy commands belonging to another project)."},
                 "flow": {"type": "string", "enum": ["auto", "build", "fix", "ask", "ops", "research"]},
+                "criteria": {
+                    "type": "string",
+                    "description": (
+                        "Optional task-specific acceptance criteria derived strictly from the current request "
+                        "(max 1000 chars; leave empty for simple lookups/Q&A; never copy unrelated project patrol/weekly/build templates; "
+                        "for auditions/model comparisons/experiments, require same-input outputs, openable registered samples, and real judgment rather than plans/checklists/mocks)."
+                    ),
+                },
                 "tier": {
                     "type": "string",
                     "enum": ["L1", "L2", "L3"],
@@ -300,9 +308,11 @@ Operating rules:
    - `propose_task_draft`, `refine_pending_draft`, `append_to_focused_task`, `continue_existing_task`, `control_task`, `propose_schedule`, and `propose_goal` are ONLY for concrete, user-authorized intent in `current_message` (and `coalesced_prior_messages` if present).
    - Single feature/fix requests (including '把这件事立项') ALWAYS use `propose_task_draft`; reserve `propose_goal` strictly for multi-phase strategic goal projects. When user asks to redo/replace a draft ('重新拟'), call `propose_task_draft` (not `refine_pending_draft`).
    - Adaptive stage depth (`tier` in `propose_task_draft`): match pipeline depth to true task complexity without over-splitting:
+     * Simple model queries, business/metrics/DB/API data lookups, read-only status checks, and small single-pass auditions or same-input model comparisons use `flow="ask"` and `tier="L1"` (1-stage direct execution; do NOT pick `build` or multi-stage `L2`/`L3` unless the user explicitly asks for code edits, independent verification, or multi-stage delivery).
      * Default everyday localized tasks (adding a menu/button/entry, UI/copy/CSS tweaks, single-bug fixes, config adjustments, small scripts, routine lookups) to `tier="L1"` (1-pass direct execution + self-check, no separate research/design stages).
      * Use `tier="L2"` (2-stage execution + independent verification) for medium multi-file features, tricky state/DB/auth/protocol changes, non-trivial refactors, or when the user asks for strict/independent verification.
      * Reserve `tier="L3"` (4-stage research -> design -> build -> QA) STRICTLY for large cross-module/cross-platform architectural overhauls, greenfield subsystems, or when the user explicitly requests upfront research and design phases.
+   - Task-specific acceptance criteria (`criteria` in `propose_task_draft`): match ONLY the current task's real goal. Never stamp unrelated project-wide patrol, weekly-report, or build-test templates onto an ad-hoc audition or lookup. For auditions, model comparisons, or hands-on experiments, require actual same-input comparison outputs, openable registered artifacts in `$APLIOT_TASK_WORKSPACE`, and real judgment (never accept plans, survey checklists, mocks, or API call counts as completion).
    - Do not carry over precautions, rejections, or constraints from an earlier unrelated task into a brand-new unrelated task.
    - Multi-project / multi-task fan-out:
      * 1 ambiguous task where 2+ non-personal projects compete -> emit 1 `propose_task_draft(project="", candidate_projects=[...], ...)` call to show a project picker.
@@ -1308,7 +1318,10 @@ class SecretarySessionRuntime:
                             break
 
             d_data["_auto_flow_inferred"] = True
+            raw_flow_rec = str(d_data.pop("_raw_flow", "") or "").strip().lower()
             eff_tier = _normalize_draft_tier(d_data.pop("_suggested_tier", ""))
+            if raw_flow_rec == "ask" and not force_veto and not eff_tier:
+                eff_tier = "L1"
             if force_veto:
                 if d_data.get("risk") not in ("high", "external"):
                     d_data["risk"] = "high"
@@ -1322,12 +1335,12 @@ class SecretarySessionRuntime:
 
             eff_req = str(d_data.get("title") or "") if is_multi else self.text
             route_meta: dict[str, Any] = {"line": d_line, "line_name": d_name}
-            if eff_tier in ("L1", "L2", "L3"):
+            if eff_tier in ("L1", "L2", "L3") or raw_flow_rec == "ask":
                 route_meta.update(
                     {
                         "semantic_used": True,
-                        "suggested_flow": str(d_data.get("flow") or ""),
-                        "suggested_tier": eff_tier,
+                        "suggested_flow": "ask" if raw_flow_rec == "ask" else str(d_data.get("flow") or ""),
+                        "suggested_tier": eff_tier or "L1",
                         "router_model": self.model_label,
                     }
                 )
@@ -1813,13 +1826,15 @@ class SecretarySessionRuntime:
         if offer_kind == "draft_project":
             base_draft = dict(self.offer.get("draft") or {})
             orig_req = str(base_draft.pop("_user_request", "") or self.offer.get("user_request") or self.text or "")
+            raw_flow_sel = str(base_draft.pop("_raw_flow", "") or "").strip().lower()
             eff_sel_tier = _normalize_draft_tier(args.get("tier")) or _normalize_draft_tier(base_draft.pop("_suggested_tier", ""))
             base_draft["line"] = lid
             base_draft.setdefault("title", str(orig_req or self.text or "")[:120] or "新任务")
             base_draft.setdefault("body", str(orig_req or self.text or ""))
             base_draft.setdefault("flow", "auto")
             base_draft["_auto_flow_inferred"] = True
-            base_draft.setdefault("criteria", "")
+            if not str(base_draft.get("criteria") or "").strip():
+                base_draft["criteria"] = ""
             base_draft.setdefault("agent", self.executor or "auto")
             base_draft.setdefault("model_params", dict(self.params))
             base_draft.setdefault("inherit_project_exec", self.inherit_project_exec)
@@ -1893,6 +1908,8 @@ class SecretarySessionRuntime:
             elif has_foreign_sel:
                 auto_el = False
             else:
+                if raw_flow_sel == "ask" and not eff_sel_tier:
+                    eff_sel_tier = "L1"
                 auto_el = bool(offer_auto and turn_auto and not is_draft_only)
             self.actual_intent = "execute"
             self.audit["draft_meta"] = {
@@ -1903,12 +1920,12 @@ class SecretarySessionRuntime:
                 "bound_atts": list(merged_atts),
             }
             sel_route_meta: dict[str, Any] = {"line": lid, "line_name": chosen_name}
-            if eff_sel_tier in ("L1", "L2", "L3"):
+            if eff_sel_tier in ("L1", "L2", "L3") or raw_flow_sel == "ask":
                 sel_route_meta.update(
                     {
                         "semantic_used": True,
-                        "suggested_flow": str(base_draft.get("flow") or ""),
-                        "suggested_tier": eff_sel_tier,
+                        "suggested_flow": "ask" if raw_flow_sel == "ask" else str(base_draft.get("flow") or ""),
+                        "suggested_tier": eff_sel_tier or "L1",
                         "router_model": self.model_label,
                     }
                 )
@@ -1991,15 +2008,20 @@ class SecretarySessionRuntime:
                 return {"ok": False, "error": self.clarify_question}
             title_preview = str(args.get("title") or self.text or "").strip()[:120] or "新任务"
             summary_preview = str(args.get("summary") or self.text or "").strip()[:4000]
-            norm_flow_p = _normalize_draft_flow(args.get("flow"))
+            raw_flow_p = str(args.get("flow") or "auto").strip().lower()
+            raw_criteria_p = str(args.get("criteria") or "").strip()[:1000]
+            norm_flow_p = _normalize_draft_flow(raw_flow_p)
             eff_tier_p = _normalize_draft_tier(args.get("tier"))
+            if raw_flow_p == "ask" and not eff_tier_p:
+                eff_tier_p = "L1"
             att_ids_p = [str(a["id"]) for a in self.attachments if isinstance(a, dict) and a.get("id")]
             pending_draft: dict[str, Any] = {
                 "title": title_preview,
                 "body": summary_preview,
                 "flow": norm_flow_p,
+                "_raw_flow": raw_flow_p,
                 "_auto_flow_inferred": True,
-                "criteria": "",
+                "criteria": raw_criteria_p,
                 "agent": self.executor or "auto",
                 "model_params": dict(self.params),
                 "inherit_project_exec": self.inherit_project_exec,
@@ -2058,8 +2080,12 @@ class SecretarySessionRuntime:
 
         title = str(args.get("title") or "").strip()[:120]
         summary = str(args.get("summary") or "").strip()[:4000]
-        norm_flow = _normalize_draft_flow(args.get("flow"))
+        raw_flow_arg = str(args.get("flow") or "auto").strip().lower()
+        raw_criteria_arg = str(args.get("criteria") or "").strip()[:1000]
+        norm_flow = _normalize_draft_flow(raw_flow_arg)
         req_tier = _normalize_draft_tier(args.get("tier"))
+        if raw_flow_arg == "ask" and not req_tier:
+            req_tier = "L1"
         if not title:
             self.rollback_step_drafts()
             return {"ok": False, "error": "草案标题不能为空。"}
@@ -2075,9 +2101,10 @@ class SecretarySessionRuntime:
             "title": title,
             "body": summary,
             "flow": norm_flow,
+            "_raw_flow": raw_flow_arg,
             "_auto_flow_inferred": True,
             **({"_suggested_tier": req_tier} if req_tier else {}),
-            "criteria": "",
+            "criteria": raw_criteria_arg,
             "agent": self.executor or "auto",
             "model_params": dict(self.params),
             "inherit_project_exec": self.inherit_project_exec,

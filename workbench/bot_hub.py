@@ -3417,7 +3417,12 @@ def dispatch_message(
                 clean_title, text, has_attachments=has_attachments
             )
             rt_flow = str(routing_decision.get("suggested_flow") or "").strip().lower()
-            if rt_flow in ("quick", "brief", "build", "research"):
+            if rt_flow == "ask":
+                cand_payload["flow"] = "brief"
+                cand_payload["_auto_flow_inferred"] = True
+                if not str(routing_decision.get("suggested_tier") or "").strip():
+                    routing_decision["suggested_tier"] = "L1"
+            elif rt_flow in ("quick", "brief", "build", "research"):
                 if is_det_quick and rt_flow in ("brief", "research"):
                     rt_flow = "quick"
                 if rt_flow == "quick" and has_attachments:
