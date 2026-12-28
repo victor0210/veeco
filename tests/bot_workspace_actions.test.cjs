@@ -337,3 +337,32 @@ test('deferred thread lookup stays on the original peer and binds a successful f
   assert.equal(ctx.data.complete,true);
   assert.equal(ctx.currentComposerFlight(),undefined);
 });
+
+test('sendAgentMessage clears composer input immediately while pending, restores on error, and keeps mid-flight typing', async () => {
+  for (const scenario of ['pending-ok', 'pending-fail', 'pending-retyped']) {
+    const { ctx, input } = chat();
+    ctx.toast = () => {};
+    ctx.saveAgentScopeDraft = () => {};
+    let resolveReq, rejectReq;
+    ctx.api = () => new Promise((res, rej) => { resolveReq = res; rejectReq = rej; });
+    input.value = 'vmeg-core';
+    const promise = ctx.sendAgentMessage('vmeg-core', { isBot: true, scopeKey: 'bot:global' });
+    // Cleared immediately while request is still in flight
+    assert.equal(input.value, '');
+    if (scenario === 'pending-retyped') {
+      input.value = '下一句草稿';
+      vm.runInContext("agentDraftEdits.set('bot:global', Symbol())", ctx);
+      rejectReq(new Error('network error'));
+      await promise;
+      assert.equal(input.value, '下一句草稿');
+    } else if (scenario === 'pending-fail') {
+      rejectReq(new Error('network error'));
+      await promise;
+      assert.equal(input.value, 'vmeg-core');
+    } else {
+      resolveReq({ thread: { id: 'demo', messages: [] }, state: { ok: true } });
+      await promise;
+      assert.equal(input.value, '');
+    }
+  }
+});

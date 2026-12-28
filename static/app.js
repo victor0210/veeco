@@ -5101,6 +5101,17 @@ async function sendAgentMessageOnce(text,opts,flight){
     if(here&&creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
   };
   const commitAttachments=agentAttachmentReceipt(agentScopeKey,atts,prevCtxItems);
+  if(!fromButton&&editAtSend===agentDraftEdits.get(draftKey)&&snapshot.trim()===rawMsg){
+    if(inputAtSend&&inputAtSend.value===snapshot){
+      inputAtSend.value='';
+      syncComposerTextareaHeight(inputAtSend,{keepScrollPinned:false});
+    }
+    if(isBotMode&&typeof botState!=='undefined'&&botState.draftInput===snapshot)botState.draftInput='';
+    if(agentScopeKey&&typeof loadAgentScopeDraft==='function'&&loadAgentScopeDraft(agentScopeKey)===snapshot&&typeof clearAgentScopeDraft==='function'){
+      clearAgentScopeDraft(agentScopeKey);
+    }
+    if(creatingNew&&typeof saveNewChatDraft==='function')saveNewChatDraft(targetLine,{text:''});
+  }
   let _botThinkDelayTimer=null;
   const _startBotChatThinking=()=>{
     if(currentComposerFlight()!==flight||!isBotMode||typeof setBotThinkingPhase!=='function')return;
