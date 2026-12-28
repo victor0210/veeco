@@ -203,3 +203,219 @@ class PeerReachability(unittest.TestCase):
                 self.assertEqual(peers._poll_one_peer_summary(store,peer)["status"],"online")
         peers._PEER_ETAG_CACHE.pop(peer["id"],None)
         peers._PEER_LAST_SUCCESS.pop(peer["id"],None)
+
+
+class RelativeResolveAndHtmlPreview(unittest.TestCase):
+    setUp = mesh.PeerMeshV050Tests.setUp
+    tearDown = mesh.PeerMeshV050Tests.tearDown
+
+    def pair(self, scope="full"):
+        payload = {"access_scope": scope}
+        if scope == "lines":
+            payload["allowed_lines"] = ["veeco"]
+        status, code, _ = self.node_b.local_api("POST", "/api/device/pair", payload)
+        self.assertEqual(status, 200)
+        out = peers.pair_with_remote_peer(self.node_a.store, {
+            "lan_url": self.node_b.tls_url, "code": code["code"],
+            "cert_sha256": self.node_b.cert_sha256, "bidirectional": False,
+        })
+        self.assertTrue(out["ok"])
+        return f"/api/peers/{self.node_b.ident['device_id']}/proxy"
+
+    def _make_wav(self, seconds: float = 0.2) -> bytes:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as stream:
+            stream.setnchannels(1)
+            stream.setsampwidth(2)
+            stream.setframerate(8000)
+            stream.writeframes(b"\0" * int(16000 * seconds))
+        return buf.getvalue()
+
+    def test_unbound_task_relative_links_and_guards(self):
+        from urllib.parse import quote
+        proxy = self.pair()
+        tid = self.b_veeco_cid
+        self.assertEqual(self.node_b.local_api("POST", "/api/confirm", {"items": [{"id": tid, "version": 1}]})[0], 200)
+        wav_bytes = self._make_wav(0.3)
+        with self.node_b.store.tx() as db:
+            db.execute("UPDATE line_contexts SET root_path='' WHERE line='veeco'")
+            ws = artifacts.task_workspace(self.node_b.store.root, "veeco", tid)
+            (ws / "docs").mkdir(parents=True, exist_ok=True)
+            (ws / "samples").mkdir(parents=True, exist_ok=True)
+            (ws / "a").mkdir(parents=True, exist_ok=True)
+            (ws / "b").mkdir(parents=True, exist_ok=True)
+            (ws / "docs" / "report.md").write_text("# Report\n[audio](../samples/silence.wav)\n", encoding="utf-8")
+            (ws / "samples" / "silence.wav").write_bytes(wav_bytes)
+            (ws / "samples" / "空格 音频.wav").write_bytes(wav_bytes)
+            (ws / "comparison.html").write_text("<table><tr><td>OK</td></tr></table>", encoding="utf-8")
+            (ws / "a" / "dup.wav").write_bytes(wav_bytes)
+            (ws / "b" / "dup.wav").write_bytes(wav_bytes)
+            items = artifacts.scan_and_sync_artifacts(db, self.node_b.store.root, "veeco", tid, round_no=1)
+        by_rel = {it["rel_path"]: it for it in items}
+        report_id = by_rel["docs/report.md"]["id"]
+        wav_id = by_rel["samples/silence.wav"]["id"]
+        html_id = by_rel["comparison.html"]["id"]
+
+        # Relative ../ from docs/report.md -> samples/silence.wav
+        st, res, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=../samples/silence.wav&source_artifact={report_id}")
+        self.assertEqual(st, 200, res)
+        self.assertEqual(res["artifact"]["id"], wav_id)
+        # ./comparison.html from root
+        st, res, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=./comparison.html")
+        self.assertEqual((st, res["artifact"]["id"], res["artifact"]["kind"]), (200, html_id, "html"))
+        # Percent-encoded filename
+        st, res, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path={quote('samples/空格 音频.wav')}")
+        self.assertEqual(st, 200, res)
+        # Ambiguous bare basename -> 409
+        st, err, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=dup.wav")
+        self.assertEqual(st, 409, err)
+        self.assertEqual(err.get("code"), "ambiguous")
+        # Path escape / absolute / external scheme -> rejected
+        for bad in ("../../etc/passwd", "/etc/passwd", "https://evil.test/x.wav", "file:///etc/passwd"):
+            st, _, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path={quote(bad)}")
+            self.assertIn(st, (400, 403), bad)
+        # Missing -> 404 (and ./file must NOT match subdirectory file via bare-name fallback)
+        st, err, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=samples/missing.wav")
+        self.assertEqual(st, 404, err)
+        st, err, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=./silence.wav")
+        self.assertEqual(st, 404, err)
+        st, err, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=./dup.wav")
+        self.assertEqual(st, 404, err)
+        # Cross-task source_artifact -> 403
+        with self.node_b.store.read() as db:
+            other_tid = db.execute("SELECT id FROM candidates WHERE line='personal' LIMIT 1").fetchone()[0]
+        self.assertEqual(self.node_b.local_api("POST", "/api/confirm", {"items": [{"id": other_tid, "version": 1}]})[0], 200)
+        with self.node_b.store.tx() as db:
+            other_art = artifacts.save_user_artifact(db, self.node_b.store.root, other_tid, "other.md", b"# Other")
+        st, _, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=comparison.html&source_artifact={other_art['id']}")
+        self.assertEqual(st, 403)
+        # Cross-round check
+        with self.node_b.store.tx() as db:
+            ws = artifacts.task_workspace(self.node_b.store.root, "veeco", tid)
+            (ws / "r2_only.wav").write_bytes(wav_bytes)
+            artifacts.scan_and_sync_artifacts(db, self.node_b.store.root, "veeco", tid, round_no=2)
+        st, err, _ = self.node_a.local_api("GET", proxy + f"/api/task/{tid}/artifact-resolve?path=r2_only.wav&round=1")
+        self.assertEqual(st, 409, err)
+        self.assertEqual(err.get("code"), "cross_round")
+
+    def test_safe_html_preview_sanitization_tokens_and_video_range(self):
+        import re as _re
+        import urllib.request
+        proxy = self.pair()
+        tid = self.b_veeco_cid
+        self.assertEqual(self.node_b.local_api("POST", "/api/confirm", {"items": [{"id": tid, "version": 1}]})[0], 200)
+        wav_bytes = self._make_wav(0.25)
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + (b"\x00" * 512)
+        with self.node_b.store.tx() as db:
+            ws = artifacts.task_workspace(self.node_b.store.root, "veeco", tid)
+            (ws / "samples").mkdir(parents=True, exist_ok=True)
+            (ws / "secret.txt").write_bytes(b"TOP_SECRET_DATA")
+            (ws / "samples" / "silence.wav").write_bytes(wav_bytes)
+            (ws / "samples" / "clip.mp4").write_bytes(mp4_bytes)
+            synced = {it["rel_path"]: it for it in artifacts.scan_and_sync_artifacts(db, self.node_b.store.root, "veeco", tid, round_no=1)}
+            secret_env = synced["secret.txt"]
+            wav = synced["samples/silence.wav"]
+            vid = synced["samples/clip.mp4"]
+            evil_html = (
+                "<!doctype html><html><head>"
+                "<meta http-equiv='refresh' content='0;url=https://evil.test'>"
+                "<style>body{color:red} .x{background:u/**/rl(https://evil.test/1)} .y{background:\\75 rl(https://evil.test/2)} </style><script>alert(1)</script>"
+                "</head><body>"
+                "<script>window.HACKED=1</script>"
+                "<svg><script>alert(2)</script></svg>"
+                "<iframe src='https://evil.test'></iframe>"
+                "<form action='https://evil.test'><input name='x'></form>"
+                f"<p onclick='alert(3)'>fake link text ../{secret_env['id']}/raw?mt=fake</p>"
+                "<img src='https://evil.test/pixel.png' onerror='alert(4)'>"
+                "<audio controls src='https://evil.test/ext.wav'></audio>"
+                "<details open><summary>Fold</summary><p>OK</p></details>"
+                "<table><tr><th>Item</th></tr><tr><td>Safe</td></tr></table>"
+                "<audio id='a1' autoplay src='samples/silence.wav'></audio>"
+                "<video id='v1'><source src='samples/clip.mp4' type='video/mp4'></video>"
+                "</body></html>"
+            ).encode("utf-8")
+            html_art = artifacts.save_user_artifact(db, self.node_b.store.root, tid, "comparison.html", evil_html)
+
+        # Preview JSON still returns raw content + preview_url
+        st, prev, _ = self.node_a.local_api("GET", proxy + html_art["url"])
+        self.assertEqual(st, 200, prev)
+        self.assertEqual(prev["kind"], "html")
+        self.assertIn("preview_url", prev)
+        self.assertIn("comparison", prev["meta"]["name"])
+
+        # Proxied safe HTML preview over dual TLS (even with Accept-Encoding: gzip)
+        st, safe_bytes, hdrs = self.node_a.local_api(
+            "GET",
+            proxy + f"/api/artifact/{html_art['id']}/html-preview",
+            extra_headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(st, 200)
+        safe_html = safe_bytes.decode("utf-8")
+        self.assertEqual(hdrs.get("x-veeco-html-preview"), "1")
+        self.assertIn("sandbox", hdrs.get("content-security-policy", ""))
+        self.assertIn("script-src 'none'", hdrs.get("content-security-policy", ""))
+        self.assertEqual(hdrs.get("cache-control"), "no-store")
+        for forbidden in ("<script", "<svg", "<iframe", "<form", "<meta http-equiv", "onclick=", "onerror=", "autoplay", "https://evil.test"):
+            self.assertNotIn(forbidden.lower(), safe_html.lower())
+        # Forged body text must NOT receive a pmt token!
+        self.assertNotIn(f"../{secret_env['id']}/raw?mt=fake&pmt=", safe_html)
+        # Verified audio and video source attrs MUST have both mt and pmt!
+        m_audio = _re.search(rf'src="(\.\./{wav["id"]}/raw\?mt=[^"&]+&amp;pmt=[^"]+)"', safe_html)
+        self.assertIsNotNone(m_audio, safe_html)
+        m_vid = _re.search(rf'src="(\.\./{vid["id"]}/raw\?mt=[^"&]+&amp;pmt=[^"]+)"', safe_html)
+        self.assertIsNotNone(m_vid, safe_html)
+
+        # Unauthenticated opaque-origin fetch using ONLY mt+pmt succeeds for audio and video Range/HEAD
+        audio_rel = m_audio.group(1).replace("&amp;", "&").removeprefix("../")
+        audio_url = f"{self.node_a.local_url}{proxy}/api/artifact/{audio_rel}"
+        req = urllib.request.Request(audio_url, headers={"Range": "bytes=0-31"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 206)
+            self.assertEqual(resp.read(), wav_bytes[:32])
+        vid_rel = m_vid.group(1).replace("&amp;", "&").removeprefix("../")
+        vid_url = f"{self.node_a.local_url}{proxy}/api/artifact/{vid_rel}"
+        req_vh = urllib.request.Request(vid_url, method="HEAD")
+        with urllib.request.urlopen(req_vh, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "video/mp4")
+            self.assertEqual(int(resp.headers.get("Content-Length")), len(mp4_bytes))
+
+        # Forged pmt / download=1 / non-media with X-Veeco-Media-Token-Only must fail 403
+        st_bad_dl, _, _ = self.node_a.local_api("GET", proxy + f"/api/artifact/{audio_rel}&download=1")
+        self.assertEqual(st_bad_dl, 403)
+        st_bad_mt, _, _ = self.node_b.local_api(
+            "GET",
+            f"/api/artifact/{secret_env['id']}/raw?mt=invalid",
+            extra_headers={"X-Veeco-Media-Token-Only": "1"},
+        )
+        self.assertEqual(st_bad_mt, 403)
+        # Valid mt minted for secret.txt must STILL be rejected on /raw (non-media)
+        from workbench import html_preview
+        secret_mt = html_preview.mint_media_token(self.node_b.store.root, aid=secret_env["id"], line="veeco")
+        st_non_media, _, _ = self.node_b.local_api(
+            "GET",
+            f"/api/artifact/{secret_env['id']}/raw?mt={secret_mt}",
+            extra_headers={"X-Veeco-Media-Token-Only": "1"},
+        )
+        self.assertEqual(st_non_media, 403)
+        # Relay CSP derives origin from relay_client.get_relay_tunnel_status
+        fake_req = SimpleNamespace(headers={"X-Veeco-Remote-Relay": "1", "Host": "127.0.0.1:8765"})
+        with patch.object(html_preview.relay_client, "get_relay_tunnel_status", return_value={"public_url": "https://relay.example.test/t/abc"}):
+            csp = html_preview.build_html_preview_csp(fake_req, self.node_b.store.root, secure=True)
+        self.assertIn("img-src https://relay.example.test", csp)
+        self.assertNotIn("127.0.0.1", csp)
+
+    def test_remote_access_mobile_handler_do_head_enforces_owner(self):
+        from email.message import Message
+        import remote_access
+        cls = remote_access.mobile_handler(self.node_b.store, "owner@example.com")
+        sent = []
+        inst = object.__new__(cls)
+        inst.path = "/api/artifact/0123456789abcdef01234567/raw"
+        inst.headers = Message()
+        inst.send_response = lambda code: sent.append(code)
+        inst.send_header = lambda k, v: None
+        inst.end_headers = lambda: None
+        inst.do_HEAD()
+        self.assertEqual(sent, [403])
+

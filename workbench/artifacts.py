@@ -59,8 +59,23 @@ _AUDIO_MIMES = {
     ".ogg": "audio/ogg", ".oga": "audio/ogg", ".flac": "audio/flac",
     ".aac": "audio/aac",
 }
+_VIDEO_MIMES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
 def is_inline_audio_mime(mime):
     return mime in _AUDIO_MIMES.values()
+
+def is_inline_video_mime(mime):
+    return mime in _VIDEO_MIMES.values()
+
+def is_inline_media_mime(mime):
+    return is_inline_audio_mime(mime) or is_inline_video_mime(mime)
+
+def is_inline_media_or_image_mime(mime):
+    return is_inline_media_mime(mime) or (mime in _IMAGE_MIMES.values())
 
 _FORCE_ATTACHMENT_MIMES = frozenset({
     "text/html",
@@ -117,6 +132,10 @@ def classify_file(path: Path) -> tuple[str, str, bool]:
         return (_IMAGE_MIMES[ext], "image", True)
     if ext in _AUDIO_MIMES:
         return (_AUDIO_MIMES[ext], "audio", True)
+    if ext in _VIDEO_MIMES:
+        return (_VIDEO_MIMES[ext], "video", True)
+    if ext in (".html", ".htm"):
+        return ("text/html", "html", True)
     if ext == ".svg":
         # Preview SVG strictly as source code and download with sandbox headers.
         return ("image/svg+xml", "code", True)
@@ -169,17 +188,31 @@ def _format_row(row: dict, store_root: Path, *, include_abs: bool = True) -> dic
     aid = row["id"]
     ws = task_workspace(store_root, row["line"], row["task"], create=False)
     full = (ws / row["rel_path"]).resolve()
-    # Backward compatible: already indexed WAV/MP3 artifacts were generic files.
-    audio_mime = _AUDIO_MIMES.get(Path(row["name"]).suffix.lower())
-    kind = "audio" if audio_mime else row["kind"]
-    previewable = kind in ("table", "markdown", "code", "text", "image", "audio")
+    # Backward compatible: already indexed WAV/MP3/MP4/HTML artifacts may carry legacy kind/mime.
+    ext = Path(row["name"]).suffix.lower()
+    audio_mime = _AUDIO_MIMES.get(ext)
+    video_mime = _VIDEO_MIMES.get(ext)
+    is_html = ext in (".html", ".htm")
+    if audio_mime:
+        kind = "audio"
+        eff_mime = audio_mime
+    elif video_mime:
+        kind = "video"
+        eff_mime = video_mime
+    elif is_html:
+        kind = "html"
+        eff_mime = "text/html"
+    else:
+        kind = row["kind"]
+        eff_mime = row["mime"]
+    previewable = kind in ("table", "markdown", "code", "text", "image", "audio", "video", "html")
     item = {
         "id": aid,
         "task": row["task"],
         "line": row["line"],
         "rel_path": row["rel_path"],
         "name": row["name"],
-        "mime": audio_mime or row["mime"],
+        "mime": eff_mime,
         "kind": kind,
         "size": int(row["size"] or 0),
         "sha256": row["sha256"],
@@ -192,6 +225,8 @@ def _format_row(row: dict, store_root: Path, *, include_abs: bool = True) -> dic
         "raw_url": f"/api/artifact/{aid}/raw",
         "download_url": f"/api/artifact/{aid}/raw?download=1",
     }
+    if kind == "html":
+        item["preview_url"] = f"/api/artifact/{aid}/html-preview"
     if include_abs:
         item["abs_path"] = str(full)
     if "task_title" in row:
@@ -276,6 +311,10 @@ def _archive_previous(db, ws, item, round_no):
     if dest.resolve() != dest or not dest.is_file():
         raise Problem("历史产物路径无效", 409)
     _check_history_fingerprint(item, path=dest)
+    db.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
+        (f"artifact_orig_rel:{item['id']}", str(item["rel_path"])),
+    )
     db.execute("UPDATE task_artifacts SET rel_path=? WHERE id=?", (rel,item["id"]))
     return True
 
@@ -519,11 +558,179 @@ def _read_historical_bytes(row, full):
     return data
 
 
+def _normalize_relative_artifact_path(raw_path: str, base_rel: str = "") -> tuple[str, bool]:
+    """Validate and resolve a task-relative path safely within the workspace root.
+
+    Returns `(normalized_posix_rel_path, had_dir_separator)`.
+    """
+    from urllib.parse import unquote
+
+    clean = str(raw_path or "").split("#", 1)[0].split("?", 1)[0].strip()
+    clean = unquote(clean)
+    if not clean or "\x00" in clean:
+        raise Problem("仅支持解析当前任务工作区内的相对产物路径", 400, extra={"code": "invalid_path"})
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", clean) or clean.startswith(("//", "/")):
+        raise Problem("仅支持解析当前任务工作区内的相对产物路径", 400, extra={"code": "invalid_path"})
+    norm_raw = clean.replace("\\", "/")
+    if re.match(r"^[a-zA-Z]:/", norm_raw):
+        raise Problem("仅支持解析当前任务工作区内的相对产物路径", 400, extra={"code": "invalid_path"})
+    had_dir = "/" in norm_raw
+
+    base_parts: list[str] = []
+    clean_base = str(base_rel or "").replace("\\", "/").strip("/")
+    if clean_base and not clean_base.startswith(".veeco-history/"):
+        b_segs = [seg for seg in clean_base.split("/") if seg and seg != "."]
+        if len(b_segs) > 1:
+            base_parts = b_segs[:-1]
+
+    out_parts = list(base_parts)
+    for seg in norm_raw.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if not out_parts:
+                raise Problem("路径超出当前任务产物目录范围", 403, extra={"code": "path_escape"})
+            out_parts.pop()
+            continue
+        out_parts.append(seg)
+    if not out_parts:
+        raise Problem("仅支持解析当前任务工作区内的相对产物路径", 400, extra={"code": "invalid_path"})
+    return "/".join(out_parts), had_dir
+
+
+def resolve_task_artifact_link(
+    db,
+    store_root: Path,
+    *,
+    task_id: str,
+    raw_path: str,
+    base_rel: str = "",
+    round_no: int = 0,
+    source_artifact: str = "",
+    include_abs: bool = True,
+) -> dict:
+    """Resolve a task-scoped relative Markdown/HTML link strictly against registered artifacts."""
+    tid = str(task_id or "").strip()
+    if not tid:
+        raise Problem("缺少任务标识", 400, extra={"code": "invalid_path"})
+    t_row = one(db, "SELECT id, line FROM candidates WHERE id=?", (tid,))
+    line_id = str(t_row["line"] or "")
+
+    eff_base_rel = str(base_rel or "").strip()
+    src_is_hist = False
+    eff_round = int(round_no) if (round_no and int(round_no) > 0) else 0
+    src_aid = str(source_artifact or "").strip()
+    if src_aid:
+        if not ALLOWED_ID_RE.match(src_aid):
+            raise Problem("来源产物编号无效", 403, extra={"code": "forbidden"})
+        src_row = db.execute(
+            "SELECT id, task, line, rel_path, round FROM task_artifacts WHERE id=?",
+            (src_aid,),
+        ).fetchone()
+        if not src_row:
+            raise Problem("来源产物不存在", 404, extra={"code": "not_found"})
+        if str(src_row["task"]) != tid or str(src_row["line"]) != line_id:
+            raise Problem("来源产物不属于当前任务，已拒绝跨任务解析", 403, extra={"code": "forbidden"})
+        src_rel = str(src_row["rel_path"] or "")
+        if src_rel.startswith(".veeco-history/"):
+            src_is_hist = True
+            eff_round = max(1, int(src_row["round"] or 1))
+            orig_meta = db.execute(
+                "SELECT value FROM meta WHERE key=?",
+                (f"artifact_orig_rel:{src_aid}",),
+            ).fetchone()
+            eff_base_rel = str(orig_meta["value"]) if (orig_meta and orig_meta["value"]) else ""
+        else:
+            eff_base_rel = src_rel
+            if not eff_round:
+                eff_round = max(1, int(src_row["round"] or 1))
+
+    norm_target, had_dir = _normalize_relative_artifact_path(raw_path, eff_base_rel)
+    target_name = Path(norm_target).name
+
+    all_rows = rows(
+        db,
+        """SELECT a.*, c.title AS task_title, t.status AS task_status
+           FROM task_artifacts a
+           JOIN tasks t ON t.id = a.task
+           JOIN candidates c ON c.id = a.task
+           WHERE a.task=? AND a.line=?""",
+        (tid, line_id),
+    )
+    if not all_rows:
+        raise Problem("未找到对应的已登记任务产物或文件已缺失", 404, extra={"code": "not_found"})
+
+    orig_rel_map: dict[str, str] = {}
+    ids = [str(r["id"]) for r in all_rows if str(r["rel_path"] or "").startswith(".veeco-history/")]
+    if ids:
+        ph = ",".join("?" for _ in ids)
+        keys = tuple(f"artifact_orig_rel:{i}" for i in ids)
+        for mr in db.execute(f"SELECT key, value FROM meta WHERE key IN ({ph})", keys).fetchall():
+            aid_k = str(mr["key"]).split(":", 1)[1]
+            if mr["value"]:
+                orig_rel_map[aid_k] = str(mr["value"]).replace("\\", "/").strip("/")
+
+    current_rows: list[dict] = []
+    hist_rows: list[dict] = []
+    for r in all_rows:
+        rel_s = str(r["rel_path"] or "").replace("\\", "/").strip("/")
+        if rel_s.startswith(".veeco-history/"):
+            lr = orig_rel_map.get(str(r["id"])) or str(r["name"] or "")
+            hist_rows.append({**r, "_logical_rel": lr})
+        else:
+            current_rows.append({**r, "_logical_rel": rel_s})
+
+    def _pick_from_pool(pool: list[dict]) -> dict | None:
+        exact = [r for r in pool if r["_logical_rel"] == norm_target]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            raise Problem(
+                "存在多个同名同路径产物，无法唯一确定",
+                409,
+                extra={"code": "ambiguous", "candidates": [r["_logical_rel"] for r in exact[:6]]},
+            )
+        if not had_dir:
+            by_name = [r for r in pool if Path(r["_logical_rel"]).name == target_name]
+            if len(by_name) == 1:
+                return by_name[0]
+            if len(by_name) > 1:
+                raise Problem(
+                    "存在多个同名产物，请使用完整相对路径",
+                    409,
+                    extra={"code": "ambiguous", "candidates": [r["_logical_rel"] for r in by_name[:6]]},
+                )
+        return None
+
+    matched: dict | None = None
+    if src_is_hist or eff_round > 0:
+        pool_a = [r for r in hist_rows if int(r.get("round") or 1) == eff_round]
+        pool_b = [r for r in current_rows if int(r.get("round") or 1) <= eff_round]
+        matched = _pick_from_pool(pool_a) or _pick_from_pool(pool_b)
+        if matched is None:
+            # Check if file exists only in another round
+            other_match = _pick_from_pool([*hist_rows, *current_rows])
+            if other_match is not None:
+                raise Problem(
+                    f"该文件属于其他轮次（当前限定第 {eff_round} 轮），未自动打开其他轮次产物",
+                    409,
+                    extra={"code": "cross_round", "target_round": int(other_match.get("round") or 1)},
+                )
+    else:
+        matched = _pick_from_pool(current_rows)
+
+    if matched is None:
+        raise Problem("未找到对应的已登记任务产物或文件已缺失", 404, extra={"code": "not_found"})
+
+    row_v, _ = _resolve_artifact_file(db, store_root, str(matched["id"]))
+    return {"ok": True, "artifact": _format_row(row_v, store_root, include_abs=include_abs)}
+
+
 def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True) -> dict:
     row, full = _resolve_artifact_file(db, store_root, aid)
     meta = _format_row(row, store_root, include_abs=include_abs)
     kind = meta["kind"]
-    if kind in ("image", "audio"):
+    if kind in ("image", "audio", "video"):
         return {"meta": meta, "kind": kind, "url": f"/api/artifact/{aid}/raw"}
     historic = row["rel_path"].startswith(".veeco-history/")
     if kind == "table":
@@ -547,20 +754,23 @@ def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True
             "total_rows": total_rows,
             "truncated": truncated,
         }
-    if kind in ("markdown", "code", "text"):
+    if kind in ("markdown", "code", "text", "html"):
         size = full.stat().st_size
         if historic:
             raw = _read_historical_bytes(row, full)[:MAX_PREVIEW_TEXT_BYTES]
         else:
             with full.open("rb") as fp:
                 raw = fp.read(MAX_PREVIEW_TEXT_BYTES)
-        return {
+        out = {
             "meta": meta,
             "kind": kind,
             "content": raw.decode("utf-8", "replace"),
             "truncated": size > MAX_PREVIEW_TEXT_BYTES,
             "ext": Path(row["name"]).suffix.lower().lstrip("."),
         }
+        if kind == "html":
+            out["preview_url"] = f"/api/artifact/{aid}/html-preview"
+        return out
     return {
         "meta": meta,
         "kind": "binary",
@@ -570,8 +780,9 @@ def preview_artifact(db, store_root: Path, aid: str, *, include_abs: bool = True
 
 def load_artifact_file_info(db, store_root: Path, aid: str, *, include_integrity=False):
     row, full = _resolve_artifact_file(db, store_root, aid)
-    mime = _AUDIO_MIMES.get(Path(row["name"]).suffix.lower()) or str(row["mime"] or "application/octet-stream")
-    force_attachment = (mime in _FORCE_ATTACHMENT_MIMES) or (mime not in _INLINE_SAFE_MIMES and not is_inline_audio_mime(mime))
+    ext = Path(row["name"]).suffix.lower()
+    mime = _AUDIO_MIMES.get(ext) or _VIDEO_MIMES.get(ext) or str(row["mime"] or "application/octet-stream")
+    force_attachment = (mime in _FORCE_ATTACHMENT_MIMES) or (mime not in _INLINE_SAFE_MIMES and not is_inline_media_mime(mime))
     result = (full, mime, row["name"], force_attachment)
     if include_integrity:
         return (*result, row if row["rel_path"].startswith(".veeco-history/") else None)

@@ -10,7 +10,7 @@ const common=slice(app,'function isLocalOnlyApiPath','function getActivePeerReco
 const inline=slice(app,'async function openArtifactPreviewInline','// Match the decimal GB');
 const notify=slice(app,'function notifyNativeTaskTransitions','\nif(typeof window');
 function testContext(){
-  const c={activePeerId:'mini',artifactPreviewSequence:0,ctxFilePreview:null,ctxFileViewMode:'',
+  const c={activePeerId:'mini',artifactPreviewSequence:0,ctxFilePreview:null,ctxFileViewMode:'',URLSearchParams,
     peersOverviewState:{lastAt:Date.now(),loaded:true},artLibItems:[],sessionTaskDetail:null,
     document:{hidden:true,getElementById:()=>null},page:'bot',esc:String,api:async()=>null,
     rendered:[],renderInlineFilePreviewPane(r){c.rendered.push(r)},toast:()=>{},window:{apliotNative:{isNative:true}},
@@ -106,4 +106,64 @@ test('registered audio renders real controls and source-fixed URL; markdown uses
   assert.doesNotMatch(html,/autoplay|file:\/\//);
   const md=c.buildArtifactPreviewBodyHtml({kind:'markdown',meta:{},content:'# Result'});
   assert.match(md,/<h1>Result<\/h1>/);
+});
+
+test('html preview uses sandboxed iframe and peerAssetUrl; video uses controls',()=>{
+  const c=testContext();
+  c.formatBytes=String;
+  vm.runInNewContext(slice(app,'function buildArtifactPreviewBodyHtml','let _ctxWsSearchTimer'),c);
+  const htmlArt=c.bindArtifactPreviewSource({
+    kind:'html',
+    preview_url:'/api/artifact/h1/html-preview',
+    meta:{id:'h1',name:'comparison.html',preview_url:'/api/artifact/h1/html-preview',download_url:'/api/artifact/h1/raw?download=1'},
+  },'mini');
+  c.activePeerId='air';
+  const rendered=c.buildArtifactPreviewBodyHtml(htmlArt);
+  assert.match(rendered,/<iframe[^>]*sandbox=""[^>]*src="\/api\/peers\/mini\/proxy\/api\/artifact\/h1\/html-preview"/);
+  assert.equal(htmlArt.meta.download_url,'/api/peers/mini/proxy/api/artifact/h1/raw?download=1');
+  const vidArt=c.bindArtifactPreviewSource({
+    kind:'video',
+    url:'/api/artifact/v1/raw',
+    meta:{id:'v1',name:'clip.mp4',raw_url:'/api/artifact/v1/raw'},
+  },'mini');
+  const vHtml=c.buildArtifactPreviewBodyHtml(vidArt);
+  assert.match(vHtml,/<video[^>]*controls[^>]*src="\/api\/peers\/mini\/proxy\/api\/artifact\/v1\/raw"/);
+});
+
+test('relative markdown link resolves via task artifact-resolve and never falls back on unbound remote',async()=>{
+  const calls=[],toasts=[],opened=[];
+  const c=testContext();
+  c.activePeerId='mini';
+  c._srcPreviewSeq=0;
+  c.data={lines:[{id:'veeco',context:{root_path:''}}]};
+  c.resolveActiveProjectLine=()=>'veeco';
+  c.toast=m=>toasts.push(m);
+  c.openArtifactPreviewInline=async(id,peer)=>{opened.push(['inline',id,peer]);};
+  c.openArtifactPreviewModal=async(id,act,peer)=>{opened.push(['modal',id,peer]);};
+  c.openWorkspaceFilePreviewInline=async()=>{throw new Error('must not call workspace preview');};
+  c.api=async(url,_b,opts)=>{calls.push([url,opts?.peerId]);return {ok:true,artifact:{id:'wav1'}};};
+  vm.runInNewContext(slice(app,'async function openSourceFilePreview','function getCtxReviewWrapPref'),c);
+  const trig={closest:sel=>sel==='dialog.art-modal'?{dataset:{artifactTask:'t1',artifactPeer:'mini',artifactRelPath:'docs/report.md',artifactRound:'1',artifactId:'rep1'}}:null};
+  await c.openSourceFilePreview('../samples/silence.wav',0,0,'veeco',{triggerEl:trig});
+  assert.equal(calls.length,1);
+  assert.match(calls[0][0],/\/api\/task\/t1\/artifact-resolve\?/);
+  assert.match(calls[0][0],/path=..%2Fsamples%2Fsilence\.wav/);
+  assert.equal(calls[0][1],'mini');
+  assert.deepEqual(opened,[['modal','wav1','mini']]);
+  // 409 error stops cleanly with toast and no workspace fallback
+  c.api=async()=>{const e=new Error('存在多个同名产物');e.status=409;throw e;};
+  await c.openSourceFilePreview('dup.wav',0,0,'veeco',{triggerEl:trig});
+  assert.equal(toasts.at(-1),'存在多个同名产物');
+});
+
+test('views parseLocalSourceRef allows ../ and audio/video extensions only in explicit markdown links',()=>{
+  const viewsSrc=file('views');
+  const ctx={WEB_TLDS:new Set(['ai','io','com','org','net','app']),data:{lines:[]}};
+  vm.runInNewContext(slice(viewsSrc,'const LOCAL_SRC_EXTS=','function renderSourceFileChip'),ctx);
+  assert.equal(ctx.parseLocalSourceRef('../samples/silence.wav',{allowRelative:true,requireDir:false}),null);
+  const ok=ctx.parseLocalSourceRef('../samples/silence.wav',{allowRelative:true,requireDir:false,allowParentRel:true});
+  assert.equal(ok.fileName,'silence.wav');
+  const okEnc=ctx.parseLocalSourceRef('samples/%E9%9F%B3%E9%A2%91.mp4',{allowRelative:true,requireDir:false,allowParentRel:true});
+  assert.equal(okEnc.fileName,'音频.mp4');
+  assert.equal(ctx.parseLocalSourceRef('%6aavascript:alert(1)',{allowRelative:true,requireDir:false,allowParentRel:true}),null);
 });

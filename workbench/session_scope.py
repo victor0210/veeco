@@ -181,10 +181,15 @@ def enforce_scoped_endpoint_access(
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM bot_matters WHERE id=?", (mid,)), allowed)
             return
 
-        if path.startswith("/api/artifact/") and (path.endswith("/raw") or path.endswith("/preview")):
+        if path.startswith("/api/artifact/") and (path.endswith("/raw") or path.endswith("/preview") or path.endswith("/html-preview")):
             aid = path.removeprefix("/api/artifact/").rsplit("/", 1)[0].strip("/")
             _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM task_artifacts WHERE id=?", (aid,)), allowed)
             return
+
+    if verb == "HEAD" and path.startswith("/api/artifact/") and path.endswith("/raw"):
+        aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
+        _assert_line_in_allowed(_lookup_line(db, "SELECT line FROM task_artifacts WHERE id=?", (aid,)), allowed)
+        return
 
     if verb in ("GET", "HEAD") and path.startswith("/api/office/upload/"):
         aid = path.removeprefix("/api/office/upload/").strip("/")

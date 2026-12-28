@@ -334,7 +334,7 @@ def proxy_request(
         status = int(resp.status)
         ctype = str(resp.getheader("Content-Type") or "").lower()
         content_length_hdr = resp.getheader("Content-Length")
-        is_video_resp = ctype.startswith("video/") and method != "HEAD" and status not in (204, 304)
+        is_media_resp = (status == 206 or ctype.startswith(("video/", "audio/"))) and method != "HEAD" and status not in (204, 304)
         is_streaming_resp = (
             is_stream_path
             or "text/event-stream" in ctype
@@ -355,18 +355,18 @@ def proxy_request(
             if k.lower() not in seen_lower:
                 raw_hdrs.append((k, v))
 
-        if is_streaming_resp or is_video_resp:
+        if is_streaming_resp or is_media_resp:
             handler.send_response(status)
             for k, v in raw_hdrs:
                 handler.send_header(k, v)
-            if is_video_resp and content_length_hdr is not None:
+            if is_media_resp and content_length_hdr is not None:
                 handler.send_header("Content-Length", str(content_length_hdr))
             if "text/event-stream" in ctype and "x-accel-buffering" not in seen_lower:
                 handler.send_header("X-Accel-Buffering", "no")
             handler.send_header("Connection", "close")
             handler.close_connection = True
             handler.end_headers()
-            chunk_sz = 65536 if is_video_resp else 4096
+            chunk_sz = 65536 if is_media_resp else 4096
             try:
                 while True:
                     chunk = resp.read1(chunk_sz)

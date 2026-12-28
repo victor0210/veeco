@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from . import acceptance, send_receipts
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_auth, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, device_identity, ext_bridge,
-               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, p2p_tunnel, peers, platform_os, providers, relay_client, relay_push,
+               feishu_kb, feishu_proxy, followup_hints, goal_chat_progress, goals_plans, handoff, html_preview, knowledge, lan_tls, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, p2p_tunnel, peers, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, session_scope, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
                work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -2268,7 +2268,12 @@ def _mutate(db,path,data,store_root=None,sinfo=None,*,answer_approval=None):
                 and agent_val.strip().lower() != "local"
             ):
                 rt_flow = str(routing_decision.get("suggested_flow") or "").strip().lower()
-                if rt_flow in ("quick", "brief", "build", "research"):
+                if rt_flow == "ask":
+                    flow_val = "brief"
+                    data["_auto_flow_inferred"] = True
+                    if not str(routing_decision.get("suggested_tier") or "").strip():
+                        routing_decision["suggested_tier"] = "L1"
+                elif rt_flow in ("quick", "brief", "build", "research"):
                     # Keep deterministic read-only/quick requests lightweight; never inflate them into brief/research.
                     if flow_val == "quick" and rt_flow in ("brief", "research"):
                         rt_flow = "quick"
@@ -3180,7 +3185,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             self.reply(200, raw, mime, static_hdrs)
 
-        def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False, artifact_audio: bool = False, verified_payload=None) -> None:
+        def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False, artifact_audio: bool = False, artifact_media: bool = False, verified_payload=None) -> None:
             st_info = file_path.stat()
             total = len(verified_payload) if verified_payload is not None else int(st_info.st_size)
             etag = f'"{int(st_info.st_mtime_ns):x}-{total:x}"'
@@ -3190,7 +3195,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 "Referrer-Policy": "no-referrer",
                 "ETag": etag,
             }
-            if not is_poster and not uploads.is_inline_safe_upload(meta) and not (artifact_audio and artifacts.is_inline_audio_mime(mime)):
+            is_art_media = (artifact_media or artifact_audio) and artifacts.is_inline_media_mime(mime)
+            if not is_poster and not uploads.is_inline_safe_upload(meta) and not is_art_media:
                 fname_safe = quote(str(meta.get("filename") or "file"))
                 out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
                 out_headers["Content-Security-Policy"] = "sandbox"
@@ -3900,15 +3906,52 @@ def handler(store, secure=False, *, local_desktop=False):
                 if path.startswith("/api/peers/") and "/proxy/" in path:
                     rem_p = path.removeprefix("/api/peers/")
                     peer_id, sub_p = rem_p.split("/proxy/", 1)
-                    with store.read() as db:
-                        sinfo_p = self.session_info(db)
-                        if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
-                            raise Problem("受限协作会话或对端桌面会话无权发起跨机多跳代理", 403)
-                    sub_with_q = "/" + sub_p.lstrip("/")
-                    if parsed_url.query:
-                        sub_with_q += "?" + parsed_url.query
                     verb_p = str(getattr(self, "command", "POST" if post else "GET") or ("POST" if post else "GET")).upper()
-                    peers.proxy_peer_request(store, self, peer_id, sub_with_q, method=verb_p)
+                    sub_path_clean = "/" + sub_p.lstrip("/")
+                    qs_p = parse_qs(parsed_url.query)
+                    raw_match_p = re.fullmatch(r"/api/artifact/([0-9a-f]{24})/raw", sub_path_clean)
+                    pmt_val = str((qs_p.get("pmt") or [""])[0] or "").strip()
+                    mt_val = str((qs_p.get("mt") or [""])[0] or "").strip()
+                    dl_p = str((qs_p.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                    has_sess_hdr_p = bool(
+                        cookie_values(self.headers, "apliot")
+                        or str(self.headers.get("Authorization") or "").strip().lower().startswith("bearer ")
+                    )
+                    use_media_token_only = False
+                    if raw_match_p and pmt_val and verb_p in ("GET", "HEAD"):
+                        if dl_p or not mt_val:
+                            raise Problem("媒体预览令牌参数无效", 403)
+                        target_aid_p = raw_match_p.group(1)
+                        if has_sess_hdr_p:
+                            with store.read() as db:
+                                sinfo_p = self.session_info(db)
+                                if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
+                                    raise Problem("受限协作会话或对端桌面会话无权发起跨机多跳代理", 403)
+                        if not html_preview.verify_proxy_media_token(
+                            store.root,
+                            pmt_val,
+                            expected_peer_id=peer_id,
+                            expected_aid=target_aid_p,
+                            expected_mini_mt=mt_val,
+                        ):
+                            raise Problem("媒体预览令牌无效或已过期", 403)
+                        use_media_token_only = True
+                        stripped_q = [(k, v) for k, vs in qs_p.items() if k != "pmt" for v in vs]
+                        sub_with_q = sub_path_clean + ("?" + urlencode(stripped_q) if stripped_q else "")
+                    else:
+                        with store.read() as db:
+                            sinfo_p = self.session_info(db)
+                            if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
+                                raise Problem("受限协作会话或对端桌面会话无权发起跨机多跳代理", 403)
+                        sub_with_q = sub_path_clean + ("?" + parsed_url.query if parsed_url.query else "")
+                    peers.proxy_peer_request(
+                        store,
+                        self,
+                        peer_id,
+                        sub_with_q,
+                        method=verb_p,
+                        media_token_only=use_media_token_only,
+                    )
                     return
                 if not post and path == "/api/peers/list":
                     with store.read() as db:
@@ -7093,18 +7136,69 @@ def handler(store, secure=False, *, local_desktop=False):
                     )
                 self._serve_upload_range(file_path, mime, meta, head_only=False, is_poster=want_poster)
                 return
+            if not post and path.startswith("/api/artifact/") and path.endswith("/html-preview"):
+                aid = path.removeprefix("/api/artifact/").removesuffix("/html-preview").strip("/")
+                with store.read() as db:
+                    self.session(db)
+                    safe_html, _ = html_preview.render_safe_html_preview(db, store.root, aid)
+                hp_csp = html_preview.build_html_preview_csp(self, store.root, secure=eff_secure)
+                self.reply(
+                    200,
+                    safe_html,
+                    "text/html; charset=utf-8",
+                    headers={
+                        **headers,
+                        "Content-Security-Policy": hp_csp,
+                        "Cache-Control": "no-store",
+                        "X-Veeco-Html-Preview": "1",
+                        "X-Content-Type-Options": "nosniff",
+                        "Referrer-Policy": "no-referrer",
+                    },
+                )
+                return
             if not post and path.startswith("/api/artifact/") and path.endswith("/raw"):
                 aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
                 qs = parse_qs(parsed_url.query)
                 req_w = uploads.normalize_thumb_width((qs.get("w") or [""])[0])
+                dl_req = str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                mt_tok = str((qs.get("mt") or [""])[0] or "").strip()
+                media_token_only = str(self.headers.get("X-Veeco-Media-Token-Only") or "").strip() == "1"
+                has_auth_hdr = bool(
+                    cookie_values(self.headers, "apliot")
+                    or str(self.headers.get("Authorization") or "").strip().lower().startswith("bearer ")
+                )
                 with store.read() as db:
-                    self.session(db)
-                    file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
-                dl = force_att or str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
-                if not dl and artifacts.is_inline_audio_mime(mime):
+                    if media_token_only or not has_auth_hdr:
+                        if has_auth_hdr:
+                            self.session(db)
+                        art_meta_row = db.execute(
+                            "SELECT line FROM task_artifacts WHERE id=?", (aid,)
+                        ).fetchone() if artifacts.ALLOWED_ID_RE.match(aid) else None
+                        if dl_req or not mt_tok or not art_meta_row:
+                            raise Problem("媒体预览令牌无效或已过期", 403)
+                        if not html_preview.verify_media_token(
+                            store.root,
+                            mt_tok,
+                            expected_aid=aid,
+                            expected_line=str(art_meta_row["line"] or ""),
+                        ):
+                            raise Problem("媒体预览令牌无效或已过期", 403)
+                        file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
+                        if not artifacts.is_inline_media_or_image_mime(mime) or force_att:
+                            raise Problem("媒体预览令牌仅限读取图片或音视频产物", 403)
+                    else:
+                        self.session(db)
+                        file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
+                dl = force_att or dl_req
+                if not dl and artifacts.is_inline_media_mime(mime):
                     payload = artifacts.read_artifact_response(file_path, integrity) if integrity is not None else None
-                    self._serve_upload_range(file_path, mime, {"filename": fname, "mime": mime, "kind": "audio"},
-                                             artifact_audio=True, verified_payload=payload)
+                    self._serve_upload_range(
+                        file_path,
+                        mime,
+                        {"filename": fname, "mime": mime, "kind": "video" if artifacts.is_inline_video_mime(mime) else "audio"},
+                        artifact_media=True,
+                        verified_payload=payload,
+                    )
                     return
                 if integrity is None and not dl and req_w > 0 and mime.startswith("image/"):
                     file_path, mime = uploads.get_or_create_image_thumbnail(
@@ -7717,6 +7811,26 @@ def handler(store, secure=False, *, local_desktop=False):
                                 if (not session_scope.is_line_scoped(sinfo_cur) or str(it.get("line") or "") in set(sinfo_cur.get("allowed_lines") or []))
                             ],
                         }
+                    elif not post and path.startswith("/api/task/") and path.endswith("/artifact-resolve"):
+                        tid = path.removeprefix("/api/task/").removesuffix("/artifact-resolve").strip("/")
+                        qsp = parse_qs(parsed_url.query)
+                        raw_p = str((qsp.get("path") or [""])[0] or "")
+                        base_r = str((qsp.get("base_rel") or [""])[0] or "")
+                        src_art = str((qsp.get("source_artifact") or [""])[0] or "")
+                        try:
+                            r_no = max(0, int((qsp.get("round") or ["0"])[0] or 0))
+                        except ValueError:
+                            r_no = 0
+                        result = artifacts.resolve_task_artifact_link(
+                            db,
+                            store.root,
+                            task_id=tid,
+                            raw_path=raw_p,
+                            base_rel=base_r,
+                            round_no=r_no,
+                            source_artifact=src_art,
+                            include_abs=(local_desktop and not session_scope.is_line_scoped(sinfo_cur)),
+                        )
                     elif not post and path.startswith("/api/artifact/") and path.endswith("/preview"):
                         aid = path.removeprefix("/api/artifact/").removesuffix("/preview").strip("/")
                         result = artifacts.preview_artifact(db, store.root, aid, include_abs=local_desktop)
@@ -8268,26 +8382,102 @@ def handler(store, secure=False, *, local_desktop=False):
                         return
                     rem_p = path.removeprefix("/api/peers/")
                     peer_id, sub_p = rem_p.split("/proxy/", 1)
-                    with store.read() as db:
-                        sinfo_p = self.session_info(db)
-                        if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
-                            raise Problem("受限协作会话或对端桌面会话无权调用跨端代理", 403)
-                    sub_with_q = "/" + sub_p.lstrip("/")
-                    if parsed_url.query:
-                        sub_with_q += "?" + parsed_url.query
-                    peers.proxy_peer_request(store, self, peer_id, sub_with_q, method="HEAD")
+                    sub_path_clean = "/" + sub_p.lstrip("/")
+                    qs_p = parse_qs(parsed_url.query)
+                    raw_match_p = re.fullmatch(r"/api/artifact/([0-9a-f]{24})/raw", sub_path_clean)
+                    pmt_val = str((qs_p.get("pmt") or [""])[0] or "").strip()
+                    mt_val = str((qs_p.get("mt") or [""])[0] or "").strip()
+                    dl_p = str((qs_p.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                    has_sess_hdr_p = bool(
+                        cookie_values(self.headers, "apliot")
+                        or str(self.headers.get("Authorization") or "").strip().lower().startswith("bearer ")
+                    )
+                    use_media_token_only = False
+                    if raw_match_p and pmt_val:
+                        if dl_p or not mt_val:
+                            raise Problem("媒体预览令牌参数无效", 403)
+                        if has_sess_hdr_p:
+                            with store.read() as db:
+                                sinfo_p = self.session_info(db)
+                                if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
+                                    raise Problem("受限协作会话或对端桌面会话无权调用跨端代理", 403)
+                        if not html_preview.verify_proxy_media_token(
+                            store.root,
+                            pmt_val,
+                            expected_peer_id=peer_id,
+                            expected_aid=raw_match_p.group(1),
+                            expected_mini_mt=mt_val,
+                        ):
+                            raise Problem("媒体预览令牌无效或已过期", 403)
+                        use_media_token_only = True
+                        stripped_q = [(k, v) for k, vs in qs_p.items() if k != "pmt" for v in vs]
+                        sub_with_q = sub_path_clean + ("?" + urlencode(stripped_q) if stripped_q else "")
+                    else:
+                        with store.read() as db:
+                            sinfo_p = self.session_info(db)
+                            if session_scope.is_line_scoped(sinfo_p) or str(sinfo_p.get("client_kind") or "") == "desktop_peer":
+                                raise Problem("受限协作会话或对端桌面会话无权调用跨端代理", 403)
+                        sub_with_q = sub_path_clean + ("?" + parsed_url.query if parsed_url.query else "")
+                    peers.proxy_peer_request(
+                        store,
+                        self,
+                        peer_id,
+                        sub_with_q,
+                        method="HEAD",
+                        media_token_only=use_media_token_only,
+                    )
                     return
                 if path.startswith("/api/artifact/") and path.endswith("/raw"):
                     aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
-                    with store.read() as db:
-                        self.session(db)
-                        file_path, mime, fname, _, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
                     qs = parse_qs(parsed_url.query)
                     download = str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
-                    if artifacts.is_inline_audio_mime(mime) and not download:
+                    mt_tok = str((qs.get("mt") or [""])[0] or "").strip()
+                    media_token_only = str(self.headers.get("X-Veeco-Media-Token-Only") or "").strip() == "1"
+                    has_auth_hdr = bool(
+                        cookie_values(self.headers, "apliot")
+                        or str(self.headers.get("Authorization") or "").strip().lower().startswith("bearer ")
+                    )
+                    with store.read() as db:
+                        if media_token_only or not has_auth_hdr:
+                            if has_auth_hdr:
+                                self.session(db)
+                            art_meta_row = db.execute(
+                                "SELECT line FROM task_artifacts WHERE id=?", (aid,)
+                            ).fetchone() if artifacts.ALLOWED_ID_RE.match(aid) else None
+                            if download or not mt_tok or not art_meta_row:
+                                raise Problem("媒体预览令牌无效或已过期", 403)
+                            if not html_preview.verify_media_token(
+                                store.root,
+                                mt_tok,
+                                expected_aid=aid,
+                                expected_line=str(art_meta_row["line"] or ""),
+                            ):
+                                raise Problem("媒体预览令牌无效或已过期", 403)
+                            file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
+                            if not artifacts.is_inline_media_or_image_mime(mime) or force_att:
+                                raise Problem("媒体预览令牌仅限读取图片或音视频产物", 403)
+                        else:
+                            self.session(db)
+                            file_path, mime, fname, force_att, integrity = artifacts.load_artifact_file_info(db, store.root, aid, include_integrity=True)
+                    if artifacts.is_inline_media_mime(mime) and not download and not force_att:
                         payload = artifacts.read_artifact_response(file_path, integrity) if integrity is not None else None
-                        self._serve_upload_range(file_path, mime, {"filename": fname, "mime": mime, "kind": "audio"},
-                                                 head_only=True, artifact_audio=True, verified_payload=payload)
+                        self._serve_upload_range(
+                            file_path,
+                            mime,
+                            {"filename": fname, "mime": mime, "kind": "video" if artifacts.is_inline_video_mime(mime) else "audio"},
+                            head_only=True,
+                            artifact_media=True,
+                            verified_payload=payload,
+                        )
+                        return
+                    if not download and not force_att and mime.startswith("image/"):
+                        st_info = file_path.stat()
+                        total_sz = len(artifacts.read_artifact_response(file_path, integrity)) if integrity is not None else int(st_info.st_size)
+                        self.send_response(200)
+                        self.send_header("Content-Type", mime)
+                        self.send_header("Content-Length", str(total_sz))
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.end_headers()
                         return
                 if path.startswith("/api/office/upload/"):
                     aid = path.removeprefix("/api/office/upload/")

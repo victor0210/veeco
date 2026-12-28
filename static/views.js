@@ -6592,7 +6592,8 @@ const LOCAL_SRC_EXTS=new Set([
   'md','markdown','json','jsonl','yml','yaml','toml','ini','conf','cfg',
   'sh','zsh','bash','sql','csv','tsv','txt','log','svg','png','jpg','jpeg',
   'webp','gif','pdf','go','rs','java','kt','swift','c','cc','cpp','h','hpp',
-  'rb','php','xml','vue','svelte','lock','env'
+  'rb','php','xml','vue','svelte','lock','env',
+  'wav','mp3','m4a','ogg','oga','flac','aac','mp4','m4v','webm','mov'
 ]);
 const NATIVE_OPEN_EXTS=new Set(['xcodeproj','xcworkspace','playground','app','command','pkg','dmg']);
 const NATIVE_OPEN_ROOT_EXTS=new Set(['command']);
@@ -6664,7 +6665,11 @@ function parseLocalSourceRef(rawSpec,opts={}){
       s=s.slice(0,cm.index);
     }
   }
-  const rawClean=s.trim();
+  let rawClean=s.trim();
+  if(!explicitHost&&opts.allowParentRel&&rawClean.includes('%')){
+    try{rawClean=decodeURIComponent(rawClean);}catch{}
+    if(/^(?:https?:|javascript:|data:|blob:|vbscript:|mailto:|\/\/)/i.test(rawClean))return null;
+  }
   const cleanPath=rawClean.replace(/(?!^)\/+$/,'');
   if(!cleanPath)return null;
   if(!explicitHost){
@@ -6680,7 +6685,8 @@ function parseLocalSourceRef(rawSpec,opts={}){
   const isNativeExt=Boolean(ext&&NATIVE_OPEN_EXTS.has(ext));
   if(!explicitHost){
     if(!opts.allowRelative)return null;
-    if(/[<>'"`()[\]{}*?]|^\.\.|\/\.\.\//.test(normSlash))return null;
+    const badRelRe=opts.allowParentRel?/[<>'"`()[\]{}*?]/:/[<>'"`()[\]{}*?]|^\.\.|\/\.\.\//;
+    if(badRelRe.test(normSlash))return null;
     if(!opts.allowSpaces&&/\s/.test(normSlash))return null;
     const hasDir=normSlash.includes('/');
     if(opts.requireDir&&!hasDir&&!NATIVE_OPEN_ROOT_EXTS.has(ext))return null;
@@ -7291,7 +7297,7 @@ function markdown(text,opts={}){
     s=s.replace(/\[([^\]]+)\]\(([^)\n]+)\)/g,(_,label,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
       const cleanLbl=unwrapLabel(label);
-      const srcRef=parseLocalSourceRef(url,{allowRelative:true,requireDir:false,allowSpaces:true});
+      const srcRef=parseLocalSourceRef(url,{allowRelative:true,requireDir:false,allowSpaces:true,allowParentRel:true});
       if(srcRef){
         return stash(renderSourceFileChip(srcRef,cleanLbl),cleanLbl);
       }

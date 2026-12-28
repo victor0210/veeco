@@ -82,6 +82,29 @@ def mobile_handler(store, owner, *, upstream_url=None):
                 if proxied is not None:
                     return
             super().dispatch(post)
+        def do_HEAD(self):
+            if self.headers.get_all("Tailscale-User-Login",[]) != [owner]:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            path=urlsplit(self.path).path
+            if gateway_proxy.is_blocked_remote_path(path):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            is_vendor_svg = path.startswith("/icons/vendors/") and path.endswith(".svg") and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in path[len("/icons/vendors/"):-4])
+            if not (path in ("/","/health","/i18n.js","/app.js","/views.js","/a2ui.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/slash_plan.js","/skills.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/goal_reporting.js","/goal_chat.js","/goal_journey.js","/goal_canvas.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png") or path in CLOSEUP_ASSET_PATHS or is_vendor_svg or path.startswith("/api/")):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if upstream_url and path != "/health":
+                proxied = gateway_proxy.proxy_request(self, upstream_url, method="HEAD")
+                if proxied is not None:
+                    return
+            super().do_HEAD()
         def end_headers(self):
             self.send_header("Strict-Transport-Security","max-age=31536000")
             super().end_headers()

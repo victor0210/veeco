@@ -51,6 +51,7 @@ _STRIP_REQ_HEADERS = _HOP_BY_HOP | frozenset({
     "x-veeco-remote-gateway",
     "x-veeco-remote-relay",
     "x-veeco-peer-proxy",
+    "x-veeco-media-token-only",
 })
 
 _STRIP_RESP_HEADERS = _HOP_BY_HOP | frozenset({
@@ -1103,6 +1104,7 @@ def proxy_peer_request(
     subpath_with_query: str,
     *,
     method: str = "GET",
+    media_token_only: bool = False,
 ) -> None:
     """Proxy a local Computer A UI request to paired Computer B over verified HTTPS (`P0-5`, `P1-1`)."""
     pid = str(peer_id or "").strip()
@@ -1110,6 +1112,11 @@ def proxy_peer_request(
     clean_path = urlsplit(target_subpath).path or "/"
     if is_blocked_peer_proxy_subpath(clean_path):
         handler_obj.reply(403, {"error": "禁止通过跨端代理访问该宿主本地专享或递归代理接口"})
+        return
+
+    verb = str(method or "GET").upper()
+    if media_token_only and verb not in ("GET", "HEAD"):
+        handler_obj.reply(403, {"error": "媒体预览令牌仅允许 GET/HEAD 读取"})
         return
 
     with store.read() as db:
@@ -1128,8 +1135,8 @@ def proxy_peer_request(
         handler_obj.reply(502, {"error": "对端电脑未配置可用的连接地址"})
         return
 
-    verb = str(method or "GET").upper()
     is_upload = clean_path in ("/api/office/upload", "/api/artifact/upload")
+    is_html_preview = clean_path.startswith("/api/artifact/") and clean_path.endswith("/html-preview")
     max_body = 135 * 1024 * 1024 if is_upload else 4 * 1024 * 1024
     req_body = b""
     if verb in ("POST", "PUT", "PATCH", "DELETE"):
@@ -1155,13 +1162,17 @@ def proxy_peer_request(
         kl = str(k or "").strip().lower()
         if not kl or kl in _STRIP_REQ_HEADERS or kl.startswith("sec-fetch-"):
             continue
-        if is_stream and kl == "accept-encoding":
+        if (is_stream or is_html_preview) and kl == "accept-encoding":
             continue
         fwd_headers[str(k)] = str(v)
+    if is_html_preview:
+        fwd_headers["Accept-Encoding"] = "identity"
     fwd_headers["Authorization"] = f"Bearer {tok}"
     fwd_headers["Cookie"] = f"apliot={tok}"
     fwd_headers["X-Veeco-Remote-Gateway"] = "1"
     fwd_headers["X-Veeco-Peer-Proxy"] = "1"
+    if media_token_only:
+        fwd_headers["X-Veeco-Media-Token-Only"] = "1"
     fwd_headers["Connection"] = "close"
     if verb in ("POST", "PUT", "PATCH") or req_body:
         fwd_headers["Content-Length"] = str(len(req_body))
@@ -1223,7 +1234,42 @@ def proxy_peer_request(
                 invalidate_overview_cache()
 
             ctype = str(resp.getheader("Content-Type") or "application/octet-stream")
+            ctype_base = ctype.split(";", 1)[0].strip().lower()
+            if media_token_only and 200 <= status < 300:
+                from . import artifacts as _art_proxy
+                if not _art_proxy.is_inline_media_or_image_mime(ctype_base):
+                    handler_obj.reply(403, {"error": "媒体预览令牌拒绝非媒体响应"})
+                    return
             is_sse = is_stream or ("text/event-stream" in ctype.lower())
+            if (
+                is_html_preview
+                and status == 200
+                and str(resp.getheader("X-Veeco-Html-Preview") or "").strip() == "1"
+                and "text/html" in ctype.lower()
+            ):
+                from . import html_preview as _hp_proxy
+                raw_html = resp.read(2_500_000)
+                rewritten = _hp_proxy.rewrite_proxied_html_preview(
+                    raw_html,
+                    store_root=store.root,
+                    peer_id=pid,
+                )
+                eff_sec = bool(getattr(handler_obj, "_req_flags", lambda: (False, False))()[0])
+                csp_val = _hp_proxy.build_html_preview_csp(handler_obj, store.root, secure=eff_sec)
+                handler_obj.send_response(200)
+                handler_obj.send_header("Content-Type", "text/html; charset=utf-8")
+                handler_obj.send_header("Content-Length", str(len(rewritten)))
+                handler_obj.send_header("Cache-Control", "no-store")
+                handler_obj.send_header("Content-Security-Policy", csp_val)
+                handler_obj.send_header("X-Veeco-Html-Preview", "1")
+                handler_obj.send_header("X-Content-Type-Options", "nosniff")
+                handler_obj.send_header("Referrer-Policy", "no-referrer")
+                handler_obj.send_header("X-Veeco-Proxied-Peer", pid)
+                handler_obj.send_header("X-Veeco-Proxied-Channel", ch)
+                handler_obj.end_headers()
+                if verb != "HEAD" and rewritten:
+                    handler_obj.wfile.write(rewritten)
+                return
 
             handler_obj.send_response(status)
             has_cache_ctl = False
